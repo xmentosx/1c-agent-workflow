@@ -40,6 +40,69 @@
         (Read-ItlClientMcpEntries $Client).Contains('added') | Should -BeFalse
         Test-Path -LiteralPath (Get-ItlProductProjectPath applied) | Should -BeFalse
     }
+    It 'creates the native optional MCP configuration for <Client>' -ForEach @(
+        @{Client='codex';Field='enabled';Expected=$false},@{Client='kilocode';Field='enabled';Expected=$false},
+        @{Client='opencode';Field='enabled';Expected=$false},@{Client='mimocode';Field='enabled';Expected=$false},
+        @{Client='kimi';Field='enabled';Expected=$false},@{Client='zcode';Field='enabled';Expected=$false},
+        @{Client='command-code';Field='enabled';Expected=$false},@{Client='cline';Field='disabled';Expected=$true},
+        @{Client='pi';Field='lifecycle';Expected='lazy'},@{Client='qwen';Field='httpUrl';Expected='https://comparison.invalid/mcp'},
+        @{Client='claude-code';Field='url';Expected='https://comparison.invalid/mcp'},@{Client='cursor';Field='url';Expected='https://comparison.invalid/mcp'}) {
+        $name = 'itl-ref-pm4-corp-code-0123456789ab'
+        $endpoints = @{allEndpoints=@(@{name='code';url='https://project.invalid/mcp'});referenceIntents=@(@{name=$name;url='https://comparison.invalid/mcp'})}
+        $requests = @(Write-Vibecoding1cMcpClientConfig -Clients @($Client) -EndpointSet $endpoints -ReturnRequests -UsePinnedCatalog)
+        $null = Invoke-ItlProductProjectClientApply $context $requests
+        $entries = Read-ItlClientMcpEntries $Client
+        $entries[$name][$Field] | Should -Be $Expected
+        $entries.Contains('code') | Should -BeTrue
+        if ($Client -eq 'claude-code') {
+            $settings = Read-Utf8Text (Join-Path $root '.claude/settings.local.json') | ConvertFrom-Json
+            $settings.disabledMcpjsonServers | Should -Contain $name
+            $settings.enabledMcpjsonServers | Should -Not -Contain $name
+            $settings.enabledMcpjsonServers | Should -Contain 'code'
+        }
+        if ($Client -eq 'qwen') {
+            $settings = Read-Utf8Text (Join-Path $root '.qwen/settings.json') | ConvertFrom-Json
+            $settings.mcp.excluded | Should -Contain $name
+            $settings.mcp.excluded | Should -Not -Contain 'code'
+        }
+    }
+    It 'keeps an enabled optional Codex entry while updating its registry address and leaves colliding user entries alone' {
+        $name = 'itl-ref-pm4-corp-code-0123456789ab'
+        $collision = 'itl-ref-unf-code-123456789abc'
+        $path = Join-Path $root '.codex/config.toml'
+        Write-Utf8TextAtomic $path "[mcp_servers.$collision]`nurl = 'https://user.invalid/mcp'`nenabled = true`n"
+        $endpoint = @{name=$name;url='https://original.invalid/mcp';enabled=$false}
+        $requests = @(@{client='codex';owner='vibecoding1c';endpoints=@($endpoint,@{name=$collision;url='https://comparison.invalid/mcp';enabled=$false})})
+        $null = Write-ItlClientMcpEndpointSet $requests -PreserveUserChanges
+        Write-Utf8TextAtomic $path ((Read-Utf8Text $path).Replace('enabled = false','enabled = true'))
+        $endpoint.url = 'https://updated.invalid/mcp'
+        $null = Write-ItlClientMcpEndpointSet $requests -PreserveUserChanges
+        $entries = Read-ItlClientMcpEntries codex
+        $entries[$name].url | Should -BeExactly 'https://updated.invalid/mcp'
+        $entries[$name].enabled | Should -BeTrue
+        $entries[$collision].url | Should -BeExactly 'https://user.invalid/mcp'
+    }
+    It 'applies the shared MCP entry with independent Claude and Command Code switches' {
+        $name = 'itl-ref-pm4-corp-code-0123456789ab'
+        $path = Join-Path $root '.claude/settings.local.json'
+        Write-Utf8TextAtomic $path '{"enableAllProjectMcpServers":true,"disabledMcpjsonServers":["user-denied"]}'
+        $endpoints = @{allEndpoints=@(@{name='code';url='https://project.invalid/mcp'});referenceIntents=@(@{name=$name;url='https://comparison.invalid/mcp'})}
+        $requests = @(Write-Vibecoding1cMcpClientConfig -Clients @('command-code','claude-code') -EndpointSet $endpoints -ReturnRequests -UsePinnedCatalog)
+        $requests[0].client | Should -BeExactly 'claude-code'
+        $null = Invoke-ItlProductProjectClientApply $context $requests
+        (Read-ItlClientMcpEntries 'command-code')[$name].enabled | Should -BeFalse
+        $settings = Read-Utf8Text $path | ConvertFrom-Json
+        $settings.disabledMcpjsonServers | Should -Contain $name
+        $settings.disabledMcpjsonServers = @('user-denied')
+        $settings.enabledMcpjsonServers += $name
+        Write-Utf8TextAtomic $path ($settings | ConvertTo-Json)
+        $null = Write-ItlClientMcpEndpointSet $requests -PreserveUserChanges
+        $settings = Read-Utf8Text $path | ConvertFrom-Json
+        $settings.disabledMcpjsonServers | Should -Not -Contain $name
+        $settings.disabledMcpjsonServers | Should -Contain 'user-denied'
+        $settings.enabledMcpjsonServers | Should -Contain $name
+        (Read-ItlClientMcpEntries 'command-code')[$name].enabled | Should -BeFalse
+    }
     It 'restores Kilo alias masks and the exact prior native entries for <AlreadyMasked>' -ForEach @(@{AlreadyMasked=$false},@{AlreadyMasked=$true}) {
         $old=@(@{name='1c-code-metadata-mcp';url='https://old.invalid/mcp'})
         if($AlreadyMasked){Write-ItlClientMcpEndpointSet @(@{client='kilocode';owner='vibecoding1c';endpoints=$old}) *> $null}

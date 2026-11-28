@@ -188,8 +188,9 @@ function Resolve-ItlProductProjectEndpointIntent {
     if($candidates.Count -ne 1){throw "CATALOG_SOURCE_BINDING_INVALID: source '$($Source.sourceId)' does not have one exact host/server/config binding; retain the applied context and inspect registry metadata."}
     $candidate=$candidates[0]
     $url=[string](Get-ItlCatalogField $candidate 'url' '')
-    $viewId=[string](Get-ItlCatalogField $Source.binding 'viewId' '')
-    if((Get-ItlCatalogField $Source.binding 'mode') -eq 'view'){
+    $sourceBinding=Get-ItlCatalogField $Source 'binding' @{}
+    $viewId=[string](Get-ItlCatalogField $sourceBinding 'viewId' '')
+    if((Get-ItlCatalogField $sourceBinding 'mode') -eq 'view'){
         if($Source.role -ne 'productDocs' -or -not $viewId){throw 'CATALOG_SOURCE_BINDING_INVALID: a docs view requires its explicit view ID.'}
         $views=@((Get-ItlCatalogField $candidate 'viewBindings' @())|Where-Object {(Get-ItlCatalogField $_ 'viewId') -ceq $viewId})
         if($views.Count -ne 1 -or (Get-ItlCatalogField $views[0] 'capability') -cne 'product-docs-view-v1'){throw "CATALOG_SOURCE_VIEW_UNAVAILABLE: '$viewId' is not published by this exact endpoint; an unscoped URL cannot replace it."}
@@ -199,7 +200,6 @@ function Resolve-ItlProductProjectEndpointIntent {
     }
     $address=$null
     if(-not [Uri]::TryCreate($url,[UriKind]::Absolute,[ref]$address) -or $address.Scheme -notin @('http','https') -or $address.UserInfo -or $address.Fragment){throw 'CATALOG_SOURCE_URL_INVALID: the registry must publish an HTTP MCP URL without embedded credentials or fragments.'}
-    $sourceBinding=Get-ItlCatalogField $Source 'binding' @{}
     $hostEntry=@($Registry.hosts|Where-Object {$_.hostId -ceq $Source.endpoint.hostId})[0]
     $configuration=@((Get-ItlCatalogField $hostEntry 'configurations' @())|Where-Object {(Get-ItlCatalogField $_ 'id') -ceq (Get-ItlCatalogField $Source.endpoint 'configId')})|Select-Object -First 1
     $published=[ordered]@{provenance='registry';configurationName=$null;configurationVersion=$null;indexedAt=$null;indexStatus=$null;publishedAt=(Get-ItlCatalogField $hostEntry 'publishedAt' (Get-ItlCatalogField $hostEntry 'hostPublishedAt'))}
@@ -225,7 +225,51 @@ function Resolve-ItlProductProjectRuntimeContext {
     foreach($role in @('code','graph','productDocs')){
         if($context.roles[$role].resolution -eq 'resolved'){$context.endpointIntents[$role]=Resolve-ItlProductProjectEndpointIntent $context.roles[$role].source $Snapshot.registry}
     }
+    $context['referenceIntents']=@(Get-ItlProductProjectReferenceIntents -Snapshot $Snapshot -Context $context)
     return $context
+}
+
+function Get-ItlProductProjectReferenceIntents {
+    param([object]$Snapshot, [object]$Context)
+
+    $sources = Get-ItlCatalogIndex @($Snapshot.catalog.sources) 'sourceId' 'sources'
+    $profiles = Get-ItlCatalogField $Snapshot.catalog 'profiles' @()
+    $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($intent in $Context.endpointIntents.Values) {
+        [void]$seen.Add((Get-ItlProductProjectEndpointBindingHash $intent))
+    }
+
+    $records = @($profiles | Sort-Object { $_.profileId }) + @($Snapshot.catalog.products | Sort-Object { $_.productId })
+    foreach ($record in $records) {
+        if ($record.productId -ceq $Context.productId) { continue }
+        $profileId = [string](Get-ItlCatalogField $record 'profileId')
+        $label = if ($profileId) { $profileId } else { $record.productId }
+        foreach ($role in @('code','graph')) {
+            $setting = Get-ItlCatalogField (Get-ItlCatalogField $record 'roles') $role
+            if ((Get-ItlCatalogField $setting 'mode') -cne 'own') { continue }
+            $source = $sources[$setting.sourceId]
+            try {
+                $intent = Resolve-ItlProductProjectEndpointIntent $source $Snapshot.registry
+            } catch {
+                Write-Warning "Optional MCP '$label-$role' was skipped: $($_.Exception.Message)"
+                continue
+            }
+            $identity = Get-ItlProductProjectEndpointBindingHash $intent
+            if (-not $seen.Add($identity)) { continue }
+            # A changed binding must start off even in clients whose switch is keyed only by name.
+            $intent['name'] = "itl-ref-$label-$role-$($identity.Substring(0, 12))"
+            $intent
+        }
+    }
+}
+
+function Get-ItlProductProjectEndpointBindingHash {
+    param([object]$Intent)
+    $binding = [ordered]@{}
+    foreach ($field in @('role','hostId','serverId','configId','expectedScope','versionPin')) {
+        $binding[$field] = Get-ItlCatalogField $Intent $field
+    }
+    return (Get-ItlCatalogHash $binding)
 }
 
 function Get-ItlProductProjectEffectiveSnapshot {
@@ -275,11 +319,17 @@ function New-ItlProductProjectPreview {
         $previousProof=Get-ItlCatalogField (Get-ItlCatalogField $applied 'proof' @{}) $key @{}
         $baseline=Get-ItlCatalogField $lastWritten $key @{}
         foreach($name in $names){
-            $current=Get-ItlMcpOwnedSemanticSignature $entries @($name)
-            $desired=Get-ItlMcpOwnedSemanticSignature $projection.entries @($name)
+            $isReference = $name -like 'itl-ref-*'
+            $current=Get-ItlMcpOwnedSemanticSignature $entries @($name) -IgnoreReferenceSwitch
+            $desired=Get-ItlMcpOwnedSemanticSignature $projection.entries @($name) -IgnoreReferenceSwitch
             $old=Get-ItlCatalogField (Get-ItlCatalogField $previousProof 'signatures' @{}) $name
+            if ($isReference -and $old) {
+                $oldEntries = ConvertTo-Vibecoding1cMcpHashtable ($old | ConvertFrom-Json)
+                $old = Get-ItlMcpOwnedSemanticSignature $oldEntries @($name) -IgnoreReferenceSwitch
+            }
             $explicit=$name -in @($overrides[$key])
             $unownedCollision=$entries.Contains($name) -and $name -notin $owned -and $name -in @($request.endpoints|ForEach-Object {ConvertTo-ItlClientMcpKey $_.name $request.client})
+            if ($isReference -and $name -in @($plannedRequest.endpoints | ForEach-Object name)) { $unownedCollision = $false }
             if($current -ceq $desired -and -not $explicit -and -not $unownedCollision){continue}
             # The owner write receipt separates ITL's own writes from user edits.
             # A managed writer outside this apply (facade or MCP refresh) can
@@ -296,7 +346,12 @@ function New-ItlProductProjectPreview {
     })
     # Private plans contain native entries; the user-facing projection below
     # intentionally contains no headers, env values or other private fields.
-    return [pscustomobject]@{context=$Context;endpointSet=$endpointSet;requests=$requests;plan=$plan;preferences=$preferences;changes=$changes;applied=$applied;settingsIntentHash=(Get-ItlCatalogHash @{settings=$Context.settingsHash;clients=@($Clients|Sort-Object -Unique);roleOverrides=$Context.nativeRoleOverrides;endpoints=@($endpointSet.allEndpoints|ForEach-Object {@{name=(Get-Vibecoding1cMcpEndpointClientName $_);url=$_.url;timeout=(Get-ItlCatalogField $_ 'toolTimeoutSeconds' 300)}})})}
+    $settingsIntent = @{settings=$Context.settingsHash;clients=@($Clients|Sort-Object -Unique);roleOverrides=$Context.nativeRoleOverrides;endpoints=@($endpointSet.allEndpoints|ForEach-Object {@{name=(Get-Vibecoding1cMcpEndpointClientName $_);url=$_.url;timeout=(Get-ItlCatalogField $_ 'toolTimeoutSeconds' 300)}})}
+    $references = Get-ItlCatalogField $endpointSet 'referenceIntents' @()
+    if ($references.Count) {
+        $settingsIntent['references'] = @($references | ForEach-Object { @{name=$_.name;url=$_.url} })
+    }
+    return [pscustomobject]@{context=$Context;endpointSet=$endpointSet;requests=$requests;plan=$plan;preferences=$preferences;changes=$changes;applied=$applied;settingsIntentHash=(Get-ItlCatalogHash $settingsIntent)}
 }
 
 function Test-ItlProductProjectPreviewClientChanges {
@@ -548,6 +603,8 @@ function Get-ItlProductProjectResolvedHash {
     param([object]$Context)
     $projection=[ordered]@{}
     foreach($field in @('catalogRevision','projectId','productId','profileId','roles','links','projectContext','knowledgeContext','settingsHash','knowledgeHash','endpointIntents','baseConfigurationVersion','projectName','productName','catalogPublication','inputGitObjectIds')){$projection[$field]=Get-ItlCatalogField $Context $field}
+    $references = Get-ItlCatalogField $Context 'referenceIntents' @()
+    if ($references.Count) { $projection['referenceIntents'] = $references }
     return Get-ItlCatalogHash $projection
 }
 

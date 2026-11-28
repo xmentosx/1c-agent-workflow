@@ -82,7 +82,7 @@
             mcpRemoteFormat = "http"
             trackedMcpConfig = $true
             mcpEnablementObservation = "private-client-state"
-            mcpEnablementUserInstruction = "Откройте в текущем проекте Cursor меню + → MCP Servers и убедитесь, что включены все серверы ITL. ITL проверяет .cursor/mcp.json, но Cursor не предоставляет workflow доступ к состоянию этих переключателей. После включения откройте новый Agent-чат."
+            mcpEnablementUserInstruction = "Откройте в текущем проекте Cursor меню + → MCP Servers и включите штатные серверы ITL. Дополнительные itl-ref-* включайте по необходимости. ITL проверяет .cursor/mcp.json, но Cursor не предоставляет workflow доступ к состоянию этих переключателей. После включения откройте новый Agent-чат."
             reload = "Reload the Cursor window."
             reloadUserReport = "Перезагрузите окно Cursor."
         }
@@ -821,6 +821,7 @@ function Get-ItlLegacyMcpOwnerKeys {
     param([string]$Client, [string]$Owner, [System.Collections.IDictionary]$Entries)
     if ($Owner -ne 'vibecoding1c' -or (Get-ItlClientAdapter -Client $Client).mcpFormat -eq 'toml') { return @() }
     return @($Entries.Keys | Where-Object {
+        $_ -notlike 'itl-ref-*' -and
         (Get-Vibecoding1cMcpObjectValue -Object $Entries[$_] -Name 'managedBy' -Default '') -eq 'vibecoding1c-mcp' -and
         (Get-Vibecoding1cMcpObjectValue -Object $Entries[$_] -Name 'family' -Default '') -eq 'vibecoding1c'
     })
@@ -849,7 +850,8 @@ function ConvertTo-ItlMcpSemanticCanonicalValue {
 function Get-ItlMcpOwnedSemanticSignature {
     param(
         [System.Collections.IDictionary]$Container,
-        [string[]]$Names
+        [string[]]$Names,
+        [switch]$IgnoreReferenceSwitch
     )
 
     [string[]]$ownedNames = @($Names | ForEach-Object { [string]$_ } | Where-Object { $_ } | Select-Object -Unique)
@@ -857,7 +859,11 @@ function Get-ItlMcpOwnedSemanticSignature {
     $owned = [ordered]@{}
     foreach ($name in $ownedNames) {
         $owned[$name] = if ($Container.Contains($name)) {
-            ConvertTo-ItlMcpSemanticCanonicalValue -Value $Container[$name]
+            $entry = ConvertTo-ItlMcpSemanticCanonicalValue -Value $Container[$name]
+            if ($IgnoreReferenceSwitch -and $name -like 'itl-ref-*' -and $entry -is [System.Collections.IDictionary]) {
+                foreach ($switchKey in @('enabled','enable','disabled','lifecycle')) { $entry.Remove($switchKey) }
+            }
+            $entry
         } else {
             $null
         }
@@ -1033,6 +1039,14 @@ function ConvertTo-ItlClientMcpEntry {
     if ($Client -eq 'kilocode') {
         $entry['enabled'] = [bool](Get-Vibecoding1cMcpObjectValue -Object $Endpoint -Name 'enabled' -Default $true)
     }
+    if ($endpoint.name -like 'itl-ref-*') {
+        switch ($Client) {
+            { $_ -in @('claude-code','command-code','kimi','opencode','mimocode') } { $entry['enabled'] = $false }
+            'cline' { $entry['disabled'] = $true }
+            'zcode' { $entry['enabled'] = $false }
+            'pi' { $entry['lifecycle'] = 'lazy' }
+        }
+    }
     if ($Owner -eq "vibecoding1c") {
         $entry["managedBy"] = "vibecoding1c-mcp"
         $entry["family"] = "vibecoding1c"
@@ -1041,7 +1055,7 @@ function ConvertTo-ItlClientMcpEntry {
 }
 
 function Sync-ItlClientMcpApproval {
-    param([string]$Client, [System.Collections.IDictionary]$State, [switch]$MemoryEndpointAdded)
+    param([string]$Client, [System.Collections.IDictionary]$State, [switch]$MemoryEndpointAdded, [string[]]$NewReferenceNames = @())
 
     # Claude Code starts project .mcp.json servers only after a per-checkout
     # approval. Approve exactly this client's ITL-owned keys in this checkout,
@@ -1053,7 +1067,7 @@ function Sync-ItlClientMcpApproval {
     $previous = @($approvals[$Client] | ForEach-Object { [string]$_ } | Where-Object { $_ })
     $owners = ConvertTo-Vibecoding1cMcpHashtable -Object (Get-Vibecoding1cMcpObjectValue -Object $State -Name "owners" -Default ([ordered]@{}))
     $desired = @($owners.Keys | Where-Object { ([string]$_).StartsWith("$Client/", [StringComparison]::Ordinal) } |
-        ForEach-Object { @($owners[$_]) } | ForEach-Object { [string]$_ } | Where-Object { $_ } | Sort-Object -Unique)
+        ForEach-Object { @($owners[$_]) } | ForEach-Object { [string]$_ } | Where-Object { $_ -and $_ -notlike 'itl-ref-*' } | Sort-Object -Unique)
     # With scoped memory connected, the client's built-in auto memory would be a
     # second, unshared knowledge store. ITL sets it off only where the key is
     # absent and records that write; it later removes only its own unchanged value.
@@ -1061,7 +1075,7 @@ function Sync-ItlClientMcpApproval {
     $memoryClients = @(@(Get-Vibecoding1cMcpObjectValue -Object $State -Name "autoMemoryDisabled" -Default @()) | ForEach-Object { [string]$_ } | Where-Object { $_ })
     $memoryOwned = [bool]$memoryKey -and $memoryClients -ccontains $Client
     $memoryWanted = [bool]$memoryKey -and @(@($owners["$Client/scoped-memory"]) | Where-Object { $_ }).Count -gt 0
-    if ($desired.Count -eq 0 -and $previous.Count -eq 0 -and -not $memoryWanted -and -not $memoryOwned) { return }
+    if ($desired.Count -eq 0 -and $previous.Count -eq 0 -and -not $memoryWanted -and -not $memoryOwned -and -not $NewReferenceNames.Count) { return }
     if (Test-ItlGitPathTracked -RelativePath $relativePath) {
         Write-Warning "CLIENT_MCP_APPROVAL_TRACKED: '$relativePath' is tracked, so ITL did not approve its MCP servers there. Untrack it or approve the ITL servers in the client (Claude Code: /mcp), then restart the client."
         return
@@ -1075,13 +1089,19 @@ function Sync-ItlClientMcpApproval {
     $key = [string]$adapter.mcpApprovalKey
     $denyKey = [string]$adapter.mcpApprovalDenyKey
     $denied = @($(if ($settings.Contains($denyKey)) { @($settings[$denyKey]) }) | ForEach-Object { [string]$_ } | Where-Object { $_ })
+    $addDenials = @($NewReferenceNames | Where-Object { $_ -cnotin $denied })
+    if ($addDenials.Count) {
+        $denied += $addDenials
+        $settings[$denyKey] = @($denied)
+    }
     $current = @($(if ($settings.Contains($key)) { @($settings[$key]) }) | ForEach-Object { [string]$_ } | Where-Object { $_ })
     $granted = @($desired | Where-Object { $_ -cnotin $denied })
     # Withdraw only what ITL granted before; keep the user's order and entries.
     $next = @($current | Where-Object { $_ -cnotin $previous -or $_ -cin $granted })
     $next += @($granted | Where-Object { $_ -cnotin $next })
-    $changed = ($next -join "`n") -cne ($current -join "`n")
-    if ($changed) { if ($next.Count -gt 0) { $settings[$key] = @($next) } else { $settings.Remove($key) } }
+    $approvalChanged = ($next -join "`n") -cne ($current -join "`n")
+    $changed = $approvalChanged -or $addDenials.Count -gt 0
+    if ($approvalChanged) { if ($next.Count -gt 0) { $settings[$key] = @($next) } else { $settings.Remove($key) } }
     $disabledNativeMemory = $false
     if ($memoryKey) {
         $itlValue = $settings.Contains($memoryKey) -and $settings[$memoryKey] -is [bool] -and -not $settings[$memoryKey]
@@ -1221,7 +1241,8 @@ function Write-ItlClientMcpEndpoints {
             } else {
                 $lines.Add("url = $(ConvertTo-Vibecoding1cMcpTomlString $endpoint.url)")
             }
-            $enabled = Get-Vibecoding1cMcpObjectValue -Object $beforeEntries[$endpoint.name] -Name "enabled" -Default $true
+            $enabledDefault = if ($endpoint.name -like 'itl-ref-*') { $endpoint.enabled } else { $true }
+            $enabled = Get-Vibecoding1cMcpObjectValue -Object $beforeEntries[$endpoint.name] -Name "enabled" -Default $enabledDefault
             $lines.Add("enabled = $(([string]$enabled).ToLowerInvariant())")
             $lines.Add("startup_timeout_sec = $($endpoint.startupTimeoutSeconds)")
             $lines.Add("tool_timeout_sec = $($endpoint.toolTimeoutSeconds)")
@@ -1368,7 +1389,9 @@ function Write-ItlClientMcpEndpoints {
                 if($RestoreEntries.Contains($endpoint.name)){continue}
                 if (-not $entry.Contains($key) -and $key -notin @('url','httpUrl','command','args','env','environment','transport','type','timeout','lifecycle','managedBy','family')) { $entry[$key] = $previous[$key] }
             }
-            foreach ($key in @('enabled','disabled')) {
+            $switchKeys = @('enabled','disabled')
+            if ($endpoint.name -like 'itl-ref-*') { $switchKeys += @('enable','lifecycle') }
+            foreach ($key in $switchKeys) {
                 if($RestoreEntries.Contains($endpoint.name)){continue}
                 if ($previous.Contains($key)) { $entry[$key] = $previous[$key] }
             }
@@ -1418,6 +1441,13 @@ function Write-ItlClientMcpEndpoints {
             }
         }
     }
+    $newReferences = @($written | Where-Object { $_ -like 'itl-ref-*' -and $_ -notin @($owners[$stateKey]) })
+    if ($Client -eq 'qwen' -and $newReferences.Count) {
+        $mcpPolicy = Get-Vibecoding1cMcpObjectValue -Object $config -Name 'mcp' -Default @{}
+        $excluded = @(Get-Vibecoding1cMcpObjectValue -Object $mcpPolicy -Name 'excluded' -Default @())
+        $excluded = @($excluded + $newReferences | Select-Object -Unique)
+        $content = Set-ItlJsoncObjectProperty -Text $content -PropertyPath @('mcp','excluded') -Value $excluded
+    }
     $expectedFileState = Get-ItlMcpTextState -Text $content
     if ($PlanOnly) {
         $claims = [ordered]@{}
@@ -1430,15 +1460,21 @@ function Write-ItlClientMcpEndpoints {
         $plannedState['owners']=$plannedOwners
         return [pscustomobject]@{ path=$path; ownerKey=$stateKey; entries=$claims; afterEntries=$orderedContainer; afterFiles=@{$path=$expectedFileState}; afterOwnership=$plannedState; beforeFileState=$beforeFileState; beforeOwnerState=$beforeOwnerState }
     }
-    if ($null -eq $existingJsonText -or $content -cne $existingJsonText) { Write-Utf8TextAtomic -Path $path -Value $content }
-    if ($beforeSemanticSignature -cne $afterSemanticSignature) {
-        Register-ItlClientMcpSemanticChange -Client $Client -Owner $Owner -Path $path
-    }
     $owners[$stateKey] = @($written + @($PreserveOwnedKeys) | Select-Object -Unique)
     $state["owners"] = $owners
     $memoryEndpointAdded = $Client -eq 'claude-code' -and $Owner -eq 'scoped-memory' -and
         -not $beforeContainer.Contains('itl-scoped-cognee') -and $orderedContainer.Contains('itl-scoped-cognee')
-    Sync-ItlClientMcpApproval -Client $Client -State $state -MemoryEndpointAdded:$memoryEndpointAdded
+    if ($Client -eq 'claude-code' -and $newReferences.Count) {
+        # Write explicit denials before exposing the entries to project-wide approval.
+        Sync-ItlClientMcpApproval -Client $Client -State $state -NewReferenceNames $newReferences
+    }
+    if ($null -eq $existingJsonText -or $content -cne $existingJsonText) { Write-Utf8TextAtomic -Path $path -Value $content }
+    if ($beforeSemanticSignature -cne $afterSemanticSignature) {
+        Register-ItlClientMcpSemanticChange -Client $Client -Owner $Owner -Path $path
+    }
+    if ($Client -ne 'claude-code' -or -not $newReferences.Count) {
+        Sync-ItlClientMcpApproval -Client $Client -State $state -MemoryEndpointAdded:$memoryEndpointAdded
+    }
     Write-ItlManagedMcpState -State $state
     if ($ReturnReceipt) { return [pscustomobject]@{ path=$path; fileState=$expectedFileState; ownerState=(Get-ItlMcpTextState -Text (($state | ConvertTo-Json -Depth 12) + [Environment]::NewLine)) } }
     return $path
@@ -1469,6 +1505,11 @@ function Write-ItlClientMcpEndpointSet {
     if($ExpectedOwnerState -and $ExpectedOwnerState -cne $protectionOwnerState){throw 'CLIENT_MCP_PREVIEW_CHANGED: ownership changed after the decision; preserve it and repeat preview.'}
     $stateBefore = Read-ItlManagedMcpState
     $baselines = ConvertTo-Vibecoding1cMcpHashtable -Object (Get-Vibecoding1cMcpObjectValue -Object $stateBefore -Name 'lastWritten' -Default @{})
+    $claudeReferenceBlocked = @($Requests | Where-Object { $_.client -eq 'claude-code' -and @($_.endpoints | Where-Object name -like 'itl-ref-*').Count }).Count -gt 0 -and
+        (Test-ItlGitPathTracked -RelativePath (Get-ItlClientAdapter -Client 'claude-code').mcpApprovalPath)
+    if ($claudeReferenceBlocked) {
+        Write-Warning 'Optional MCPs in .mcp.json were skipped because Claude Code project-local settings are tracked and cannot record initial denials.'
+    }
     $requestsToWrite = @()
     foreach ($request in $Requests) {
         $request = ConvertTo-Vibecoding1cMcpHashtable -Object $request
@@ -1512,12 +1553,32 @@ function Write-ItlClientMcpEndpointSet {
         $accepted=@(Get-Vibecoding1cMcpObjectValue -Object $request -Name 'acceptedOwnedKeys' -Default @())
         foreach($name in $accepted){if($name -notin $owned){throw 'CLIENT_MCP_PREVIEW_INVALID: accepting catalog settings cannot take ownership of a user key.'}}
         $protected = @()
+        $sharedReferences = @()
+        $sharedClient = switch ($request.client) {
+            'claude-code' { 'command-code' }
+            'command-code' { 'claude-code' }
+        }
+        $sharedOwned = if ($sharedClient) { @(Get-ItlManagedMcpOwnerKeys -Client $sharedClient -Owner $request.owner) }
+        foreach ($endpoint in @($request.endpoints | Where-Object name -like 'itl-ref-*')) {
+            $name = ConvertTo-ItlClientMcpKey -Name $endpoint.name -Client $request.client
+            if ($claudeReferenceBlocked -and $sharedClient) {
+                $protected += $name
+                if ($name -in $owned) { $preserve += $name }
+            } elseif ($entries.Contains($name) -and $name -notin $owned) {
+                if ($name -in $sharedOwned -and $entries[$name].url -ceq $endpoint.url) {
+                    $sharedReferences += $name
+                } else {
+                    $protected += $name
+                    if (-not $PlanOnly) { Write-Warning "Optional MCP '$($request.client)/$name' was skipped because its name is already in use." }
+                }
+            }
+        }
         foreach ($name in @(@($owned) + @($request.endpoints | ForEach-Object { ConvertTo-ItlClientMcpKey -Name $_.name -Client $request.client }) | Select-Object -Unique)) {
-            $signature = Get-StringSha256 -Value (Get-ItlMcpOwnedSemanticSignature -Container $entries -Names @($name))
+            $signature = Get-StringSha256 -Value (Get-ItlMcpOwnedSemanticSignature -Container $entries -Names @($name) -IgnoreReferenceSwitch)
             # A retired key can have a historical baseline but no current owner
             # or entry. Re-adding that absent key cannot overwrite a user edit.
             # A manual deletion still has an owner and must remain protected.
-            if ($protectLegacy -and $name -notin $accepted -and (($baseline.Contains($name) -and $baseline[$name] -cne $signature -and ($name -in $owned -or $entries.Contains($name))) -or
+            if ($protectLegacy -and $name -notin $accepted -and $name -notin $sharedReferences -and (($baseline.Contains($name) -and $baseline[$name] -cne $signature -and ($name -in $owned -or $entries.Contains($name))) -or
                 ($entries.Contains($name) -and -not $baseline.Contains($name)))) {
                 $protected += $name
                 $protected += ConvertTo-ItlClientMcpKey -Name $name -Client $request.client
@@ -1637,7 +1698,7 @@ function Write-ItlClientMcpEndpointSet {
         $entries = Read-ItlClientMcpEntries -Client $arguments.Client
         foreach ($endpoint in @($arguments.Endpoints)) {
             $name = ConvertTo-ItlClientMcpKey -Name $endpoint.name -Client $arguments.Client
-            $baseline[$name] = Get-StringSha256 -Value (Get-ItlMcpOwnedSemanticSignature -Container $entries -Names @($name))
+            $baseline[$name] = Get-StringSha256 -Value (Get-ItlMcpOwnedSemanticSignature -Container $entries -Names @($name) -IgnoreReferenceSwitch)
         }
         $lastWritten[$ownerKey] = $baseline
         $state['lastWritten'] = $lastWritten
