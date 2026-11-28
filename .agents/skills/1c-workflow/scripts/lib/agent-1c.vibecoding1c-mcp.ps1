@@ -3846,6 +3846,7 @@ function Get-Vibecoding1cMcpClientConfigEndpointSet {
         globalEndpoints = @($globalEndpoints)
         localEndpoints = @($localEndpoints)
         allEndpoints = @($allEndpoints)
+        referenceIntents = @(Get-Vibecoding1cMcpObjectValue -Object $ProductContext -Name 'referenceIntents' -Default @())
         roleOverrides=$roleOverrides
     }
 }
@@ -4149,7 +4150,18 @@ function Write-Vibecoding1cMcpClientConfig {
     })
     $registryOperation = Get-Variable -Name ItlMcpRegistryOperation -Scope Script -ErrorAction SilentlyContinue
     $preserveRemote = -not $UsePinnedCatalog -and $null -ne $registryOperation -and $null -ne $registryOperation.Value.error
-    $requests = @(if (-not $preserveRemote) { $selectedClients | ForEach-Object { [pscustomobject]@{client=[string]$_; owner='vibecoding1c'; endpoints=$endpoints; replaceAiRulesServerIds=$ReplaceAiRulesServerIds} } })
+    $references = @(foreach ($intent in @(Get-Vibecoding1cMcpObjectValue -Object $endpointSet -Name 'referenceIntents' -Default @())) {
+        [pscustomobject]@{name=$intent.name; url=$intent.url; toolTimeoutSeconds=300; enabled=$false}
+    })
+    if ($references.Count -and 'claude-code' -in $selectedClients) {
+        $selectedClients = @('claude-code') + @($selectedClients | Where-Object { $_ -ne 'claude-code' })
+    }
+    $requests = @(if (-not $preserveRemote) {
+        # Claude must record its explicit initial denials before a shared .mcp.json receives the aliases.
+        $selectedClients | ForEach-Object {
+            [pscustomobject]@{client=[string]$_; owner='vibecoding1c'; endpoints=@($endpoints)+$references; replaceAiRulesServerIds=$ReplaceAiRulesServerIds}
+        }
+    })
     # Memory is a leaf of this same client plan/receipt owner, never a fourth
     # product role. A missing binding does not import code or touch the network.
     $memoryRoot=Join-Path (Get-Vibecoding1cMcpLocalHome) 'memory/binding'
