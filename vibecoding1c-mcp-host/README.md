@@ -72,7 +72,7 @@ Configure `mantisTicketServer.baseUrl`, set read-only `MANTIS_API_TOKEN` in `sec
 and keep `mantis` in `enabledServers.global`. The MCP publishes as
 `itl-mantis-ticket-mcp` and preserves `read_ticket`, `get_attachment`, and `health`.
 Optional search and guarded writes add `search_tickets`, `mantis_metadata`,
-`execute_write`, `write_operation`, and `index_control`. The index and write action/project
+`execute_write`, `write_operation`, `index_control`, and `workflow_feedback`. The index and write action/project
 allowlists are disabled by default; configure the separate Mantis state volume before
 qualification. Search returns ten cards by default, a cursor, and at most 12,000 characters
 per structured page, without duplicating the JSON in textual MCP content. See the

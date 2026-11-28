@@ -26,6 +26,7 @@
     "tests/pester/PesterRuntimeProof.Tests.ps1": ["powershell-core"],
     "tests/pester/SourceDeliveryPlan.Tests.ps1": ["powershell-core"],
     "tests/pester/SourceProofJson.Tests.ps1": ["powershell-core"],
+    "tests/pester/WorkflowFeedback.Tests.ps1": ["git","windows"],
     "tests/pester/SourceUpgradeHandoff.Tests.ps1": ["powershell-core"],
     "tests/pester/VerificationSelection.Tests.ps1": ["powershell-core"],
     "tests/pester/PesterProofSources.Tests.ps1": ["git","windows"],
@@ -512,6 +513,16 @@
       "tests": ["tests/pester/ProductProjectCallerInput.Tests.ps1"]
     },
     {
+      "id": "workflow-feedback",
+      "owner": "Workflow feedback receipts, incident generations and publication proof",
+      "gate": "targeted",
+      "budgetSeconds": 120,
+      "primaryTest": "tests/pester/WorkflowFeedback.Tests.ps1",
+      "paths": [".agents/skills/1c-workflow/scripts/workflow-feedback.ps1", ".agents/skills/1c-workflow/scripts/lib/agent-1c.feedback.ps1", ".agents/skills/1c-workflow/scripts/lib/agent-1c.incidents.ps1", ".agents/skills/1c-workflow/references/workflow-feedback.md", ".agents/skills/1c-workflow/references/known-defects.json", "scripts/source-feedback*.ps1"],
+      "reuseInputPaths": ["scripts/git-path-list.ps1", "scripts/source-delivery-process.ps1", "scripts/source-delivery-resources.ps1", "scripts/source-delivery-queue.ps1", ".agents/skills/1c-workflow/scripts/lib/agent-1c.core.ps1", ".agents/skills/1c-workflow/scripts/lib/agent-1c.lifecycle.ps1", ".agents/skills/1c-workflow/scripts/lib/agent-1c.vanessa.ps1"],
+      "tests": ["tests/pester/WorkflowFeedback.Tests.ps1"]
+    },
+    {
       "id": "scoped-cognee-memory",
       "owner": "existing ITL MCP leaf and lifecycle cycle",
       "gate": "targeted",
@@ -519,6 +530,8 @@
       "primaryTest": "tests/pester/ScopedCogneeMemory.Tests.ps1",
       "paths": [
         ".agents/skills/1c-workflow/scripts/lib/agent-1c.memory*.ps1",
+        ".agents/skills/1c-workflow/scripts/lib/agent-1c.incidents.ps1",
+        ".agents/skills/1c-workflow/references/known-defects.json",
         ".agents/skills/1c-workflow/scripts/cognee-memory-mcp.ps1",
         ".agents/skills/1c-workflow/assets/scoped-memory-policy.json",
         "openspec/changes/add-scoped-cognee-memory/evidence/qp-qwen-profile-2026-10-28.json",

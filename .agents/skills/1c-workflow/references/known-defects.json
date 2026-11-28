@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "description": "ITL workflow defects fixed in this version. A recurrence of a listed code is a new defect. Open defects and their workarounds live in organization memory notes titled 'Дефект ITL <CODE>: ...' (workflow-incidents.md); memory_status names such notes once their code is listed here, and update-workflow names unclosed handoff reports for these keys. Maintained by ITL source developers: a fix adds its entry in the same commit.",
+  "description": "ITL workflow defects fixed in this version. A missing key means zero fixes. Legacy entries imply generation 1 and both channels. A new fix adds or increments generation and explicitly records affects. Installed consumers use this registry to hide obsolete workaround generations locally and report fixed handoffs. Shared memory and Mantis issue numbers are outside this registry.",
   "entries": [
     {
       "incidentKey": "ITL_ONDEMAND_START_FAILED@ondemand-guard",

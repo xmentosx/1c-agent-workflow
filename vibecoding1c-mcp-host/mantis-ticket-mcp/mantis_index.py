@@ -1689,7 +1689,9 @@ class Index:
         if project_scope is not None:
             indexed_projects = {p['id'] for p in snapshot['projects'] if p['status'] != 'access_removed'}
             result['project_scope'] = {'project_ids': list(project_scope),
-                                       'unindexed_project_ids': sorted(set(project_scope) - indexed_projects)}
+                                       'unindexed_project_ids': sorted(set(project_scope) - indexed_projects),
+                                       'pending_project_ids': sorted(p['id'] for p in snapshot['projects']
+                                                                     if p['id'] in project_scope and p['status'] != 'current')}
         for entry in groups[:limit]:
             result["issues"].append(entry)
             # Reserve space for the cursor; even an unfiltered request remains

@@ -1046,6 +1046,7 @@ function Select-ItlMemoryRelevantChunks {
 function Get-ItlMemoryRecallCards {
     param([object]$Binding,[object[]]$Selected,[object[]]$Chunks,[int]$TopK,[DateTime]$Deadline,[int]$BackendCalls,[object[]]$Issues,[Collections.IDictionary]$Trace,[string]$ReferenceProjectId='')
     $cards=@();$seen=@{};$lookups=0;$bytes=0;$partial=$issues.Count -gt 0;$budgetLimited=$false
+    $incidentContext = $null
     # partial means incomplete coverage; reaching top_k, the candidate cap or
     # the token cap is a separate truncation of a complete search.
     $truncated=$false
@@ -1094,6 +1095,10 @@ function Get-ItlMemoryRecallCards {
         finally{$item.pending=$null}
         if([DateTime]::UtcNow -ge $deadline){$partial=$true;$budgetLimited=$true;break}
         if(-not $note -or -not (Test-ItlMemoryNoteApplicable $Binding $note -ReferenceProjectId $ReferenceProjectId)){$partial=$true;continue}
+        if ($dataset[0].scopeKind -eq 'organization') {
+            if ($null -eq $incidentContext) { $incidentContext = Get-ItlMemoryIncidentContext -Root ([string](Get-ItlCatalogField $Binding 'projectRoot' '')) }
+            if (Get-ItlMemoryFixedIncident $incidentContext (Get-ItlMemoryNoteTitle $note) $note.applicability) { continue }
+        }
         $card=[ordered]@{noteId=$note.noteId;fact=$note.fact;status=$note.status;source=@{dataset=$dataset[0].label;dataId=$id};evidence=$note.evidence;applicability=$note.applicability}
         if($ReferenceProjectId){$card.source.projectId=$dataset[0].scopeId;$card.source.referenceOnly=$true}
         elseif(Get-ItlCatalogField $note 'standing' $false){$card['standing']=$true}
@@ -1376,33 +1381,45 @@ function Get-ItlMemoryOverview {
     return [ordered]@{standing=$standing;index=$index;coverage=$(if($partial){'partial'}else{'bounded'});unavailable=$missing}
 }
 
-function Get-ItlMemoryFixedDefectNotes {
-    param([object[]]$Index,[string]$RegistryPath=(Join-Path $PSScriptRoot '../../references/known-defects.json'))
-    # A workaround note for an ITL defect starts its title with the Russian word
-    # for defect, 'ITL' and the incident key <CODE>@<owner> (the regex spells
-    # the Cyrillic word as \u escapes for PowerShell 5.1), or with 'ITL defect
-    # <KEY>'. The whole key is matched: one code can name a fixed and an open
-    # defect of different owners. Once the installed known-defects registry
-    # lists that key, the note is obsolete in this copy. Informational only:
-    # the agent retires it, nothing is removed.
-    if(-not (Test-Path -LiteralPath $RegistryPath -PathType Leaf)){return ,@()}
-    try{$registry=[IO.File]::ReadAllText($RegistryPath,[Text.UTF8Encoding]::new($false))|ConvertFrom-Json -ErrorAction Stop}catch{return ,@()}
-    $fixed=@{}
-    $entries=Get-ItlCatalogField $registry 'entries' @()
-    foreach($entry in @($entries)){
-        if([string](Get-ItlCatalogField $entry 'status' 'fixed') -cne 'fixed'){continue}
-        $key=[string](Get-ItlCatalogField $entry 'incidentKey' '')
-        if($key){$fixed[$key]=[string](Get-ItlCatalogField $entry 'fixedIn' '')}
+function Get-ItlMemoryIncidentContext {
+    param([string]$Root,[string]$RegistryPath=(Join-Path $PSScriptRoot '../../references/known-defects.json'))
+    if (-not (Get-Command Read-ItlIncidentFixes -ErrorAction SilentlyContinue)) {
+        . (Join-Path $PSScriptRoot 'agent-1c.incidents.ps1')
     }
-    $found=@()
-    foreach($level in @($Index)){
-        foreach($title in @($level.notes)){
-            $match=[regex]::Match([string]$title,'^(?:\u0414\u0435\u0444\u0435\u043a\u0442 ITL|ITL defect)\s+([A-Za-z0-9_.\-]+@[A-Za-z0-9_.\-]+?)[:\s]')
-            if(-not $match.Success){continue}
-            $key=$match.Groups[1].Value
-            if($fixed.ContainsKey($key)){$found+=,([ordered]@{level=$level.level;title=[string]$title;fixedIn=$fixed[$key]})}
+    try {
+        $build = if ($Root) { Get-ItlIncidentInstalledBuild $Root }
+        if ($Root -and -not $PSBoundParameters.ContainsKey('RegistryPath')) {
+            $installedRegistry = Join-Path $Root '.agents/skills/1c-workflow/references/known-defects.json'
+            if ([IO.File]::Exists($installedRegistry)) { $RegistryPath = $installedRegistry }
         }
+        return @{ fixes=(Read-ItlIncidentFixes $RegistryPath); ref=[string](Get-ItlIncidentValue $build ref) }
+    } catch { return @{ fixes=@{}; ref='' } }
+}
+
+function Get-ItlMemoryFixedIncident {
+    param($Installed,[string]$Title,$Applicability)
+    if (-not $Installed.fixes.Count) { return $null }
+    if (-not (Get-Command Get-ItlIncidentNoteCase -ErrorAction SilentlyContinue)) {
+        . (Join-Path $PSScriptRoot 'agent-1c.incidents.ps1')
     }
+    $case = Get-ItlIncidentNoteCase $Title $Applicability
+    if ($case) {
+        $fix = $Installed.fixes[$case.key]
+        if (Test-ItlIncidentFixed $fix $case.generation $Installed.ref) { return $fix }
+    }
+}
+
+function Get-ItlMemoryFixedDefectNotes {
+    param([object[]]$Index,[string]$RegistryPath=(Join-Path $PSScriptRoot '../../references/known-defects.json'),$Installed)
+    if (-not $Installed) { $Installed = Get-ItlMemoryIncidentContext -RegistryPath $RegistryPath }
+    $found = @(
+        foreach ($level in @($Index | Where-Object level -EQ 'organization')) {
+            foreach ($title in @($level.notes)) {
+                $fix = Get-ItlMemoryFixedIncident $Installed $title
+                if ($fix) { [ordered]@{ level=$level.level; title=[string]$title; fixedIn=$fix.fixedIn; generation=$fix.generation } }
+            }
+        }
+    )
     return ,$found
 }
 
@@ -1432,8 +1449,15 @@ function Get-ItlMemoryStatusOverview {
         $output['serverCoverage']='partial: '+$missed+$suffix
     }
     $output['indexUse']='standing: rules in force. index: titles only, verified unless marked; read content with recall. more: further notes, find them with recall.'
-    $stale=Get-ItlMemoryFixedDefectNotes @($overview.index)
-    if(@($stale).Count){$output['fixedDefectNotes']=@($stale);$output['fixedDefectUse']='The installed ITL fixed these defects: recall each title for its data_id, then retire_note it.'}
+    $install = Get-ItlMemoryIncidentContext -Root ([string](Get-ItlCatalogField $Binding 'projectRoot' ''))
+    $stale = Get-ItlMemoryFixedDefectNotes @($overview.index) -Installed $install
+    if (@($stale).Count) {
+        $output['fixedDefectNotes'] = @($stale)
+        $output['fixedDefectUse'] = 'The installed ITL hides these workaround generations locally. The notes remain available to other installations.'
+        foreach ($level in @($overview.index | Where-Object level -EQ 'organization')) {
+            $level.notes = @($level.notes | Where-Object { -not (Get-ItlMemoryFixedIncident $install $_) })
+        }
+    }
     # 4500 tokens for the whole answer: standing notes first, then the local
     # receipt list, then index rows, in level order. Receipts are a local
     # convenience that local_only=true returns in full; a rule in force is not.

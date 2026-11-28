@@ -176,7 +176,7 @@ class MantisTicketServerTests(unittest.TestCase):
         self.assertEqual(mcp.name, "mantis-ticket")
         self.assertIs(mcp.options.get("stateless_http"), True)
         self.assertEqual(mcp.registered_tools, ["read_ticket", "read_comments", "ticket_history", "get_attachment", "health", "search_tickets",
-                                                "mantis_metadata", "execute_write", "write_operation", "index_control"])
+                                                "mantis_metadata", "execute_write", "write_operation", "index_control", "workflow_feedback"])
 
     def test_history_pages_visible_fields_and_hides_note_events(self):
         with tempfile.TemporaryDirectory() as tmp:

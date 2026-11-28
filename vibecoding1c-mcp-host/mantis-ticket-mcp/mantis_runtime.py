@@ -16,6 +16,7 @@ from mantis_index import Embeddings, Index, Vectors
 from mantis_state import SearchReader, State, digest, object_id, sources, is_link, clean_issue
 from mantis_write import ACTIONS, Writer
 from mantis_tools import worker_tool
+from mantis_feedback import Feedback, PREFIX as FEEDBACK_PREFIX
 
 
 def actor_name(explicit=""):
@@ -35,6 +36,7 @@ class Runtime:
     def __init__(self, settings, raw_client):
         self.settings, self.raw_client = settings, raw_client
         self.index = None
+        self.feedback = Feedback(None, False, "")
         self.error = "index_disabled"
         if os.environ.get("MANTIS_INDEX_ENABLED", "false").lower() not in {"true", "1", "yes"}:
             return
@@ -55,6 +57,8 @@ class Runtime:
                            interval=int(os.environ.get("MANTIS_SYNC_INTERVAL_SECONDS", "30")),
                            sync_projects=[int(p) for p in os.environ.get("MANTIS_SYNC_PROJECT_IDS", "").split(",") if p.strip()])
         self.writer = Writer(self.index, os.environ.get("MANTIS_WRITE_ENABLED", "false").lower() in {"true", "1", "yes"})
+        self.feedback = Feedback(self.writer, os.environ.get("MANTIS_WORKFLOW_FEEDBACK_SCOPE") == "isolated",
+                                 os.environ.get("MANTIS_STATE_PATH", "/data/mantis"))
         if vectors:
             self.error = ""
 
@@ -69,6 +73,9 @@ class Runtime:
     def get_issue(self, issue_id):
         issue, _, stale = self.require().refresh(int(issue_id))
         return issue
+
+    def get_issue_snapshot(self, issue_id):
+        return self.require().refresh(int(issue_id))
 
     def validate_issue_snapshot(self, issue):
         row = self.require().state.one("SELECT hash FROM issues WHERE id=?", (int(issue["id"]),))
@@ -162,6 +169,8 @@ class Runtime:
         def execute_write(operation_id: str, steps: list[dict], actor: str = "") -> dict:
             """Execute an explicit user instruction, never a draft. Reuse operation_id unchanged after interruption; unknown steps are not reposted."""
             self.require()
+            if operation_id.startswith(FEEDBACK_PREFIX):
+                raise ValueError("Feedback operation IDs are reserved for workflow_feedback")
             return self.writer.execute(operation_id, actor_name(actor), steps)
 
         @mcp.tool
@@ -242,6 +251,12 @@ class Runtime:
                     "index_diagnostics": index.embedding_diagnostics(detail),
                     **({"storage": storage} if action in {"storage", "compact_vectors"} else {}),
                     "unresolved_charges": index.state.all("SELECT id,month,reserved,created FROM charges WHERE status='unknown' ORDER BY created LIMIT 50")}
+
+        @mcp.tool
+        @worker_tool
+        def workflow_feedback(action: str = "capabilities", operation_id: str = "", request: dict | None = None) -> dict:
+            """Organization-authorized Workflow feedback. Pass the helper's create, observe, relate or status request unchanged."""
+            return self.feedback.execute(action, operation_id, {} if request is None else request)
 
     def health(self):
         result = {"enabled": bool(self.index), "error": self.error}

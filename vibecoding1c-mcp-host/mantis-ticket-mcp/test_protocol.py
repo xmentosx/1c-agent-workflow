@@ -13,6 +13,7 @@ from unittest.mock import patch
 from fastmcp import Client
 import server
 from test_index import FakeApi, ticket
+from test_feedback import FeedbackApi, defect_create, set_policy
 from test_server import FakeClient
 
 
@@ -60,6 +61,44 @@ class ProtocolTests(unittest.TestCase):
                         self.assertEqual(index.state.one("SELECT actor FROM audit WHERE action='search' ORDER BY id DESC LIMIT 1")["actor"], "named analyst")
         asyncio.run(run())
 
+    def test_workflow_feedback_ignores_claimed_actor_and_rechecks_operator_policy(self):
+        async def run():
+            with tempfile.TemporaryDirectory(prefix="mantis workflow feedback MCP ") as directory:
+                state_path = Path(directory) / "state"
+                env = {"MANTIS_BASE_URL": "https://mantis.test", "MANTIS_API_TOKEN": "fixture",
+                       "MANTIS_INDEX_ENABLED": "true", "MANTIS_WRITE_ENABLED": "true",
+                       "MANTIS_WORKFLOW_FEEDBACK_SCOPE": "isolated", "MANTIS_SYNC_PROJECT_IDS": "931",
+                       "MANTIS_STATE_PATH": str(state_path),
+                       "MANTIS_ATTACHMENT_CACHE_PATH": str(Path(directory) / "attachments")}
+                api = FeedbackApi()
+                with patch.dict(os.environ, env), patch("mantis_runtime.Api", return_value=api), patch("mantis_index.Index.start"):
+                    mcp, service = server.create_mcp()
+                    policy = state_path / "workflow-feedback.json"
+                    set_policy(policy)
+                    op, request = defect_create()
+                    envelope = {"action": "create", "operation_id": op, "request": request}
+                    async with Client(mcp) as client:
+                        caps = await client.call_tool("workflow_feedback", {})
+                        self.assertTrue(caps.structured_content["enabled"])
+                        set_policy(policy, False)
+                        denied = await client.call_tool("workflow_feedback", envelope, raise_on_error=False)
+                        self.assertTrue(denied.is_error)
+                        self.assertEqual(api.sent, [])
+                        set_policy(policy)
+                        for name in ("organization A", "organization B"):
+                            with patch("fastmcp.server.dependencies.get_http_headers", return_value={"x-mantis-actor": name}):
+                                result = await client.call_tool("workflow_feedback", envelope)
+                                self.assertEqual(result.structured_content["status"], "succeeded")
+                                self.assertEqual(result.structured_content["actor"], "ITL Workflow Feedback 931")
+                        self.assertEqual(len(api.sent), 1)
+                        bypass = await client.call_tool("execute_write", {"operation_id": op, "steps": [
+                            {"action": "add_comment", "issue_id": 2, "fields": {"text": "explicit"}}]}, raise_on_error=False)
+                        self.assertTrue(bypass.is_error)
+                        service.client.feedback.isolated = False
+                        caps = await client.call_tool("workflow_feedback", {})
+                        self.assertFalse(caps.structured_content["enabled"])
+        asyncio.run(run())
+
     def test_waiting_for_index_writer_does_not_block_mcp_protocol(self):
         async def run():
             with tempfile.TemporaryDirectory(prefix="mantis concurrent ") as directory:
@@ -83,7 +122,7 @@ class ProtocolTests(unittest.TestCase):
                         try:
                             await asyncio.sleep(0.05)
                             tools = await asyncio.wait_for(client.list_tools(), 1)
-                            self.assertEqual(len(tools), 10)
+                            self.assertEqual(len(tools), 11)
                             self.assertLess(time.monotonic() - start, 1,
                                             "A database writer must not freeze the MCP HTTP event loop")
                             health = await asyncio.wait_for(pending, 1)
@@ -108,7 +147,7 @@ class ProtocolTests(unittest.TestCase):
                     async with Client(mcp) as client:
                         tools = await client.list_tools()
                         schema = json.dumps([t.model_dump() for t in tools], ensure_ascii=False)
-                        self.assertEqual(len(tools), 10)
+                        self.assertEqual(len(tools), 11)
                         search_schema = next(t.inputSchema for t in tools if t.name == "search_tickets")
                         self.assertEqual(search_schema["properties"]["limit"]["default"], 10)
                         self.assertNotIn("fixture analyst", schema)
@@ -148,15 +187,17 @@ class ProtocolTests(unittest.TestCase):
                         tool_file = Path(directory) / "инструменты с пробелом.json"
                         tool_file.write_text(schema, encoding="utf-8")
                         proxy = Path(__file__).resolve().parents[1] / "tools-list-proxy"
-                        code = "const fs=require('fs'); const p=require(process.argv[1]); const t=JSON.parse(fs.readFileSync(process.argv[2],'utf8')); console.log(JSON.stringify({...p.describeContract(t),legacy:p.describeContract(t.filter(x=>['read_ticket','get_attachment','health'].includes(x.name))).structuralSha256}));"
+                        code = "const fs=require('fs'); const p=require(process.argv[1]); const t=JSON.parse(fs.readFileSync(process.argv[2],'utf8')); console.log(JSON.stringify({...p.describeContract(t),previous:p.describeContract(t.filter(x=>x.name!=='workflow_feedback')).structuralSha256,legacy:p.describeContract(t.filter(x=>['read_ticket','get_attachment','health'].includes(x.name))).structuralSha256}));"
                         result = subprocess.run(["node", "-e", code, str(proxy / "mcp-tools-list-proxy.js"), str(tool_file)], capture_output=True, text=True, encoding="utf-8", check=True)
                         contract = json.loads(result.stdout)
                         expected = json.loads((proxy / "tools-contract.json").read_text(encoding="utf-8"))["servers"]["mantis"]
                         print(json.dumps({"tools": len(tools), "schema_utf8_bytes": len(schema.encode("utf-8")),
                             "legacy_schema_utf8_bytes": len(json.dumps([t.model_dump() for t in tools if t.name in {"read_ticket", "get_attachment", "health"}], ensure_ascii=False).encode("utf-8")),
+                            "feedback_schema_utf8_bytes": len(json.dumps([t.model_dump() for t in tools if t.name == "workflow_feedback"], ensure_ascii=False).encode("utf-8")),
                             "structuralSha256": contract["structuralSha256"]}))
                         self.assertEqual(contract["structuralSha256"], expected["structuralSha256"])
                         self.assertEqual(contract["toolCount"], expected["toolCount"])
+                        self.assertEqual(contract["previous"], "f2eb860491ed5b2330823963cf30f3899ba5c12e0cd1c2acbc3ca48b626cdf6f")
                         self.assertEqual(contract["legacy"], "23f418064100f745af84d79896f8840c1ebff0df63a7c458285b25810ef591f1")
         asyncio.run(run())
 

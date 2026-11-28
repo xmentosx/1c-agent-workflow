@@ -19,6 +19,10 @@ promotion, delivery cleanup, Develop retry and Release budgets,
 - For a non-empty queue going to both channels, use `scripts/source-delivery.ps1 -Action PromoteRelease`; it reuses one candidate's Develop/Release proof. Use `scripts/source-delivery.ps1 -Action ReleaseMaster` only when the queue is empty and local `develop` equals `origin/develop`. Retain server support. Absent stand/`server-reset` evidence is unverified, never blocks publication, and permits no direct push. If code blocks, fix workflow/tests/docs.
 - Do not tag or publish an `itl-ondemand-mcp` component build from Targeted proof. Its exact source commit and executable SHA must pass the real `ondemand-mcp` Release E2E stage for both backend families; fixture evidence and unrelated prior runs are not release qualification.
 
+## Workflow feedback
+
+After a successful `PublishDevelop`, `PromoteRelease` or `ReleaseMaster`, prepare the separate [Mantis reconciliation](source-feedback.md) when the maintainer has authorized ticket work. Preserve the publication result if Mantis is unavailable. Keep ticket numbers and evidence in private local files.
+
 ## Failure and repair
 
 - Failure, conflict, remote movement, timeout, or no-progress preserves the queue/checkpoint and forbids publication.

@@ -8,6 +8,18 @@
 }
 
 Describe 'HostMantis component regressions' {
+    It 'bounds organization feedback through the real Writer journal' {
+        $testPath = Join-Path $RepoRoot 'vibecoding1c-mcp-host/mantis-ticket-mcp/test_feedback.py'
+        $previousPreference = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = 'Continue'
+            $output = & $SourceTestPython -X utf8 -B $testPath 2>&1
+            $testExit = $LASTEXITCODE
+        } finally { $ErrorActionPreference = $previousPreference }
+        $testExit | Should -Be 0 -Because ($output -join [Environment]::NewLine)
+        ($output -join [Environment]::NewLine) | Should -Match 'Ran 6 tests'
+    }
+
     It 'applies project unions before the original candidate cap and binds cursors to scope' {
         $previousPreference=$ErrorActionPreference
         try {

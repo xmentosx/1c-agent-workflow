@@ -336,12 +336,14 @@ class Writer:
         attached = int(step["tag_id"]) in {object_id(t) for t in issue.get("tags", [])}
         return {"issue_id": issue_id, "tag_id": int(step["tag_id"])} if attached == (action == "attach_tag") else None
 
-    def execute(self, operation_id, actor, steps):
+    def execute(self, operation_id, actor, steps, *, authorize=None, admit=None):
         if not self.write_enabled:
             raise PermissionError("Mantis write is disabled by its maintenance switch")
         if not self.lock.acquire(timeout=1):
             return {"status": "busy", "continuation": "Retry the same operation_id; another Mantis write is finishing"}
         try:
+            if authorize:
+                authorize()
             self.prepare(operation_id, actor, steps)
             operation = self.state.one("SELECT * FROM operations WHERE id=?", (operation_id,))
             if operation["status"] in {"succeeded", "cancelled", "access_removed"}:
@@ -381,6 +383,7 @@ class Writer:
                 if time.monotonic() > deadline:
                     self.save(operation_id, records, "pending", issue_id)
                     return self.status(operation_id)
+                sent = False
                 try:
                     issue, etag = (None, "") if step["action"] == "create_issue" else self.api.visible_issue(issue_id)
                     context = self.validate(step, issue)
@@ -395,10 +398,15 @@ class Writer:
                             record.update(status="conflict", error="Issue changed; write_operation(action=inspect) again and create a new explicit operation")
                             self.save(operation_id, records, "conflict", issue_id)
                             return self.status(operation_id)
+                    if admit:
+                        admit(issue, context)
                     record.update(status="dispatched", user_id=object_id(context["user"]), sent_at=self.state.clock(),
                                   before_files=[int(f["id"]) for f in (issue or {}).get("attachments", [])])
                     self.save(operation_id, records, "running", issue_id)
                     self.state.run("UPDATE operations SET project_id=? WHERE id=?", (object_id(context["project"]), operation_id))
+                    if authorize:
+                        authorize()
+                    sent = True
                     response = self.dispatch(step, issue_id, etag)
                     if step["action"] == "create_issue" and isinstance(response, dict):
                         created = response.get("issue") or next(iter(response.get("issues", [])), {})
@@ -416,7 +424,7 @@ class Writer:
                     record.update(status="succeeded", result=result)
                     self.save(operation_id, records, "running", issue_id)
                 except Exception as exc:
-                    dispatched = record["status"] == "dispatched"
+                    dispatched = sent and record["status"] == "dispatched"
                     conflict = isinstance(exc, ApiError) and exc.status == 412
                     # Even HTTP errors after POST can follow a partial side effect.
                     status = "conflict" if conflict else "unknown" if dispatched else "failed"
