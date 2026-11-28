@@ -719,7 +719,10 @@ class MantisTicketService:
         image_ocr: bool = False,
     ) -> Dict[str, Any]:
         issue_id = extract_issue_id(url_or_id)
-        issue = self.client.get_issue(issue_id)
+        if hasattr(self.client, "get_issue_snapshot"):
+            issue, _, stale = self.client.get_issue_snapshot(issue_id)
+        else:
+            issue, stale = self.client.get_issue(issue_id), False
         normalized = self.normalize_issue(issue, issue_id)
 
         if include_comments:
@@ -755,7 +758,7 @@ class MantisTicketService:
         normalized["agent_context_markdown"] = self.build_agent_context(normalized)
         if hasattr(self.client, "validate_issue_snapshot"):
             self.client.validate_issue_snapshot(issue)
-        return {"ok": True, "ticket": normalized}
+        return {"ok": True, "ticket": normalized, "access_check": "cached" if stale else "fresh"}
 
     def read_comments(self, url_or_id: str, note_id: int = 0, direction: str = "newest",
                       limit: int = 10, cursor: str = "") -> Dict[str, Any]:
@@ -944,6 +947,7 @@ class MantisTicketService:
             "category": issue.get("category", {}),
             "status": issue.get("status", {}),
             "status_name": enum_name(issue.get("status")),
+            "resolution": issue.get("resolution", {}),
             "priority": issue.get("priority", {}),
             "severity": issue.get("severity", {}),
             "reproducibility": issue.get("reproducibility", {}),

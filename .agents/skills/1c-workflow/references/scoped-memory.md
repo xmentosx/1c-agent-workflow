@@ -181,13 +181,10 @@ appear. Save durable lessons through scoped remember. On first connection
 during a 1C task, read status and search the active topic before the next
 related edit or check if it has not been searched successfully in this chat.
 A successful empty search counts. Start the next independent task in a fresh
-Claude chat after an update that first connects Cognee or turns off auto memory. A workaround for an ITL defect goes to one
-`organization` note titled `Дефект ITL <CODE>@<owner>: …` with the same
-`applicability.incidentKey`, never to project or client memory, as described in
-`references/workflow-incidents.md`. When the installed
-`references/known-defects.json` lists that key as fixed, `memory_status` names
-the note in `fixedDefectNotes` with `fixedIn`; recall it for its `data_id` and
-retire it.
+Claude chat after an update that first connects Cognee or turns off auto memory. Store an ITL defect workaround in the `organization` scope.
+Use the title, key and generation in [workflow feedback](workflow-feedback.md).
+The installed registry filters fixed generations in local status and recall.
+Other installations can still use the shared note.
 
 | Choice | When to use it |
 | --- | --- |

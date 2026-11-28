@@ -32,6 +32,8 @@ After a failed check, classify ownership before editing: `runner` (ITL helper/to
 
 Execution `off` does not prohibit authoring needed tests; preserve approved plans. A skipped required obligation records `partial/skipped`, never a normal fresh pass. `verificationPolicy=block` requires sufficient fresh passed evidence, including valid one-off proof when accepted by the assessment owner. `warn` permits warned export without confirmation; advanced close retains confirmation. Report genuinely skipped verification as `implemented; executable verification skipped`, never `verified`, `ready`, or `done`.
 
+For feedback or suggestions about ITL Workflow, use [workflow feedback](.agents/skills/1c-workflow/references/workflow-feedback.md).
+
 For suspected workflow defects or contradictory rules, follow `1c-workflow/references/workflow-incidents.md`: consult saved fixes, recover or propose a concrete scoped workaround, reuse the user's authorization, write a transferable report, and resume the original task. Preserve independent progress and truthful verification status. Recorded patches retire only on workflow replacement; configuration-only refresh preserves them. A new barrier must include an agent-usable continuation.
 
 Keep `USER-RULES.md` above `LLM-RULES.md` in precedence. `LLM-RULES.md` changes only through an explicit `/evolve`, one separately confirmed change at a time; `/evolve` cannot weaken branch safety, preflight, approved-plan, verification-mode, result, or fresh-check gates. Rules updates preserve `LLM-RULES.md`. Retain user-authored overrides; report an exact conflict with the affected operation and pause only that dependent operation.

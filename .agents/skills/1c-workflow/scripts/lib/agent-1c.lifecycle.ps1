@@ -8161,50 +8161,45 @@ function Get-WorkflowActiveDevBranchStates {
 }
 
 function Get-WorkflowFixedDefectHandoffMatches {
-    # Informational only: fixed known-defects keys still declared by an
-    # unclosed handoff report. Closure is per handoffs directory.
-    param(
-        [string]$RegistryPath,
-        [string[]]$Roots
-    )
+    param([string]$RegistryPath,[string[]]$Roots)
 
-    if (-not (Test-Path -LiteralPath $RegistryPath -PathType Leaf)) { return @() }
-    $registry = Read-Utf8Text -Path $RegistryPath | ConvertFrom-Json -ErrorAction Stop
-    $fixedIn = @{}
-    foreach ($entry in @($registry.entries)) {
-        # Schema 2 lists fixed defects only; a schema 1 entry names its status.
-        $status = [string](Get-ConfigValueFromObject $entry 'status' 'fixed')
-        if ($status -ceq 'fixed' -and [string]$entry.incidentKey) {
-            $fixedIn[[string]$entry.incidentKey] = [string]$entry.fixedIn
-        }
+    if (-not (Get-Command Read-ItlIncidentFixes -ErrorAction SilentlyContinue)) {
+        . (Join-Path $PSScriptRoot 'agent-1c.incidents.ps1')
     }
-    if ($fixedIn.Count -eq 0) { return @() }
+    $fixes = Read-ItlIncidentFixes $RegistryPath
+    if ($fixes.Count -eq 0) { return @() }
 
-    $pattern = '(?im)^[\s>*_`\-0-9.]*incident(Key|Closed)[*_`]*\s*:\s*[*_`]*([A-Za-z0-9_.\-]+@[A-Za-z0-9_.\-]+)'
-    $unclosed = [System.Collections.Generic.List[object]]::new()
+    $pattern = '(?im)^[\s>*_\x60\-0-9.]*incident(Key|Closed)[*_\x60]*\s*:\s*[*_\x60]*([A-Za-z0-9_.-]+@[A-Za-z0-9_.-]+)'
+    $generationPattern = '(?im)^[\s>*_\x60\-0-9.]*incidentGeneration[*_\x60]*\s*:\s*[*_\x60]*([0-9]+)'
     foreach ($root in @($Roots | Where-Object { $_ } | Select-Object -Unique)) {
         $directory = Join-Path $root 'handoffs'
-        if (-not (Test-Path -LiteralPath $directory -PathType Container)) { continue }
+        if (-not [IO.Directory]::Exists($directory)) { continue }
+        $channel = [string](Get-ItlIncidentValue (Get-ItlIncidentInstalledBuild $root) ref)
         $opened = [ordered]@{}
         $closed = @{}
         foreach ($file in @(Get-ChildItem -LiteralPath $directory -Filter '*.md' -File -ErrorAction Stop | Sort-Object Name)) {
-            foreach ($match in [regex]::Matches((Read-Utf8Text -Path $file.FullName), $pattern)) {
+            $content = Read-Utf8Text $file.FullName
+            $declared = @([regex]::Matches($content, $generationPattern) | ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique)
+            $generation = 0
+            if ($declared.Count -gt 1 -or ($declared.Count -eq 1 -and
+                -not [int]::TryParse($declared[0], [ref]$generation))) { continue }
+            foreach ($match in [regex]::Matches($content, $pattern)) {
                 $key = $match.Groups[2].Value
-                if (-not $fixedIn.ContainsKey($key)) { continue }
-                if ($match.Groups[1].Value -ieq 'Closed') {
-                    $closed[$key] = $true
-                } else {
-                    if (-not $opened.Contains($key)) { $opened[$key] = [System.Collections.Generic.List[string]]::new() }
-                    if (-not $opened[$key].Contains($file.FullName)) { $opened[$key].Add($file.FullName) }
+                $fix = $fixes[$key]
+                if (-not (Test-ItlIncidentFixed $fix $generation $channel)) { continue }
+                $case = "$key/$generation"
+                if ($match.Groups[1].Value -ieq 'Closed') { $closed[$case] = $true; continue }
+                if (-not $opened.Contains($case)) {
+                    $opened[$case] = [pscustomobject]@{ incidentKey=$key; generation=$generation; fixedIn=$fix.fixedIn;
+                        reports=[Collections.Generic.List[string]]::new() }
                 }
+                if (-not $opened[$case].reports.Contains($file.FullName)) { $opened[$case].reports.Add($file.FullName) }
             }
         }
-        foreach ($key in @($opened.Keys)) {
-            if ($closed.ContainsKey($key)) { continue }
-            $unclosed.Add([pscustomobject]@{ incidentKey = $key; fixedIn = $fixedIn[$key]; reports = @($opened[$key]) })
+        foreach ($case in $opened.Keys) {
+            if (-not $closed.ContainsKey($case)) { $opened[$case] }
         }
     }
-    return @($unclosed)
 }
 
 function Add-WorkflowFixedDefectHandoffReportLines {
@@ -8224,9 +8219,10 @@ function Add-WorkflowFixedDefectHandoffReportLines {
     if ($found.Count -eq 0) { return }
     $Lines.Add('- Исправлены известные дефекты ITL, по которым в проекте есть незакрытые handoff-отчёты (информационно, обновление завершено):')
     foreach ($item in $found) {
-        $Lines.Add("  - $($item.incidentKey) (fixedIn: $($item.fixedIn)): $(@($item.reports) -join '; ')")
+        $generation = if ($item.generation -gt 0) { "generation: $($item.generation), " } else { '' }
+        $Lines.Add("  - $($item.incidentKey) (${generation}fixedIn: $($item.fixedIn)): $(@($item.reports) -join '; ')")
     }
-    $Lines.Add('  Закройте каждый отчёт supplement-ом со строкой `incidentClosed: <incidentKey>` после проверки, что обход больше не нужен.')
+    $Lines.Add('  Закройте каждый отчёт supplement-ом со строками `incidentClosed: <incidentKey>` и `incidentGeneration: <g>` после проверки, что обход больше не нужен.')
 }
 
 function Test-WorkflowClaudeMemoryTransition {

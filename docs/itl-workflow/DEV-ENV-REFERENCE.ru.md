@@ -85,6 +85,7 @@ Workflow-managed Vanessa Automation, ROCTUP, Vanessa UI MCP и YAxUnit binaries 
 | `SUBAGENT_MODEL_CODING` | Прежнее значение coding tier; при upgrade однократно привязывается к исходному клиенту | model id; после миграции менять `aiRules.modelTiersByClient` | migration |
 | `SUBAGENT_MODEL_ANALYSIS` | Прежнее значение analysis tier | model id; после миграции менять `aiRules.modelTiersByClient` | migration |
 | `SUBAGENT_MODEL_LIGHT` | Прежнее значение light tier | model id; после миграции менять `aiRules.modelTiersByClient` | migration |
+| `ITL_WORKFLOW_FEEDBACK` | Локальный отказ от отправки обратной связи в Mantis | `off` отключает новые отчёты и повторы. В основном checkout настройка действует на клон, в отдельном worktree — на его отчёты. Для отправки требуется разрешение организации | user |
 | `ITL_ROUTINE_MODE` | Делегирование `/itl*` в Kilo/OpenCode routine | `off`/`auto`/`on`, default `off`; `auto` и `on` используют явный `modelTiersByClient.<client>.light`; `/itl-result` всегда direct для итоговой композиции текущей задачи | user |
 | `OPENCODE_EXPERIMENTAL_WORKSPACES` | Native worktree workspace API OpenCode | workflow идемпотентно задаёт `true` на уровне пользователя после успешного init/update/switch на OpenCode; требуется перезапуск OpenCode | user |
 | `CAVEMAN` | Автоактивация краткого стиля | `on`/`auto`/`off`, default `auto` | user/`/caveman` |

@@ -131,8 +131,8 @@
       "structuralSha256": "79b9535d2998a923dbda74107c7ced3ef403cb6efa356ef5b36dd0bdc37c3a28"
     },
     "mantis": {
-      "toolCount": 10,
-      "structuralSha256": "f2eb860491ed5b2330823963cf30f3899ba5c12e0cd1c2acbc3ca48b626cdf6f"
+      "toolCount": 11,
+      "structuralSha256": "c1014b289aac278c4d8387dbf85a9b8db414a038ba66fe92a0b2f9c7f945a8a8"
     },
     "code": {
       "toolCount": 15,
