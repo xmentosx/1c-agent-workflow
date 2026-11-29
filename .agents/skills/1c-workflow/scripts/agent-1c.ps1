@@ -608,6 +608,24 @@ try {
     if ($Action -ne 'reset-dev-branch') { . $initializeProductProjectForAction }
     Set-RunStage -Stage "start" -Detail "Starting helper action '$requestedLifecycleAction'"
 
+    $workflowNoticeStatus = $Action -eq 'status' -and $Mode -ne 'dependencies'
+    $workflowNoticeCheck = $Action -in @(
+        'new-dev-branch', 'new-extension-dev-branch', 'fork-dev-branch', 'sync-dev-branches',
+        'check-dev-branch', 'verify-dev-branch', 'refresh-dev-branch', 'refresh-dev-branch-lite',
+        'refresh-all-dev-branches', 'sync-master', 'export-dev-branch-result', 'close-dev-branch',
+        'lock-config-repository-objects', 'repository-transfer'
+    )
+    $workflowNotice = $null
+    if (($workflowNoticeStatus -or $workflowNoticeCheck) -and -not ($InternalOnDemandOperation -or $MemoryAction -or $CatalogAction -or $LifecyclePhase -or $OperationContinuation)) {
+        try {
+            . (Join-Path $script:Agent1cLibRoot 'agent-1c.workflow-update-notice.ps1')
+            $workflowNotice = Get-ItlWorkflowUpdateNoticeContext
+            Invoke-ItlWorkflowUpdateNoticeCheck $workflowNotice
+        } catch {
+            Write-Verbose 'ITL workflow update notice context unavailable.'
+        }
+    }
+
     if ($InternalOnDemandOperation) {
         Invoke-ItlOnDemandBackendBroker `
             -Operation $InternalOnDemandOperation `
@@ -751,6 +769,13 @@ try {
         try { Invoke-ItlArtifactCleanup -Automatic | Out-Null } catch { Write-Warning "ITL artifact cleanup skipped: $($_.Exception.Message)" }
     }
     Complete-Agent1cLifecycleOperation -Status "succeeded" -ExitCode 0
+    if ($workflowNotice -and ($workflowNoticeStatus -or $script:RunUserReport)) {
+        $notice = Get-ItlWorkflowUpdateNotice $workflowNotice -StatusOnly:$workflowNoticeStatus
+        if ($notice) {
+            if (-not $workflowNoticeStatus) { Set-RunUserReport -Report "$script:RunUserReport`n`n$notice" }
+            Write-Host $notice
+        }
+    }
     Write-RunStatus -Status "succeeded" -ExitCode 0
 } catch {
     $errorMessage = $_.Exception.Message

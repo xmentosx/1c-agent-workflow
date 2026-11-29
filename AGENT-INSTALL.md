@@ -332,6 +332,8 @@ The current workflow refreshes the ITL workflow package, workflow-pinned Vanessa
 
 ## Update Existing ITL Workflow
 
+On the official repository's `master` and `develop` channels, normal ITL commands check for a newer published workflow at most once per 24 hours. The project's worktrees share a limit of three offers per version, at least 24 hours apart. `/itl-status` shows the available version after the offers end. The user decides when to run `/itl-update-workflow`. Installed projects receive the check with their first upgrade to a package that includes it.
+
 For projects that already have this workflow installed, do not rerun `init-project`. From the published r33 helper the ordinary `/itl-update-workflow` completes the migration: the old helper copies the package without a snapshot, and the copied helper verifies that copy byte for byte against the old helper's clean source checkout, adopts it and continues the normal transaction, including development worktrees. Untracked files inside the managed package directories are removed by the old helper before that check. If the check refuses, it stops with `WORKFLOW_UPDATE_POST_COPY_RECEIPT_MISSING` and the reviewed source-side recovery in the installed workflow-update-recovery reference. The source-side launcher instead delegates to a clean, qualified source checkout's `update-workflow` owner before any project files are replaced, so the new pre-copy snapshot also covers those files:
 
 ```powershell
