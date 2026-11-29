@@ -54,4 +54,14 @@ Describe 'HostMantis component regressions' {
         $result.stderr | Should -Match 'OK'
         $result.stdout | Should -Match ([regex]::Escape('Mantis UTF-8: путь с пробелом / original имя.txt'))
     }
+
+    It 'proves native search lookup preserves source identity and scope' {
+        . (Join-Path $RepoRoot '.agents/skills/1c-workflow/scripts/lib/agent-1c.core.ps1')
+        . (Join-Path $RepoRoot '.agents/skills/1c-workflow/scripts/lib/agent-1c.vanessa.ps1')
+        $script:ProjectRoot = $RepoRoot
+        $testPath = Join-Path $RepoRoot 'vibecoding1c-mcp-host/mantis-ticket-mcp/test_search_lookup.py'
+        $result = Invoke-ItlNativeProcessCapture -FilePath $SourceTestPython -Arguments @('-X', 'utf8', '-B', $testPath)
+        $result.exitCode | Should -Be 0 -Because $result.stderr
+        $result.stderr | Should -Match 'OK'
+    }
 }

@@ -117,14 +117,18 @@ class Runtime:
             """Paged index snapshot search (10 default, max 20, 12000 chars), without live Mantis checks. Continue with next_cursor within 15 minutes; use query or similar_to and filter/sort via mantis_metadata."""
             person = actor_name(actor)
             started = time.monotonic()
-            result = self.require().search(query, filters, mode, limit, cursor, semantic, sort_by, similar_to)
-            search_seconds = time.monotonic() - started
-            audit_timings = self.audit(person, "search", "", result.get("status", "succeeded"))
-            audit_seconds = time.monotonic() - started - search_seconds
-            timings = result.setdefault("timing_ms", {})
-            timings.update(audit_timings or {})
-            timings["audit"] = round(audit_seconds * 1000, 2)
-            timings["handler_total"] = round((time.monotonic() - started) * 1000, 2)
+            measured = {}
+            def audit_result(result):
+                measured["search"] = time.monotonic() - started
+                audit_timings = self.audit(person, "search", "", result.get("status", "succeeded"))
+                measured["audit"] = time.monotonic() - started - measured["search"]
+                timings = result.setdefault("timing_ms", {})
+                timings.update(audit_timings or {})
+                timings["audit"] = round(measured["audit"] * 1000, 2)
+            result = self.require().search(query, filters, mode, limit, cursor, semantic, sort_by, similar_to,
+                                           _audit=audit_result)
+            search_seconds, audit_seconds = measured.get("search", 0), measured.get("audit", 0)
+            result.setdefault("timing_ms", {})["handler_total"] = round((time.monotonic() - started) * 1000, 2)
             if search_seconds > 10 or audit_seconds > 10:
                 logging.getLogger(__name__).warning(
                     "Mantis search latency: compute=%.3fs audit=%.3fs", search_seconds, audit_seconds)
@@ -208,6 +212,8 @@ class Runtime:
                     index.paused.set()
             elif action == "resume":
                 with index.embedding_lock:
+                    if index.rebuilding:
+                        raise RuntimeError("Vector rebuild is still finishing; retry resume after work_in_progress=false")
                     index.state.run("UPDATE meta SET value='0' WHERE key='index_paused'")
                     index.paused.clear()
             elif action == "settle_charge":
@@ -220,25 +226,35 @@ class Runtime:
                 if not index.paused.is_set() or index.embedding_active() or index.attachment_work_lock.locked() or not index.work_lock.acquire(blocking=False):
                     raise RuntimeError("Index work is still finishing; pause it and retry rebuild_vectors")
                 try:
-                    with index.embedding_lock, index.state.lock:
-                        if index.vectors:
-                            with index.vectors.lock:
-                                index.vectors.close()
-                            index.vectors = None
-                        index.vectors = Vectors(index.state, rebuild=True)
-                        index.semantic_status = "pending"
-                        self.error = ""
-                        index.cleanup()
+                    with index.embedding_lock:
+                        # Resume must not start a paid writer in the middle of
+                        # backend replacement. This flag guards ONLY that
+                        # dependent action, not status/audit/lexical readers.
+                        index.rebuilding = True
+                    if index.vectors:
+                        index.vectors.close()
+                        index.vectors = None
+                    index.vectors = Vectors(index.state, rebuild=True)
+                    index.vector_flush_lock = index.vectors.publication
+                    index.semantic_status = "pending"
+                    self.error = ""
+                    index.cleanup(physical=False)
+                except Exception:
+                    if index.vectors is None:
+                        index.semantic_status = "error:vector_storage"
+                        self.error = "Vector rebuild failed; preserve retained evidence, diagnose storage and retry rebuild_vectors while paused"
+                    raise
                 finally:
+                    with index.embedding_lock:
+                        index.rebuilding = False
                     index.work_lock.release()
             elif action == "compact_vectors":
                 if not index.paused.is_set() or index.embedding_active() or index.attachment_work_lock.locked() or not index.work_lock.acquire(blocking=False):
                     raise RuntimeError("Pause indexing and wait for work_in_progress=false before compact_vectors")
                 try:
-                    with index.embedding_lock:
-                        if not index.vectors:
-                            raise RuntimeError("Vector backend is unavailable")
-                        storage = index.vectors.compact(clear_deletions=True)
+                    if not index.vectors:
+                        raise RuntimeError("Vector backend is unavailable")
+                    storage = index.vectors.compact(clear_deletions=True)
                 finally:
                     index.work_lock.release()
             elif action == "storage":
@@ -247,7 +263,7 @@ class Runtime:
                 raise ValueError("action must be status, pause, resume, storage, compact_vectors, rebuild_vectors or settle_charge")
             self.audit(person, "index_" + action, charge_id)
             return {**self.health(), "paused": index.paused.is_set(),
-                    "work_in_progress": index.work_lock.locked() or index.attachment_work_lock.locked() or index.embedding_active(),
+                    "work_in_progress": index.work_lock.locked() or index.attachment_work_lock.locked() or index.embedding_active() or index.maintenance_busy,
                     "index_diagnostics": index.embedding_diagnostics(detail),
                     **({"storage": storage} if action in {"storage", "compact_vectors"} else {}),
                     "unresolved_charges": index.state.all("SELECT id,month,reserved,created FROM charges WHERE status='unknown' ORDER BY created LIMIT 50")}
@@ -265,7 +281,9 @@ class Runtime:
             # same independent SQLite reader as search, so watchdog calls stay live.
             with SearchReader(self.index.state) as reader:
                 result.update({"state": reader.health(), "semantic": self.index.semantic_status,
+                               "workers_health": self.index.worker_health(),
                                "query_embedding_cache": self.index.query_cache_status(),
+                               "maintenance": reader.maintenance_status(),
                                "sync_projects": sorted(self.index.sync_projects) or "all_accessible",
                                "mantis": self.index.remote_status, "write_enabled": self.writer.write_enabled,
                                "attachment_extraction": {"enabled": self.index.attachment_enabled,

@@ -129,7 +129,12 @@ class MantisTicketServerTests(unittest.TestCase):
         runtime = Runtime.__new__(Runtime)
         result = {"ok": True, "issues": [{"id": 1}], "next_cursor": "", "timing_ms": {"total": 5}}
         index = mock.Mock()
-        index.search.return_value = result
+        def searched(*args, **kwargs):
+            # Match the real Index's durable audit/final-fence continuation;
+            # keep every original transport/timing/once-only audit assertion.
+            kwargs["_audit"](result)
+            return result
+        index.search.side_effect = searched
         index.state.audit.return_value = {"audit_lock_wait": 3, "audit_write": 2}
         runtime.index = index
         mcp = FakeFastMCP("fixture")

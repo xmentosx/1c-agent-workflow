@@ -177,6 +177,10 @@ class ProtocolTests(unittest.TestCase):
                         self.assertEqual(index.state.one("SELECT value FROM meta WHERE key='index_paused'")["value"], "1")
                         storage = await client.call_tool("index_control", {"action": "storage"})
                         self.assertIn("bytes", storage.structured_content["storage"])
+                        self.assertFalse(storage.structured_content["workers_health"]["sync_alive"],
+                                         "The fixture's patched start must not be reported as a live worker")
+                        self.assertFalse(storage.structured_content["workers_health"]["restart_required"])
+                        self.assertIn("generations", storage.structured_content["storage"])
                         rebuilt = await client.call_tool("index_control", {"action": "rebuild_vectors"})
                         self.assertTrue(rebuilt.structured_content["paused"])
                         self.assertEqual(index.state.one("SELECT status FROM operations WHERE id='operation01'")["status"], "pending")
