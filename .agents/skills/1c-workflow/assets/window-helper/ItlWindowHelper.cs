@@ -1143,6 +1143,7 @@ namespace Itl.WindowHelper
     internal sealed class HelperContext : ApplicationContext
     {
         private const int ReconcileMs = 2000;
+        private const int ShownWindowActivationMs = 25;
         private const int LeaseIdleEndMs = 2000;
         private const int HoldLimitMs = 60000;
         private const int UserIdleMs = 300;
@@ -1161,6 +1162,7 @@ namespace Itl.WindowHelper
         private readonly Dictionary<uint, IntPtr> clientHooks = new Dictionary<uint, IntPtr>();
         private readonly System.Windows.Forms.Timer reconcileTimer = new System.Windows.Forms.Timer();
         private readonly System.Windows.Forms.Timer stateTimer = new System.Windows.Forms.Timer();
+        private readonly System.Windows.Forms.Timer shownWindowTimer = new System.Windows.Forms.Timer();
         private readonly FileSystemWatcher watcher;
         private readonly uint ownPid = (uint)Process.GetCurrentProcess().Id;
         // Last journaled state of the interactive desktop (null before the first check).
@@ -1168,6 +1170,7 @@ namespace Itl.WindowHelper
         private readonly DateTime startedUtc = DateTime.UtcNow;
         private readonly Dictionary<uint, ProcessFacts> foreignFacts = new Dictionary<uint, ProcessFacts>();
         private readonly Dictionary<IntPtr, uint> hiddenByUs = new Dictionary<IntPtr, uint>();
+        private readonly Dictionary<IntPtr, uint> shownWindows = new Dictionary<IntPtr, uint>();
         private readonly HashSet<string> seenRequests = new HashSet<string>();
         private readonly Queue<LeaseRequest> waiting = new Queue<LeaseRequest>();
         private readonly Dictionary<string, string> scopeDecisions = new Dictionary<string, string>();
@@ -1250,6 +1253,8 @@ namespace Itl.WindowHelper
             reconcileTimer.Start();
             stateTimer.Interval = 100;
             stateTimer.Tick += delegate { OnStateTick(); };
+            shownWindowTimer.Interval = ShownWindowActivationMs;
+            shownWindowTimer.Tick += delegate { HideShownWindows(); };
 
             // Windows left visible by a helper killed during a lease disappear on restart.
             HideClientWindows(null, "restart");
@@ -1274,6 +1279,7 @@ namespace Itl.WindowHelper
                 watcher.Dispose();
                 reconcileTimer.Dispose();
                 stateTimer.Dispose();
+                shownWindowTimer.Dispose();
                 mutex.Dispose();
                 invoker.Dispose();
             }
@@ -1303,9 +1309,32 @@ namespace Itl.WindowHelper
                 return;
             }
             if (Exposed(pid)) return;
-            // 1C activates a form while showing it; the foreground event waits behind this one.
+            // SHOW can arrive just before the client activates its form. Leave the event
+            // loop free for FOREGROUND so a journal capture cannot delay returning focus.
+            if (Native.PidOf(Native.GetForegroundWindow()) != pid &&
+                !hiddenByUs.ContainsKey(hwnd) && WindowOps.IsSignificant(hwnd))
+            {
+                shownWindows[hwnd] = time;
+                if (!shownWindowTimer.Enabled) shownWindowTimer.Start();
+                return;
+            }
             ReturnFocusFromClient(hwnd, pid, time, false);
             HideOutside(hwnd, pid, "shown");
+        }
+
+        private void HideShownWindows()
+        {
+            shownWindowTimer.Stop();
+            var pending = new Dictionary<IntPtr, uint>(shownWindows);
+            shownWindows.Clear();
+            foreach (var item in pending)
+            {
+                IntPtr hwnd = item.Key;
+                uint pid = Native.PidOf(hwnd);
+                if (!members.Clients.Contains(pid) || Exposed(pid) || !Native.IsWindowVisible(hwnd)) continue;
+                ReturnFocusFromClient(hwnd, pid, item.Value, false);
+                HideOutside(hwnd, pid, "shown");
+            }
         }
 
         private void OnForeground(IntPtr hwnd, uint eventTime)
@@ -1337,7 +1366,11 @@ namespace Itl.WindowHelper
                 // The user may click into a client the agent showed on request.
                 if (revealed.Contains(pid)) return;
                 ReturnFocusFromClient(hwnd, pid, eventTime, true);
-                if (!Exposed(pid)) HideOutside(hwnd, pid, "foreground");
+                if (!Exposed(pid))
+                {
+                    shownWindows.Remove(hwnd);
+                    HideOutside(hwnd, pid, "foreground");
+                }
                 return;
             }
             if (UserEligible(hwnd)) userWindow = hwnd;
@@ -1486,6 +1519,7 @@ namespace Itl.WindowHelper
                 bool journal = reason != "lease-end" && reason != "capture-end" && reason != "hide-request";
                 foreach (IntPtr h in Native.TopLevelWindows(pid))
                 {
+                    if (reason == "reconcile" && shownWindows.ContainsKey(h)) continue;
                     if (Native.IsWindowVisible(h)) HideOutside(h, pid, reason, journal);
                 }
             }
@@ -1561,9 +1595,15 @@ namespace Itl.WindowHelper
             if (state == LeaseState.Leased && current.DropdownPrompt.HasValue && !members.Clients.Contains(leasedPid)) EndLease("client-exited");
             if (state == LeaseState.Paused && !members.Clients.Contains(current.Pid)) DeclineScope("client-exited");
             revealed.RemoveWhere(delegate(uint gone) { return !members.Clients.Contains(gone); });
-            HideClientWindows(null, "reconcile");
             IntPtr fg = Native.GetForegroundWindow();
-            if (fg != IntPtr.Zero && members.Clients.Contains(Native.PidOf(fg)) && !Exposed(Native.PidOf(fg))) ReturnFocus();
+            uint foregroundPid = Native.PidOf(fg);
+            if (members.Clients.Contains(foregroundPid) && !Exposed(foregroundPid))
+            {
+                uint time;
+                if (!shownWindows.TryGetValue(fg, out time)) time = unchecked((uint)Environment.TickCount);
+                ReturnFocusFromClient(fg, foregroundPid, time, false);
+            }
+            HideClientWindows(null, "reconcile");
             bool quiet = state == LeaseState.Idle && waiting.Count == 0;
             if (quiet && members.SawRoot && members.Members.Count == 0) ExitThread();
             else if (quiet && !members.SawRoot && !members.HasAnchors && (DateTime.UtcNow - startedUtc).TotalSeconds > 60) ExitThread();

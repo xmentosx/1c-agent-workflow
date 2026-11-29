@@ -2071,6 +2071,8 @@
       "budgetSeconds": 900,
       "primaryTest": "tests/pester/DevBranchLifecycle.Tests.ps1",
       "paths": [
+        ".agents/skills/1c-workflow/scripts/lib/agent-1c.workflow-update-notice.ps1",
+        "tests/pester/WorkflowUpdateNotice.Tests.ps1",
         ".agents/skills/1c-workflow/scripts/lib/agent-1c.package-content.ps1",
         ".agents/skills/1c-workflow/scripts/agent-1c.ps1",
         ".agents/skills/1c-workflow/scripts/execution-guard-cutover.ps1",
@@ -2142,6 +2144,7 @@
         "tests/pester/CompactItlRunner.Tests.ps1",
         "tests/pester/CompactRunnerFreshContinuation.Tests.ps1",
         "tests/pester/CompactRunnerReports.Tests.ps1",
+        "tests/pester/WorkflowUpdateNotice.Tests.ps1",
         "tests/pester/CompactRunnerRouting.Tests.ps1",
         "tests/pester/CompactRunnerWatchdog.Tests.ps1",
         "tests/pester/PreOnDemandReliability.Tests.ps1",
