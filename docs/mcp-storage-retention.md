@@ -118,11 +118,12 @@ dev-ermakov restored Engine in about 2.5 minutes; this is not a fixed deadline.
 
 ## Source-bound Mantis repair
 
-The installed native family has image ID `728b1fe9…` and newer reader/publication
-code than the package's legacy Mantis component. `storage-owner-repair.py` is a
-build-time adapter bound to exact hashes of both installed owner modules. It
-rejects unknown source before changing either file and preserves the native
-backend, schema, provider/model identity and serving/reader leases.
+The original native family had image ID `728b1fe9…`. For that image,
+`storage-owner-repair.py` is a build-time adapter bound to exact hashes of both
+owner modules. It rejects unknown source before changing either file and preserves
+the native backend, schema, provider/model identity and serving/reader leases.
+The Mantis component now includes the repaired reader and publication code used
+by the Workflow feedback pilot. Builds from that source include both fixes.
 
 Capacity deferrals can retry after the original cooldown and sufficient fresh
 capacity, including the native generation peak/reserve, even after three earlier

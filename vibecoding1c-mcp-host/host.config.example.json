@@ -57,6 +57,7 @@
     "embeddingTimeoutSeconds": 120,
     "monthlyBudgetUsd": 5,
     "writeEnabled": false,
+    "workflowFeedbackScope": "disabled",
     "attachmentExtractEnabled": false,
     "timeoutSeconds": 20,
     "maxAttachmentBytes": 26214400,

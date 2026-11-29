@@ -26,6 +26,36 @@
         $script:Config=[pscustomobject]@{productProject=[pscustomobject]$binding}
         $previousRegistry=[Environment]::GetEnvironmentVariable('VIBECODING1C_MCP_REGISTRY_PATH','Process')
     }
+    It 'projects other products once and changes the optional name only when the binding changes' {
+        $setting = @{mode='own';sourceId='foreign-code'}
+        $snapshot.catalog.products += @{productId='foreign';name='Foreign';roles=@{code=$setting;graph=@{mode='own';sourceId='graph'}}}
+        $snapshot.catalog.profiles = @(@{profileId='foreign-lts';productId='foreign';name='Foreign LTS';roles=@{code=$setting}})
+        $snapshot.catalog.sources += @{sourceId='foreign-code';role='code';endpoint=@{hostId='a';serverId='code';configId='foreign'}}
+        $remote = @{id='code';family='vibecoding1c';scope='project';configId='foreign';url='http://foreign.invalid/mcp'}
+        $snapshot.registry.hosts[0].configurations += @{id='foreign'}
+        $snapshot.registry.hosts[0].servers += $remote
+        $first = Resolve-ItlProductProjectRuntimeContext $snapshot $binding
+        $first.referenceIntents.Count | Should -Be 1
+        $source = $first.referenceIntents[0]
+        $prefix = 'itl-ref-foreign-lts-code-'
+        $source.name.Substring(0, $prefix.Length) | Should -BeExactly $prefix
+        $source.name.Substring($prefix.Length) | Should -Match '^[a-f0-9]{12}$'
+        $source.url | Should -BeExactly 'http://foreign.invalid/mcp'
+        $first.endpointIntents.code.configId | Should -BeExactly 'corp'
+
+        $remote.url = 'http://replacement.invalid/mcp'
+        (Resolve-ItlProductProjectRuntimeContext $snapshot $binding).referenceIntents[0].name | Should -BeExactly $source.name
+        $snapshot.catalog.sources[-1].namespace = 'another-scope'
+        (Resolve-ItlProductProjectRuntimeContext $snapshot $binding).referenceIntents[0].name | Should -Not -BeExactly $source.name
+
+        $remote.url = 'http://foreign.invalid/mcp#invalid'
+        $result = @(Resolve-ItlProductProjectRuntimeContext $snapshot $binding 3>&1)
+        $degraded = $result[-1]
+        $degraded.referenceIntents.Count | Should -Be 0
+        $degraded.endpointIntents.code.configId | Should -BeExactly 'corp'
+        $result[0] | Should -BeOfType ([Management.Automation.WarningRecord])
+        $result[0].Message | Should -Match 'CATALOG_SOURCE_URL_INVALID'
+    }
     It 'uses registry versions and a successful legacy Code read without requiring index stamps' {
         $snapshot.registry.hosts[0].configurations[0].configurationName='PM5 CORP'
         $snapshot.registry.hosts[0].configurations[0].configurationVersion='5.0.3.59'

@@ -1355,6 +1355,11 @@ function New-VerificationCumulativeSelectionPlanCore {
                 continue
             }
             try {
+                # A partial run can advance proof.tree without refreshing this suite's receipt.
+                if ([string]$receipt[0].inputIdentity -cne (Get-VerificationObligationInputIdentity -Obligation $obligation -Treeish $currentTree)) {
+                    $pendingReceipts[$id] = "Retained suite '$id' needs a current receipt for its declared inputs; the permitted unfiltered runner supplies it."
+                    continue
+                }
                 if ([string]$receipt[0].status -ceq 'attested') { Assert-VerificationSuiteAttestation -Receipt $receipt[0]; continue }
                 # The suite's own cases are checked below; other suites' failed
                 # cases in the same run report do not unsettle this suite.

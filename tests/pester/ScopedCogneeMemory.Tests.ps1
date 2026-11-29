@@ -1653,8 +1653,10 @@ try {
         $stale[0].title | Should -BeExactly "Дефект ITL ${fixedKey}: старый обход"
         $stale[0].fixedIn | Should -BeExactly ([string]$fixedEntry.fixedIn)
         $status.Contains('fixedDefectUse') | Should -BeTrue
-        # Nothing is retired by status itself; all three titles stay listed.
-        @(@($status.index|Where-Object level -EQ organization)[0].notes).Count | Should -Be 3
+        $status.fixedDefectUse | Should -Not -Match 'retire_note'
+        $titles=@(@($status.index|Where-Object level -EQ organization)[0].notes)
+        $titles.Count | Should -Be 2
+        $titles | Should -Not -Contain "Дефект ITL ${fixedKey}: старый обход"
         # Without a registry, or with only legacy open entries, nothing is named.
         $temp=Join-Path ([IO.Path]::GetTempPath()) ('itl реестр '+[guid]::NewGuid().ToString('N')+'.json')
         try{
@@ -1665,6 +1667,36 @@ try {
             $none=Get-ItlMemoryFixedDefectNotes $index $temp
             $none.Count | Should -Be 0
         }finally{Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue}
+    }
+    It 'filters the same organization workarounds by the generation installed on each develop client' {
+        $old = $b
+        $new = New-MemoryFixture -KeepBackend
+        $key = 'GENERATIONS@fixture'
+        $organization = Get-ScopeDataset $old organization
+        $null=Add-FixtureNote $organization 'zero' 'Initial workaround.' -Title "Дефект ITL ${key}: первоначальный обход"
+        foreach ($g in 1,2,3) {
+            $null=Add-FixtureNote $organization "case-$g" "Workaround for recurrence $g." -Title "Обход — Дефект ITL $key — после $g"
+        }
+        foreach ($copy in @($old,$new)) {
+            Write-Utf8TextAtomic (Join-Path $copy.projectRoot '.agent-1c/dependency-lock.json') (@{
+                dependencies=@{workflowPackage=@{ref='develop';commit=('a'*40)}}
+            }|ConvertTo-Json -Depth 10)
+        }
+        $path = '.agents/skills/1c-workflow/references/known-defects.json'
+        Write-Utf8TextAtomic (Join-Path $old.projectRoot $path) (@{entries=@(@{incidentKey=$key;fixedIn='legacy'})}|ConvertTo-Json -Depth 8)
+        Write-Utf8TextAtomic (Join-Path $new.projectRoot $path) (@{entries=@(@{incidentKey=$key;generation=3;affects=@('develop');fixedIn='third'})}|ConvertTo-Json -Depth 8)
+
+        $oldStatus = Invoke-ItlMemoryStatus $old
+        $newStatus = Invoke-ItlMemoryStatus $new
+        $oldTitles = @(@($oldStatus.index|Where-Object level -EQ organization)[0].notes)
+        $newTitles = @(@($newStatus.index|Where-Object level -EQ organization)[0].notes)
+        $oldTitles.Count | Should -Be 3
+        $newTitles.Count | Should -Be 1
+        $oldTitles | Should -Contain "Обход — Дефект ITL $key — после 1"
+        $newTitles | Should -Contain "Обход — Дефект ITL $key — после 3"
+        @($newStatus.fixedDefectNotes).Count | Should -Be 3
+        $newStatus.fixedDefectUse | Should -Not -Match 'retire_note'
+        @($script:DocDatasets.Values | Where-Object { $_ -eq $organization.datasetId }).Count | Should -Be 4
     }
     It 'cuts an overfull project index at its level limit and counts the rest' {
         $project=Get-ProjectDataset $b

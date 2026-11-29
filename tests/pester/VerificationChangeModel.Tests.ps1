@@ -324,6 +324,87 @@ Describe 'Change mode recovery and reuse boundaries' {
             @((Start-VerificationChange).changedPaths) | Should -Contain 'src/cf/current.bsl'
         }
     }
+    It 'reruns a required Vanessa suite when its YAxUnit input changes, even after proof.tree advances' {
+        $root = Join-Path $TestDrive 'Устаревшая квитанция Vanessa'
+        New-ChangeFixture $root -WithoutCatalog
+        Enter-ChangeFixture $root {
+            $sharedInput = 'tests/yaxunit/Общие тестовые данные.bsl'
+            Write-Utf8TextAtomic -Path (Join-Path $root $sharedInput) -Value 'Procedure Shared() EndProcedure'
+            Write-Utf8TextAtomic -Path (Join-Path $root 'tests/features/Orders.feature') -Value "Функционал: Orders UI`nСценарий: Create order`nКогда Данные готовы`n"
+            Write-Utf8TextAtomic -Path (Join-Path $root 'tests/features/Reports.feature') -Value "Функционал: Reports UI`nСценарий: Show report`nКогда Данные готовы`n"
+            $catalog = @{
+                schemaVersion = 1
+                suites = @(
+                    @{ id = 'orders'; purpose = 'acceptance'; featurePaths = @('tests/features/Orders.feature'); ownerPaths = @($sharedInput) }
+                    @{ id = 'reports'; purpose = 'acceptance'; featurePaths = @('tests/features/Reports.feature'); ownerPaths = @('src/cf/other.bsl') }
+                )
+            }
+            Write-Utf8TextAtomic -Path (Join-Path $root 'tests/verification-suites.branch.json') -Value ($catalog | ConvertTo-Json -Depth 6)
+            & git -C $root add -- tests
+            & git -C $root commit -qm 'add acceptance coverage'
+            $LASTEXITCODE | Should -Be 0
+
+            $ordersJUnit = '<testsuite tests="1" failures="0" errors="0" skipped="0"><testcase name="Create order" classname="Orders UI" /></testsuite>'
+            $reportsJUnit = '<testsuite tests="1" failures="0" errors="0" skipped="0"><testcase name="Show report" classname="Reports UI" /></testsuite>'
+            $initialRun = Join-Path $root 'evidence/initial-run'
+            Write-Utf8TextAtomic -Path (Join-Path $initialRun 'junit.xml') -Value "<testsuites>$ordersJUnit$reportsJUnit</testsuites>"
+            $initialPlan = Get-ItlVanessaVerificationSelectionPlan -YAxUnitVerificationPlanned
+            Complete-VerificationSelectionProof -Plan $initialPlan -State $script:ChangeTestState -RunDirectory $initialRun
+            $script:ChangeTestState.lastVerificationStatus = 'passed'
+            $initialProof = Read-VerificationSelectionProof
+            $originalOrders = $initialProof.suiteEvidence | Where-Object id -eq 'orders'
+            $originalOrders.status | Should -BeExactly 'passed'
+
+            Write-Utf8TextAtomic -Path (Join-Path $root $sharedInput) -Value 'Procedure Shared() Message(42); EndProcedure'
+            $changePlanPath = Join-Path $root 'evidence/change.json'
+            $changePlan = @{
+                taskId = 'shared-test-change'
+                requirementPaths = @('requirements.md')
+                checks = @(@{ suiteId = 'orders' }, @{ suiteId = 'reports' })
+                paths = @(@{ path = $sharedInput; checkIds = @('vanessa/orders'); reason = 'Order creation uses this shared fixture.' })
+                criteria = @(
+                    @{ id = 'AC-01'; expectedResult = 'Current result'; decision = 'check'; checkIds = @('vanessa/orders') }
+                    @{ id = 'AC-02'; expectedResult = 'Web acceptance'; decision = 'check'; checkIds = @('vanessa/reports') }
+                )
+                retainedDispositions = @()
+            }
+            Write-Utf8TextAtomic -Path $changePlanPath -Value ($changePlan | ConvertTo-Json -Depth 8)
+            Start-VerificationChange -EvidencePath $changePlanPath | Out-Null
+            $beforeAdvance = Get-ItlVanessaVerificationSelectionPlan -YAxUnitVerificationPlanned
+
+            # Model a run by the earlier workflow that observed only the other suite.
+            $otherRun = Join-Path $root 'evidence/other-run'
+            Write-Utf8TextAtomic -Path (Join-Path $otherRun 'junit.xml') -Value $reportsJUnit
+            $otherPlan = $beforeAdvance.PSObject.Copy()
+            $otherPlan.mode = 'incremental'
+            $otherPlan.selectedSuiteIds = @('reports')
+            $otherPlan.selectedFeatureFiles = @((Join-Path $root 'tests/features/Reports.feature'))
+            Complete-VerificationSelectionProof -Plan $otherPlan -State $script:ChangeTestState -RunDirectory $otherRun
+            $advancedProof = Read-VerificationSelectionProof
+            $advancedProof.tree | Should -BeExactly (Get-VerificationSelectionEffectiveTree)
+            $advancedProof.tree | Should -Not -Be $initialProof.tree
+            ($advancedProof.suiteEvidence | Where-Object id -eq 'orders').inputIdentity | Should -BeExactly $originalOrders.inputIdentity
+
+            $retry = Get-ItlVanessaVerificationSelectionPlan -YAxUnitVerificationPlanned
+            $beforeAdvance.selectedSuiteIds | Should -Be @('orders') -Because 'an edited YAxUnit input also invalidates the Vanessa suite that owns it'
+            $retry.mode | Should -BeExactly 'incremental'
+            $retry.selectedSuiteIds | Should -Be @('orders') -Because 'an advanced proof.tree does not refresh another suite receipt'
+            Set-CurrentEventEvidence
+            $fingerprint = Get-VerificationFingerprint
+            (Get-VerificationChangeAssessment -State $script:ChangeTestState -Fingerprint $fingerprint).issues -join ' ' | Should -Match 'VERIFICATION_CHANGE_RETAINED_RUN_DUE'
+
+            $retryRun = Join-Path $root 'evidence/retry-run'
+            Write-Utf8TextAtomic -Path (Join-Path $retryRun 'junit.xml') -Value $ordersJUnit
+            Complete-VerificationSelectionProof -Plan $retry -State $script:ChangeTestState -RunDirectory $retryRun
+            $finalProof = Read-VerificationSelectionProof
+            ($finalProof.suiteEvidence | Where-Object id -eq 'orders').inputIdentity | Should -Not -Be $originalOrders.inputIdentity
+            ($finalProof.suiteEvidence | Where-Object id -eq 'reports').artifacts[0].path | Should -BeExactly 'evidence/other-run/junit.xml'
+            (Get-ItlVanessaVerificationSelectionPlan -YAxUnitVerificationPlanned).mode | Should -BeExactly 'reuse'
+            $assessment = Get-VerificationChangeAssessment -State $script:ChangeTestState -Fingerprint $fingerprint
+            $assessment.passed | Should -BeTrue -Because ($assessment.issues -join '; ')
+        }
+    }
+
     It 'runs a covering suite by default, refuses its silent omission and honours an explicit exclusion in a fresh branch' {
         $root=Join-Path $TestDrive 'Покрывающий набор с пробелами'; New-ChangeFixture $root -Retained
         Enter-ChangeFixture $root {

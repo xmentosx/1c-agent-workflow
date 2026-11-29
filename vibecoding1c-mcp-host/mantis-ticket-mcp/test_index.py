@@ -5,6 +5,7 @@ import copy
 import json
 import io
 import subprocess
+import sqlite3
 import threading
 from array import array
 from concurrent.futures import ThreadPoolExecutor
@@ -246,6 +247,223 @@ class IndexTests(unittest.TestCase):
     def search(self, query, **kwargs):
         return self.index.search(query, semantic=False, **kwargs)
 
+    def assert_cold_candidate_rank_contract(self, custom_rank=False):
+        self.api.project_list.append({"id": 2})
+        self.index.catalogs()
+        for number in range(1, 1601):
+            self.state.put_issue(ticket(number, project=1 + number % 2,
+                text=("ошибка " * (1 + number % 7)) +
+                     ("документ " * (number % 5)) + "разбор " * (number % 11)))
+        if custom_rank:
+            self.state.run("INSERT INTO search_text(search_text,rank) VALUES('rank','bm25(0.0, 7.0)')")
+        for query in ("ошибка", "ошибка документ", "разбор"):
+            for scope in (None, (1,), (1, 2)):
+                with self.subTest(query=query, scope=scope, custom_rank=custom_rank):
+                    # A fresh Index supplies genuinely empty derived caches.
+                    index = Index(self.state, self.api)
+                    result = index.search(query, semantic=False, limit=5,
+                        filters={} if scope is None else {"project_ids": list(scope)})
+                    self.assertTrue(result["ok"])
+                    self.assertTrue(result["issues"])
+                    for key, (candidates, _) in index.text_cache.values.items():
+                        _, expression, projects, window = key
+                        if projects is None:
+                            oracle = self.state.all(
+                                "SELECT id FROM search_text WHERE search_text MATCH ? ORDER BY rank LIMIT ?",
+                                (expression, window))
+                        else:
+                            marks = ",".join("?" for _ in projects)
+                            oracle = self.state.all(
+                                "SELECT search_text.id FROM search_text JOIN fragments f ON f.id=search_text.id "
+                                "JOIN issues i ON i.id=f.issue_id WHERE search_text MATCH ? "
+                                f"AND i.project_id IN ({marks}) ORDER BY rank LIMIT ?",
+                                (expression, *projects, window))
+                        self.assertEqual(candidates, tuple(row["id"] for row in oracle))
+                    if scope is not None:
+                        self.assertTrue(all(row["project"]["id"] in scope for row in result["issues"]))
+
+    def test_cold_candidate_sort_preserves_complete_native_rank_and_scope(self):
+        self.assert_cold_candidate_rank_contract()
+
+    def test_cold_candidate_sort_honors_existing_native_rank_configuration(self):
+        self.assert_cold_candidate_rank_contract(custom_rank=True)
+
+    def test_ready_vector_inventory_uses_partial_index_and_tracks_version_transitions(self):
+        # The production full-corpus reader blocked audit in DELETE mode while
+        # scanning fragment text. Keep the ready-only access path and predicate
+        # exact through both publication and invalidation, without changing SQL
+        # journal/settings or teaching the old binary a different schema.
+        self.index.refresh(1)
+        rows = self.state.all("SELECT id,version FROM fragments ORDER BY id")
+        self.assertGreaterEqual(len(rows), 2)
+        query = ("SELECT vector_id FROM fragments INDEXED BY fragments_ready_vector "
+                 "WHERE vector_id<>'' AND vector_version=version")
+        def ids():
+            with SearchReader(self.state) as reader:
+                plan = reader.all('EXPLAIN QUERY PLAN ' + query)
+                self.assertTrue(any('USING INDEX fragments_ready_vector' in row['detail'] for row in plan))
+                return {row['vector_id'] for row in reader.all(query)}
+        self.assertEqual(ids(), set())
+        with self.state.transaction():
+            self.state.run("UPDATE fragments SET vector_id='ready-one',vector_version=version WHERE id=?", (rows[0]['id'],))
+            self.state.run("UPDATE fragments SET vector_id='stale-two',vector_version='not-current' WHERE id=?", (rows[1]['id'],))
+        self.assertEqual(ids(), {'ready-one'})
+        with self.state.transaction():
+            self.state.run("UPDATE fragments SET vector_id='ready-two',vector_version=version WHERE id=?", (rows[1]['id'],))
+            self.state.run("UPDATE fragments SET version='source-changed' WHERE id=?", (rows[0]['id'],))
+        self.assertEqual(ids(), {'ready-two'})
+        self.assertEqual(self.state.db.execute('PRAGMA user_version').fetchone()[0], 1)
+        self.assertEqual(self.state.db.execute('PRAGMA journal_mode').fetchone()[0], 'delete')
+
+    def test_source_fts_lookup_is_temporary_and_atomic_through_real_full_rollback(self):
+        self.api.items[1] = ticket(text='originalmarker')
+        self.index.refresh(1)
+        schema = self.state.all('SELECT type,name,tbl_name,sql FROM main.sqlite_schema ORDER BY name')
+        before = self.state.one('SELECT * FROM issues WHERE id=1')
+        def projection():
+            return self.state.all('SELECT fts_rowid,fragment_id FROM temp.mantis_search_rowids ORDER BY fts_rowid')
+        expected = projection()
+        run = self.state.run
+        def fail_after_temp_insert(sql, args=()):
+            cursor = run(sql, args)
+            if sql == 'INSERT INTO temp.mantis_search_rowids VALUES(?,?)':
+                pages = self.state.db.execute('PRAGMA page_count').fetchone()[0]
+                self.state.db.execute(f'PRAGMA max_page_count={pages}')
+                self.state.db.execute("INSERT INTO meta VALUES('fts-full-fault',zeroblob(1048576))")
+            return cursor
+        self.api.items[1] = ticket(text='newmarker')
+        with patch.object(self.state, 'run', side_effect=fail_after_temp_insert):
+            with self.assertRaises(sqlite3.OperationalError) as caught:
+                self.index.refresh(1)
+        self.assertEqual(caught.exception.sqlite_errorcode, sqlite3.SQLITE_FULL)
+        self.assertFalse(self.state.db.in_transaction)
+        self.state.db.execute('PRAGMA max_page_count=1000000')
+        self.assertEqual(self.state.one('SELECT * FROM issues WHERE id=1'), before)
+        self.assertEqual(projection(), expected)
+        self.assertTrue(self.state.all("SELECT id FROM search_text WHERE search_text MATCH 'originalmarker'"))
+        self.assertFalse(self.state.all("SELECT id FROM search_text WHERE search_text MATCH 'newmarker'"))
+        statements = []
+        self.state.db.set_trace_callback(statements.append)
+        try:
+            self.index.refresh(1)
+            self.state.purge_issue(1)
+        finally:
+            self.state.db.set_trace_callback(None)
+        self.assertFalse(any('SELECT rowid,id FROM search_text WHERE id IN' in sql for sql in statements),
+                         'Normal update/revoke must never scan the existing FTS corpus')
+        self.assertFalse(projection())
+        self.assertFalse(self.state.all('SELECT rowid FROM search_text'))
+        self.assertEqual(self.state.all('SELECT type,name,tbl_name,sql FROM main.sqlite_schema ORDER BY name'), schema)
+        self.assertEqual(self.state.db.execute('PRAGMA user_version').fetchone()[0], 1)
+
+    def test_legacy_duplicate_fts_ids_and_arbitrary_rowids_reopen_without_main_migration(self):
+        self.index.refresh(1)
+        key = self.state.one('SELECT id FROM fragments ORDER BY id')['id']
+        self.state.run('INSERT INTO search_text(rowid,id,text) VALUES(?,?,?)', (9000000001, key, 'legacyprivatemarker'))
+        schema = self.state.all('SELECT type,name,tbl_name,sql FROM main.sqlite_schema ORDER BY name')
+        temp_store = self.state.db.execute('PRAGMA temp_store').fetchone()[0]
+        self.state.close()
+        self.state = State(self.root / 'state', self.root / 'files')
+        self.index = Index(self.state, self.api)
+        self.assertEqual(len(self.state.all('SELECT fts_rowid FROM temp.mantis_search_rowids WHERE fragment_id=?', (key,))), 2)
+        statements = []
+        self.state.db.set_trace_callback(statements.append)
+        try:
+            self.state.purge_issue(1)
+        finally:
+            self.state.db.set_trace_callback(None)
+        self.assertFalse(any('SELECT rowid,id FROM search_text WHERE id IN' in sql for sql in statements))
+        self.assertFalse(self.state.all("SELECT id FROM search_text WHERE search_text MATCH 'legacyprivatemarker'"))
+        self.assertFalse(self.state.all('SELECT * FROM temp.mantis_search_rowids'))
+        self.assertEqual(self.state.all('SELECT type,name,tbl_name,sql FROM main.sqlite_schema ORDER BY name'), schema)
+        self.assertEqual(self.state.db.execute('PRAGMA temp_store').fetchone()[0], temp_store)
+        self.assertFalse(self.state.all("SELECT name FROM main.sqlite_schema WHERE name LIKE 'mantis_search_%'"))
+
+    def test_sqlite_full_preserves_original_error_and_recovers_after_auto_rollback(self):
+        pages = self.state.db.execute("PRAGMA page_count").fetchone()[0]
+        self.state.db.execute(f"PRAGMA max_page_count={pages + 2}")
+        with self.assertRaises(sqlite3.OperationalError) as caught:
+            with self.state.transaction():
+                self.state.run("INSERT INTO meta VALUES('full-fixture',zeroblob(1048576))")
+        self.assertEqual(caught.exception.sqlite_errorcode, sqlite3.SQLITE_FULL)
+        self.assertFalse(self.state.db.in_transaction)
+        self.assertIsNone(self.state.one("SELECT value FROM meta WHERE key='full-fixture'"))
+        self.state.db.execute("PRAGMA max_page_count=1000000")
+        with self.state.transaction():
+            self.state.run("INSERT INTO meta VALUES('after-full','resumed')")
+        self.assertEqual(self.state.one("SELECT value FROM meta WHERE key='after-full'")["value"], "resumed")
+
+    def test_secondary_rollback_error_does_not_replace_original_storage_error(self):
+        real = self.state.db
+        original = sqlite3.OperationalError("disk I/O error")
+        class BrokenRollback:
+            @property
+            def in_transaction(self):
+                return real.in_transaction
+            def execute(self, sql):
+                if sql == "ROLLBACK":
+                    raise sqlite3.OperationalError("secondary rollback failure")
+                return real.execute(sql)
+        self.state.db = BrokenRollback()
+        try:
+            with self.assertLogs("mantis_state", level="ERROR"):
+                with self.assertRaises(sqlite3.OperationalError) as caught:
+                    with self.state.transaction():
+                        raise original
+            self.assertIs(caught.exception, original)
+        finally:
+            self.state.db = real
+            if real.in_transaction:
+                real.execute("ROLLBACK")
+
+    def test_sync_worker_survives_disk_error_recording_project_failure_then_resumes(self):
+        self.index.interval = 1
+        old_revision = self.state.revision()
+        sync, run = self.index.sync_project, self.state.run
+        failed = threading.Event()
+        resumed = threading.Event()
+        def disk_error(project):
+            if not failed.is_set():
+                raise sqlite3.OperationalError("disk I/O error private fixture")
+            sync(project)
+            resumed.set()
+        def fail_error_record(sql, args=()):
+            if sql.startswith("UPDATE projects SET error=") and not failed.is_set():
+                failed.set()
+                raise sqlite3.OperationalError("disk I/O error")
+            return run(sql, args)
+        with patch.object(self.index, "sync_project", side_effect=disk_error), patch.object(self.state, "run", side_effect=fail_error_record):
+            self.index.start()
+            try:
+                self.assertTrue(failed.wait(3), "Original tick/error-recording storage failure must be reached")
+                deadline = time.monotonic() + 1
+                while self.index.worker_health()["state"] != "retrying" and time.monotonic() < deadline:
+                    time.sleep(.01)
+                health = self.index.worker_health()
+                self.assertTrue(health["sync_alive"])
+                self.assertEqual(health["state"], "retrying")
+                self.assertEqual(health["last_error"]["type"], "OperationalError")
+                self.assertNotIn("private", json.dumps(health))
+                self.assertTrue(resumed.wait(4), "The same worker must continue the original project after resource recovery")
+            finally:
+                self.index.stop.set()
+                self.index.worker.join(3)
+        self.assertFalse(self.index.worker.is_alive())
+        self.assertIsNotNone(self.state.one("SELECT id FROM issues WHERE id=1"))
+        self.assertGreaterEqual(self.state.revision(), old_revision)
+        self.assertEqual(self.index.sync_status["consecutive_failures"], 0)
+        self.assertIsNotNone(self.index.sync_status["last_success_at"])
+        self.assertEqual(self.state.all("SELECT * FROM charges"), [])
+
+    def test_failed_vector_backend_is_visible_without_touching_spool(self):
+        self.index.vectors = MemoryVectors()
+        self.index.vectors.failed = True
+        health = self.index.worker_health()
+        self.assertTrue(health["vector_write_failed"])
+        self.assertTrue(health["restart_required"])
+        self.assertFalse(health["sync_alive"])
+        self.assertEqual(self.index._flush_due_embeddings(force=True), 0)
+
     def test_local_cache_reuses_candidates_across_filters_and_pages(self):
         for issue_id in range(1, 8):
             self.state.put_issue(ticket(issue_id, project=1 if issue_id < 5 else 2, text="Загрузка Excel"))
@@ -265,6 +483,35 @@ class IndexTests(unittest.TestCase):
         self.assertEqual([5, 6, 7], [i["id"] for i in filtered["issues"]])
         self.assertEqual(2, second["local_cache"]["text_hits"])
         self.assertGreater(second["local_cache"]["card_hits"], 0)
+
+    def test_filtered_mode_skips_unrelated_cards_and_keeps_warm_pages(self):
+        eligible = {5, 17}
+        for number in range(1, 44):
+            value = ticket(number, text="needle")
+            if number in eligible:
+                value["notes"] = [{"id": number + 100, "text": "needle"}]
+            self.state.put_issue(value)
+        read = SearchReader.all
+        card_ids = set()
+        def measured(reader, sql, args=()):
+            if "AS card FROM issues" in sql:
+                card_ids.update(args)
+            return read(reader, sql, args)
+        with patch.object(SearchReader, "all", measured):
+            first = self.search("needle", mode="comments", limit=1)
+        self.assertEqual(card_ids, eligible,
+                         "Filtered reads must not parse JSON of issues with no eligible source")
+        self.assertEqual(len(first["issues"]), 1)
+        self.assertTrue(first["next_cursor"])
+        card_ids.clear()
+        with patch.object(SearchReader, "all", measured):
+            second = self.search("needle", mode="comments", limit=1, cursor=first["next_cursor"])
+        self.assertFalse(card_ids, "The following page must retain the original warm-card contract")
+        self.assertEqual({r["id"] for r in first["issues"] + second["issues"]}, eligible)
+        self.assertTrue(all(m["type"] == "comment" for r in first["issues"] + second["issues"] for m in r["matches"]))
+        oracle = tuple(r['id'] for r in self.state.all(
+            "SELECT id FROM search_text WHERE search_text MATCH 'needle' ORDER BY rank LIMIT 10000"))
+        self.assertEqual(next(iter(self.index.text_cache.values.values()))[0], oracle)
 
     def test_cached_candidates_follow_source_changes_and_revocation(self):
         self.state.put_issue(ticket(text="atlas"))
@@ -298,13 +545,14 @@ class IndexTests(unittest.TestCase):
         result = self.search("atlas", filters={"status": 10, "handler_id": 5})
         self.assertEqual(10, result["issues"][0]["status"]["id"])
 
-    def test_local_cache_keeps_concurrent_snapshot_version(self):
+    def test_local_cache_cannot_emit_superseded_content_at_the_final_fence(self):
         self.state.put_issue(ticket(text="atlas"))
         self.search("atlas")  # warm both caches before a concurrent writer
         changed = ticket(text="atlas next")
         changed["summary"] = "Следующая версия"
         old = self.search_with_concurrent_index_write("atlas", lambda: self.state.put_issue(changed), owns_transaction=True)
-        self.assertEqual("Решение проблемы", old["issues"][0]["summary"])
+        self.assertFalse(old["issues"], "An old SQL snapshot cannot emit a superseded fragment")
+        self.assertIn("source_changed_during_search", old["freshness"])
         fresh = self.search("atlas")
         self.assertEqual("Следующая версия", fresh["issues"][0]["summary"])
         self.assertEqual(1, fresh["local_cache"]["text_misses"])
@@ -1424,7 +1672,7 @@ class IndexTests(unittest.TestCase):
         self.assertEqual([issue["id"] for issue in result["issues"]], [1])
         self.assertTrue(self.search("другойфайл", mode="attachment_contents")["issues"])
 
-    def test_attachment_removal_after_snapshot_affects_the_next_search(self):
+    def test_attachment_removal_after_snapshot_also_fences_the_inflight_search(self):
         self.api.items[1]["attachments"] = [{"id": 91, "filename": "first.pdf", "size": 12}]
         self.index.refresh(1)
         info = file_descriptors(self.api.items[1])[91]
@@ -1434,7 +1682,7 @@ class IndexTests(unittest.TestCase):
         result = self.search_with_concurrent_index_write("уникальныйпервый",
             lambda: self.state.drop_attachment(1, 91), owns_transaction=True, mode="attachment_contents")
         self.assertTrue(result["ok"])
-        self.assertEqual(result["issues"][0]["matches"][0]["file_id"], 91)
+        self.assertFalse(result["issues"], "Confirmed removal must fence this in-flight response, not just its successor")
         next_result = self.search("уникальныйпервый", mode="attachment_contents")
         self.assertTrue(next_result["ok"])
         self.assertFalse(next_result["issues"])
@@ -1511,7 +1759,7 @@ class IndexTests(unittest.TestCase):
         self.assertEqual(len(set(written)), 4, "Do not starve behind the already imported prefix")
         self.assertEqual(self.state.one("SELECT import_verify FROM projects WHERE id=1")["import_verify"], 1)
 
-    def test_metadata_change_during_search_returns_the_original_snapshot(self):
+    def test_metadata_change_during_search_is_fenced_before_the_response(self):
         self.index.refresh(1)
         changed = ticket()
         changed["summary"] = "Changed concurrently"
@@ -1521,7 +1769,7 @@ class IndexTests(unittest.TestCase):
         result = self.search_with_concurrent_index_write("решения", update)
         self.assertTrue(result["ok"])
         self.assertEqual(result["read_view"], "index_snapshot")
-        self.assertEqual(result["issues"][0]["summary"], ticket()["summary"])
+        self.assertFalse(result["issues"], "The final version fence must reject the old card as well as old source fragments")
         self.assertEqual(self.search("решения")["issues"][0]["summary"], changed["summary"])
 
     def test_compact_search_does_not_load_unmatched_comment_bodies(self):

@@ -1169,6 +1169,7 @@ function Get-MantisTicketServerDefinition {
             [ordered]@{ name = "MANTIS_SYNC_PROJECT_IDS"; from = "MANTIS_SYNC_PROJECT_IDS"; default = ""; required = $false },
             [ordered]@{ name = "MANTIS_MONTHLY_BUDGET_USD"; from = "MANTIS_MONTHLY_BUDGET_USD"; default = "5"; required = $false },
             [ordered]@{ name = "MANTIS_WRITE_ENABLED"; from = "MANTIS_WRITE_ENABLED"; default = "false"; required = $false },
+            [ordered]@{ name = "MANTIS_WORKFLOW_FEEDBACK_SCOPE"; from = "MANTIS_WORKFLOW_FEEDBACK_SCOPE"; default = "disabled"; required = $false },
             [ordered]@{ name = "MANTIS_ATTACHMENT_EXTRACT_ENABLED"; from = "MANTIS_ATTACHMENT_EXTRACT_ENABLED"; default = "false"; required = $false },
             [ordered]@{ name = "MANTIS_OPENROUTER_API_KEY"; from = "MANTIS_OPENROUTER_API_KEY"; default = ""; required = $false },
             [ordered]@{ name = "MANTIS_TIMEOUT_SECONDS"; from = "MANTIS_TIMEOUT_SECONDS"; default = "20"; required = $false },
@@ -2205,6 +2206,7 @@ function Get-HostLocalValues {
         MANTIS_SYNC_PROJECT_IDS = ((As-Array (Get-ObjectValue -Object $mantis -Name "syncProjectIds" -Default @())) -join ",")
         MANTIS_MONTHLY_BUDGET_USD = [string](Get-ObjectValue -Object $mantis -Name "monthlyBudgetUsd" -Default "5")
         MANTIS_WRITE_ENABLED = (ConvertTo-HostEnvBool -Value (Get-ObjectValue -Object $mantis -Name "writeEnabled" -Default $false) -Default $false)
+        MANTIS_WORKFLOW_FEEDBACK_SCOPE = $(if ((Get-ObjectValue -Object $mantis -Name "workflowFeedbackScope" -Default "disabled") -ceq "isolated") { "isolated" } else { "disabled" })
         MANTIS_ATTACHMENT_EXTRACT_ENABLED = (ConvertTo-HostEnvBool -Value (Get-ObjectValue -Object $mantis -Name "attachmentExtractEnabled" -Default $false) -Default $false)
         MANTIS_TIMEOUT_SECONDS = [string](Get-ObjectValue -Object $mantis -Name "timeoutSeconds" -Default "20")
         MANTIS_MAX_ATTACHMENT_BYTES = [string](Get-ObjectValue -Object $mantis -Name "maxAttachmentBytes" -Default "26214400")

@@ -129,7 +129,12 @@ class MantisTicketServerTests(unittest.TestCase):
         runtime = Runtime.__new__(Runtime)
         result = {"ok": True, "issues": [{"id": 1}], "next_cursor": "", "timing_ms": {"total": 5}}
         index = mock.Mock()
-        index.search.return_value = result
+        def searched(*args, **kwargs):
+            # Match the real Index's durable audit/final-fence continuation;
+            # keep every original transport/timing/once-only audit assertion.
+            kwargs["_audit"](result)
+            return result
+        index.search.side_effect = searched
         index.state.audit.return_value = {"audit_lock_wait": 3, "audit_write": 2}
         runtime.index = index
         mcp = FakeFastMCP("fixture")
@@ -176,7 +181,7 @@ class MantisTicketServerTests(unittest.TestCase):
         self.assertEqual(mcp.name, "mantis-ticket")
         self.assertIs(mcp.options.get("stateless_http"), True)
         self.assertEqual(mcp.registered_tools, ["read_ticket", "read_comments", "ticket_history", "get_attachment", "health", "search_tickets",
-                                                "mantis_metadata", "execute_write", "write_operation", "index_control"])
+                                                "mantis_metadata", "execute_write", "write_operation", "index_control", "workflow_feedback"])
 
     def test_history_pages_visible_fields_and_hides_note_events(self):
         with tempfile.TemporaryDirectory() as tmp:

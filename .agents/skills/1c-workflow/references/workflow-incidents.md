@@ -23,17 +23,12 @@ archive below before investigating a known workflow incident again. A matching
 note, entry or message is a lead, not proof that its cause or remedy applies to
 this project.
 
-An ITL defect workaround belongs to every project that uses ITL, so it lives in
-organization memory until a release fixes the defect, never in project, product
-or workplace notes or in the AI client's own memory. Reuse a recalled note.
-For a new defect, save one `organization` note: title
-`Дефект ITL <CODE>@<owner>: <the workaround in a few words>`, the workaround
-with its conditions and ITL version as the fact, `applicability.incidentKey`
-set to the same key, the handoff report as evidence. Apply the workaround in the
-current task, write the handoff report under the boundaries below, and tell the
-user in one line: `это дефект ITL, отчёт для разработчика: <path>`. After an
-update that fixes it, `memory_status` lists the note under `fixedDefectNotes`;
-retire it then.
+Apply the verified workaround in the current task and save a local handoff
+under the boundaries below. Keep shared workarounds in organization memory
+with their conditions and observed generation. Follow [workflow feedback](workflow-feedback.md)
+to record the note, share a permitted report and show the user its result.
+A released fix hides obsolete workaround generations in the installation that
+contains it. Preserve the shared note for installations that still need it.
 
 ## Choose a concrete continuation
 

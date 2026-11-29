@@ -11,7 +11,9 @@ import re
 import sqlite3
 import threading
 import time
+import weakref
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -106,6 +108,53 @@ def file_descriptors(issue):
     return result
 
 
+@dataclass(frozen=True)
+class SearchLookup:
+    connection: sqlite3.Connection
+    owner: State
+    revision: int
+    epoch: int
+    schema: int
+
+
+class _LookupCursor(sqlite3.Cursor):
+    def execute(self, sql, parameters=()):
+        self.connection._before_lookup_sql(sql)
+        return super().execute(sql, parameters)
+
+    def executemany(self, sql, parameters):
+        self.connection._before_lookup_sql(sql)
+        return super().executemany(sql, parameters)
+
+    def executescript(self, script):
+        self.connection._before_lookup_sql(script, script=True)
+        return super().executescript(script)
+
+
+class _LookupConnection(sqlite3.Connection):
+    def _before_lookup_sql(self, sql, *, script=False):
+        reference = getattr(self, '_lookup_owner', None)
+        owner = reference() if reference is not None else None
+        if owner is not None:
+            owner._before_lookup_sql(sql, script=script)
+
+    def cursor(self, factory=None):
+        if factory is not None:
+            # Preserve custom cursor behavior, but do not attest its unknown
+            # future writes with the optional identity hint.
+            self._before_lookup_sql('', script=True)
+        return super().cursor(_LookupCursor if factory is None else factory)
+
+    def execute(self, sql, parameters=()):
+        return self.cursor().execute(sql, parameters)
+
+    def executemany(self, sql, parameters):
+        return self.cursor().executemany(sql, parameters)
+
+    def executescript(self, script):
+        return self.cursor().executescript(script)
+
+
 class State:
     def __init__(self, root: Path, attachments: Path, clock=time.time):
         self.root = Path(root).resolve()
@@ -119,6 +168,10 @@ class State:
             raise RuntimeError("Unrecognized non-empty state directory; configure a separate empty Mantis statePath")
         self.clock = clock
         self.lock = threading.RLock()
+        self._lookup_ready = self._lookup_trusted = self._lookup_statement = False
+        self._lookup_changes = self._lookup_epoch = self._lookup_writes = 0
+        self._lookup_statement_thread = None
+        self._lookup_cache = None
         self.owner_file = (self.root / "owner.lock").open("a+b")
         self.owner_file.seek(0)
         try:
@@ -139,7 +192,9 @@ class State:
             if not marker.exists():
                 marker.write_text(encode({"owner": OWNER}), encoding="utf-8")
             existing_database = (self.root / "mantis.sqlite").exists()
-            self.db = sqlite3.connect(str(self.root / "mantis.sqlite"), check_same_thread=False, isolation_level=None, timeout=10)
+            self.db = sqlite3.connect(str(self.root / "mantis.sqlite"), check_same_thread=False,
+                                      isolation_level=None, timeout=10, factory=_LookupConnection)
+            self.db._lookup_owner = weakref.ref(self)
             self.db.row_factory = sqlite3.Row
             version = self.db.execute("PRAGMA user_version").fetchone()[0]
             if version not in (0, SCHEMA_VERSION):
@@ -170,10 +225,20 @@ class State:
                 CREATE INDEX IF NOT EXISTS fragments_issue ON fragments(issue_id);
                 CREATE INDEX IF NOT EXISTS fragments_kind ON fragments(kind);
                 CREATE INDEX IF NOT EXISTS fragments_filename_lookup ON fragments(folded,id) WHERE kind='filename';
+                CREATE INDEX IF NOT EXISTS fragments_filename_scope ON fragments(folded,id,issue_id) WHERE kind='filename';
                 CREATE INDEX IF NOT EXISTS fragments_vector ON fragments(vector_id);
+                CREATE INDEX IF NOT EXISTS fragments_ready_vector ON fragments(vector_id)
+                    WHERE vector_id<>'' AND vector_version=version;
                 CREATE INDEX IF NOT EXISTS fragments_pending ON fragments(id) WHERE version<>vector_version;
                 CREATE INDEX IF NOT EXISTS issues_search ON issues(id,hash,verified);
+                CREATE INDEX IF NOT EXISTS issues_search_scope ON issues(id,hash,verified,project_id);
                 CREATE INDEX IF NOT EXISTS issues_modified ON issues(modified DESC,id);
+                CREATE INDEX IF NOT EXISTS issues_project_search ON issues(project_id,modified DESC,id);
+                CREATE INDEX IF NOT EXISTS fragments_search_owner ON fragments(id,issue_id);
+                CREATE INDEX IF NOT EXISTS fragments_search_card ON fragments(id,issue_id,version,kind);
+                -- Opt-in for new readers; old exact-ID selectors keep their
+                -- original fragment row order. Every valid TEXT kind qualifies.
+                CREATE INDEX IF NOT EXISTS fragments_search_issue ON fragments(issue_id,kind,id) WHERE kind>='';
                 CREATE VIRTUAL TABLE IF NOT EXISTS search_text USING fts5(id UNINDEXED, text, tokenize='unicode61');
                 CREATE TABLE IF NOT EXISTS vector_deletes(id TEXT PRIMARY KEY);
                 CREATE TABLE IF NOT EXISTS embedding_spool(fragment_id TEXT PRIMARY KEY,
@@ -211,7 +276,31 @@ class State:
             # An older index has no durable pause bit. Upgrading it starts paused
             # so a restarted worker cannot grow the disk before qualification.
             self.run("INSERT OR IGNORE INTO meta VALUES('index_paused',?)", ("1" if existing_database else "0",))
+            # Rebuildable connection-local lookup, never durable authority or
+            # a format migration. FTS5's UNINDEXED id otherwise scans all text
+            # under a source transaction and blocks unrelated audit/readers.
+            # TEMP changes share the SAME SQL rollback as the canonical FTS
+            # insert/delete. Old binaries reopen the unchanged main database.
+            self.db.executescript("""
+                -- No affinity: preserve the native type of private legacy IDs.
+                CREATE TEMP TABLE mantis_search_rowids(fts_rowid INTEGER PRIMARY KEY, fragment_id NOT NULL);
+                CREATE INDEX temp.mantis_search_fragment ON mantis_search_rowids(fragment_id);
+                INSERT INTO temp.mantis_search_rowids SELECT rowid,id FROM main.search_text;
+            """)
+            self._lookup_changes = self.db.total_changes
+            self._lookup_schema = self.db.execute('PRAGMA schema_version').fetchone()[0]
+            self._lookup_temp_schema = self.db.execute('PRAGMA temp.schema_version').fetchone()[0]
+            # The optimized native rowid/rank plan is qualified for canonical
+            # TEXT IDs. Other native types keep the original FTS rank path.
+            self._lookup_trusted = (not self.one("SELECT 1 FROM sqlite_schema WHERE type='trigger' LIMIT 1") and
+                                   not self.one("SELECT 1 FROM temp.mantis_search_rowids WHERE typeof(fragment_id)<>'text' LIMIT 1"))
+            self._lookup_ready = True
+            if self._lookup_trusted:
+                initial = self.search_lookup_snapshot()
+                if initial is not None:
+                    initial.connection.close()
         except Exception:
+            self._lookup_cache = None
             if hasattr(self, "db"):
                 self.db.close()
             self.owner_file.close()
@@ -219,22 +308,37 @@ class State:
 
     def close(self):
         with self.lock:
+            self._lookup_trusted = False
+            self._lookup_epoch += 1
+            self._lookup_cache = None
             self.db.close()
             self.owner_file.close()
 
     @contextmanager
     def transaction(self):
         with self.lock:
+            self._notice_unowned_lookup_changes()
             started = time.monotonic()
             caller = inspect.currentframe().f_back.f_code.co_name
             self.db.execute("BEGIN IMMEDIATE")
             try:
                 yield
+                self._notice_unowned_lookup_changes()
+                self._lookup_statement = True
                 self.db.execute("COMMIT")
             except BaseException:
-                self.db.execute("ROLLBACK")
+                # SQLITE_FULL/IOERR can already have rolled the transaction back.
+                # A secondary rollback failure must never hide the original cause.
+                if self.db.in_transaction:
+                    try:
+                        self._lookup_statement = True
+                        self.db.execute("ROLLBACK")
+                    except sqlite3.Error:
+                        logging.getLogger(__name__).error("Mantis transaction rollback failed")
                 raise
             finally:
+                self._lookup_changes = getattr(self.db, 'total_changes', None)
+                self._lookup_statement = False
                 elapsed = time.monotonic() - started
                 if elapsed > 10:
                     logging.getLogger(__name__).warning(
@@ -242,11 +346,129 @@ class State:
 
     def run(self, sql, args=()):
         with self.lock:
-            return self.db.execute(sql, args)
+            self._notice_unowned_lookup_changes()
+            self._lookup_statement = True
+            self._lookup_statement_thread = threading.get_ident()
+            try:
+                return self.db.execute(sql, args)
+            finally:
+                self._lookup_changes = getattr(self.db, 'total_changes', None)
+                self._lookup_statement = False
+                self._lookup_statement_thread = None
+
+    def _before_lookup_sql(self, sql, *, script=False):
+        # Observe default connection AND cursor writes before SQLite starts
+        # them. A raw cursor can otherwise change FTS while another thread's
+        # owned audit masks the total_changes gap and later publishes its count.
+        if not self._lookup_ready:
+            return
+        owned = self._lookup_statement and self._lookup_statement_thread == threading.get_ident()
+        first = sql.lstrip().split(None, 1)[0].upper() if sql.strip() else ''
+        if not script and first in {'SELECT', 'EXPLAIN', 'PRAGMA', 'BEGIN', 'COMMIT',
+                                     'END', 'ROLLBACK', 'SAVEPOINT', 'RELEASE'}:
+            return
+        sensitive = any(name in sql.lower() for name in ('search_text', 'mantis_search_rowids'))
+        if script or not owned or sensitive:
+            self._lookup_epoch += 1
+            if script or not owned or not self._lookup_writes:
+                self._lookup_trusted = False
+
+    def _notice_unowned_lookup_changes(self):
+        # Raw/private SQL remains supported through the native FTS read path.
+        # It must never authorize a cached ID after an unversioned rowid reuse.
+        changes = getattr(self.db, 'total_changes', None)
+        if self._lookup_ready and (changes is None or changes != self._lookup_changes):
+            self._lookup_trusted = False
+            self._lookup_epoch += 1
+            self._lookup_changes = changes
+
+    @contextmanager
+    def _search_projection_write(self):
+        with self.lock:
+            self._notice_unowned_lookup_changes()
+            self._lookup_writes += 1
+            try:
+                yield
+            finally:
+                self._lookup_writes -= 1
+
+    def search_lookup_snapshot(self):
+        # Retain ONE immutable copy of the existing TEMP hint. A busy audit or
+        # publication need not force random native content reads when identity
+        # is unchanged. Refresh only under the existing owner lock; clone only
+        # from the frozen copy, BEFORE the reader's main transaction.
+        cached = self._lookup_cache
+        if self.lock.acquire(blocking=False):
+            try:
+                self._notice_unowned_lookup_changes()
+                if not self._lookup_trusted or self.db.in_transaction:
+                    return None
+                schema = self.db.execute('PRAGMA schema_version').fetchone()[0]
+                temp_schema = self.db.execute('PRAGMA temp.schema_version').fetchone()[0]
+                if schema != self._lookup_schema or temp_schema != self._lookup_temp_schema:
+                    self._lookup_trusted = False
+                    return None
+                revision = self.source_revision()
+                if cached is None or cached.revision != revision or cached.epoch != self._lookup_epoch:
+                    frozen = sqlite3.connect(':memory:', check_same_thread=False)
+                    try:
+                        self.db.backup(frozen, name='temp')
+                        frozen.execute('PRAGMA query_only=ON')
+                    except BaseException:
+                        frozen.close()
+                        raise
+                    cached = SearchLookup(frozen, self, revision, self._lookup_epoch, schema)
+                    self._lookup_cache = cached
+            finally:
+                self.lock.release()
+        if cached is None or not self.search_lookup_current(cached):
+            return None
+        snapshot = sqlite3.connect(':memory:')
+        try:
+            # The local reference keeps this immutable source alive even when
+            # another thread replaces the cache or closes State. Never close
+            # a retained source underneath a concurrent backup.
+            cached.connection.backup(snapshot)
+            snapshot.execute('PRAGMA query_only=ON')
+            if not self.search_lookup_current(cached):
+                snapshot.close()
+                return None
+            return SearchLookup(snapshot, self, cached.revision, cached.epoch, cached.schema)
+        except BaseException:
+            snapshot.close()
+            raise
+
+    def search_lookup_current(self, lookup):
+        # No lock or writer SQL here: the caller already holds a main read txn.
+        # An owned audit/COMMIT can be between its changes and counter update;
+        # FTS changes additionally advance the epoch BEFORE their statement.
+        epoch = self._lookup_epoch
+        if lookup.owner is not self or not self._lookup_trusted or lookup.epoch != epoch:
+            return False
+        try:
+            changes_current = self._lookup_statement or getattr(self.db, 'total_changes', None) == self._lookup_changes
+        except sqlite3.ProgrammingError:  # Graceful owner shutdown raced this read.
+            return False
+        return bool(changes_current and self._lookup_trusted and self._lookup_epoch == epoch)
 
     def all(self, sql, args=()):
         with self.lock:
-            return [dict(row) for row in self.db.execute(sql, args).fetchall()]
+            self._notice_unowned_lookup_changes()
+            before = getattr(self.db, 'total_changes', None)
+            if self._lookup_ready and 'search_text' in sql.lower():
+                self._lookup_epoch += 1
+            self._lookup_statement = True
+            self._lookup_statement_thread = threading.get_ident()
+            try:
+                return [dict(row) for row in self.db.execute(sql, args).fetchall()]
+            finally:
+                # A canonical FTS read can flush its pending index internally.
+                # Raw/private mutation through all() is never lookup authority.
+                if getattr(self.db, 'total_changes', None) != before and not self._lookup_writes:
+                    self._lookup_trusted = False
+                self._lookup_changes = getattr(self.db, 'total_changes', None)
+                self._lookup_statement = False
+                self._lookup_statement_thread = None
 
     def one(self, sql, args=()):
         rows = self.all(sql, args)
@@ -261,6 +483,54 @@ class State:
     def changed(self, *, source=True):
         self.run("UPDATE meta SET value=CAST(value AS INTEGER)+1 WHERE key IN ('revision','source_revision')"
                  if source else "UPDATE meta SET value=CAST(value AS INTEGER)+1 WHERE key='revision'")
+
+    def maintenance_update(self, **values):
+        """Additive v1 meta only; no second queue, schema or pointer format."""
+        with self.lock:
+            row = self.one("SELECT value FROM meta WHERE key='vector_maintenance'")
+            status = json.loads(row["value"]) if row else {"version": 1, "phase": "idle", "oldest_at": None}
+            status.update(values)
+            self.run("INSERT OR REPLACE INTO meta VALUES('vector_maintenance',?)", (encode(status),))
+            return status
+
+    def maintenance_pending(self):
+        with self.lock:
+            status = self.maintenance_status()
+            if status["oldest_at"] is None:
+                # Existing v1 deletes have no timestamp. Tombstones retain the
+                # original revoke time; for legacy vector-only debt adoption
+                # starts now and is explicitly recorded, never on every retry.
+                row = self.one("SELECT MIN(created) AS oldest FROM tombstones WHERE cleanup=1")
+                oldest = row["oldest"] if row and row["oldest"] is not None else self.clock()
+                legacy = bool((row and row["oldest"] is not None) or self.one("SELECT 1 FROM vector_deletes LIMIT 1"))
+                return self.maintenance_update(oldest_at=oldest, deadline_at=oldest + 3600,
+                                               phase="pending", legacy_debt_adopted=legacy)
+            return status
+
+    def queue_vector_delete(self, key):
+        # Callers own the source/spool transaction: first debt time and the
+        # intent commit together, including revoke during an in-flight flush.
+        self.maintenance_pending()
+        self.run("INSERT OR IGNORE INTO vector_deletes VALUES(?)", (key,))
+
+    def maintenance_completed(self):
+        with self.lock:
+            if self.one("SELECT 1 FROM vector_deletes LIMIT 1") or self.one(
+                    "SELECT 1 FROM tombstones WHERE cleanup=1 LIMIT 1"):
+                return self.maintenance_status()
+            return self.maintenance_update(phase="idle", oldest_at=None, deadline_at=None,
+                                           reason="", candidate=None, failures=0, retry_at=None)
+
+    def maintenance_status(self):
+        row = self.one("SELECT value FROM meta WHERE key='vector_maintenance'")
+        status = json.loads(row["value"]) if row else {"version": 1, "phase": "idle", "oldest_at": None}
+        oldest, deadline = status.get("oldest_at"), status.get("deadline_at")
+        return {**status, "age_seconds": max(0, self.clock() - oldest) if oldest is not None else 0,
+                "deadline_missed": bool(deadline is not None and self.clock() > deadline),
+                "continuation": ("Free capacity without deleting protected evidence; the same owner rechecks admission"
+                    if status["phase"] == "deferred" else
+                    "Inspect retained failure; pause and use existing compact_vectors or restart the same owner after diagnosis"
+                    if status["phase"] == "failed" else "Observe the existing Mantis maintenance worker")}
 
     def audit(self, actor, action, target, outcome):
         started = time.monotonic()
@@ -323,7 +593,7 @@ class State:
             self._remove_fragments([old[key] for key in removed])
             for row in replacements:
                 self.run("INSERT INTO fragments(id,issue_id,kind,note_id,file_id,source,text,folded,version) VALUES(?,?,?,?,?,?,?,?,?)", row)
-                self.run("INSERT INTO search_text(id,text) VALUES(?,?)", (row[0], row[6]))
+                self._insert_search_row(row[0], row[6])
             for file_id, info in visible.items():
                 previous_extract = extracted.get(file_id)
                 if not previous_extract or previous_extract["descriptor"] != info["descriptor"]:
@@ -344,18 +614,51 @@ class State:
             self.changed()
         return True
 
+    def _insert_search_row(self, key, text):
+        with self._search_projection_write():
+            if not isinstance(key, str):
+                self._lookup_trusted = False
+            rowid = self.run("INSERT INTO search_text(id,text) VALUES(?,?)", (key, text)).lastrowid
+            self.run("INSERT INTO temp.mantis_search_rowids VALUES(?,?)", (rowid, key))
+
+    def _search_rowids(self, ids):
+        with self._search_projection_write():
+            return self._search_rowids_owned(ids)
+
+    def _search_rowids_owned(self, ids):
+        placeholders = ",".join("?" for _ in ids)
+        hints = self.all(f"SELECT fts_rowid FROM temp.mantis_search_rowids WHERE fragment_id IN ({placeholders})", ids)
+        keys, found, rows = set(ids), set(), []
+        for start in range(0, len(hints), 400):
+            part = [r["fts_rowid"] for r in hints[start:start + 400]]
+            for row in self.all("SELECT rowid,id FROM search_text WHERE rowid IN (" + ",".join("?" for _ in part) + ")", part):
+                # The derived lookup never authorizes a delete of another ID.
+                if row["id"] in keys:
+                    rows.append(row); found.add(row["id"])
+        missing = list(keys - found)
+        if missing:
+            # Preserve private legacy SQL seed/import compatibility. Canonical
+            # writers above and startup populate every row, including duplicate
+            # legacy IDs; normal update/revoke never enters this corpus scan.
+            for row in self.all("SELECT rowid,id FROM search_text WHERE id IN (" + ",".join("?" for _ in missing) + ")", missing):
+                with self._search_projection_write():
+                    self.run("INSERT OR REPLACE INTO temp.mantis_search_rowids VALUES(?,?)", (row["rowid"], row["id"]))
+                rows.append(row)
+        return rows
+
     def _remove_fragments(self, rows):
-        # FTS5's UNINDEXED id is not an ordinary indexed column. Resolve old
-        # rowids once per batch, then delete by rowid. A new fragment never
-        # scans the existing corpus. Existing v1 databases need no rebuild.
+        # Resolve exact legacy/canonical FTS rowids through the State-local
+        # index. All FTS data writes still go through the virtual-table API.
         for start in range(0, len(rows), 400):
             batch = rows[start:start + 400]
             ids = [row["id"] for row in batch]
             placeholders = ",".join("?" for _ in ids)
             spooled = {(row["fragment_id"], row["version"]) for row in self.all(
                 f"SELECT fragment_id,version FROM embedding_spool WHERE fragment_id IN ({placeholders})", ids)}
-            for row in self.all(f"SELECT rowid FROM search_text WHERE id IN ({placeholders})", ids):
-                self.run("DELETE FROM search_text WHERE rowid=?", (row["rowid"],))
+            for row in self._search_rowids(ids):
+                with self._search_projection_write():
+                    self.run("DELETE FROM search_text WHERE rowid=?", (row["rowid"],))
+                    self.run("DELETE FROM temp.mantis_search_rowids WHERE fts_rowid=?", (row["rowid"],))
             for row in batch:
                 # A flush can have read a paid vector from the spool but not
                 # published its SQLite version yet. Queue its deterministic ID
@@ -363,7 +666,7 @@ class State:
                 key = row["vector_id"] or (digest([row["id"], row["version"]])
                                             if (row["id"], row["version"]) in spooled else "")
                 if key:
-                    self.run("INSERT OR IGNORE INTO vector_deletes VALUES(?)", (key,))
+                    self.queue_vector_delete(key)
                 self.run("DELETE FROM embedding_spool WHERE fragment_id=?", (row["id"],))
                 self.run("DELETE FROM fragments WHERE id=?", (row["id"],))
 
@@ -430,7 +733,7 @@ class State:
                 self.run("INSERT INTO fragments(id,issue_id,kind,note_id,file_id,source,text,folded,version)"
                          " VALUES(?,?,?,?,?,?,?,?,?)", (key,issue_id,"attachment_content",info["note_id"],file_id,
                          source,text,text.casefold(),digest([PROFILE,text])))
-                self.run("INSERT INTO search_text(id,text) VALUES(?,?)", (key,text))
+                self._insert_search_row(key, text)
             self.run("UPDATE attachment_extracts SET status=?,content_hash=?,segments=?,error=?,retry_at=0,updated=? "
                      "WHERE issue_id=? AND file_id=?", (result["status"],content_hash,encode(segments),
                      str(result.get("reason") or "")[:80],self.clock(),issue_id,file_id))
@@ -498,6 +801,7 @@ class State:
     def _purge_issue(self, issue_id, project_id=0):
         previous = self.one("SELECT project_id FROM issues WHERE id=?", (issue_id,))
         project_id = previous["project_id"] if previous else project_id
+        self.maintenance_pending()
         self.run("INSERT OR REPLACE INTO tombstones VALUES(?,?,?,1)", (issue_id, project_id, self.clock()))
         self._remove_fragments(self.all("SELECT * FROM fragments WHERE issue_id=?", (issue_id,)))
         self.run("DELETE FROM attachment_extracts WHERE issue_id=?", (issue_id,))
@@ -576,9 +880,12 @@ class SearchReader:
     attachment_status = State.attachment_status
     revision = State.revision
     source_revision = State.source_revision
+    maintenance_status = State.maintenance_status
 
     def __init__(self, state: State):
         self.clock = state.clock
+        self._lookup_owner = state
+        self._fts_lookup = None
         self.db = sqlite3.connect((state.root / "mantis.sqlite").as_uri() + "?mode=ro",
                                   uri=True, timeout=2)
         self.db.row_factory = sqlite3.Row
@@ -588,7 +895,51 @@ class SearchReader:
         return self
 
     def __exit__(self, *args):
-        self.db.close()
+        try:
+            if self._fts_lookup is not None:
+                self._fts_lookup.connection.close()
+                self._fts_lookup = None
+        finally:
+            self.db.close()
+
+    def prepare_fts_lookup(self):
+        if not self.db.in_transaction and self._fts_lookup is None:
+            self._fts_lookup = self._lookup_owner.search_lookup_snapshot()
+
+    def fts_ids(self, rowids):
+        lookup = self._fts_lookup
+        if lookup is None or not self._lookup_owner.search_lookup_current(lookup):
+            return None
+        if self.source_revision() != lookup.revision or self.db.execute('PRAGMA schema_version').fetchone()[0] != lookup.schema:
+            return None
+        found = {}
+        for start in range(0, len(rowids), 400):
+            keys = rowids[start:start + 400]
+            marks = ','.join('?' for _ in keys)
+            found.update(lookup.connection.execute(
+                f'SELECT fts_rowid,fragment_id FROM mantis_search_rowids WHERE fts_rowid IN ({marks})', keys))
+        # Private legacy seeding can add sparse/duplicate rowids. Resolve every
+        # missing value through FTS in this SAME main snapshot, never omit it.
+        missing = [key for key in rowids if key not in found]
+        actual = self.native_fts_ids(missing)
+        if actual is None:
+            return None
+        found.update(zip(missing, actual))
+        return tuple(found[key] for key in rowids) if all(key in found for key in rowids) else None
+
+    def native_fts_ids(self, rowids):
+        # A busy/moved optional hint must not send a canonical scope through
+        # rank-ordered random content reads. Read the authoritative virtual
+        # table in physical rowid order in this SAME reader snapshot, then
+        # restore every original native rank position, including duplicates.
+        keys = sorted(set(rowids))
+        found = {}
+        for start in range(0, len(keys), 400):
+            part = keys[start:start + 400]
+            marks = ','.join('?' for _ in part)
+            found.update((row['rowid'], row['id']) for row in self.all(
+                f'SELECT rowid,id FROM search_text WHERE rowid IN ({marks})', part))
+        return tuple(found[key] for key in rowids) if all(key in found for key in rowids) else None
 
     def begin_snapshot(self):
         """Freeze local SQL reads after external semantic work has finished."""

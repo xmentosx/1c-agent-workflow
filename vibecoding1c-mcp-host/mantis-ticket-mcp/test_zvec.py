@@ -2,6 +2,8 @@
 import tempfile
 import unittest
 import uuid
+import errno
+from unittest.mock import patch
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -32,6 +34,54 @@ def pump(index, batch=32, flush=False):
 
 
 class ZvecTests(unittest.TestCase):
+    def test_enospc_compaction_preserves_current_and_failed_build_through_restart(self):
+        with tempfile.TemporaryDirectory(prefix="mantis Failed поколение ") as directory:
+            root = Path(directory)
+            state = State(root / "state", root / "files")
+            vectors = Vectors(state)
+            current = vectors.generation
+            vectors.upsert_batch([("paid", [1.0] + [0.0] * 4095)])
+            state.run("INSERT INTO fragments(id,issue_id,kind,note_id,file_id,source,text,folded,version,vector_version,vector_id) "
+                      "VALUES('fragment',1,'summary',0,0,'fragment','text','text','v1','v1','paid')")
+            create = vectors._create
+            failed_paths = []
+            class FailedBuild:
+                def upsert(self, docs):
+                    raise OSError(errno.ENOSPC, "No space left on device")
+                def close(self):
+                    raise RuntimeError("secondary close failure")
+            def fail_build(path, flat=False):
+                new = create(path, flat=flat)
+                new.close()
+                failed_paths.append(path)
+                return FailedBuild()
+            try:
+                with patch.object(vectors, "_create", side_effect=fail_build):
+                    with self.assertRaises(OSError) as caught:
+                        vectors.compact()
+                self.assertEqual(caught.exception.errno, errno.ENOSPC)
+                self.assertEqual(vectors.generation, current)
+                self.assertEqual(vectors.existing(["paid"]), {"paid"})
+                self.assertTrue(failed_paths[0].exists())
+                report = vectors.storage()
+                self.assertEqual({r["role"] for r in report["generations"]}, {"current", "retained_build"})
+                self.assertGreater(report["total_bytes"], report["bytes"])
+            finally:
+                vectors.close()
+                state.close()
+            state = State(root / "state", root / "files")
+            vectors = Vectors(state)
+            try:
+                self.assertEqual(vectors.generation, current)
+                self.assertTrue(failed_paths[0].exists(), "Failed evidence must survive owner restart")
+                vectors.compact()
+                self.assertNotEqual(vectors.generation, current)
+                self.assertEqual(vectors.existing(["paid"]), {"paid"})
+                self.assertFalse(failed_paths[0].exists(), "Verified publication retires the unpublished build")
+            finally:
+                vectors.close()
+                state.close()
+
     def test_flat_to_hnsw_switch_and_rollback_preserve_paid_vectors(self):
         import zvec
         with tempfile.TemporaryDirectory(prefix="mantis Векторы ") as directory:
@@ -209,6 +259,11 @@ class ZvecTests(unittest.TestCase):
                 vectors = Vectors(state)
                 index = Index(state, FakeApi(), vectors, FixedEmbeddings())
                 try:
+                    # Startup now schedules physical maintenance rather than
+                    # hiding a full native rebuild inside Index construction.
+                    # Exercise the same owner drain explicitly; retain every
+                    # original durability/physical-retirement assertion below.
+                    self.assertTrue(index.cleanup())
                     self.assertFalse(vectors.existing([key]))
                     self.assertEqual(state.health()["cleanup_pending"], 0)
                     self.assertEqual(state.health()["vector_deletes_pending"], 0)
