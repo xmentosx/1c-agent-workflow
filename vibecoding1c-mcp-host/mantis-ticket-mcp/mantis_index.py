@@ -20,6 +20,7 @@ import uuid
 from array import array
 from collections import OrderedDict, deque
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, TimeoutError as FutureTimeoutError, wait
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
@@ -30,6 +31,7 @@ from urllib.request import getproxies, proxy_bypass
 from mantis_api import Api, ApiError
 from mantis_state import PROFILE, SearchReader, State, digest, encode, object_id, timestamp, is_link, file_descriptors
 from mantis_extract import MAX_INPUT
+from mantis_vectors import HNSW_CANDIDATES, HNSW_EF, Vectors, MaintenanceDeferred
 
 
 QUERY_EMBEDDING_CACHE_SIZE = 256
@@ -49,8 +51,6 @@ EMBEDDING_FLUSH_MAX_AGE = 60
 EMBEDDING_WORKERS = 4
 EMBEDDING_REQUEST_BATCH = 32
 MAX_EMBEDDING_RESPONSE_BYTES = 16 << 20
-HNSW_CANDIDATES = 500
-HNSW_EF = 1000
 
 
 class EmbeddingError(RuntimeError):
@@ -59,212 +59,6 @@ class EmbeddingError(RuntimeError):
     def __init__(self, category, status=0, retry_after=0):
         self.category, self.status, self.retry_after = category, status, retry_after
         super().__init__(f"Embedding {category}" + (f" (HTTP {status})" if status else ""))
-
-
-class Vectors:
-    def __init__(self, state: State, dimension=4096, rebuild=False):
-        import zvec
-        self.z = zvec
-        self.state = state
-        self.dimension = dimension
-        self.lock = threading.RLock()
-        self.failed = False
-        self.root = state.root / "vectors"
-        self.root.mkdir(exist_ok=True)
-        row = state.one("SELECT value FROM meta WHERE key='vector_generation'")
-        self.generation = row["value"] if row and not rebuild else uuid.uuid4().hex
-        if not re.fullmatch(r"[a-f0-9]{32}", self.generation) or is_link(self.root):
-            raise RuntimeError("Invalid owned vector generation; inspect the Mantis volume")
-        path = self.root / self.generation
-        if is_link(path):
-            raise RuntimeError("Unexpected link in Mantis vector generation")
-        if row and not rebuild and not path.exists():
-            raise RuntimeError("Vector generation is missing; index_control(rebuild_vectors) explicitly rebuilds it within the embedding budget, keeping journal and revocations")
-        self.collection = zvec.open(str(path)) if path.exists() else self._create(path)
-        with state.transaction():
-            state.run("INSERT OR REPLACE INTO meta VALUES('vector_generation',?)", (self.generation,))
-            if rebuild:
-                state.run("UPDATE fragments SET vector_version='',vector_id=''")
-                state.changed(source=False)
-        self._remove_old()
-
-    def _create(self, path, flat=False):
-        index = (self.z.FlatIndexParam(metric_type=self.z.MetricType.IP) if flat else
-                 self.z.HnswIndexParam(metric_type=self.z.MetricType.IP, m=16,
-                    ef_construction=100, quantize_type=self.z.QuantizeType.INT8))
-        return self.z.create_and_open(str(path), self.z.CollectionSchema(name="mantis",
-            vectors=self.z.VectorSchema("embedding", self.z.DataType.VECTOR_FP32, self.dimension,
-                index_param=index)))
-
-    def _hnsw(self, collection=None):
-        collection = collection or self.collection
-        return isinstance(collection.schema.vectors[0].index_param, self.z.HnswIndexParam)
-
-    def _remove_old(self):
-        row = self.state.one("SELECT value FROM meta WHERE key='vector_rollback_generation'")
-        retained = row["value"] if row else None
-        if retained and not re.fullmatch(r"[a-f0-9]{32}", retained):
-            raise RuntimeError("Invalid Mantis rollback generation")
-        for path in self.root.iterdir():
-            if path.name not in (self.generation, retained):
-                if is_link(path) or not re.fullmatch(r"[a-f0-9]{32}", path.name):
-                    raise RuntimeError("Unexpected Mantis vector generation; inspect the owned volume")
-                shutil.rmtree(path)
-
-    def upsert_batch(self, rows):
-        """Publish one durable Zvec segment for a bounded group of vectors."""
-        for _, vector in rows:
-            if len(vector) != self.dimension or not all(math.isfinite(v) for v in vector):
-                raise ValueError("Embedding dimension or finite-value check failed")
-        if not rows:
-            return
-        with self.lock:
-            if self.failed:
-                raise RuntimeError("Zvec write failed; restart the Mantis owner before retrying")
-            try:
-                result = self.collection.upsert([self.z.Doc(id=key, vectors={"embedding": list(vector)})
-                                                 for key, vector in rows])
-                if not all(item.ok() for item in result):
-                    raise RuntimeError("Zvec rejected an embedding")
-                self.collection.flush()
-            except BaseException:
-                self.failed = True
-                raise
-        # A successful write makes the frozen Flat generation stale. Retire it
-        # with the established state -> vectors lock order before another write.
-        with self.state.lock, self.lock:
-            if self.state.one("SELECT value FROM meta WHERE key='vector_rollback_generation'"):
-                with self.state.transaction():
-                    self.state.run("DELETE FROM meta WHERE key='vector_rollback_generation'")
-                self._remove_old()
-
-    def storage(self):
-        """On-demand disk diagnostic; never scan files in a search call."""
-        path = self.root / self.generation
-        files = (p for p in path.rglob("*") if p.is_file())
-        count = bytes_used = 0
-        for file in files:
-            count += 1
-            bytes_used += file.stat().st_size
-        return {"generation": self.generation, "files": count, "bytes": bytes_used,
-                "free_bytes": shutil.disk_usage(self.root).free}
-
-    def compact(self, clear_deletions=False, batch=512):
-        """Copy current vectors into a compact generation without buying embeddings."""
-        with self.state.lock, self.lock:
-            ids = [row["vector_id"] for row in self.state.all(
-                "SELECT vector_id FROM fragments WHERE vector_id<>'' AND vector_version=version")]
-            if len(ids) != len(set(ids)):
-                raise RuntimeError("Duplicate current vector IDs; inspect Mantis state before compaction")
-            if shutil.disk_usage(self.root).free < max(1 << 30, len(ids) * self.dimension * 4 * 2):
-                raise RuntimeError("Not enough free space for a second Mantis vector generation")
-            generation = uuid.uuid4().hex
-            # Bulk copy uses Flat and one HNSW construction, avoiding hundreds
-            # of incremental graph segments during a full revocation rebuild.
-            new = self._create(self.root / generation, flat=True)
-            published = False
-            try:
-                for start in range(0, len(ids), batch):
-                    keys = ids[start:start + batch]
-                    docs = self.collection.fetch(keys)
-                    if len(docs) != len(keys):
-                        raise RuntimeError("A current Mantis vector is missing; keep the old generation")
-                    result = new.upsert(list(docs.values()))
-                    if not all(item.ok() for item in result):
-                        raise RuntimeError("Zvec rejected a copied Mantis vector")
-                    new.flush()
-                new.optimize()
-                new.create_index("embedding", self.z.HnswIndexParam(
-                    metric_type=self.z.MetricType.IP, m=16, ef_construction=100,
-                    quantize_type=self.z.QuantizeType.INT8))
-                new.close()
-                new = self.z.open(str(self.root / generation))
-                if not self._hnsw(new):
-                    raise RuntimeError("Compacted Mantis generation is not HNSW")
-                for start in range(0, len(ids), batch):
-                    keys = ids[start:start + batch]
-                    if len(new.fetch(keys, include_vector=False)) != len(keys):
-                        raise RuntimeError("Copied Mantis vector generation failed reopen verification")
-                with self.state.transaction():
-                    self.state.run("INSERT OR REPLACE INTO meta VALUES('vector_generation',?)", (generation,))
-                    self.state.run("DELETE FROM meta WHERE key='vector_rollback_generation'")
-                published = True
-                old = self.collection
-                self.collection, self.generation = new, generation
-                old.close()
-                self._remove_old()
-                if clear_deletions:
-                    self.state.cleanup_files()
-                    self.state.run("DELETE FROM vector_deletes")
-                    self.state.run("UPDATE tombstones SET cleanup=0")
-                return {"vectors": len(ids), **self.storage()}
-            except BaseException:
-                if not published:
-                    new.close()
-                raise
-
-    def query(self, vector, limit=200, allowed_ids=None):
-        with self.lock:
-            if allowed_ids is not None:
-                # SQLite selects this scope before its candidate cap. A global ANN
-                # window must not hide a small project's vectors behind foreign data.
-                scores = []
-                keys = list(allowed_ids)
-                for begin in range(0, len(keys), 400):
-                    docs = self.collection.fetch(keys[begin:begin + 400])
-                    values = docs.values() if hasattr(docs, 'values') else docs
-                    scores.extend((sum(a*b for a,b in zip(vector, doc.vector('embedding'))), doc.id)
-                                  for doc in values)
-                return [key for _, key in sorted(scores, reverse=True)[:limit]]
-            if not self._hnsw():
-                return [doc.id for doc in self.collection.query(
-                    self.z.Query(field_name="embedding", vector=vector), topk=limit)]
-            # INT8 ANN keeps lookup fast; exact FP32 reranking preserves the
-            # existing hybrid search's score order and broad candidate window.
-            hits = self.collection.query(self.z.Query(field_name="embedding", vector=vector,
-                param=self.z.HnswQueryParam(ef=HNSW_EF)), topk=max(limit, HNSW_CANDIDATES))
-            docs = self.collection.fetch([doc.id for doc in hits])
-            if len(docs) != len(hits):
-                raise RuntimeError("HNSW candidate vanished during exact reranking")
-            return [key for _, key in sorted(
-                ((sum(a * b for a, b in zip(vector, docs[doc.id].vector("embedding"))), doc.id)
-                 for doc in hits), reverse=True)[:limit]]
-
-    def existing(self, keys):
-        with self.lock:
-            if self.failed:
-                raise RuntimeError("Zvec write failed; restart the Mantis owner before inspecting durability")
-            return set(self.collection.fetch(keys, include_vector=False)) if keys else set()
-
-    def purge(self):
-        """Copy only current vectors, then physically retire old owned generations.
-
-        SQLite is locked through the swap so a concurrent revoke cannot publish
-        a copied stale generation. No embeddings are purchased for this rebuild.
-        """
-        with self.state.lock, self.lock:
-            pending = self.state.all("SELECT id FROM vector_deletes")
-            tombstone = self.state.one("SELECT issue_id FROM tombstones WHERE cleanup=1 LIMIT 1")
-            if not pending and not tombstone:
-                self._remove_old()
-                return
-            # A frozen rollback copy may contain a newly revoked vector even
-            # when that ID is already absent from the active HNSW generation.
-            self.state.run("DELETE FROM meta WHERE key='vector_rollback_generation'")
-            # A revoked spool row may never have reached Zvec. After a crash
-            # its deterministic ID still has to be checked before retiring
-            # the delete intent, but absent IDs need no full generation copy.
-            if not any(self.collection.fetch([row["id"] for row in pending[start:start + 512]],
-                                             include_vector=False)
-                       for start in range(0, len(pending), 512)):
-                self.state.run("DELETE FROM vector_deletes")
-                self.state.run("UPDATE tombstones SET cleanup=0 WHERE cleanup=1")
-                self._remove_old()
-                return
-            self.compact(clear_deletions=True)
-
-    def close(self):
-        self.collection.close()
 
 
 class Embeddings:
@@ -537,10 +331,14 @@ class Index:
         self.interval, self.overlap = max(1, interval), max(1, overlap)
         self.sync_projects = {int(project) for project in sync_projects}
         self.stop = threading.Event()
+        if isinstance(vectors, Vectors):
+            vectors.cancel = self.stop
         self.paused = threading.Event()
         if state.one("SELECT value FROM meta WHERE key='index_paused'")["value"] == "1":
             self.paused.set()
         self.worker = None
+        self.sync_status = {"state": "not_started", "consecutive_failures": 0,
+                            "last_success_at": None, "last_error": None, "next_retry_at": None}
         self.work_lock = threading.Lock()
         self.search_semantic_slots = threading.BoundedSemaphore(2)
         self.search_cursor_lock = threading.Lock()
@@ -549,9 +347,13 @@ class Index:
         self.card_cache = SearchCache(CARD_CACHE_ENTRIES, CARD_CACHE_BYTES, 64 << 10)
         self.embedding_worker = None
         self.embedding_lock = threading.RLock()
-        # Serializes a Zvec flush with physical cleanup, without blocking
-        # SQLite readers and issue revocation for the duration of disk I/O.
-        self.vector_flush_lock = threading.Lock()
+        # The same short publication gate spans paid native flush + SQL-ready
+        # and the COW pointer commit. Private copy/index/verify never takes it.
+        self.vector_flush_lock = getattr(vectors, "publication", threading.RLock())
+        self.maintenance_worker = None
+        self.maintenance_wake = threading.Event()
+        self.maintenance_busy = False
+        self.rebuilding = False
         self.embedding_inflight = {}
         self.embedding_claimed = set()
         self.embedding_cooldowns = {}
@@ -579,12 +381,13 @@ class Index:
         self.embedding_attempts = 0
         self.embedding_retry_at = 0
         self.last_embedding_error = None
-        self.cleanup()
+        self.cleanup(physical=False)
 
     def embedding_diagnostics(self, detail=False):
         with self.embedding_lock:
             self._trim_embedding_events()
             result = {"stage": self.stage, "embedding_stage": self.embedding_stage,
+                      "workers_health": self.worker_health(),
                       "last_error_category": (self.last_embedding_error or {}).get("category"),
                       "last_error_at": (self.last_embedding_error or {}).get("at"),
                       "consecutive_failures": self.embedding_attempts,
@@ -601,6 +404,18 @@ class Index:
             if detail and self.last_embedding_error:
                 result["last_error"] = dict(self.last_embedding_error)
             return result
+
+    def worker_health(self):
+        """Memory-only liveness: an idle stage does not prove a surviving worker."""
+        return {"sync_alive": bool(self.worker and self.worker.is_alive()),
+                "embedding_alive": bool(self.embedding_worker and self.embedding_worker.is_alive()),
+                "attachment_alive": bool(self.attachment_worker and self.attachment_worker.is_alive()),
+                "maintenance_alive": bool(self.maintenance_worker and self.maintenance_worker.is_alive()),
+                "maintenance_busy": self.maintenance_busy,
+                "vector_rebuild_in_progress": self.rebuilding,
+                "vector_write_failed": bool(getattr(self.vectors, "failed", False)),
+                "restart_required": bool(getattr(self.vectors, "failed", False)),
+                **self.sync_status}
 
     def _trim_embedding_events(self):
         cutoff = self.state.clock() - 300
@@ -697,30 +512,29 @@ class Index:
         # compaction can wait for an in-progress flush because SQLite has
         # already excluded the revoked vector from search results.
         try:
-            with self.state.lock:
-                self.state.cleanup_files()
+            self.state.cleanup_files()
+            if self.state.one("SELECT 1 FROM vector_deletes LIMIT 1") or self.state.one(
+                    "SELECT 1 FROM tombstones WHERE cleanup=1 LIMIT 1"):
+                self.state.maintenance_pending()
+                self.maintenance_wake.set()
             if not physical:
                 return True
             if not self.vector_flush_lock.acquire(blocking=False):
                 return False
-            try:
-                with self.state.lock:
-                    if self.vectors:
-                        self.vectors.purge()
-                    else:
-                        # Keep pending cleanup until the vector backend is available.
-                        if not (self.state.root / "vectors").exists():
-                            self.state.run("UPDATE tombstones SET cleanup=0")
-                    return True
-            finally:
-                self.vector_flush_lock.release()
+            self.vector_flush_lock.release()
+            if self.vectors:
+                self.vectors.purge()
+            elif not (self.state.root / "vectors").exists():
+                self.state.run("UPDATE tombstones SET cleanup=0")
+                self.state.maintenance_completed()
+            return True
         except (RuntimeError, OSError) as exc:
             # SQLite has already excluded revoked sources. A broken vector
             # backend must not prevent independent lexical updates/reads.
             self.semantic_status = "cleanup pending: " + str(exc)[:160]
             return False
 
-    def refresh(self, issue_id, allow_cache=True, *, request_api=None, context_cache=None, physical_cleanup=True):
+    def refresh(self, issue_id, allow_cache=True, *, request_api=None, context_cache=None, physical_cleanup=False):
         observed_at = self.state.clock()
         client = request_api or self.api
         try:
@@ -827,7 +641,7 @@ class Index:
                 elif row.get("denied_id"):
                     self.state.purge_issue(row["denied_id"], project_id)
                 else:
-                    self.cleanup()
+                    self.cleanup(physical=False)
                     self.state.put_issue(row["issue"], observed_at=observed_at)
                 progress[1] = position + 1
                 processed = True
@@ -917,7 +731,10 @@ class Index:
                     vector = array("f")
                     vector.frombytes(row["vector"])
                     missing.append((key, vector))
-            self.vectors.upsert_batch(missing)
+            if isinstance(self.vectors, Vectors):
+                self.vectors.upsert_batch(missing, retire=False)
+            else:
+                self.vectors.upsert_batch(missing)
             with self.state.transaction():
                 ready = 0
                 for row in rows:
@@ -931,7 +748,7 @@ class Index:
                         self.state.run("DELETE FROM embedding_spool WHERE fragment_id=? AND version=?",
                                        (row["fragment_id"], row["version"]))
                     else:
-                        self.state.run("INSERT OR IGNORE INTO vector_deletes VALUES(?)", (key,))
+                        self.state.queue_vector_delete(key)
                 if ready:
                     self.state.changed(source=False)
             return ready
@@ -969,17 +786,18 @@ class Index:
                 rows = self._embedding_candidates(recent=self.embedding_dispatches % self.embedding_workers == 0)
                 if not rows:
                     return False
-                present = self.vectors.existing([digest([r["id"], r["version"]]) for r in rows])
-                missing = []
-                for row in rows:
-                    key = digest([row["id"], row["version"]])
-                    if key in present:
-                        with self.state.transaction():
-                            if self.state.run("UPDATE fragments SET vector_id=?,vector_version=? WHERE id=? AND version=?",
-                                              (key, row["version"], row["id"], row["version"])).rowcount:
-                                self.state.changed(source=False)
-                    else:
-                        missing.append(row)
+                with self.vector_flush_lock:
+                    present = self.vectors.existing([digest([r["id"], r["version"]]) for r in rows])
+                    missing = []
+                    for row in rows:
+                        key = digest([row["id"], row["version"]])
+                        if key in present:
+                            with self.state.transaction():
+                                if self.state.run("UPDATE fragments SET vector_id=?,vector_version=? WHERE id=? AND version=?",
+                                                  (key, row["version"], row["id"], row["version"])).rowcount:
+                                    self.state.changed(source=False)
+                        else:
+                            missing.append(row)
                 if missing:
                     future = pool.submit(self.embeddings.embed, [row["text"] for row in missing])
                     self.embedding_inflight[future] = (missing, time.monotonic())
@@ -1108,7 +926,7 @@ class Index:
                     self.state.run("UPDATE projects SET error=?,status=CASE WHEN status='initializing' THEN status ELSE 'retrying' END WHERE id=?", (str(exc)[:300], project["id"]))
             try:
                 self.stage = "cleanup"
-                self.cleanup()
+                self.cleanup(physical=False)
             except Exception as exc:
                 self.semantic_status = "cleanup pending: " + str(exc)[:160]
         finally:
@@ -1216,11 +1034,39 @@ class Index:
         self.stop.clear()
         def run():
             while not self.stop.is_set():
+                delay = self.interval
                 if not self.paused.is_set():
-                    self.tick()
-                self.stop.wait(self.interval)
+                    try:
+                        self.tick()
+                    except Exception as exc:
+                        failures = self.sync_status["consecutive_failures"] + 1
+                        delay = min(900, self.interval * 2 ** min(failures - 1, 10))
+                        self.sync_status = {**self.sync_status, "state": "retrying",
+                            "consecutive_failures": failures,
+                            "last_error": {"type": type(exc).__name__, "at": self.state.clock()},
+                            "next_retry_at": self.state.clock() + delay}
+                    else:
+                        self.sync_status = {**self.sync_status, "state": "idle",
+                            "consecutive_failures": 0, "last_success_at": self.state.clock(),
+                            "next_retry_at": None}
+                self.stop.wait(delay)
         self.worker = threading.Thread(target=run, name="mantis-index", daemon=True)
         self.worker.start()
+        if self.vectors:
+            def maintain():
+                while not self.stop.is_set():
+                    self.maintenance_wake.wait(1)
+                    self.maintenance_wake.clear()
+                    if not self.paused.is_set() and not self.stop.is_set():
+                        try:
+                            self.maintenance_once()
+                        except Exception as exc:
+                            # A failed SQLite diagnostic must not kill the only
+                            # maintenance worker (same recovery rule as sync).
+                            logging.getLogger(__name__).error("Mantis maintenance cycle unavailable: %s", type(exc).__name__)
+                            self.stop.wait(30)
+            self.maintenance_worker = threading.Thread(target=maintain, name="mantis-maintenance", daemon=True)
+            self.maintenance_worker.start()
         if self.vectors:
             def run_embeddings():
                 while not self.stop.is_set():
@@ -1246,6 +1092,7 @@ class Index:
 
     def close(self):
         self.stop.set()
+        self.maintenance_wake.set()
         if self.worker:
             self.worker.join(timeout=self.api.settings.timeout_seconds * 6 + 5)
             if self.worker.is_alive():
@@ -1260,11 +1107,52 @@ class Index:
                                                    60 * (attempts - 1) + 45))
             if self.embedding_worker.is_alive():
                 raise RuntimeError("Mantis embedding worker is still stopping; keep its state owner open")
+        if self.maintenance_worker:
+            self.maintenance_worker.join(timeout=5)
+            if self.maintenance_worker.is_alive():
+                raise RuntimeError("Mantis maintenance is still stopping; keep its native collections and state owner open")
         if self.embeddings and hasattr(self.embeddings, "close"):
             self.embeddings.close()
         if self.vectors:
             self.vectors.close()
         self.state.close()
+
+    def maintenance_once(self):
+        """One lifecycle slot batches intents; no rebuild in source refresh/tick."""
+        if not self.vectors or self.maintenance_busy:
+            return False
+        status = self.state.maintenance_status()
+        oldest = status["oldest_at"]
+        if oldest is None and status["phase"] != "retiring":
+            return False
+        now = self.state.clock()
+        # Coalesce a normal source cycle, leaving >59 minutes for native work.
+        # Restart and later events use the original durable oldest timestamp.
+        if ((oldest is not None and now < oldest + 30) or now < (status.get("retry_at") or 0)
+                or (status.get("failures", 0) >= 3 and not (
+                    status["phase"] == "deferred" and status.get("reason", "").startswith(
+                        "Not enough free space for a full Mantis") and
+                    __import__("shutil").disk_usage(self.vectors.root).free >=
+                    max(status.get("required_bytes", 0),
+                        status.get("candidate_peak_bytes", 0) + (2 << 30))))):
+            return False
+        self.maintenance_busy = True
+        try:
+            self.vectors.purge()
+            self.state.maintenance_update(failures=0, retry_at=None, reason="")
+            return True
+        except MaintenanceDeferred as exc:
+            observed = self.state.maintenance_status()
+            self.state.maintenance_update(phase="deferred", reason=str(exc)[:240], retry_at=now + 30,
+                failures=status.get("failures", 0) + bool(observed.get("candidate")))
+        except Exception as exc:
+            failures = status.get("failures", 0) + 1
+            self.state.maintenance_update(phase="failed", failures=failures,
+                reason=str(exc)[:240], retry_at=now + min(900, 30 * 2 ** (failures - 1)))
+            logging.getLogger(__name__).error("Mantis maintenance failed: %s", type(exc).__name__)
+        finally:
+            self.maintenance_busy = False
+        return False
 
     def metadata(self, project_id):
         key = f"project:{int(project_id)}"
@@ -1327,18 +1215,50 @@ class Index:
                 "access_check": "fresh", "scanned_pages": scanned}
 
     def search(self, query, filters=None, mode="all", limit=10, cursor="", semantic=True,
-               sort_by="relevance", similar_to=0):
+               sort_by="relevance", similar_to=0, *, _audit=None):
         try:
             with SearchReader(self.state) as reader:
-                return self._search(query, filters, mode, limit, cursor, semantic, sort_by, similar_to, reader)
+                result = self._search(query, filters, mode, limit, cursor, semantic, sort_by, similar_to, reader)
+            # The snapshot is CLOSED before taking the writer lock. Audit and
+            # this final content/version fence share a short linearization
+            # boundary with confirmed revokes, including an old in-flight page.
+            with self.state.lock if _audit else nullcontext():
+                if _audit:
+                    _audit(result)
+                guards = result.pop("_source_fence", {})
+                safe = []
+                with SearchReader(self.state) as fence:
+                    fence.begin_snapshot()
+                    for issue in result.get("issues", []):
+                        guard = guards[issue["id"]]
+                        current = fence.one("SELECT hash FROM issues INDEXED BY issues_search_scope WHERE id=?", (issue["id"],))
+                        if not current or current["hash"] != guard["hash"]:
+                            continue
+                        if any(not fence.one("SELECT 1 FROM fragments INDEXED BY fragments_search_card WHERE id=? AND version=?", item)
+                               for item in guard["fragments"]):
+                            continue
+                        safe.append(issue)
+                if len(safe) != len(result.get("issues", [])):
+                    result["freshness"] = "source_changed_during_search; retry a fresh page"
+                result["issues"] = safe
+                return result
         except sqlite3.OperationalError as exc:
             if "locked" not in str(exc).lower():
                 raise
-            return {"ok": False, "status": "index_busy",
-                    "continuation": "Search index is briefly busy; retry the same query and cursor"}
+            result = {"ok": False, "status": "index_busy",
+                      "continuation": "Search index is briefly busy; retry the same query and cursor"}
+            if _audit:
+                _audit(result)
+            return result
 
     def _search(self, query, filters, mode, limit, cursor, semantic, sort_by, similar_to, reader):
         search_started = stage_started = time.monotonic()
+        # The existing 50-second budget includes local SQL, durable audit and
+        # response serialization, not just provider/native work. Keep the 40s
+        # provider target and the 50s total; the local tail takes 4% (at most
+        # 2s) of that SAME budget, without introducing a second timeout.
+        local_reserve = min(2, QUERY_SEMANTIC_BUDGET_SECONDS * 0.04)
+        semantic_work_deadline = search_started + QUERY_SEMANTIC_BUDGET_SECONDS - local_reserve
         timings = {}
         def checkpoint(stage):
             nonlocal stage_started
@@ -1350,6 +1270,8 @@ class Index:
             stage_started = time.monotonic()
         if mode not in {"all", "comments", "filenames", "attachment_contents"}:
             raise ValueError("mode must be all, comments, filenames or attachment_contents")
+        mode_kind = {"comments": "comment", "filenames": "filename",
+                     "attachment_contents": "attachment_content"}.get(mode)
         if sort_by not in {"relevance", "updated_at", "created_at"}:
             raise ValueError("sort_by must be relevance, updated_at or created_at")
         if not isinstance(query, str) or len(query) > 2000:
@@ -1440,6 +1362,7 @@ class Index:
                 "WHERE f.vector_id<>'' AND f.version=f.vector_version" + scope_sql +
                 ' ORDER BY i.modified DESC,f.id LIMIT ?', (*scope_args, SEARCH_CANDIDATE_LIMIT))]
         semantic_keys = []
+        semantic_epoch = semantic_vector = semantic_deadline = None
         query_semantics = "not_requested"
         query_cache = "not_requested"
         if semantic:
@@ -1454,8 +1377,14 @@ class Index:
                             started = time.monotonic()
                             vector, cache = self.query_vector(query)
                             embedded = time.monotonic()
-                            keys = (self.vectors.query(vector) if scoped_vector_ids is None else
-                                    self.vectors.query(vector, allowed_ids=scoped_vector_ids))
+                            deadline = semantic_work_deadline
+                            if isinstance(self.vectors, Vectors):
+                                epoch, keys = self.vectors.query(vector, allowed_ids=scoped_vector_ids,
+                                                                 deadline=deadline, with_epoch=True)
+                            else:
+                                epoch = None
+                                keys = (self.vectors.query(vector) if scoped_vector_ids is None else
+                                        self.vectors.query(vector, allowed_ids=scoped_vector_ids))
                             queried = time.monotonic()
                             elapsed = time.monotonic() - started
                             if elapsed > 10:
@@ -1463,7 +1392,7 @@ class Index:
                                     "Mantis semantic latency: embedding=%.3fs vector_query=%.3fs",
                                     embedded - started, queried - embedded)
                             return keys, cache, {"query_embedding": round((embedded - started) * 1000, 2),
-                                                 "vector_search": round((queried - embedded) * 1000, 2)}
+                                                 "vector_search": round((queried - embedded) * 1000, 2)}, epoch, vector, deadline
                         finally:
                             self.search_semantic_slots.release()
                     pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mantis-search-semantic")
@@ -1471,8 +1400,8 @@ class Index:
                     try:
                         future = pool.submit(semantic_candidates)
                         submitted = True
-                        semantic_keys, query_cache, semantic_timings = future.result(
-                            timeout=QUERY_SEMANTIC_BUDGET_SECONDS)
+                        semantic_keys, query_cache, semantic_timings, semantic_epoch, semantic_vector, semantic_deadline = future.result(
+                            timeout=max(0.001, semantic_work_deadline - time.monotonic()))
                         timings.update(semantic_timings)
                         query_semantics = "available"
                     except FutureTimeoutError:
@@ -1486,34 +1415,108 @@ class Index:
         checkpoint("semantic_query")
         # Freeze only the local read phase. Provider calls and HNSW traversal
         # finish first, so neither can hold SQLite's read lock while waiting.
-        snapshot_at = reader.begin_snapshot()
-        ranks = {}
         tokens = re.findall(r"\w+", query, re.UNICODE)
+        quoted = ['"' + t.replace('"', '""') + '"' for t in tokens]
+        expression = " OR ".join(quoted)
+        all_terms = " AND ".join(quoted) if len(tokens) > 1 else None
+        if tokens:
+            observed_revision = reader.source_revision()
+            if any(self.text_cache.get((observed_revision, term, project_scope, SEARCH_CANDIDATE_LIMIT)) is None
+                   for term in (expression, all_terms) if term is not None):
+                reader.prepare_fts_lookup()
+        snapshot_at = reader.begin_snapshot()
+        if semantic_epoch and reader.one("SELECT value FROM meta WHERE key='vector_generation'")["value"] != semantic_epoch:
+            # Rebind after publication without buying another query embedding
+            # or holding a SQL snapshot through a native call. Same deadline.
+            reader.db.execute("ROLLBACK")
+            try:
+                semantic_epoch, semantic_keys = self.vectors.query(semantic_vector,
+                    allowed_ids=scoped_vector_ids, deadline=semantic_deadline, with_epoch=True)
+            except TimeoutError:
+                semantic_keys, query_semantics = [], "timeout:interactive_semantic_budget"
+            snapshot_at = reader.begin_snapshot()
+            if reader.one("SELECT value FROM meta WHERE key='vector_generation'")["value"] != semantic_epoch:
+                semantic_keys, query_semantics = [], "partial:projection_moved; retry within a fresh query"
+        ranks = {}
         text_hits = text_misses = card_hits = card_misses = 0
         source_revision = reader.source_revision()
+        scoped_issue_ids = None
         def text_candidates(expression):
-            nonlocal text_hits, text_misses
+            nonlocal text_hits, text_misses, scoped_issue_ids
             key = (source_revision, expression, project_scope, SEARCH_CANDIDATE_LIMIT)
             candidates = self.text_cache.get(key)
             if candidates is not None:
                 text_hits += 1
                 return candidates
             text_misses += 1
+            # Keep the native rank function (including configured weights), but
+            # let SQLite sort it. FTS5's rank-stream plan took ~1.5s on the
+            # sealed corpus before card loading; its ordinary sorter preserves
+            # the complete candidate order without that cold-path overhead.
             if project_scope is None:
-                candidates = tuple(row['id'] for row in reader.all(
-                    'SELECT id FROM search_text WHERE search_text MATCH ? ORDER BY rank LIMIT ?',
-                    (expression, SEARCH_CANDIDATE_LIMIT)))
+                rowids = [row['rowid'] for row in reader.all(
+                    'SELECT rowid FROM search_text WHERE search_text MATCH ? ORDER BY (rank+0) LIMIT ?',
+                    (expression, SEARCH_CANDIDATE_LIMIT))]
+                candidates = reader.fts_ids(rowids)
+                if candidates is None:
+                    candidates = reader.native_fts_ids(rowids)
+                if candidates is None or any(not isinstance(value, str) for value in candidates):
+                    candidates = tuple(row['id'] for row in reader.all(
+                        'SELECT id FROM search_text WHERE search_text MATCH ? ORDER BY rank LIMIT ?',
+                        (expression, SEARCH_CANDIDATE_LIMIT)))
             else:
-                candidates = tuple(row['id'] for row in reader.all(
-                    'SELECT search_text.id FROM search_text JOIN fragments f ON f.id=search_text.id '
-                    'JOIN issues i ON i.id=f.issue_id WHERE search_text MATCH ?' + scope_sql +
-                    ' ORDER BY rank LIMIT ?', (expression, *scope_args, SEARCH_CANDIDATE_LIMIT)))
+                rowids = [row['rowid'] for row in reader.all(
+                    'SELECT rowid FROM search_text WHERE search_text MATCH ? ORDER BY (rank+0)', (expression,))]
+                resolved = reader.fts_ids(rowids)
+                if resolved is None:
+                    resolved = reader.native_fts_ids(rowids)
+                if resolved is None or any(not isinstance(value, str) for value in resolved):
+                    candidates = tuple(row['id'] for row in reader.all(
+                        'SELECT search_text.id FROM search_text JOIN fragments f ON f.id=search_text.id '
+                        'JOIN issues i ON i.id=f.issue_id WHERE search_text MATCH ?' + scope_sql +
+                        ' ORDER BY rank LIMIT ?', (expression, *scope_args, SEARCH_CANDIDATE_LIMIT)))
+                else:
+                    if scoped_issue_ids is None:
+                        marks = ",".join("?" for _ in project_scope) or 'NULL'
+                        scoped_issue_ids = {row['id'] for row in reader.all(
+                            'SELECT id FROM issues INDEXED BY issues_project_search WHERE project_id IN (' + marks + ')', project_scope)}
+                    eligible = set()
+                    # Read the covering owner index in key order. Rank-ordered
+                    # batches repeatedly evict its pages on the full corpus.
+                    # This changes physical access only; eligibility below is
+                    # still applied to every original native rank position.
+                    owner_keys = sorted(set(resolved))
+                    owners = {}
+                    for start in range(0, len(owner_keys), 400):
+                        batch_ids = owner_keys[start:start + 400]
+                        marks = ",".join("?" for _ in batch_ids)
+                        owners.update((row['id'], row['issue_id']) for row in reader.all(
+                            'SELECT id,issue_id FROM fragments INDEXED BY fragments_search_owner '
+                            'WHERE id IN (' + marks + ')', batch_ids))
+                    for start in range(0, len(resolved), 400):
+                        batch_ids = resolved[start:start + 400]
+                        missing = []
+                        for number, value in enumerate(batch_ids):
+                            if value in owners:
+                                if owners[value] in scoped_issue_ids:
+                                    eligible.add(start + number)
+                            else:
+                                missing.append((number, value))
+                        if missing:
+                            # Retain SQLite's affinity/collation for private
+                            # legacy IDs, including INTEGER ids in FTS. Native
+                            # canonical text IDs use the covering lookup above.
+                            values = ",".join(f"({number},?)" for number, _ in missing)
+                            rows = reader.all(
+                                'WITH wanted(position,value) AS (VALUES ' + values + ') '
+                                'SELECT w.position,f.issue_id FROM wanted w JOIN fragments f INDEXED BY fragments_search_owner '
+                                'ON f.id=w.value', [value for _, value in missing])
+                            eligible.update(start + row['position'] for row in rows if row['issue_id'] in scoped_issue_ids)
+                    candidates = tuple(value for number, value in enumerate(resolved) if number in eligible)[:SEARCH_CANDIDATE_LIMIT]
             self.text_cache.put(key, candidates)
             return candidates
         if tokens:
-            expression = " OR ".join('"' + t.replace('"', '""') + '"' for t in tokens)
-            if len(tokens) > 1:
-                all_terms = " AND ".join('"' + t.replace('"', '""') + '"' for t in tokens)
+            if all_terms is not None:
                 for rank, key in enumerate(text_candidates(all_terms)):
                     ranks[key] = 2 + 1 / (60 + rank)
             for rank, key in enumerate(text_candidates(expression)):
@@ -1522,21 +1525,30 @@ class Index:
             filename_started = time.monotonic()
             # The covering partial index avoids random reads of fragment bodies.
             # rowid order preserves the previous limited filename candidate set.
+            # Scoped joins also need issue_id in that index; otherwise each
+            # match reads a fragment table page during native maintenance I/O.
             filename_sql = ("SELECT id FROM fragments INDEXED BY fragments_filename_lookup "
                             "WHERE kind='filename' AND instr(folded,?)>0 ORDER BY rowid LIMIT ?") if project_scope is None else (
-                            "SELECT f.id FROM fragments f INDEXED BY fragments_filename_lookup "
-                            "JOIN issues i ON i.id=f.issue_id WHERE f.kind='filename' AND instr(f.folded,?)>0" +
+                            "SELECT f.id FROM fragments f INDEXED BY fragments_filename_scope "
+                            "JOIN issues i INDEXED BY issues_search_scope ON i.id=f.issue_id WHERE f.kind='filename' AND instr(f.folded,?)>0" +
                             scope_sql + ' ORDER BY f.rowid LIMIT ?')
             for row in reader.all(filename_sql, (query.casefold(), *scope_args, SEARCH_CANDIDATE_LIMIT)):
                 ranks[row["id"]] = ranks.get(row["id"], 0) + 1
             timings["filename_lookup"] = round((time.monotonic() - filename_started) * 1000, 2)
         else:
-            source_kind = {"comments": "comment", "filenames": "filename",
-                           "attachment_contents": "attachment_content"}.get(mode)
-            rows = reader.all('SELECT MIN(f.id) AS id FROM fragments f JOIN issues i ON i.id=f.issue_id WHERE (? IS NULL OR f.kind=?)' + scope_sql + ' GROUP BY i.id ORDER BY i.modified DESC,i.id LIMIT ?', (source_kind, source_kind, *scope_args, SEARCH_CANDIDATE_LIMIT))
+            source_kind = mode_kind
+            owner_index = 'issues_modified' if project_scope is None else 'issues_project_search'
+            rows = reader.all(
+                'SELECT (SELECT MIN(f.id) FROM fragments f INDEXED BY fragments_search_issue '
+                "WHERE f.issue_id=i.id AND f.kind>='' AND (? IS NULL OR f.kind=?)) AS id "
+                'FROM issues i INDEXED BY ' + owner_index + ' WHERE EXISTS('
+                "SELECT 1 FROM fragments f INDEXED BY fragments_search_issue WHERE f.issue_id=i.id AND f.kind>='' "
+                'AND (? IS NULL OR f.kind=?))' + scope_sql +
+                ' ORDER BY i.modified DESC,i.id LIMIT ?',
+                (source_kind, source_kind, source_kind, source_kind, *scope_args, SEARCH_CANDIDATE_LIMIT))
             ranks.update({row["id"]: 1 / (60 + rank) for rank, row in enumerate(rows)})
         if exact:
-            for row in reader.all('SELECT f.id FROM fragments f JOIN issues i ON i.id=f.issue_id WHERE f.issue_id=?' + scope_sql, (int(exact[1]), *scope_args)):
+            for row in reader.all('SELECT f.id FROM fragments f JOIN issues i ON i.id=f.issue_id WHERE f.issue_id=?' + scope_sql + ' ORDER BY f.rowid', (int(exact[1]), *scope_args)):
                 ranks[row["id"]] = 10
         if semantic_keys:
             holders = ",".join("?" for _ in semantic_keys)
@@ -1584,8 +1596,29 @@ class Index:
             fields = ("summary", "project", "status", "tags", "custom_fields", "created_at", "updated_at",
                       "handler", "reporter", "priority", "severity", "version", "target_version", "fixed_in_version")
             paths = ",".join("'$." + field + "'" for field in fields)
-            issue_ids = set()
             parsed = {}
+            def load_cards(rows):
+                nonlocal card_hits, card_misses
+                versions = {r["issue_id"]: r["hash"] for r in rows if r["issue_id"] not in parsed}
+                cards, ids = {}, []
+                for issue_id, version in versions.items():
+                    card = self.card_cache.get((issue_id, version))
+                    if card is None:
+                        card_misses += 1
+                        ids.append(issue_id)
+                    else:
+                        card_hits += 1
+                        cards[issue_id] = card
+                for begin in range(0, len(ids), 400):
+                    batch_ids = ids[begin:begin + 400]
+                    marks = ",".join("?" for _ in batch_ids)
+                    for item in reader.all(
+                            f"SELECT id,json_extract(data,{paths}) AS card FROM issues WHERE id IN ({marks})", batch_ids):
+                        cards[item["id"]] = item["card"]
+                        self.card_cache.put((item["id"], versions[item["id"]]), item["card"])
+                for issue_id, card in cards.items():
+                    parsed[issue_id] = {field: value for field, value in zip(fields, json.loads(card))
+                                        if value is not None}
             known_tags = reader.one("SELECT data FROM catalog WHERE key='tags'")
             tags = known_tags["data"] if known_tags else "[]"
             names = {object_id(t): t.get("name", "") for t in json.loads(tags)}
@@ -1595,41 +1628,26 @@ class Index:
                 keys = [key for key, _ in batch]
                 placeholders = ",".join("?" for _ in keys)
                 rows = {row["id"]: row for row in reader.all(
-                    "SELECT f.id,f.issue_id,i.verified,i.hash,f.kind,f.note_id,f.file_id,"
-                    "f.source,f.text FROM fragments f JOIN issues i ON i.id=f.issue_id "
+                    "SELECT f.id,f.issue_id,i.verified,i.hash,f.version,f.kind "
+                    "FROM fragments f INDEXED BY fragments_search_card JOIN issues i INDEXED BY issues_search_scope ON i.id=f.issue_id "
                     f"WHERE f.id IN ({placeholders})", keys) if row["issue_id"] not in seen}
-                new_issues = {row["issue_id"] for row in rows.values()} - issue_ids
-                issue_ids.update(new_issues)
-                if new_issues:
-                    versions = {row["issue_id"]: row["hash"] for row in rows.values()}
-                    cards = {}
-                    ids = []
-                    for issue_id in new_issues:
-                        card = self.card_cache.get((issue_id, versions[issue_id]))
-                        if card is None:
-                            card_misses += 1
-                            ids.append(issue_id)
-                        else:
-                            card_hits += 1
-                            cards[issue_id] = card
-                    for begin in range(0, len(ids), 400):
-                        slice_ids = ids[begin:begin + 400]
-                        holders = ",".join("?" for _ in slice_ids)
-                        for item in reader.all(
-                                f"SELECT id,json_extract(data,{paths}) AS card FROM issues WHERE id IN ({holders})", slice_ids):
-                            cards[item["id"]] = item["card"]
-                            self.card_cache.put((item["id"], versions[item["id"]]), item["card"])
-                    # Cache immutable JSON only: nested response/filter objects
-                    # must not let a caller mutate another search's compact card.
-                    for issue_id, card in cards.items():
-                        parsed[issue_id] = {field: value for field, value in zip(fields, json.loads(card))
-                                            if value is not None}
+                # Warm pagination keeps the original bounded batch card cache.
+                # Loading one card at a time loses it and repeats JSON reads on
+                # the next page, even though the candidate cache is still warm.
+                # A filtered mode cannot return the other source kinds. Keep
+                # the bounded warm-page batch, without parsing their issue JSON.
+                load_cards(row for row in rows.values()
+                           if mode_kind is None or row["kind"] == mode_kind)
                 for key, rank in batch:
                     row = rows.get(key)
-                    if not row or row["issue_id"] in seen or row["issue_id"] == similar_to or (mode != "all" and row["kind"] != {
-                            "comments": "comment", "filenames": "filename",
-                            "attachment_contents": "attachment_content"}[mode]):
+                    if not row or row["issue_id"] in seen or row["issue_id"] == similar_to or (
+                            mode_kind is not None and row["kind"] != mode_kind):
                         continue
+                    if sort_by == "relevance" and row["issue_id"] not in groups and len(groups) > limit:
+                        cutoff = sorted((entry["score"] for entry in groups.values()), reverse=True)[limit]
+                        if rank < cutoff:
+                            continue
+                    load_cards((row,))
                     issue = parsed.get(row["issue_id"])
                     if not issue or not matches(issue, names):
                         continue
@@ -1639,20 +1657,11 @@ class Index:
                         "handler": issue.get("handler"), "score": 0, "matches": [],
                         "last_verified": row["verified"], "url": self.api.settings.base_url + f"/view.php?id={row['issue_id']}"})
                     entry["score"] = max(entry["score"], rank)
-                    if len(entry["matches"]) < 3:
-                        position = next((row["text"].casefold().find(t.casefold()) for t in tokens if t.casefold() in row["text"].casefold()), 0)
-                        attachment = json.loads(row["source"]) if row["kind"] == "attachment_content" else {}
-                        filename = (attachment.get("filename", "") if attachment else row["source"]
-                                    if row["kind"] == "filename" else "")
-                        match = {"type": row["kind"], "note_id": row["note_id"], "file_id": row["file_id"],
-                            "filename": filename[:1000], "filename_truncated": len(filename) > 1000,
-                            "snippet": row["text"][max(0, position - 70):max(0, position - 70) + 280],
-                            "url": entry["url"] + (f"#c{row['note_id']}" if row["note_id"] else "")}
-                        if attachment:
-                            match["location"] = attachment.get("location", {})
-                            match["file_url"] = self.api.settings.base_url + \
-                                f"/file_download.php?file_id={int(row['file_id'])}&type=bug"
-                        entry["matches"].append(match)
+                    selected = match_rows.setdefault(row["issue_id"], [])
+                    if len(selected) < 3:
+                        selected.append(row)
+                        guard = source_fence.setdefault(row["issue_id"], {"hash": row["hash"], "fragments": []})
+                        guard["fragments"].append((row["id"], row["version"]))
                 # A relevance page needs one more card to prove continuation.
                 # Continue through ties so the stable issue-ID tiebreaker is
                 # unaffected by where a 400-fragment disk batch ended.
@@ -1665,7 +1674,34 @@ class Index:
             else:
                 ordered = sorted(groups.values(), key=lambda r: (timestamp(r.get(sort_by)), r["id"]), reverse=True)
             return ordered
+        source_fence = {}
+        match_rows = {}
         groups = grouped()
+        # Rank/filter/tie/cursor decisions use the complete original window.
+        # Only selected cards need source bodies, still in this SAME snapshot.
+        selected_ids = [row["id"] for entry in groups[:limit] for row in match_rows.get(entry["id"], [])]
+        bodies = {}
+        if selected_ids:
+            holders = ",".join("?" for _ in selected_ids)
+            bodies = {row["id"]: row for row in reader.all(
+                "SELECT id,note_id,file_id,source,text FROM fragments "
+                f"WHERE id IN ({holders})", selected_ids)}
+        for entry in groups[:limit]:
+            for reference in match_rows.get(entry["id"], []):
+                row = reference | bodies[reference["id"]]
+                position = next((row["text"].casefold().find(t.casefold()) for t in tokens if t.casefold() in row["text"].casefold()), 0)
+                attachment = json.loads(row["source"]) if row["kind"] == "attachment_content" else {}
+                filename = (attachment.get("filename", "") if attachment else row["source"]
+                            if row["kind"] == "filename" else "")
+                match = {"type": row["kind"], "note_id": row["note_id"], "file_id": row["file_id"],
+                    "filename": filename[:1000], "filename_truncated": len(filename) > 1000,
+                    "snippet": row["text"][max(0, position - 70):max(0, position - 70) + 280],
+                    "url": entry["url"] + (f"#c{row['note_id']}" if row["note_id"] else "")}
+                if attachment:
+                    match["location"] = attachment.get("location", {})
+                    match["file_url"] = self.api.settings.base_url + \
+                        f"/file_download.php?file_id={int(row['file_id'])}&type=bug"
+                entry["matches"].append(match)
         for entry in groups:
             entry["access_check"] = "cached"
         checkpoint("group_candidates")
@@ -1724,4 +1760,5 @@ class Index:
             elif session_id:
                 del self.search_cursors[session_id]
         timings["total"] = round((time.monotonic() - search_started) * 1000, 2)
+        result["_source_fence"] = source_fence
         return result

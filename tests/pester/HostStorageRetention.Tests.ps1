@@ -281,6 +281,7 @@ Describe 'MCP storage owner retention' {
     }
 
     It 'removes only old stopped itl containers that nothing current or retained needs' {
+        Mock Get-Date { [datetime]'2026-11-21T12:00:00Z' }
         $cfg=@{stateRoot=(Join-Path $TestDrive ('containers '+[char]0x0417+' Unicode'))}
         $snapshot=Join-Path $cfg.stateRoot ('snapshots/cutover-'+('9'*32))
         New-Item -ItemType Directory -Path $snapshot -Force|Out-Null
