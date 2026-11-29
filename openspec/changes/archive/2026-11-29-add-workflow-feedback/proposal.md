@@ -27,6 +27,6 @@
 
 ## Context Sources
 
-- Контракты отчёта и реестра. [Маршрут инцидента](../../../.agents/skills/1c-workflow/references/workflow-incidents.md), [исходное планирование](../../../docs/source-planning.md#известные-дефекты-itl).
+- Контракты отчёта и реестра. [Маршрут инцидента](../../../../.agents/skills/1c-workflow/references/workflow-incidents.md), [исходное планирование](../../../../docs/source-planning.md#известные-дефекты-itl).
 - Установленный канал и SHA берутся из `.agent-1c/dependency-lock.json`, `dependencies.workflowPackage.{ref,commit}`.
-- Контракты поиска, статусов операций, прав и релиза. [Mantis MCP](../../../vibecoding1c-mcp-host/mantis-ticket-mcp/README.md), [публикация workflow](../../../docs/source-publication-reference.md).
+- Контракты поиска, статусов операций, прав и релиза. [Mantis MCP](../../../../vibecoding1c-mcp-host/mantis-ticket-mcp/README.md), [публикация workflow](../../../../docs/source-publication-reference.md).
