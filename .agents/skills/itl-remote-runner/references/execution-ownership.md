@@ -6,7 +6,12 @@
 facade tool call or native 1C phase. An idle backend, project, branch or agent
 session is not a database owner. The operating-system handle held by the live
 supervisor is the authority; JSON status is diagnostic and never blocks a later
-command by itself.
+command by itself. A supervisor publishes lookup entries for each exact resource
+it holds and removes them on exit. Holder inspection follows those entries to
+current execution records and verifies the supervisor identity, including its
+process start time. The execution archive stays readable by installed older
+versions. On a confirmed conflict with an unidentified holder, an older
+supervisor can be found through one bounded compatibility lookup.
 
 Every producer declares its complete exact resource set before acquisition.
 File bases use canonical absolute paths. Server bases use the configured
@@ -19,6 +24,10 @@ while waiting for another one.
 Conflicts enter visible `waiting-for-base` state. Waits use the job/call cancel
 signal and a finite deadline. Cancellation removes only the waiter. Timeout is a
 bounded failure for the exact resource set and does not stop the owner.
+`repair-dev-branch-tooling` uses admission for its full target and service
+database plan. It inspects holders only after the OS reports contention.
+Incomplete holder inspection leaves ordinary guarded waiting available and is
+reported if the conflict persists.
 
 Lifecycle and Git locks are released before waiting. After acquisition they are
 re-entered and the target state, `.dev.env`, package/profile identity and other

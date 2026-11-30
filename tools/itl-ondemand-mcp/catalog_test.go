@@ -204,6 +204,27 @@ func TestParseBrokerOutputUsesLastMarker(t *testing.T) {
 	}
 }
 
+func TestBrokerFailureKeepsInstallationEvidence(t *testing.T) {
+	progress := strings.Repeat("successful preliminary checks\n", 100)
+	output := progress + brokerMarker + `{"status":"failed","logPath":"D:\\Рабочая копия\\журнал 1С.log","failure":{"extension":"client_mcp","stage":"apply-cfe","code":"GATE6_APPLY","message":"Причина отказа password=supersecret","rollback":"confirmed"}}`
+	info, err := parseBrokerOutput(output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := brokerFailureDiagnostic(info, output, "irrelevant stderr")
+	for _, want := range []string{"client_mcp", "apply-cfe", "GATE6_APPLY", "Причина отказа", "rollback=confirmed", `D:\Рабочая копия\журнал 1С.log`} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("missing %q in %q", want, got)
+		}
+	}
+	if strings.Contains(got, "supersecret") || strings.Contains(got, "preliminary") {
+		t.Fatalf("unexpected diagnostic: %q", got)
+	}
+	if legacy := brokerFailureDiagnostic(nil, progress, "real failure password=supersecret"); legacy != "real failure password=[redacted]" {
+		t.Fatalf("unexpected legacy diagnostic: %q", legacy)
+	}
+}
+
 func TestValidateBackendVersion(t *testing.T) {
 	if err := validateBackendVersion("roctup", map[string]any{"roctup": "v1"}, "v1"); err != nil {
 		t.Fatal(err)

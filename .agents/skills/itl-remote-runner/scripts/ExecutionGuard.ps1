@@ -158,7 +158,12 @@ function Complete-ItlExecutionGuardHost {
 # records and proves only whether their supervisor is still alive; callers own
 # classification and any stop.
 function Get-ItlExecutionGuardHolders {
-    param([Parameter(Mandatory = $true)][object]$Request, [string]$Python = '', [double]$TimeoutSeconds = 30)
+    param(
+        [Parameter(Mandatory = $true)][object]$Request,
+        [Parameter(Mandatory = $true)][ValidateRange(0.01, 86400)][double]$TimeoutSeconds,
+        [string]$Python = '',
+        [string]$CancelPath = ''
+    )
 
     if (-not (Get-Command Join-NativeCommandLineArguments -CommandType Function -ErrorAction SilentlyContinue)) {
         throw 'EXECUTION_GUARD_SHARED_QUOTING_REQUIRED'
@@ -172,6 +177,7 @@ function Get-ItlExecutionGuardHolders {
     $start.RedirectStandardError = $true
     $start.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
     $start.StandardErrorEncoding = [Text.UTF8Encoding]::new($false)
+    $watch = [Diagnostics.Stopwatch]::StartNew()
     $process = [Diagnostics.Process]::Start($start)
     try {
         $stdout = $process.StandardOutput.ReadToEndAsync()
@@ -180,9 +186,14 @@ function Get-ItlExecutionGuardHolders {
         $ascii = [Text.RegularExpressions.Regex]::Replace($payload, '[^\x00-\x7f]', { param($match) ('\u{0:x4}' -f [int][char]$match.Value) })
         $process.StandardInput.WriteLine($ascii)
         $process.StandardInput.Close()
-        if (-not $process.WaitForExit([int]($TimeoutSeconds * 1000))) {
-            try { $process.Kill() } catch { }
-            throw 'EXECUTION_GUARD_HOLDER_INVENTORY_TIMEOUT'
+        while (-not $process.HasExited) {
+            $remainingMs = [int][Math]::Ceiling(($TimeoutSeconds - $watch.Elapsed.TotalSeconds) * 1000)
+            if ($remainingMs -le 0 -or ($CancelPath -and (Test-Path -LiteralPath $CancelPath -PathType Leaf))) {
+                try { $process.Kill() } catch { }
+                if ($remainingMs -le 0) { throw 'EXECUTION_GUARD_HOLDER_INVENTORY_TIMEOUT' }
+                throw 'EXECUTION_GUARD_CANCELLED'
+            }
+            [void]$process.WaitForExit([Math]::Min($remainingMs, 100))
         }
         $process.WaitForExit()
         $text = [string]$stdout.GetAwaiter().GetResult()

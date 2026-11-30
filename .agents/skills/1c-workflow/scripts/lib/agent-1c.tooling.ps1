@@ -101,32 +101,33 @@ function Assert-ToolingRuntimeExtensionReady {
     }
 }
 
-# First repair phase, before any admission wait: stop this worktree's own
-# guard holders (a facade left in unconfirmed cleanup, an abandoned helper) and
-# name every holder it must preserve. Native drain stays under the guard.
-function Invoke-DevBranchToolingHolderRelease {
-    param([Parameter(Mandatory = $true)][object]$State)
-
-    Set-RunStage -Stage 'tooling-recovery.release-holders' -Detail 'Releasing this worktree''s own execution-guard holders before admission.'
-    try {
-        $bases = @((Get-ItlDevBranchMutationDatabasePlan -State $State -Operation 'repair-dev-branch-tooling').bases)
-    } catch {
-        # A broken service or runtime plan must not hide the branch database
-        # itself; admission revalidates the complete plan afterwards.
-        Write-Host "Holder release planning fell back to the branch database: $($_.Exception.Message)"
-        $bases = @([pscustomobject]@{kind=[string](Get-StateValue -State $State -Name 'infoBaseKind' -Default 'file');path=[string]$State.devBranchInfoBasePath})
+# Tooling repair uses one guarded admission for the target and its service plan.
+function Repair-DevBranchTooling {
+    $operation = 'repair-dev-branch-tooling'
+    $state = Read-CurrentDevBranchStateForVanessaMcp -Operation $operation
+    Assert-DevelopmentBranchWorktreeContext -State $state -Operation $operation
+    $plan = Get-ItlDevBranchMutationDatabasePlan -State $state -Operation $operation
+    $admissions = @($plan.bases | ForEach-Object {
+        [pscustomobject]@{infoBaseKind=[string]$_.kind;infoBasePath=[string]$_.path;requiredSessions=1;expectedChildRole='';purpose=$operation}
+    })
+    Invoke-WithOneCExecutionGuard -Admissions $admissions -Purpose $operation -ScriptBlock {
+        $current = Read-CurrentDevBranchStateForVanessaMcp -Operation $operation
+        $fresh = Get-ItlDevBranchMutationDatabasePlan -State $current -Operation $operation -ServiceGeneration $plan.servicePlan.generation
+        $expectedResources = @($plan.bases | ForEach-Object { "$($_.kind)|$($_.path)" })
+        $currentResources = @($fresh.bases | ForEach-Object { "$($_.kind)|$($_.path)" })
+        if (@(Compare-Object -ReferenceObject $expectedResources -DifferenceObject $currentResources).Count -gt 0 -or
+            $plan.servicePlan.inputSha256 -cne $fresh.servicePlan.inputSha256) {
+            throw 'ITL_TOOLING_REPAIR_ADMISSION_CHANGED: the target or service infobase changed while waiting. Repeat repair-dev-branch-tooling for the new plan.'
+        }
+        Invoke-DevBranchToolingRepair -State $current -ServicePlan $plan.servicePlan
     }
-    $release = Invoke-ItlBranchHolderRelease -Bases $bases -Mode repair
-    foreach ($holder in @($release.preserved)) { Write-Host "ITL_BRANCH_HOLDER_PRESERVED: $(Format-ItlExecutionGuardHolder -Holder $holder)" }
-    return $release
 }
 
-function Repair-DevBranchTooling {
-    $state = Read-CurrentDevBranchStateForVanessaMcp -Operation "repair-dev-branch-tooling"
-    Assert-DevelopmentBranchWorktreeContext -State $state -Operation "repair-dev-branch-tooling"
-    Invoke-DevBranchToolingHolderRelease -State $state | Out-Null
-    Stop-DevBranchRuntimeBeforeInfobaseMutation -State $state -Reason "tooling recovery"
-    $state = Ensure-VanessaMcpInstalled -State $state
+function Invoke-DevBranchToolingRepair {
+    param([object]$State, [object]$ServicePlan)
+
+    Stop-DevBranchRuntimeBeforeInfobaseMutation -State $State -Reason "tooling recovery"
+    $state = Ensure-VanessaMcpInstalled -State $State -ServiceAdmissionPlan $ServicePlan
     if (Test-YAxUnitSuitePresent) { Ensure-YAxUnitExtensions -State $state | Out-Null }
     # A new recovery receipt permits a new bounded repair invocation only after
     # the previously exhausted session's environment has actually been repaired.

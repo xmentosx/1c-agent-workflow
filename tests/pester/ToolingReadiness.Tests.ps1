@@ -40,6 +40,16 @@ Describe 'Shared verification failure ownership' {
         $route.requiredAction | Should -Be $RequiredAction
     }
 
+    It 'routes the holder inventory timeout during <Action>' -ForEach @(
+        @{Action='repair-dev-branch-tooling'; RequiredAction='report-workflow-incident'},
+        @{Action='update-dev-branch-base'; RequiredAction=''}
+    ) {
+        param($Action, $RequiredAction)
+        Set-RunFailureContextFromMessage -Message 'EXECUTION_GUARD_HOLDER_INVENTORY_TIMEOUT' -RequestedAction $Action
+        $script:RunErrorCategory | Should -Be 'runner'
+        $script:RunRequiredAction | Should -Be $RequiredAction
+    }
+
     It 'does not attribute a product module or unknown compilation to the diagnostic body' -ForEach @(
         @{Message='{ОбщийМодуль.Продукт.Модуль(10)}: Ошибка компиляции при вычислении выражения или выполнении фрагмента кода: {<Неизвестный модуль>(1,1)}'},
         @{Message='{ВнешняяОбработка.VanessaAutomationsingle.Форма.Тест_ВстроенныйЯзык.Форма(613)}: {ОбщийМодуль.Продукт.Модуль(10)}: Ошибка компиляции при вычислении выражения или выполнении фрагмента кода'},
@@ -596,8 +606,14 @@ Describe "Tooling recovery receipt" {
         Mock Read-DevBranchState { $script:receiptState }
         Mock Assert-DevelopmentBranchWorktreeContext {}
         $script:repairOrder = @()
-        Mock Get-ItlDevBranchMutationDatabasePlan { [pscustomobject]@{bases=@([pscustomobject]@{kind='file';path='C:\База ветки'})} }
-        Mock Invoke-ItlBranchHolderRelease { $script:repairOrder += "release:$Mode"; [pscustomobject]@{released=@();preserved=@();removedRecords=0} }
+        Mock Get-ItlDevBranchMutationDatabasePlan {
+            [pscustomobject]@{
+                bases=@([pscustomobject]@{kind='file';path='C:\База ветки'}, [pscustomobject]@{kind='file';path='C:\База Vanessa'})
+                servicePlan=[pscustomobject]@{generation='same-generation';inputSha256='same-input'}
+            }
+        }
+        Mock Invoke-WithOneCExecutionGuard { $script:repairOrder += 'admit'; & $ScriptBlock }
+        Mock Invoke-ItlBranchHolderRelease { throw 'unexpected inventory before admission' }
         Mock Stop-DevBranchRuntimeBeforeInfobaseMutation { $script:repairOrder += 'drain' }
         Mock Ensure-VanessaMcpInstalled { $script:receiptState }
         Mock Test-YAxUnitSuitePresent { $true }
@@ -609,10 +625,14 @@ Describe "Tooling recovery receipt" {
         }
     }
 
-    It "releases this worktree's own guard holders before planning the guarded drain" {
+    It "admits the full repair plan and runs the drain without an inventory on free bases" {
         Repair-DevBranchTooling
-        $script:repairOrder | Should -Be @('release:repair', 'drain')
-        Should -Invoke Invoke-ItlBranchHolderRelease -Times 1 -Exactly -ParameterFilter { @($Bases).Count -eq 1 -and $Bases[0].path -eq 'C:\База ветки' }
+        $script:repairOrder | Should -Be @('admit', 'drain')
+        Should -Invoke Invoke-WithOneCExecutionGuard -Times 1 -Exactly -ParameterFilter {
+            $Purpose -eq 'repair-dev-branch-tooling' -and @($Admissions).Count -eq 2 -and
+                $Admissions.infoBasePath -contains 'C:\База ветки' -and $Admissions.infoBasePath -contains 'C:\База Vanessa'
+        }
+        Should -Invoke Invoke-ItlBranchHolderRelease -Times 0 -Exactly
     }
 
     It "preserves the actual mutation time and grants only one receipt for it" {

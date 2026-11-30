@@ -11,11 +11,11 @@
       "updatedAt": ""
     },
     "itlOndemandMcp": {
-      "version": "0.4.39",
-      "releaseTag": "itl-ondemand-mcp-v0.4.39",
+      "version": "0.4.40",
+      "releaseTag": "itl-ondemand-mcp-v0.4.40",
       "assetName": "itl-ondemand-mcp-windows-amd64.exe",
-      "url": "https://github.com/xmentosx/1c-agent-workflow/releases/download/itl-ondemand-mcp-v0.4.39/itl-ondemand-mcp-windows-amd64.exe",
-      "sha256": "2c9b66911a4ba7c306a4e89a499c73bcb5950adbc959d4e1915a393f5271e10e",
+      "url": "https://github.com/xmentosx/1c-agent-workflow/releases/download/itl-ondemand-mcp-v0.4.40/itl-ondemand-mcp-windows-amd64.exe",
+      "sha256": "5540fbcde8eed64730db217fb3ee485b92e3daf46ce1ecfadd2926c4455a7fbd",
       "os": "windows",
       "arch": "amd64",
       "source": "workflow release asset"

@@ -259,6 +259,20 @@ Start-Sleep -Seconds 120
         Get-Process -Id $holder.supervisor -ErrorAction SilentlyContinue | Should -BeNullOrEmpty
     }
 
+    It 'continues after holder diagnostics fail once the conflicting OS handle is released' {
+        $bases = @([pscustomobject]@{kind='file';path=(Resolve-Agent1cFullPath -Path $basePath)})
+        $holder = Start-TestBranchHolder -ProjectRoot $script:ProjectRoot -HolderState 'active-native-call' -Bases $bases
+        $script:holders += $holder
+        Mock Invoke-ItlBranchHolderRelease {
+            # End only this fixture's parent so its private supervisor pipe closes.
+            Stop-Process -Id $script:holders[0].process.Id -Force
+            throw 'EXECUTION_GUARD_HOLDER_INVENTORY_TIMEOUT'
+        }
+        $admissions = @([pscustomobject]@{infoBaseKind='file';infoBasePath=$basePath})
+        Invoke-WithOneCExecutionGuard -Admissions $admissions -Purpose 'repair-dev-branch-tooling' -WaitTimeoutSeconds 10 -ScriptBlock { 'admitted' } | Should -Be 'admitted'
+        Should -Invoke Invoke-ItlBranchHolderRelease -Times 1 -Exactly -ParameterFilter { $Mode -eq 'repair' }
+    }
+
     It 'waits for an active same-worktree holder, routes to repair, and repair releases it' {
         $bases = @([pscustomobject]@{kind='file';path=(Resolve-Agent1cFullPath -Path $basePath)})
         $holder = Start-TestBranchHolder -ProjectRoot $script:ProjectRoot -HolderState 'active-native-call' -Bases $bases

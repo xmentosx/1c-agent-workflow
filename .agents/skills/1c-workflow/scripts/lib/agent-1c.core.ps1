@@ -724,6 +724,11 @@ function Set-RunFailureContextFromMessage {
         Set-RunFailureContext -Category "infobase-readiness" -RequiredAction "update-auxiliary-contour"
         return
     }
+    if ($RequestedAction -eq 'repair-dev-branch-tooling' -and
+        $Message -match '^(?i:EXECUTION_GUARD_HOLDER_INVENTORY_TIMEOUT)\b') {
+        Set-RunFailureContext -Category 'runner' -RequiredAction 'report-workflow-incident'
+        return
+    }
     if ($Message -match '^(?i:EXECUTION_GUARD_BRANCH_HOLDER_RETAINED)\b') {
         # The holder is this worktree's own workflow; its single release owner
         # is the tooling repair, never a manual kill or a fresh chat.
@@ -3985,6 +3990,12 @@ function Get-EffectiveApacheSettings {
 function Set-DotEnvValues {
     param([hashtable]$Values)
 
+    $protectedKeys = Get-Variable -Name ItlWorkflowPreservedDotEnvKeys -Scope Script -ErrorAction SilentlyContinue
+    if ($protectedKeys -and $protectedKeys.Value.Count) {
+        $Values = $Values.Clone()
+        foreach ($key in $protectedKeys.Value) { $Values.Remove($key) }
+        if (-not $Values.Count) { return }
+    }
     $path = Join-Path $script:ProjectRoot ".dev.env"
     $text = ""
     $hasUtf8Bom = $false
@@ -3995,8 +4006,18 @@ function Set-DotEnvValues {
         if ($hasUtf8Bom) { $text = $text.Substring(1) }
     }
 
+    $updated = Update-DotEnvAssignments -Text $text -Values $Values
+    if ($updated -ceq $text) { return }
+    # The shared atomic writer emits no preamble; a target-only prefix preserves the existing BOM.
+    if ($hasUtf8Bom) { $updated = [string][char]0xFEFF + $updated }
+    Write-Utf8TextAtomic -Path $path -Value $updated
+}
+
+function Update-DotEnvAssignments {
+    param([string]$Text, [hashtable]$Values)
+
     # Replace only owned value spans; retain every other character and original line separator.
-    $updated = $text
+    $updated = $Text
     $seen = @{}
     $assignments = [regex]::Matches($text, '(?:\A|(?<=[\r\n]))[^\S\r\n]*([A-Za-z_][A-Za-z0-9_]*)=([^\r\n]*)')
     for ($index = $assignments.Count - 1; $index -ge 0; $index--) {
@@ -4018,10 +4039,7 @@ function Set-DotEnvValues {
         foreach ($name in $missingNames) { $updated += "$name=$($Values[$name])$newLine" }
     }
 
-    if ($updated -ceq $text) { return }
-    # The shared atomic writer emits no preamble; a target-only prefix preserves the existing BOM.
-    if ($hasUtf8Bom) { $updated = [string][char]0xFEFF + $updated }
-    Write-Utf8TextAtomic -Path $path -Value $updated
+    return $updated
 }
 
 function Get-WorkflowTemplatePath {

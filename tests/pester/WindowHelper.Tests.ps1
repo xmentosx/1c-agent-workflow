@@ -13,6 +13,50 @@
     $script:Config = [pscustomobject]@{ logsPath = (Join-Path $script:ProjectRoot 'логи 1С') }
     $script:WhGroups = [Collections.Generic.List[object]]::new()
 
+    function Get-WhDesktopIdleMilliseconds {
+        if (-not ('WhTest.DesktopInput' -as [type])) {
+            Add-Type -Namespace WhTest -Name DesktopInput -MemberDefinition @'
+[StructLayout(LayoutKind.Sequential)]
+private struct LASTINPUTINFO {
+    public uint cbSize;
+    public uint dwTime;
+}
+[DllImport("user32.dll")]
+private static extern bool GetLastInputInfo(ref LASTINPUTINFO info);
+public static int IdleMilliseconds() {
+    var info = new LASTINPUTINFO { cbSize = (uint)Marshal.SizeOf(typeof(LASTINPUTINFO)) };
+    if (!GetLastInputInfo(ref info)) return -1;
+    return Math.Max(0, unchecked((int)((uint)Environment.TickCount - info.dwTime)));
+}
+'@ -ErrorAction Stop
+        }
+        [WhTest.DesktopInput]::IdleMilliseconds()
+    }
+
+    function Wait-WhDesktopInputPause {
+        param([string]$Action, [int]$TimeoutMilliseconds = 120000)
+
+        $quietMilliseconds = 2000
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        while ($true) {
+            $idleMilliseconds = Get-WhDesktopIdleMilliseconds
+            if ($idleMilliseconds -ge $quietMilliseconds) {
+                if ($watch.ElapsedMilliseconds -ge 1000) {
+                    Write-Host "Windows input paused after $($watch.ElapsedMilliseconds) ms of waiting before $Action."
+                }
+                return
+            }
+            if ($idleMilliseconds -lt 0) {
+                throw "ITL_WINDOW_TEST_INPUT_STATE_UNAVAILABLE: cannot read Windows input activity before $Action."
+            }
+            $remaining = $TimeoutMilliseconds - $watch.ElapsedMilliseconds
+            if ($remaining -le 0) {
+                throw "ITL_WINDOW_TEST_INPUT_BUSY: no ${quietMilliseconds} ms input pause within ${TimeoutMilliseconds} ms before $Action. Repeat after the desktop is idle."
+            }
+            Start-Sleep -Milliseconds ([int][Math]::Min(200, $remaining))
+        }
+    }
+
     function New-WhGroup([string]$Name, [int]$Countdown = 0, [int[]]$Roots = @()) {
         $dir = Join-Path $TestDrive ('Группа окон ' + $Name)
         [void][IO.Directory]::CreateDirectory($dir)
@@ -466,6 +510,27 @@ static class ServiceClient {
 Describe 'Window helper build, group and channel' {
     AfterAll { Stop-WhGroups }
 
+    It 'waits through recent desktop input before starting the foreground scenario' {
+        $script:idleSamples = [Collections.Generic.Queue[int]]::new()
+        foreach ($sample in 200, 1999, 2000) { $script:idleSamples.Enqueue($sample) }
+        Mock Get-WhDesktopIdleMilliseconds { $script:idleSamples.Dequeue() }
+        Mock Start-Sleep {}
+
+        Wait-WhDesktopInputPause -Action 'the simulated foreground operation'
+
+        Should -Invoke Get-WhDesktopIdleMilliseconds -Times 3 -Exactly
+        Should -Invoke Start-Sleep -Times 2 -Exactly -ParameterFilter { $Milliseconds -eq 200 }
+    }
+
+    It 'reports a busy desktop if the input pause deadline expires' {
+        Mock Get-WhDesktopIdleMilliseconds { 200 }
+        Mock Start-Sleep {}
+
+        { Wait-WhDesktopInputPause -Action 'the simulated foreground operation' -TimeoutMilliseconds 0 } |
+            Should -Throw '*ITL_WINDOW_TEST_INPUT_BUSY*'
+        Should -Invoke Start-Sleep -Times 0 -Exactly
+    }
+
     It 'builds once into the user cache with a recorded hash and rebuilds a replaced executable' {
         $exe = Get-ItlWindowHelperExecutable
         $exe | Should -BeLike ((Join-Path $env:ITL_WINDOW_HELPER_CACHE_ROOT '*') + '\itl-window-helper.exe')
@@ -850,12 +915,25 @@ static class FakeFormClient {
     [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
     [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr GetModuleHandle(string name);
-    static WndProc proc = Proc; static string flag; static bool opened;
+    static WndProc proc = Proc; static string flag, activationTrace; static bool opened;
     static IntPtr Proc(IntPtr h, uint m, IntPtr w, IntPtr l) {
         // A null key event gives this process the last input, so Windows lets the
         // form take the foreground inside ShowWindow, the way 1C activates a form it
         // shows; without it the foreground lock decides the order (2026-11-20).
-        if (m == 0x0113 && !opened && File.Exists(flag)) { opened = true; keybd_event(0, 0, 0, UIntPtr.Zero); Activate(Open("V8TopLevelFrameSDIsec", "ITL fake settings form")); }
+        if (m == 0x0113 && activationTrace != null) {
+            File.WriteAllText(flag + ".activation", activationTrace);
+            activationTrace = null;
+        }
+        if (m == 0x0113 && !opened && File.Exists(flag)) {
+            opened = true;
+            keybd_event(0, 0, 0, UIntPtr.Zero);
+            IntPtr form = Open("V8TopLevelFrameSDIsec", "ITL fake settings form");
+            bool foregroundAfterShow = GetForegroundWindow() == form;
+            bool activationAccepted = Activate(form);
+            activationTrace = "foregroundAfterShow=" + foregroundAfterShow +
+                ", activationAccepted=" + activationAccepted +
+                ", foregroundAfterActivation=" + (GetForegroundWindow() == form);
+        }
         // A busy 1C thread answers WM_PRINT late.
         if (m == 0x0317 || m == 0x0318) Thread.Sleep(400);
         return DefWindowProc(h, m, w, l);
@@ -867,12 +945,13 @@ static class FakeFormClient {
         ShowWindow(h, 5);
         return h;
     }
-    static void Activate(IntPtr h) {
+    static bool Activate(IntPtr h) {
         uint fg = GetWindowThreadProcessId(GetForegroundWindow(), IntPtr.Zero), me = GetCurrentThreadId();
         bool attached = fg != 0 && fg != me && AttachThreadInput(me, fg, true);
         BringWindowToTop(h);
-        SetForegroundWindow(h);
+        bool accepted = SetForegroundWindow(h);
         if (attached) AttachThreadInput(me, fg, false);
+        return accepted;
     }
     [STAThread] static void Main(string[] args) {
         flag = args[0];
@@ -888,6 +967,7 @@ static class FakeFormClient {
         $flag = Join-Path $fakeDir 'открыть форму.flag'
         $start = [Diagnostics.ProcessStartInfo]::new($fakeExe, ('"' + $flag + '" ENTERPRISE /TESTCLIENT -TPort 48178'))
         $start.UseShellExecute = $false
+        Wait-WhDesktopInputPause -Action 'starting the form client'
         $client = [Diagnostics.Process]::Start($start)
         try {
             $group = New-WhGroup 'возврат фокуса до снимка' -Roots @($client.Id)
@@ -897,15 +977,24 @@ static class FakeFormClient {
             $read = { try { @(Read-ItlWindowHelperJournal -Path $log) } catch [IO.IOException] { @() } }
             $deadline = [DateTime]::UtcNow.AddSeconds(10)
             while ([DateTime]::UtcNow -lt $deadline -and -not (@(& $read | Where-Object { $_.title -eq 'ITL fake form TestClient' }).Count)) { Start-Sleep -Milliseconds 100 }
+            Wait-WhDesktopInputPause -Action 'opening the form to test foreground return'
             [IO.File]::WriteAllText($flag, 'open')
             $form = { @(& $read | Where-Object { [string]$_.title -eq 'ITL fake settings form' }) }
             $deadline = [DateTime]::UtcNow.AddSeconds(10)
             while ([DateTime]::UtcNow -lt $deadline -and -not (@(& $form | Where-Object { $_.event -eq 'hidden' }).Count -and @(& $form | Where-Object { $_.event -eq 'foreground-returned' }).Count)) { Start-Sleep -Milliseconds 100 }
             $entries = @(& $form)
             $events = @($entries | ForEach-Object { [string]$_.event })
-            $events | Should -Contain 'foreground-returned' -Because 'the stand-in form takes the foreground the way 1C does'
-            $events | Should -Contain 'hidden'
-            [array]::IndexOf($events, 'foreground-returned') | Should -BeLessThan ([array]::IndexOf($events, 'hidden')) -Because 'the focus returns before the capture of the form'
+            $activationPath = $flag + '.activation'
+            $activation = if (Test-Path -LiteralPath $activationPath -PathType Leaf) {
+                Get-Content -LiteralPath $activationPath -Raw -Encoding UTF8
+            } else {
+                'activation trace unavailable'
+            }
+            $orderedEvents = ConvertTo-Json -InputObject @($entries | Select-Object t, event, reason, result, exposureMs) -Compress
+            $evidence = "$activation, journal=$orderedEvents"
+            $events | Should -Contain 'foreground-returned' -Because "the stand-in form takes the foreground the way 1C does ($evidence)"
+            $events | Should -Contain 'hidden' -Because $evidence
+            [array]::IndexOf($events, 'foreground-returned') | Should -BeLessThan ([array]::IndexOf($events, 'hidden')) -Because "the focus returns before the capture of the form ($evidence)"
             $returned = $entries[[array]::IndexOf($events, 'foreground-returned')]
             [string]$returned.role | Should -Be 'testclient'
             [int64]$returned.exposureMs | Should -BeLessThan 400 -Because 'the return does not wait for the busy WM_PRINT'
@@ -1010,6 +1099,7 @@ static class FakeListClient {
         $build.exitCode | Should -Be 0 -Because ([string]$build.stdout)
         $clientStart = [Diagnostics.ProcessStartInfo]::new($fakeExe, ('"' + $fakeDir + '" client ENTERPRISE /TESTCLIENT -TPort 48179'))
         $clientStart.UseShellExecute = $false
+        Wait-WhDesktopInputPause -Action 'starting the dropdown client'
         $originalForeground = [WhTest.DropDesk]::GetForegroundWindow()
         $userStart = [Diagnostics.ProcessStartInfo]::new($fakeExe, ('"' + $fakeDir + '" user ' + $originalForeground.ToInt64()))
         $userStart.UseShellExecute = $false
@@ -1039,6 +1129,7 @@ static class FakeListClient {
 
             # A repeated selection asks for a longer pause in the user's input (PM5 branch4, 2026-11-25).
             $policy = @{ scope = 'сценарий списка'; pid = $client.Id; dropdownPrompt = $false; promptSource = 'default'; idleMs = 1200 }
+            Wait-WhDesktopInputPause -Action 'requesting foreground input for the dropdown'
             [WhTest.DropDesk]::keybd_event(0, 0, 0, [UIntPtr]::Zero); [WhTest.DropDesk]::keybd_event(0, 0, 2, [UIntPtr]::Zero)
             $waited = [Diagnostics.Stopwatch]::StartNew()
             $lease = Send-ItlWindowHelperRequest -Directory $group.directory -Operation lease -Fields $policy -DeadlineUtc ([DateTime]::UtcNow.AddSeconds(15))
@@ -1050,7 +1141,8 @@ static class FakeListClient {
             [WhTest.DropDesk]::IsWindowVisible((& $list 3)) | Should -BeTrue -Because 'the list of the selection stays visible inside its lease'
 
             $osInput = Send-ItlWindowHelperRequest -Directory $group.directory -Operation lease -Fields @{ scope = 'сценарий списка'; pid = $client.Id } -DeadlineUtc ([DateTime]::UtcNow.AddSeconds(15))
-            $osInput.status | Should -Be 'ok' -Because 'OS input of the same step joins the pending selection'
+            $inputResult = $osInput | Select-Object status, code, reason, leaseState, stateWaitMs, queueWaitMs, requiredIdleMs, userInputAgoMs, foregroundClass, foregroundProcess | ConvertTo-Json -Compress
+            $osInput.status | Should -Be 'ok' -Because "OS input of the same step joins the pending selection ($inputResult)"
             $osInput.activation | Should -Be 'kept'
 
             [IO.File]::WriteAllText((Join-Path $fakeDir 'user.flag'), 'click')

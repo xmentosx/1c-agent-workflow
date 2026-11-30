@@ -108,6 +108,10 @@ def canonical_resources(bases):
     return sorted({resource_key(base) for base in bases})
 
 
+def holder_index_path(root, resource, execution_id):
+    return Path(root) / "holders" / resource / (execution_id + ".json")
+
+
 def default_root():
     parent = Path(os.environ.get("PROGRAMDATA", tempfile.gettempdir())) / "ITL"
     return parent / PROTOCOL
@@ -323,6 +327,18 @@ class ExecutionGuard:
     def waiter_path(self):
         return self.root / "waiters" / (self.execution_id + ".json")
 
+    def _index_holder(self, active):
+        for resource in self.resources:
+            path = holder_index_path(self.root, resource, self.execution_id)
+            # The empty entry points to the existing execution record. A
+            # failed diagnostic write cannot grant or block admission.
+            with contextlib.suppress(OSError):
+                if active:
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.touch()
+                else:
+                    path.unlink(missing_ok=True)
+
     def _cancelled(self):
         return bool(self.cancelled()) or bool(self.cancel_path and self.cancel_path.exists())
 
@@ -491,9 +507,15 @@ class ExecutionGuard:
                 if self._cancelled():
                     raise WorkError("EXECUTION_GUARD_CANCELLED")
                 self._raise_if_wait_expired(deadline)
-                if self._is_head(deadline) and self._try_handles():
+                at_head = self._is_head(deadline)
+                if at_head and self._try_handles():
                     break
-                self._publish("waiting", waitSeconds=max(0.0, time.monotonic() - self.wait_started))
+                remaining = deadline - time.monotonic()
+                if self.phase_deadline is not None:
+                    remaining = min(remaining, (self.phase_deadline - time.monotonic_ns()) / 1e9)
+                self._publish("waiting", waitSeconds=max(0.0, time.monotonic() - self.wait_started),
+                              waitRemainingSeconds=max(0.0, remaining),
+                              waitReason="held" if at_head else "queued")
                 time.sleep(0.05)
             with contextlib.suppress(OSError):
                 self.waiter_path.unlink()
@@ -501,11 +523,13 @@ class ExecutionGuard:
                 _LOCAL_HELD.update(self.resources)
             self._context_key = secrets.token_bytes(32)
             self._publish("running", waitSeconds=max(0.0, time.monotonic() - self.wait_started))
+            self._index_holder(True)
             self._start_heartbeat()
             return self
         except BaseException as error:
             with contextlib.suppress(OSError):
                 self.waiter_path.unlink()
+            self._index_holder(False)
             for handle in reversed(self.handles):
                 handle.release()
             self.handles = []
@@ -537,6 +561,7 @@ class ExecutionGuard:
             self._heartbeat_thread.join(timeout=max(1.0, self.heartbeat_seconds * 2))
         self._publish(result, result=result, error=error, artifacts=list(artifacts or []),
                       finishedAt=stamp())
+        self._index_holder(False)
         for handle in reversed(self.handles):
             handle.release()
         self.handles = []

@@ -1,6 +1,106 @@
 ﻿BeforeAll { . (Join-Path $PSScriptRoot 'WorkflowUpdateRollback.TestSupport.ps1') }
 
 Describe 'Scoped reconciliation of an interrupted post-copy stage' {
+    It 'reviews a later activation separately and keeps it when abandoning the old transaction' {
+        $fixture = New-WorkflowRollbackFixture -Root (Join-Path $TestDrive 'Активация ветки после установки') -PendingInterruption -Branch 'itldev/recovery'
+        . $helperPath -ProjectRoot $fixture.root -Action help *> $null
+        Set-RollbackSourceFixture
+        $pending = Get-WorkflowUpdatePendingSnapshot
+        $envPath = Join-Path $fixture.root '.dev.env'
+        $activationState = [pscustomobject]@{ devBranch='itldev/recovery'; infoBaseKind='file'; devBranchInfoBasePath=(Join-Path $fixture.root 'База 1С') }
+        Mock Read-DevBranchState { $activationState }
+        $before = @($pending.snapshot.records | Where-Object relativePath -eq '.dev.env')[0]
+        [IO.File]::Copy($before.backupPath, $envPath, $true)
+        Sync-DevBranchContextToDotEnv -State $activationState
+        { Assert-WorkflowUpdateSnapshotCurrentState -Pending (Get-WorkflowUpdatePendingSnapshot) } | Should -Throw '*WORKFLOW_UPDATE_RECONCILIATION_REQUIRED*'
+        $status = Get-WorkflowUpdateRecoveryStatus -SnapshotId $fixture.id
+        $report = Get-Content -LiteralPath $status.reportPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        $activation = $report.paths | Where-Object relativePath -eq '.dev.env'
+        $activation.branchEvidence.owner | Should -Be 'branch-context'
+        $decisionPath = Join-Path $fixture.root '.agent-1c/snapshots/decision.json'
+        Write-ReconciliationDecisionFixture -Status $status -Path $decisionPath
+        $decision = Get-Content -LiteralPath $decisionPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        ($decision.paths | Where-Object relativePath -eq '.dev.env').decision = 'preserve-confirmed-branch-output'
+        [IO.File]::WriteAllText($decisionPath, ($decision | ConvertTo-Json -Depth 8))
+        Sync-DevBranchContextToDotEnv -State $activationState
+        { Complete-WorkflowUpdateReconciliation -SnapshotId $fixture.id -DecisionFile $decisionPath } | Should -Throw '*WORKFLOW_UPDATE_RECONCILIATION_CHANGED*.dev.env*'
+        $status = Get-WorkflowUpdateRecoveryStatus -SnapshotId $fixture.id
+        Write-ReconciliationDecisionFixture -Status $status -Path $decisionPath
+        $decision = Get-Content -LiteralPath $decisionPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        ($decision.paths | Where-Object relativePath -eq '.dev.env').decision = 'preserve-confirmed-branch-output'
+        [IO.File]::WriteAllText($decisionPath, ($decision | ConvertTo-Json -Depth 8))
+        $activated = [IO.File]::ReadAllText($envPath)
+        Complete-WorkflowUpdateReconciliation -SnapshotId $fixture.id -DecisionFile $decisionPath
+        Abandon-PendingWorkflowBranchUpdate -SnapshotId $fixture.id
+        [IO.File]::ReadAllText($envPath) | Should -BeExactly $activated
+        [IO.File]::ReadAllText((Join-Path $fixture.root 'AGENT-INSTALL.md')) | Should -BeExactly 'old package'
+    }
+
+    It 'reuses local catalog receipts, rejects a touched config, and restores package bytes with the full MCP write retained' {
+        $fixture = New-WorkflowRollbackFixture -Root (Join-Path $TestDrive 'Записи MCP после установки') -PendingInterruption -Branch 'itldev/catalog' -CatalogBranchOutputs
+        . $helperPath -ProjectRoot $fixture.root -Action help *> $null
+        Set-RollbackSourceFixture
+        . Import-ItlProductProject
+        $name = 'itl-ref-example-code-abcdef123456'
+        $reference = [pscustomobject]@{ name=$name;url='https://example.invalid/mcp';enabled=$false }
+        $clients = @('claude-code','codex','cursor')
+        $requests = @($clients | ForEach-Object { [pscustomobject]@{client=$_;owner='vibecoding1c';endpoints=@($reference)} })
+        Write-ItlClientMcpEndpointSet -Requests $requests | Out-Null
+        $proof = Get-ItlProductProjectClientProof -Requests $requests
+        $context = @{catalogRevision=('a' * 40);referenceIntents=@($reference)}
+        $applied = @{
+            schemaVersion=1; projectRoot=$fixture.root; configurationState='configured';catalogRevision=$context.catalogRevision
+            context=$context; contextHash=(Get-ItlCatalogHash $context);proof=$proof
+            noOpInputs=(Get-ItlProductProjectNoOpInputs $proof)
+        }
+        Write-ItlProductProjectRecord applied $applied
+        { Assert-WorkflowUpdateSnapshotCurrentState -Pending (Get-WorkflowUpdatePendingSnapshot) } | Should -Throw '*WORKFLOW_UPDATE_RECONCILIATION_REQUIRED*'
+        $status = Get-WorkflowUpdateRecoveryStatus -SnapshotId $fixture.id
+        $report = Get-Content -LiteralPath $status.reportPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        $catalogRows = @($report.paths | Where-Object { $_.branchEvidence -and $_.branchEvidence.owner -eq 'product-catalog' })
+        $catalogRows.Count | Should -Be 4
+        $decisionPath = Join-Path $fixture.root '.agent-1c/snapshots/decision.json'
+        Write-ReconciliationDecisionFixture -Status $status -Path $decisionPath
+        $decision = Get-Content -LiteralPath $decisionPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        foreach ($row in $decision.paths) {
+            if ($row.relativePath -in $catalogRows.relativePath) { $row.decision = 'preserve-confirmed-branch-output' }
+        }
+        [IO.File]::WriteAllText($decisionPath, ($decision | ConvertTo-Json -Depth 8))
+        $clientFile = Join-Path $fixture.root '.cursor/mcp.json'
+        $savedClient = [IO.File]::ReadAllBytes($clientFile)
+        [IO.File]::AppendAllText($clientFile, ' ')
+        { Complete-WorkflowUpdateReconciliation -SnapshotId $fixture.id -DecisionFile $decisionPath } | Should -Throw '*WORKFLOW_UPDATE_RECONCILIATION_CHANGED*'
+        [IO.File]::WriteAllBytes($clientFile, $savedClient)
+        Complete-WorkflowUpdateReconciliation -SnapshotId $fixture.id -DecisionFile $decisionPath
+        $businessPath = 'src/cf/Модуль.bsl'
+        [IO.File]::WriteAllText((Join-Path $fixture.root $businessPath), 'independent staged business edit')
+        Invoke-Git @('add','--',$businessPath)
+        $businessStage = (Get-GitOutput @('rev-parse',":$businessPath")).Trim()
+        $catalogState = [pscustomobject]@{devBranch='itldev/catalog';devBranchKind='configuration'}
+        Mock Read-DevBranchState { $catalogState }
+        Mock Assert-WorkflowUpdateDevelopmentBranchRoot {}
+        Mock Add-WorkflowDotEnvPolicySnapshotPaths {}
+        Mock Set-ItlOnDemandMcpSemanticReloadRequiredAction {}
+        Mock Invoke-WorkflowPackageFilePostCopy {
+            $other = [pscustomobject]@{ name='ordinary';url='https://example.invalid/ordinary' }
+            $request = [pscustomobject]@{client='cursor';owner='vibecoding1c';endpoints=@($other)}
+            Write-ItlClientMcpEndpointSet -Requests @($request) | Out-Null
+            [pscustomobject]@{aiRulesPathsBefore=@();clientSurfacePathsBefore=@()}
+        }
+        $candidate = Resolve-WorkflowPackageSource
+        $result = Invoke-WorkflowDevelopmentBranchUpdate -Source $candidate
+        $result.status | Should -Be 'completed'
+        (Read-ItlClientMcpEntries -Client cursor).Contains($name) | Should -BeTrue
+        (Read-ItlClientMcpEntries -Client cursor).Contains('ordinary') | Should -BeTrue
+        (Get-GitOutput @('rev-parse',":$businessPath")).Trim() | Should -BeExactly $businessStage
+        Restore-CompletedWorkflowUpdate -SnapshotId $fixture.id
+        (Get-GitOutput @('rev-parse',":$businessPath")).Trim() | Should -BeExactly $businessStage
+        foreach ($row in $catalogRows) {
+            (Get-WorkflowUpdatePathState -RelativePath $row.relativePath) | Should -BeExactly $row.observedState
+        }
+        [IO.File]::ReadAllText((Join-Path $fixture.root 'AGENT-INSTALL.md')) | Should -BeExactly 'old package'
+    }
+
     It 'preserves ambiguous bytes and acknowledges reviewed helper outputs without changing business staging or HEAD, then resumes the original owner' {
         $fixture = New-WorkflowRollbackFixture -Root (Join-Path $TestDrive 'Прерванный post-copy с пробелом') -PendingInterruption
         $business = Join-Path $fixture.root 'src/cf/Модуль.bsl'

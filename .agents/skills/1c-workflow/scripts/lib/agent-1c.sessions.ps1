@@ -1130,7 +1130,9 @@ function Test-ItlSameProjectRoot {
 }
 
 function Get-ItlBranchHolderProcessInventory {
-    return @(Get-CimInstance Win32_Process -ErrorAction Stop | ForEach-Object {
+    param([ValidateRange(1, 60)][int]$TimeoutSeconds = 12)
+
+    return @(Get-CimInstance Win32_Process -OperationTimeoutSec $TimeoutSeconds -ErrorAction Stop | ForEach-Object {
         [pscustomobject]@{ProcessId=[int]$_.ProcessId;ParentProcessId=[int]$_.ParentProcessId;Name=[string]$_.Name
             CommandLine=[string]$_.CommandLine;CreationDate=$_.CreationDate}
     })
@@ -1245,9 +1247,14 @@ function Get-ItlBranchHolderReport {
     param(
         [Parameter(Mandatory = $true)][object[]]$Bases,
         [string]$ProjectRoot = '',
-        [AllowNull()][object[]]$SharedBases = $null
+        [AllowNull()][object[]]$SharedBases = $null,
+        [double]$TimeoutSeconds,
+        [string]$CancelPath,
+        [bool]$LegacyFallback,
+        [ref]$InventoryEvidence
     )
 
+    $watch = [Diagnostics.Stopwatch]::StartNew()
     if (-not $ProjectRoot) { $ProjectRoot = [string]$script:ProjectRoot }
     $settings = Get-OneCExecutionGuardSettings
     . (Join-Path $PSScriptRoot '../../../itl-remote-runner/scripts/ExecutionGuard.ps1')
@@ -1258,11 +1265,17 @@ function Get-ItlBranchHolderReport {
         [pscustomobject]@{kind=$kind;path=$(if ($kind -eq 'file') { Resolve-Agent1cFullPath -Path $path } else { $path.Trim() })}
     })
     if ($null -eq $SharedBases) { $SharedBases = @(Get-ItlBranchSharedGuardBases) }
-    $request = [ordered]@{schemaVersion=1;root=$settings.root;bases=@($guardBases);sharedBases=@($SharedBases)}
-    $inventory = Get-ItlExecutionGuardHolders -Python $settings.python -Request $request
+    $request = [ordered]@{schemaVersion=1;root=$settings.root;bases=@($guardBases);sharedBases=@($SharedBases)
+        legacyFallback=$LegacyFallback;legacyBudgetSeconds=[Math]::Max(0, $TimeoutSeconds - 0.75)}
+    $inventory = Get-ItlExecutionGuardHolders -Python $settings.python -Request $request -TimeoutSeconds $TimeoutSeconds -CancelPath $CancelPath
+    $InventoryEvidence.Value = $inventory
     $holders = @($inventory.holders)
     $processes = @()
-    if (@($holders | Where-Object { [bool]$_.alive }).Count -gt 0) { $processes = @(Get-ItlBranchHolderProcessInventory) }
+    if (@($holders | Where-Object { [bool]$_.alive }).Count -gt 0) {
+        $remaining = $TimeoutSeconds - $watch.Elapsed.TotalSeconds
+        if ($remaining -lt 1) { throw 'EXECUTION_GUARD_HOLDER_DIAGNOSTIC_BUDGET_EXHAUSTED' }
+        $processes = @(Get-ItlBranchHolderProcessInventory -TimeoutSeconds ([int][Math]::Min(12, [Math]::Floor($remaining))))
+    }
     return @($holders | ForEach-Object {
         $class = Get-ItlExecutionGuardHolderClass -Holder $_ -ProjectRoot $ProjectRoot -Processes $processes
         $value = [ordered]@{}
@@ -1273,10 +1286,14 @@ function Get-ItlBranchHolderReport {
 }
 
 function Stop-ItlBranchHolderProcesses {
-    param([Parameter(Mandatory = $true)][object]$Holder)
+    param([Parameter(Mandatory = $true)][object]$Holder, [double]$TimeoutSeconds = 15, [string]$CancelPath = '')
 
     $errors = @()
+    $watch = [Diagnostics.Stopwatch]::StartNew()
     foreach ($item in @($Holder.stopProcesses | Sort-Object CreationDate -Descending)) {
+        if ($watch.Elapsed.TotalSeconds -ge $TimeoutSeconds -or ($CancelPath -and (Test-Path -LiteralPath $CancelPath -PathType Leaf))) {
+            return @($errors) + @('holder release interrupted by cancellation or exhausted wait budget')
+        }
         try { $opened = Get-Process -Id ([int]$item.ProcessId) -ErrorAction Stop }
         catch { continue }
         try {
@@ -1287,8 +1304,7 @@ function Stop-ItlBranchHolderProcesses {
             if ($_.FullyQualifiedErrorId -notlike 'NoProcessFoundForGivenId,*') { $errors += "PID $($item.ProcessId): $($_.Exception.Message)" }
         } finally { $opened.Dispose() }
     }
-    $watch = [Diagnostics.Stopwatch]::StartNew()
-    while ($watch.Elapsed.TotalSeconds -lt 15) {
+    while ($watch.Elapsed.TotalSeconds -lt $TimeoutSeconds -and -not ($CancelPath -and (Test-Path -LiteralPath $CancelPath -PathType Leaf))) {
         $alive = @($Holder.stopProcesses | Where-Object { $null -ne (Get-Process -Id ([int]$_.ProcessId) -ErrorAction SilentlyContinue) })
         if ($alive.Count -eq 0) { break }
         Start-Sleep -Milliseconds 100
@@ -1304,35 +1320,32 @@ function Invoke-ItlBranchHolderRelease {
         [Parameter(Mandatory = $true)][object[]]$Bases,
         [ValidateSet('repair', 'waiting')][string]$Mode = 'repair',
         [string]$ProjectRoot = '',
-        [AllowNull()][object[]]$SharedBases = $null
+        [AllowNull()][object[]]$SharedBases = $null,
+        [double]$TimeoutSeconds = 5,
+        [string]$CancelPath = '',
+        [bool]$LegacyFallback = $true
     )
 
-    $released = @(); $preserved = @(); $removed = 0
-    $settings = Get-OneCExecutionGuardSettings
-    $executions = (Resolve-Agent1cFullPath -Path (Join-Path $settings.root 'executions')).TrimEnd('\') + '\'
-    foreach ($holder in @(Get-ItlBranchHolderReport -Bases $Bases -ProjectRoot $ProjectRoot -SharedBases $SharedBases)) {
-        $path = Resolve-Agent1cFullPath -Path ([string]$holder.path)
-        $ownedRecord = $path.StartsWith($executions, [StringComparison]::OrdinalIgnoreCase)
-        if ($holder.class -eq 'stale') {
-            if ($ownedRecord) {
-                Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
-                if (-not (Test-Path -LiteralPath $path)) { $removed++ }
-            }
-            continue
-        }
+    $released = @(); $preserved = @()
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    $inventory = $null
+    $holders = @(Get-ItlBranchHolderReport -Bases $Bases -ProjectRoot $ProjectRoot -SharedBases $SharedBases `
+        -TimeoutSeconds $TimeoutSeconds -CancelPath $CancelPath -LegacyFallback $LegacyFallback -InventoryEvidence ([ref]$inventory))
+    foreach ($holder in $holders) {
+        if ($holder.class -eq 'stale') { continue }
         $automatic = [string]$holder.holderState -in @('cleanup-unconfirmed', 'idle')
         if ($holder.class -ne 'this-worktree' -or ($Mode -eq 'waiting' -and -not $automatic)) { $preserved += $holder; continue }
-        $errors = @(Stop-ItlBranchHolderProcesses -Holder $holder)
+        $remaining = [Math]::Max(0, $TimeoutSeconds - $watch.Elapsed.TotalSeconds)
+        $errors = @(Stop-ItlBranchHolderProcesses -Holder $holder -TimeoutSeconds ([Math]::Min($remaining, 15)) -CancelPath $CancelPath)
         if ($errors.Count -gt 0) {
             $holder | Add-Member -NotePropertyName reason -NotePropertyValue ('stop failed: ' + ($errors -join '; ')) -Force
             $preserved += $holder
             continue
         }
-        if ($ownedRecord) { Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue }
         $released += $holder
         Write-Host "ITL_BRANCH_HOLDER_RELEASED: $(Format-ItlExecutionGuardHolder -Holder $holder)"
     }
-    return [pscustomobject]@{mode=$Mode;released=@($released);preserved=@($preserved);removedRecords=$removed}
+    return [pscustomobject]@{mode=$Mode;released=@($released);preserved=@($preserved);inventory=$inventory}
 }
 
 function Invoke-WithOneCExecutionGuard {
@@ -1373,21 +1386,38 @@ function Invoke-WithOneCExecutionGuard {
         $request['inheritedContext'] = $previousExecutionContext
         $request['inheritedContextKey'] = $previousExecutionContextKey
     }
-    # Contention progress names every holder and releases only a same-worktree
-    # holder that reported cleanup-unconfirmed or idle. Active holders are waited
-    # for; the agent-visible continuation is repair-dev-branch-tooling.
-    $itlHolderWatch = @{next=[DateTime]::UtcNow;retained=@();detail='';publish=$false}
+    $repairing = $Purpose -ceq 'repair-dev-branch-tooling'
+    $holderMode = if ($repairing) { 'repair' } else { 'waiting' }
+    $itlHolderWatch = @{next=[DateTime]::UtcNow;retained=@();detail='';publish=$false;legacy=$true;legacyNote='';lastConflict=''}
+    $targetText = @($bases | ForEach-Object { Format-OneCExecutionGuardTarget -Kind $_.kind -Path $_.path }) -join ', '
     $itlHolderProgress = {
         param($guardEvent)
-        if ([double]$guardEvent.waitSeconds -lt 0.05 -or [DateTime]::UtcNow -lt $itlHolderWatch.next) { return }
+        if ((Get-StateValue $guardEvent 'waitReason' '') -cne 'held' -or [DateTime]::UtcNow -lt $itlHolderWatch.next) { return }
+        $remaining = [double](Get-StateValue $guardEvent 'waitRemainingSeconds' 0)
+        if ($remaining -lt 0.1) { return }
         $itlHolderWatch.next = [DateTime]::UtcNow.AddSeconds(5)
+        $legacyFallback = $itlHolderWatch.legacy
         try {
-            $holderRelease = Invoke-ItlBranchHolderRelease -Bases $bases -Mode waiting
+            $holderRelease = Invoke-ItlBranchHolderRelease -Bases $bases -Mode $holderMode `
+                -TimeoutSeconds ([Math]::Min($remaining, 5)) -CancelPath $CancelPath -LegacyFallback $legacyFallback
+            if ([bool](Get-StateValue $holderRelease.inventory 'legacyScanned' $false)) {
+                $itlHolderWatch.legacy = $false
+                if (-not [bool](Get-StateValue $holderRelease.inventory 'legacyComplete' $false)) {
+                    $itlHolderWatch.legacyNote = 'legacy holder lookup incomplete'
+                }
+            }
             $named = @($holderRelease.preserved | Where-Object { [string]$_.executionId -cne [string]$request['executionId'] } | ForEach-Object { Format-ItlExecutionGuardHolder -Holder $_ })
             $itlHolderWatch.retained = @($holderRelease.preserved | Where-Object { $_.class -eq 'this-worktree' })
-            $holderText = if ($named.Count -gt 0) { 'holders: ' + ($named -join ' | ') } elseif (@($holderRelease.released).Count -gt 0) { 'idle same-worktree holder released' } else { 'holders: none recorded' }
-        } catch { $holderText = "holder inspection failed: $($_.Exception.Message)" }
-        Write-Host "EXECUTION_GUARD_WAIT waitSeconds=$([Math]::Round([double]$guardEvent.waitSeconds, 1)); $holderText"
+            $holderText = if ($named.Count -gt 0) { 'holders: ' + ($named -join ' | ') } elseif (@($holderRelease.released).Count -gt 0) { 'same-worktree holder released' } else { 'holder not identified' }
+            if ($itlHolderWatch.legacyNote) { $holderText += "; $($itlHolderWatch.legacyNote)" }
+        } catch {
+            if ($_.Exception.Message -match '^EXECUTION_GUARD_CANCELLED\b') { throw }
+            $itlHolderWatch.legacy = $false
+            $itlHolderWatch.legacyNote = "holder inspection unavailable: $($_.Exception.Message)"
+            $holderText = $itlHolderWatch.legacyNote
+        }
+        $itlHolderWatch.lastConflict = "target='$targetText'; $holderText"
+        Write-Host "EXECUTION_GUARD_WAIT waitSeconds=$([Math]::Round([double]$guardEvent.waitSeconds, 1)); $($itlHolderWatch.lastConflict)"
         if ($itlHolderWatch.publish) {
             $script:RunStageDetail = $itlHolderWatch.detail + ' ' + $holderText
             Write-RunStatus -Status running
@@ -1400,7 +1430,6 @@ function Invoke-WithOneCExecutionGuard {
             $previousRunDetail = $script:RunStageDetail
             $previousRunLiveness = $script:RunLiveness
             $previousRunTimeoutRemaining = $script:RunTimeoutRemainingSeconds
-            $targetText = @($bases | ForEach-Object { Format-OneCExecutionGuardTarget -Kind $_.kind -Path $_.path }) -join ', '
             $script:RunStageDetail = "operation='$Purpose'; target='$targetText'; waiting for exact infobase admission; waitBudgetSeconds=$effectiveGuardTimeout; cancelPath='$CancelPath'; foreign sessions will not be stopped."
             $script:RunLiveness = 'waiting-for-base'
             $script:RunTimeoutRemainingSeconds = [int][Math]::Ceiling($effectiveGuardTimeout)
@@ -1418,12 +1447,14 @@ function Invoke-WithOneCExecutionGuard {
             }
         } catch {
             $retained = @($itlHolderWatch.retained)
-            $actionVariable = Get-Variable -Name Action -Scope Script -ErrorAction SilentlyContinue
-            $repairing = $null -ne $actionVariable -and [string]$actionVariable.Value -eq 'repair-dev-branch-tooling'
-            if ($_.Exception.Message -match '^EXECUTION_GUARD_WAIT_TIMEOUT\b' -and $retained.Count -gt 0 -and -not $repairing) {
+            $waitExpired = $_.Exception.Message -match '^EXECUTION_GUARD_(WAIT_TIMEOUT|PHASE_DEADLINE_EXPIRED)\b'
+            if ($waitExpired -and $retained.Count -gt 0 -and -not $repairing) {
                 throw ("EXECUTION_GUARD_BRANCH_HOLDER_RETAINED: this worktree's own operation kept the exact base for the whole wait; " +
                     "run repair-dev-branch-tooling, then repeat the original command. Holders: " +
                     (@($retained | ForEach-Object { Format-ItlExecutionGuardHolder -Holder $_ }) -join ' | '))
+            }
+            if ($waitExpired -and $itlHolderWatch.lastConflict) {
+                throw "$($_.Exception.Message): $($itlHolderWatch.lastConflict)"
             }
             throw
         }

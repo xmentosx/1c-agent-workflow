@@ -697,6 +697,7 @@ var (
 	evidenceURLUserInfo      = regexp.MustCompile(`://[^/@\s]+@`)
 	evidenceURLSecretQuery   = regexp.MustCompile(`(?i)([?&](?:access_token|token|api_key|key|sig|signature)=)[^&#\s]+`)
 	evidenceConfiguration    = regexp.MustCompile(`\{[^{}]+\}`)
+	evidencePasswordArgument = regexp.MustCompile(`(?i)(/(?:P|Password)\s+)("[^"]*"|'[^']*'|\S+)`)
 	evidenceWhitespace       = regexp.MustCompile(`\s+`)
 )
 
@@ -723,6 +724,7 @@ func redactedEvidenceMessage(result *mcp.CallToolResult, err error, limit int) s
 	}
 	message = evidenceWhitespace.ReplaceAllString(strings.TrimSpace(message), " ")
 	message = evidenceSecretAssignment.ReplaceAllString(message, "$1=[redacted]")
+	message = evidencePasswordArgument.ReplaceAllString(message, "${1}[redacted]")
 	message = evidenceBearerToken.ReplaceAllString(message, "Bearer [redacted]")
 	message = evidenceURLUserInfo.ReplaceAllString(message, "://[redacted]@")
 	message = evidenceURLSecretQuery.ReplaceAllString(message, "$1[redacted]")

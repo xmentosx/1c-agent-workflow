@@ -8,8 +8,9 @@ param(
     [string]$CatalogAction = '',
     [ValidateSet('', 'auto', 'enable', 'disable', 'status', 'checkpoint')]
     [string]$MemoryAction = '',
-    [ValidateSet('', 'status', 'prepare', 'approve', 'reject', 'apply', 'smoke', 'commit', 'update-master', 'complete', 'cancel')]
+    [ValidateSet('', 'status', 'checks', 'prepare', 'approve', 'reject', 'apply', 'smoke', 'commit', 'update-master', 'complete', 'cancel')]
     [string]$RepositoryTransferStep = '',
+    [switch]$RepositoryTransferAsIs,
     [ValidateSet('', 'review', 'auto')]
     [string]$RepositoryTransferMode = '',
     [ValidateSet('', 'human', 'agent')]
@@ -409,6 +410,9 @@ function Get-Agent1cReexecArguments {
     Add-Agent1cReexecArgument -Arguments $arguments -Name "SkipAiRules" -Value $SkipAiRules
     Add-Agent1cReexecArgument -Arguments $arguments -Name "InstallVanessaIfMissing" -Value $InstallVanessaIfMissing
     Add-Agent1cReexecArgument -Arguments $arguments -Name "AllowUnverifiedResult" -Value $AllowUnverifiedResult
+    foreach ($name in @('RepositoryTransferStep', 'RepositoryTransferMode', 'RepositoryTransferAsIs', 'RepositoryTransferDecidedBy', 'RepositoryTransferSmoke', 'RepositoryTransferMantis', 'RepositoryTransferComment')) {
+        Add-Agent1cReexecArgument -Arguments $arguments -Name $name -Value (Get-Variable -Name $name -ValueOnly)
+    }
     Add-Agent1cReexecArgument -Arguments $arguments -Name "AllowUnverifiedClose" -Value $AllowUnverifiedClose
     Add-Agent1cReexecArgument -Arguments $arguments -Name "UseCurrentWorktree" -Value $UseCurrentWorktree
     Add-Agent1cReexecArgument -Arguments $arguments -Name "OfferOpenAgent" -Value $OfferOpenAgent

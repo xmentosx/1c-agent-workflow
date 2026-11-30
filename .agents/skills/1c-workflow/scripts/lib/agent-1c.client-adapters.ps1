@@ -1511,9 +1511,17 @@ function Write-ItlClientMcpEndpointSet {
         Write-Warning 'Optional MCPs in .mcp.json were skipped because Claude Code project-local settings are tracked and cannot record initial denials.'
     }
     $requestsToWrite = @()
+    $protectedBranchOwners = Get-Variable -Name ItlWorkflowPreservedMcpOwners -Scope Script -ErrorAction SilentlyContinue
     foreach ($request in $Requests) {
         $request = ConvertTo-Vibecoding1cMcpHashtable -Object $request
         $ownerKey = "$($request.client)/$($request.owner)"
+        if ($protectedBranchOwners -and $protectedBranchOwners.Value.ContainsKey($ownerKey)) {
+            $keys = $protectedBranchOwners.Value[$ownerKey]
+            $request['endpoints'] = @($request.endpoints | Where-Object {
+                (ConvertTo-ItlClientMcpKey -Name $_.name -Client $request.client) -notin $keys
+            })
+            $request['preserveOwnedKeys'] = @(Get-Vibecoding1cMcpObjectValue $request 'preserveOwnedKeys' @()) + $keys
+        }
         $owned = @(Get-ItlManagedMcpOwnerKeys -Client $request.client -Owner $request.owner)
         $entries = Read-ItlClientMcpEntries -Client $request.client
         if ($request.client -eq 'kilocode' -and $request.owner -eq 'vibecoding1c' -and

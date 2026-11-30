@@ -2708,6 +2708,7 @@ function Invoke-ConfigLoadDesignerAttempt {
     $applySucceeded = $false
     $applyStarted = $false
     $applyCompleted = $false
+    $checkedLoadStage = 'prepare'
     $loadLogPath = ''
     $checkLogPath = ''
     try {
@@ -2738,6 +2739,7 @@ function Invoke-ConfigLoadDesignerAttempt {
             throw "GATE6_SOURCE_CHANGED: pinned YAxUnit CFE changed before editable load. Repeat the original operation with the unchanged official artifact."
         }
     }
+    $checkedLoadStage = 'load-cfe'
     Invoke-Designer -InfoBasePath $InfoBasePath -InfoBaseKind $InfoBaseKind -User $User -Password $Password `
         -NativeEffectContract $NativeEffectContract -DesignerArgs $loadArgs | Out-Null
     $loadLogPath = [string]$script:LastLogPath
@@ -2770,6 +2772,7 @@ function Invoke-ConfigLoadDesignerAttempt {
         Assert-PlatformGate6StaticCoverageCurrent -Context $StaticCoverageContext -SourceFingerprint $SourceFingerprint `
             -InfoBaseKind $InfoBaseKind -InfoBasePath $InfoBasePath
     }
+    $checkedLoadStage = 'check-cfe'
     $evidence = Invoke-DesignerGate6CheckLadder -InfoBasePath $InfoBasePath -InfoBaseKind $InfoBaseKind `
             -CheckProfile $CheckProfile `
             -ExtensionName $ExtensionName -SourceFingerprint $SourceFingerprint -EditableLoad $editableLoad -LegacyBaseline $legacyBaseline -ValidationPurpose $ValidationPurpose `
@@ -2786,6 +2789,7 @@ function Invoke-ConfigLoadDesignerAttempt {
     # D2: a started apply can change the database configuration, so the old
     # applied tree no longer proves a partial retry.
     Clear-CheckedLoadAppliedTree -AppliedProof $AppliedProof
+    $checkedLoadStage = 'apply-cfe'
     $applyStarted = $true
     Invoke-Designer -InfoBasePath $InfoBasePath -InfoBaseKind $InfoBaseKind -User $User -Password $Password `
         -NativeEffectContract ([pscustomobject]@{ schemaVersion=1; kind='update-db-cfg'; project=[IO.Path]::GetFullPath($script:ProjectRoot)
@@ -2793,6 +2797,7 @@ function Invoke-ConfigLoadDesignerAttempt {
         -DesignerArgs $applyArgs | Out-Null
     $applyCompleted = $true
     $applyLogPath = [string]$script:LastLogPath
+    $checkedLoadStage = 'confirm-cfe'
     if ($null -ne $AfterApply) {
         try { & $AfterApply | Out-Null }
         catch {
@@ -2805,11 +2810,16 @@ function Invoke-ConfigLoadDesignerAttempt {
     $applySucceeded = $true
     return $evidence
     } catch {
+        $originalFailure = $_
+        $failureLogPath = $script:LastLogPath
+        $loadFailure = [pscustomobject]@{
+            stage=$checkedLoadStage; logPath=[string]$failureLogPath
+            primaryMessage=[string]$originalFailure.Exception.Message; rollback='not-performed'
+        }
+        $originalFailure.Exception.Data['ItlCheckedLoadFailure'] = $loadFailure
         # A borrowed snapshot belongs to the enclosing owner. After a completed
         # apply the database configuration equals the candidate (D1b).
         if ($applySucceeded -or $applyCompleted -or $snapshot.kind -ceq 'enclosing') { throw }
-        $originalFailure = $_
-        $failureLogPath = $script:LastLogPath
         try {
             $rollbackLogPath = Invoke-CheckedLoadNativeRollback -Point $snapshot -InfoBasePath $InfoBasePath -InfoBaseKind $InfoBaseKind -User $User -Password $Password
             # Only this confirmed rollback can recover the previous loaded-source
@@ -2821,10 +2831,14 @@ function Invoke-ConfigLoadDesignerAttempt {
                 applyStarted=$applyStarted; sourceFingerprint=$SourceFingerprint; restorationLogPath=$rollbackLogPath
                 nativeOperationsReleased=$true
             }
+            $loadFailure.rollback = 'confirmed'
         } catch {
             $stage = if ($applyStarted) { 'apply-failure' } else { 'check-failure' }
-            throw (New-CheckedLoadRollbackFailure -Original $originalFailure.Exception.Message -Point $snapshot -Stage $stage `
-                -LoadLogPath $loadLogPath -CheckLogPath $(if ($checkLogPath) { $checkLogPath } else { [string]$failureLogPath }) -RollbackDetail $_.Exception.Message)
+            $rollbackFailure = New-CheckedLoadRollbackFailure -Original $originalFailure.Exception.Message -Point $snapshot -Stage $stage `
+                -LoadLogPath $loadLogPath -CheckLogPath $(if ($checkLogPath) { $checkLogPath } else { [string]$failureLogPath }) -RollbackDetail $_.Exception.Message
+            $loadFailure.rollback = 'failed'
+            $rollbackFailure.Data['ItlCheckedLoadFailure'] = $loadFailure
+            throw $rollbackFailure
         } finally {
             $script:LastLogPath = $failureLogPath
         }
@@ -4998,7 +5012,8 @@ function New-ResultManifest {
         [bool]$WorktreeClean = $true,
         [bool]$VerificationScopeCommitted = $true,
         [bool]$UnverifiedOverride = $false,
-        [ValidateSet("", "fresh-passed", "warn-unverified")]
+        [object]$TransferScope = $null,
+        [ValidateSet("", "fresh-passed", "warn-unverified", "repository-as-is", "transfer-checked")]
         [string]$VerificationDecision = ""
     )
 
@@ -5062,6 +5077,7 @@ function New-ResultManifest {
         manualImportNote = "Import this CF/CFE into the source infobase manually after backup and normal acceptance checks. The ITL helper does not load development branch changes into the source infobase."
     }
 
+    if ($VerificationDecision -eq 'transfer-checked') { $manifest.verification['transferScope'] = $TransferScope }
     Write-Utf8Text -Path $manifestPath -Value (($manifest | ConvertTo-Json -Depth 8) + [Environment]::NewLine)
     return $manifestPath
 }
@@ -9013,6 +9029,96 @@ function Assert-WorkflowUpdateReconciliationScope {
     }
 }
 
+function Get-WorkflowUpdateBranchEvidence {
+    param([object]$Pending, [object[]]$Rows)
+
+    $evidence = @{}
+    if ([string]$Pending.receipt.branchRef -notlike 'refs/heads/itldev/*') { return $evidence }
+    $adopted = ConvertTo-Agent1cHashtable (Get-ConfigValueFromObject $Pending.receipt 'preservedBranchOutputs' @{})
+    $inputs = @{}
+    foreach ($row in $Rows) {
+        $relative = [string]$row.relativePath
+        if ($relative -notin @('.dev.env', '.codex/config.toml', '.cursor/mcp.json', '.mcp.json', '.agent-1c/mcp/client-managed.json')) { continue }
+        $record = $Pending.snapshot.records | Where-Object relativePath -CEQ $relative
+        if (-not $record.existed -or $record.wasDirectory -or [string]$row.observedState -notlike 'file:*' -or
+            ([string]$row.recordedState -cne [string]$row.beforeState -and
+             (-not $adopted.Contains($relative) -or $adopted[$relative].state -cne [string]$row.recordedState))) {
+            continue
+        }
+        if (Test-ItlGitPathTracked -RelativePath $relative) { continue }
+        $path = Join-Path $script:ProjectRoot $relative
+        $inputs[$relative] = [pscustomobject]@{
+            path=$path; beforePath=$record.backupPath; state=[string]$row.observedState
+        }
+    }
+    if ($inputs.ContainsKey('.dev.env')) {
+        try {
+            $envInput = $inputs['.dev.env']
+            $utf8 = Get-Utf8Encoding
+            $before = $utf8.GetString([IO.File]::ReadAllBytes($envInput.beforePath))
+            $current = $utf8.GetString([IO.File]::ReadAllBytes($envInput.path))
+            $activationPattern = '(?m)^[^\S\r\n]*ITL_ACTIVE_CONTEXT_UPDATED_AT=(?<time>[^\r\n]+)'
+            $activation = [regex]::Matches($current, $activationPattern)
+            $previous = [regex]::Matches($before, $activationPattern)
+            $timestamp = [DateTimeOffset]::MinValue
+            $previousTimestamp = [DateTimeOffset]::MinValue
+            $culture = [Globalization.CultureInfo]::InvariantCulture
+            $styles = [Globalization.DateTimeStyles]::None
+            $isTimestamp = $activation.Count -eq 1 -and [DateTimeOffset]::TryParseExact($activation[0].Groups['time'].Value, 'o', $culture, $styles, [ref]$timestamp)
+            # A source-side retry can refresh updatedAt without rewriting dotenv.
+            # Prefer the activation actually recorded in the saved before bytes.
+            $isNewer = if ($previous.Count -eq 0) {
+                $timestamp -ge [DateTimeOffset]::Parse($Pending.receipt.updatedAt)
+            } elseif ($previous.Count -eq 1) {
+                [DateTimeOffset]::TryParseExact($previous[0].Groups['time'].Value, 'o', $culture, $styles, [ref]$previousTimestamp) -and
+                    $timestamp -gt $previousTimestamp
+            } else { $false }
+            if ($isTimestamp -and $isNewer -and $timestamp -le [DateTimeOffset]::Now) {
+                $branchState = Read-DevBranchState -Name ''
+                if ("refs/heads/$($branchState.devBranch)" -ceq [string]$Pending.receipt.branchRef) {
+                    $values = Get-DevBranchContextDotEnvValues -State $branchState -ActivationTime $activation[0].Groups['time'].Value
+                    $preamble = if ($before.StartsWith([string][char]0xFEFF, [StringComparison]::Ordinal)) { [string][char]0xFEFF } else { '' }
+                    $body = $before.Substring($preamble.Length)
+                    $identity = @{}
+                    foreach ($key in @('ITL_ACTIVE_DEV_BRANCH','ITL_ACTIVE_DEV_BRANCH_KIND','INFOBASE_PATH','INFOBASE_KIND')) {
+                        $identity[$key] = $values[$key]
+                    }
+                    $timestampOnly = @{ITL_ACTIVE_CONTEXT_UPDATED_AT=$values.ITL_ACTIVE_CONTEXT_UPDATED_AT}
+                    if ((Update-DotEnvAssignments -Text $body -Values $identity) -ceq $body -and
+                        ($preamble + (Update-DotEnvAssignments -Text $body -Values $timestampOnly)) -ceq $current) {
+                        $evidence['.dev.env'] = @{owner='branch-context';keys=@('ITL_ACTIVE_CONTEXT_UPDATED_AT');input=$envInput.state}
+                    }
+                    # Context activation initializes the default session limit before writing its own keys.
+                    $addedLimit = $body -notmatch '(?m)^\s*(?:AGENT_1C_)?ONEC_MAX_CONCURRENT_SESSIONS\s*='
+                    if ($addedLimit) { $body = Update-DotEnvAssignments -Text $body -Values @{ONEC_MAX_CONCURRENT_SESSIONS=3} }
+                    $expected = $preamble + (Update-DotEnvAssignments -Text $body -Values $values)
+                    if ($expected -ceq $current) {
+                        $keys = @($values.Keys | Where-Object {
+                            (Update-DotEnvAssignments -Text $body -Values @{"$_"=$values[$_]}) -cne $body
+                        } | Sort-Object)
+                        if ($addedLimit) { $keys += 'ONEC_MAX_CONCURRENT_SESSIONS' }
+                        $evidence['.dev.env'] = @{owner='branch-context'; keys=$keys; input=$envInput.state}
+                    }
+                }
+            }
+        } catch {
+            Write-Verbose 'The available branch context could not substantiate the dotenv change.'
+        }
+        $inputs.Remove('.dev.env')
+    }
+    if ($inputs.Count) {
+        try {
+            . Import-ItlProductProject
+            foreach ($proof in @(Get-ItlProductProjectRecoveryOutput -Inputs $inputs)) {
+                $evidence[$proof.path] = $proof.evidence
+            }
+        } catch {
+            Write-Verbose 'The local catalog proof could not substantiate the complete client and ownership change.'
+        }
+    }
+    return $evidence
+}
+
 function Export-WorkflowUpdateReconciliationReport {
     param([Parameter(Mandatory = $true)][string]$SnapshotId)
 
@@ -9070,11 +9176,25 @@ function Export-WorkflowUpdateReconciliationReport {
         }
     }
     if ((Get-FileHash -LiteralPath $pending.receiptPath).Hash -ine $receiptHash) { throw 'WORKFLOW_UPDATE_RECONCILIATION_RECEIPT_CHANGED: regenerate the report for the current transaction.' }
+    $branchEvidence = Get-WorkflowUpdateBranchEvidence -Pending $pending -Rows $rows
+    foreach ($row in $rows) {
+        $proof = $branchEvidence[$row.relativePath]
+        Add-Member -InputObject $row -NotePropertyName branchEvidence -NotePropertyValue $proof
+        if (-not $proof) {
+            $reason = 'No independent branch output was verified for these complete bytes. Review the preserved state against its owner.'
+            Add-Member -InputObject $row -NotePropertyName branchEvidenceReason -NotePropertyValue $reason
+        }
+    }
+    foreach ($row in $rows) {
+        if ($branchEvidence.ContainsKey($row.relativePath) -and (Get-WorkflowUpdatePathState -RelativePath $row.relativePath) -cne $row.observedState) {
+            throw "WORKFLOW_UPDATE_RECONCILIATION_CHANGED: '$($row.relativePath)' changed during owner verification; regenerate the report."
+        }
+    }
     $report = [ordered]@{
         schemaVersion=1; snapshotId=$SnapshotId; projectRoot=[string]$script:ProjectRoot
         sourceCommit=[string]$pending.receipt.sourceCommit; receiptSha256=$receiptHash
         phase=[string]$pending.receipt.phase; head=Get-CurrentCommit; paths=$rows
-        continuation='Review every changed path using preserved bytes and its owner. A decision file may acknowledge only confirmed interrupted helper output with decision=resume-confirmed-helper-output and a concrete reason. Genuine later edits stay blocked for semantic reconciliation. -Recovery reconcile -SnapshotId <id> -ReconciliationFile <file> changes only the receipt; then repeat the recorded exact-source update.'
+        continuation='Review every changed path. Use resume-confirmed-helper-output for proven interrupted installer output and preserve-confirmed-branch-output for paths with branchEvidence. Give a concrete reason for each. Unexplained edits still require owner reconciliation. Apply the decisions with -Recovery reconcile -SnapshotId <id> -ReconciliationFile <file>, then repeat the recorded exact-source update.'
     }
     $reportPath = Join-Path $reportRoot 'report.json'
     Write-Utf8TextAtomic -Path $reportPath -Value (($report | ConvertTo-Json -Depth 8) + [Environment]::NewLine)
@@ -9114,9 +9234,9 @@ function Complete-WorkflowUpdateReconciliation {
     $reviewed = @{}
     foreach ($row in @($decision.paths)) {
         $relative = [string]$row.relativePath
-        if ($reviewed.ContainsKey($relative) -or [string]$row.decision -cne 'resume-confirmed-helper-output' -or
+        if ($reviewed.ContainsKey($relative) -or [string]$row.decision -cnotin @('resume-confirmed-helper-output','preserve-confirmed-branch-output') -or
             [string]::IsNullOrWhiteSpace([string]$row.reason)) {
-            throw 'WORKFLOW_UPDATE_RECONCILIATION_DECISION_INVALID: every path needs one confirmed-helper-output decision and its concrete review reason; later edits cannot be silently acknowledged.'
+            throw 'WORKFLOW_UPDATE_RECONCILIATION_DECISION_INVALID: every path needs one supported decision and a concrete reason; unproven edits cannot be silently acknowledged.'
         }
         $reviewed[$relative] = $row
     }
@@ -9137,13 +9257,46 @@ function Complete-WorkflowUpdateReconciliation {
     }
     # Persist reviewed hashes, never a fresh capture of potentially later bytes.
     $receipt = ConvertTo-Agent1cHashtable -Object $pending.receipt
+    $preserveRows = @($report.paths | Where-Object { $reviewed[[string]$_.relativePath].decision -ceq 'preserve-confirmed-branch-output' })
+    if ($preserveRows.Count) {
+        $evidence = Get-WorkflowUpdateBranchEvidence -Pending $pending -Rows $report.paths
+        $preserved = ConvertTo-Agent1cHashtable (Get-ConfigValueFromObject $pending.receipt 'preservedBranchOutputs' @{})
+        foreach ($row in $report.paths) {
+            $relative = [string]$row.relativePath
+            $presented = Get-ConfigValueFromObject $row 'branchEvidence' $null
+            if ($reviewed[$relative].decision -ceq 'preserve-confirmed-branch-output') {
+                if (-not $presented -or -not $evidence.ContainsKey($relative) -or
+                    [string]$presented.owner -cne $evidence[$relative].owner -or
+                    [string]$presented.input -cne $evidence[$relative].input -or
+                    (@($presented.keys) -join '|') -cne (@($evidence[$relative].keys) -join '|')) {
+                    throw "WORKFLOW_UPDATE_BRANCH_OUTPUT_UNPROVEN: '$relative' lacks matching owner evidence. Regenerate the report and review the local owner inputs."
+                }
+                $entry = @{
+                    state=[string]$row.observedState
+                    report=(Split-Path -Leaf $reportParent); item=[string]$row.currentRelativePath
+                    owner=$evidence[$relative].owner; keys=$evidence[$relative].keys
+                }
+                $null = Get-WorkflowUpdatePreservedBranchFile -Target $pending -Relative $relative -Entry $entry
+                $preserved[$relative] = $entry
+            } elseif ($evidence.ContainsKey($relative) -and $evidence[$relative].owner -eq 'product-catalog' -and
+                @($preserveRows | Where-Object { (Get-ConfigValueFromObject $_ 'branchEvidence.owner' '') -eq 'product-catalog' }).Count) {
+                throw "WORKFLOW_UPDATE_BRANCH_OUTPUT_UNPROVEN: preserve '$relative' together with the other files of the catalog write."
+            }
+        }
+        $receipt['preservedBranchOutputs'] = $preserved
+    }
+    foreach ($row in $preserveRows) {
+        if ((Get-WorkflowUpdatePathState -RelativePath $row.relativePath) -cne $row.observedState) {
+            throw "WORKFLOW_UPDATE_RECONCILIATION_CHANGED: '$($row.relativePath)' changed during owner verification; regenerate the report."
+        }
+    }
     $receipt['pathState'] = $expected
     $receipt['updatedAt'] = (Get-Date).ToString('o')
     $audit = @{ schemaVersion=1; snapshotId=$SnapshotId; reportSha256=[string]$decision.reportSha256; decisions=$decision.paths; compatibleHelperCommit=[string]$source.commit }
     Write-Utf8TextAtomic -Path (Join-Path $reportParent 'accepted-decisions.json') -Value (($audit | ConvertTo-Json -Depth 8) + [Environment]::NewLine)
     if ((Get-FileHash -LiteralPath $pending.receiptPath).Hash -ine [string]$report.receiptSha256) { throw 'WORKFLOW_UPDATE_RECONCILIATION_STALE: receipt changed before acknowledgement; repeat report review.' }
     Write-Utf8TextAtomic -Path $pending.receiptPath -Value (($receipt | ConvertTo-Json -Depth 12) + [Environment]::NewLine)
-    Write-Host 'Confirmed interrupted helper outputs recorded; project files, HEAD and business index did not change. Repeat the original update with its recorded exact source.'
+    Write-Host 'Reviewed recovery decisions recorded. Repeat the original update with its recorded exact source.'
 }
 
 function Abandon-PendingWorkflowBranchUpdate {
@@ -9187,7 +9340,7 @@ function Abandon-PendingWorkflowBranchUpdate {
     } | ConvertTo-Json) + [Environment]::NewLine)
     # Renaming keeps the failed transaction as evidence outside the pending set.
     Move-Item -LiteralPath $pending.snapshot.root -Destination $abandoned -ErrorAction Stop
-    Write-Host "Abandoned the uncommitted branch update to '$($pending.receipt.sourceCommit)'; owned paths are back at their saved before bytes and HEAD did not change. Evidence: $abandoned. Repeat update-workflow from master with the intended source."
+    Write-Host "Abandoned the uncommitted branch update to '$($pending.receipt.sourceCommit)'. Approved later branch outputs were retained. Evidence: $abandoned. Repeat update-workflow from master with the intended source."
 }
 
 function Assert-WorkflowUpdateRollbackTarget {
@@ -9210,12 +9363,104 @@ function Assert-WorkflowUpdateRollbackTarget {
     }
 }
 
+function Get-WorkflowUpdatePreservedBranchFile {
+    param([object]$Target, [string]$Relative, [object]$Entry)
+
+    if ($Entry.report -cnotmatch '^reconciliation-[a-f0-9]{32}$' -or $Entry.item -cnotmatch '^current-[0-9]+$' -or
+        $Entry.state -cnotmatch '^file:[a-f0-9]{64}$') {
+        throw "WORKFLOW_UPDATE_BRANCH_OUTPUT_INVALID: '$Relative' has an invalid snapshot reference; inspect the reviewed report."
+    }
+    $dir = Join-Path $Target.snapshot.root $Entry.report
+    $item = Join-Path $dir $Entry.item
+    if (-not (Test-Path -LiteralPath $dir -PathType Container) -or
+        (Get-Item -LiteralPath $dir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint -or
+        (Get-WorkflowUpdatePathState -RelativePath $Relative -PhysicalPath $item) -cne $Entry.state) {
+        throw "WORKFLOW_UPDATE_BRANCH_OUTPUT_INVALID: saved evidence for '$Relative' is missing or changed; restore it from the reviewed report before retrying."
+    }
+    return $item
+}
+
+function Invoke-WorkflowUpdatePreservingBranchOutputs {
+    param([object]$Pending, [scriptblock]$Body)
+
+    $preserved = ConvertTo-Agent1cHashtable (Get-ConfigValueFromObject $Pending.receipt 'preservedBranchOutputs' @{})
+    if (-not $preserved.Count) { return (& $Body) }
+    $saved = @{}
+    foreach ($relative in $preserved.Keys) {
+        $saved[$relative] = Get-WorkflowUpdatePreservedBranchFile -Target $Pending -Relative $relative -Entry $preserved[$relative]
+    }
+    $mcpOwners = @{}
+    $ownerPath = '.agent-1c/mcp/client-managed.json'
+    if ($preserved.Contains($ownerPath)) {
+        foreach ($key in $preserved[$ownerPath].keys) {
+            $owner, $name = $key -split '/(?=[^/]+$)', 2
+            if ($owner -notmatch '^(codex|cursor|claude-code)/vibecoding1c$' -or -not $name) {
+                throw 'WORKFLOW_UPDATE_BRANCH_OUTPUT_INVALID: the reviewed catalog ownership key is invalid.'
+            }
+            $mcpOwners[$owner] = @($mcpOwners[$owner] | Where-Object { $_ }) + $name
+        }
+    }
+    $envKeys = @(if ($preserved.Contains('.dev.env')) { $preserved['.dev.env'].keys })
+    $script:ItlWorkflowPreservedMcpOwners = $mcpOwners
+    $script:ItlWorkflowPreservedDotEnvKeys = $envKeys
+    try {
+        $result = & $Body
+        foreach ($relative in $preserved.Keys) {
+            if ((Get-WorkflowUpdatePathState -RelativePath $relative) -ceq $preserved[$relative].state) { continue }
+            $current = Join-Path $script:ProjectRoot $relative
+            $keys = @($preserved[$relative].keys)
+            $beforeText = Read-Utf8Text -Path $saved[$relative]
+            $currentText = Read-Utf8Text -Path $current
+            if ($relative -ceq '.dev.env') {
+                $pattern = '(?m)^\s*(?:' + (($keys | ForEach-Object { [regex]::Escape($_) }) -join '|') + ')=[^\r\n]*'
+                $same = @([regex]::Matches($beforeText,$pattern).Value | Sort-Object) -join "`n"
+                $observed = @([regex]::Matches($currentText,$pattern).Value | Sort-Object) -join "`n"
+            } elseif ($relative -ceq $ownerPath) {
+                . Import-ItlProductProject
+                $before = ConvertTo-ItlCatalogCanonicalValue ($beforeText | ConvertFrom-Json -ErrorAction Stop)
+                $after = ConvertTo-ItlCatalogCanonicalValue ($currentText | ConvertFrom-Json -ErrorAction Stop)
+                $same = $true
+                $observed = $true
+                foreach ($owner in $mcpOwners.Keys) {
+                    foreach ($name in $mcpOwners[$owner]) {
+                        if ($name -notin @($after.owners[$owner]) -or $before.lastWritten[$owner][$name] -cne $after.lastWritten[$owner][$name]) {
+                            $observed = $false
+                        }
+                    }
+                }
+            } else {
+                $client = switch ($relative) {
+                    '.codex/config.toml' { 'codex' }
+                    '.cursor/mcp.json' { 'cursor' }
+                    '.mcp.json' { 'claude-code' }
+                    default { throw "WORKFLOW_UPDATE_BRANCH_OUTPUT_INVALID: unrecognized preserved path '$relative'." }
+                }
+                $same = Get-ItlMcpOwnedSemanticSignature -Container (Read-ItlClientMcpEntries -Client $client -Content $beforeText) -Names $keys
+                $observed = Get-ItlMcpOwnedSemanticSignature -Container (Read-ItlClientMcpEntries -Client $client -Content $currentText) -Names $keys
+            }
+            if ($observed -cne $same) {
+                throw "WORKFLOW_UPDATE_BRANCH_OUTPUT_CONFLICT: post-copy changed reviewed records in '$relative'. Inspect the saved evidence and use -Recovery abandon to keep the approved branch settings."
+            }
+        }
+        return $result
+    } finally {
+        Remove-Variable -Name ItlWorkflowPreservedMcpOwners,ItlWorkflowPreservedDotEnvKeys -Scope Script -ErrorAction SilentlyContinue
+    }
+}
+
 function Restore-WorkflowUpdateOwnedPaths {
     param([Parameter(Mandatory = $true)][object]$Target, [Parameter(Mandatory = $true)][Collections.IDictionary]$AllowedCurrentState)
 
     $desired = ConvertTo-Agent1cHashtable -Object $Target.receipt.beforePathState
     $original = $AllowedCurrentState
     if ($desired.Count -ne $original.Count) { throw 'WORKFLOW_UPDATE_ROLLBACK_INVENTORY_CHANGED: retained and restoring snapshots have different write sets.' }
+    $preserved = ConvertTo-Agent1cHashtable (Get-ConfigValueFromObject $Target.receipt 'preservedBranchOutputs' @{})
+    $preservedFiles = @{}
+    foreach ($relative in $preserved.Keys) {
+        if (-not $desired.Contains($relative)) { throw "WORKFLOW_UPDATE_BRANCH_OUTPUT_INVALID: '$relative' is outside the rollback inventory." }
+        $preservedFiles[$relative] = Get-WorkflowUpdatePreservedBranchFile -Target $Target -Relative $relative -Entry $preserved[$relative]
+        $desired[$relative] = [string]$preserved[$relative].state
+    }
     # Validate the whole set before the first write, then each path again at its
     # mutation boundary. Atomic path replacement exposes only exact before,
     # exact post, or the recorded absent intermediate after interruption.
@@ -9237,7 +9482,9 @@ function Restore-WorkflowUpdateOwnedPaths {
         if ($actual -cne [string]$original[$relative] -and $actual -cne 'absent') {
             throw "WORKFLOW_UPDATE_ROLLBACK_RECONCILIATION_REQUIRED: '$relative' changed during recovery; preserve it and repeat after scoped reconciliation."
         }
-        if ($record.existed) {
+        if ($preservedFiles.ContainsKey($relative)) {
+            Invoke-WorkflowManagedPathReplace -SourcePath $preservedFiles[$relative] -TargetPath ([string]$record.targetPath)
+        } elseif ($record.existed) {
             Invoke-WorkflowManagedPathReplace -SourcePath ([string]$record.backupPath) -TargetPath ([string]$record.targetPath) -Directory:([bool]$record.wasDirectory)
         } else {
             Remove-WorkflowManagedPathAtomic -TargetPath ([string]$record.targetPath)
@@ -10893,7 +11140,11 @@ function Invoke-WorkflowDevelopmentBranchUpdateCore {
                 Set-ProjectAiRulesClients -Clients $target
                 Read-ProjectConfig
             }
-            $fileResult = Invoke-WorkflowPackageFilePostCopy
+            if (Get-ConfigValueFromObject $pending.receipt 'preservedBranchOutputs' $null) {
+                $fileResult = Invoke-WorkflowUpdatePreservingBranchOutputs -Pending $pending -Body { Invoke-WorkflowPackageFilePostCopy }
+            } else {
+                $fileResult = Invoke-WorkflowPackageFilePostCopy
+            }
             if ($null -ne $membership) {
                 foreach ($relative in @(Get-ConfigValueFromObject $membership 'rulePaths' @())) {
                     if (-not (Test-Path -LiteralPath (Join-Path $script:ProjectRoot $relative) -PathType Leaf)) {
@@ -13372,13 +13623,9 @@ function Clear-DevBranchContext {
     Write-Host "Development branch context cleared in .dev.env."
 }
 
-function Sync-DevBranchContextToDotEnv {
-    param(
-        [object]$State,
-        [switch]$AllowIncompleteExtension
-    )
+function Get-DevBranchContextDotEnvValues {
+    param([object]$State, [switch]$AllowIncompleteExtension, [string]$ActivationTime = (Get-Date).ToString('o'))
 
-    Ensure-OneCSessionLimitDotEnv | Out-Null
     $kind = Get-DevBranchKind -State $State
     $values = @{
         INFOBASE_KIND = (Get-StateValue -State $State -Name "infoBaseKind" -Default (Get-InfoBaseKind))
@@ -13388,7 +13635,7 @@ function Sync-DevBranchContextToDotEnv {
         EXTENSION_NAME = ""
         ITL_ACTIVE_DEV_BRANCH = (Get-StateValue -State $State -Name "devBranch" -Default "")
         ITL_ACTIVE_DEV_BRANCH_KIND = $kind
-        ITL_ACTIVE_CONTEXT_UPDATED_AT = (Get-Date).ToString("o")
+        ITL_ACTIVE_CONTEXT_UPDATED_AT = $ActivationTime
         VANESSA_TEST_PORT = (Get-StateValue -State $State -Name "vanessaTestPort" -Default "")
         VANESSA_MCP_PORT = (Get-StateValue -State $State -Name "vanessaMcpPort" -Default "")
         VANESSA_MCP_URL = (Get-StateValue -State $State -Name "vanessaMcpUrl" -Default "")
@@ -13405,10 +13652,7 @@ function Sync-DevBranchContextToDotEnv {
                 $values["INFOBASE_PUBLISH_URL"] = ""
                 $values["EXPORT_PATH"] = ""
                 $values["EXTENSION_NAME"] = ""
-                Set-DotEnvValues -Values $values
-                Import-DotEnv -Path (Join-Path $script:ProjectRoot ".dev.env") -Overwrite
-                Write-Host "Development branch context is incomplete: extension initialization is pending. The agent must collect Empty or CFE, extension name, and optional CFE path in chat before development work."
-                return
+                return $values
             }
             Require-DevBranchExtensionName -State $State | Out-Null
         }
@@ -13416,8 +13660,20 @@ function Sync-DevBranchContextToDotEnv {
         $values["EXPORT_PATH"] = Get-DevBranchExtensionExportPath -State $State
     }
 
+    return $values
+}
+
+function Sync-DevBranchContextToDotEnv {
+    param([object]$State, [switch]$AllowIncompleteExtension)
+
+    Ensure-OneCSessionLimitDotEnv | Out-Null
+    $values = Get-DevBranchContextDotEnvValues -State $State -AllowIncompleteExtension:$AllowIncompleteExtension
     Set-DotEnvValues -Values $values
     Import-DotEnv -Path (Join-Path $script:ProjectRoot ".dev.env") -Overwrite
+    if ($values.ITL_ACTIVE_DEV_BRANCH_KIND -eq 'extension' -and -not $values.EXTENSION_NAME) {
+        Write-Host "Development branch context is incomplete: extension initialization is pending. The agent must collect Empty or CFE, extension name, and optional CFE path in chat before development work."
+        return
+    }
     Write-Host "Development branch context activated in .dev.env."
     Write-Host "Branch: $($values["ITL_ACTIVE_DEV_BRANCH"])"
     Write-Host "Infobase: $($values["INFOBASE_PATH"])"
@@ -22853,7 +23109,20 @@ function Export-DevBranchResult {
     if ([string]::IsNullOrWhiteSpace($operationFingerprint)) {
         throw "export-dev-branch-result could not calculate the current verification fingerprint."
     }
-    Confirm-UnverifiedProceed -State $state -Operation "export-dev-branch-result" -VerificationState $initialVerification -Allow:$AllowUnverifiedResult -ProceedOnWarn | Out-Null
+    $transferScope = $null
+    $scopedExport = $RepositoryTransferMode -and $VerificationEvidencePath -and -not $RepositoryTransferAsIs
+    if ($RepositoryTransferAsIs -or $scopedExport) {
+        if (-not $RepositoryTransferMode -or $ResultPurpose -ne 'development') {
+            throw 'REPOSITORY_TRANSFER_MODE_REQUIRED: transfer export requires a development CF and -RepositoryTransferMode review or auto.'
+        }
+        Assert-RepositoryTransferBranch | Out-Null
+        if ($scopedExport) {
+            $transferScope = Read-Utf8Text -Path (Resolve-ProjectPath $VerificationEvidencePath) | ConvertFrom-Json
+            Assert-RepositoryTransferScopeProof -State $state -Verification $initialVerification -Proof $transferScope
+        }
+    } else {
+        Confirm-UnverifiedProceed -State $state -Operation "export-dev-branch-result" -VerificationState $initialVerification -Allow:$AllowUnverifiedResult -ProceedOnWarn | Out-Null
+    }
 
     $kind = Get-DevBranchKind -State $state
     $loadExportPath = if ($kind -eq "extension") { Assert-ExtensionFilesReady -State $state } else { Get-ExportPath }
@@ -22884,8 +23153,16 @@ function Export-DevBranchResult {
     if ([string]$verificationBeforeExport.currentFingerprint -cne $operationFingerprint) {
         throw "export-dev-branch-result stopped because source or Vanessa feature content changed during result preparation. Run /itl-check again."
     }
-    $unverifiedOverride = Confirm-UnverifiedProceed -State $state -Operation "export-dev-branch-result" -VerificationState $verificationBeforeExport -Allow:$AllowUnverifiedResult -ProceedOnWarn
-    $verificationDecision = if ($verificationBeforeExport.isFreshPassed) { "fresh-passed" } else { "warn-unverified" }
+    if ($RepositoryTransferAsIs) {
+        $unverifiedOverride = -not $verificationBeforeExport.isFreshPassed
+        $verificationDecision = 'repository-as-is'
+    } elseif ($scopedExport) {
+        $unverifiedOverride = $false
+        $verificationDecision = 'transfer-checked'
+    } else {
+        $unverifiedOverride = Confirm-UnverifiedProceed -State $state -Operation "export-dev-branch-result" -VerificationState $verificationBeforeExport -Allow:$AllowUnverifiedResult -ProceedOnWarn
+        $verificationDecision = if ($verificationBeforeExport.isFreshPassed) { "fresh-passed" } else { "warn-unverified" }
+    }
 
     $platformPreparation = Confirm-DevBranchProductionPreparation -State $state -ExportPath $loadExportPath -ContentKind $kind -LoadResult $loadResult
     Assert-DevBranchToolArtifactExportGuard -State $state -ContentKind $kind
@@ -22899,6 +23176,7 @@ function Export-DevBranchResult {
     if ($verificationDecision -eq "fresh-passed" -and -not $verificationAfterExport.isFreshPassed) {
         throw "export-dev-branch-result stopped because fresh passed Vanessa verification was lost during artifact export. Run /itl-check again."
     }
+    if ($scopedExport) { Assert-RepositoryTransferScopeProof -State $state -Verification $verificationAfterExport -Proof $transferScope }
 
     $resultKind = $(if ($kind -eq "extension") { "cfe" } else { "cf" })
     $sourceFingerprint = $(if ($loadResult.PSObject.Properties.Match("sourceFingerprint").Count -gt 0) { [string]$loadResult.sourceFingerprint } else { "" })
@@ -22919,7 +23197,7 @@ function Export-DevBranchResult {
         -WorktreeClean ([bool]$worktreeClean) `
         -VerificationScopeCommitted ([bool]$verificationScopeCommitted) `
         -UnverifiedOverride ([bool]$unverifiedOverride) `
-        -VerificationDecision $verificationDecision
+        -TransferScope $transferScope -VerificationDecision $verificationDecision
     $manifestPath = Resolve-Agent1cFullPath -Path $manifestPath
     $updates = @{}
     $updates["lastResultPath"] = $resultPath
@@ -22939,7 +23217,7 @@ function Export-DevBranchResult {
     Add-RunUserReportLine -Lines $reportLines -Label "Файл" -Value $resultPath
     Add-RunUserReportLine -Lines $reportLines -Label "Манифест" -Value $manifestPath
     Add-RunUserReportLine -Lines $reportLines -Label "Ветка" -Value $state.devBranch
-    Add-RunUserReportLine -Lines $reportLines -Label "Проверка" -Value $(if ($verificationDecision -eq "warn-unverified") { "ВНИМАНИЕ: fresh passed отсутствует; выгружено по политике warn" } else { "fresh passed" })
+    Add-RunUserReportLine -Lines $reportLines -Label "Проверка" -Value $(if ($RepositoryTransferAsIs) { "Помещение как есть по решению пользователя. Статус проверок ветки: $($verificationAfterExport.effectiveStatus)" } elseif ($scopedExport) { "Проверен состав переноса. Открытые пункты задачи: $($verificationAfterExport.acceptanceRemaining -join ', ')" } elseif ($verificationDecision -eq "warn-unverified") { "ВНИМАНИЕ: fresh passed отсутствует; выгружено по политике warn" } else { "fresh passed" })
     Add-RunUserReportLine -Lines $reportLines -Label 'Назначение' -Value $(if ($platformPreparation.purpose -eq 'production') { 'Подготовка к рабочей ИБ' } else { 'Промежуточный результат' })
     if ((Get-VerificationModel) -eq 'change') {
         # Information for the person accepting the result; it never blocks export.
