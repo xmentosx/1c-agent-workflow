@@ -2322,7 +2322,17 @@ namespace Itl.WindowHelper
         private void Decline(LeaseRequest r, string reason, bool journal)
         {
             if (r == current && state == LeaseState.Paused) FinishPause(DateTime.UtcNow);
-            Respond(r.Id, "lease", "declined", new Dictionary<string, object> { { "code", Protocol.Declined }, { "reason", reason } });
+            var response = new Dictionary<string, object> { { "code", Protocol.Declined }, { "reason", reason } };
+            if (r == current && reason == "deadline")
+            {
+                response["leaseState"] = state.ToString();
+                response["stateWaitMs"] = (long)(DateTime.UtcNow - stateSince).TotalMilliseconds;
+                response["queueWaitMs"] = queueWaitMs;
+                response["requiredIdleMs"] = Math.Max(UserIdleMs, r.IdleMs);
+                uint inputAgo = Native.IdleMilliseconds();
+                if (inputAgo != uint.MaxValue) response["userInputAgoMs"] = inputAgo;
+            }
+            Respond(r.Id, "lease", "declined", response);
             if (r != current) return;
             AddScopeStats(r.Scope, 0, 0);
             cancelled = true;

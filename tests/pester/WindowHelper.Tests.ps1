@@ -850,12 +850,25 @@ static class FakeFormClient {
     [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
     [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern IntPtr GetModuleHandle(string name);
-    static WndProc proc = Proc; static string flag; static bool opened;
+    static WndProc proc = Proc; static string flag, activationTrace; static bool opened;
     static IntPtr Proc(IntPtr h, uint m, IntPtr w, IntPtr l) {
         // A null key event gives this process the last input, so Windows lets the
         // form take the foreground inside ShowWindow, the way 1C activates a form it
         // shows; without it the foreground lock decides the order (2026-11-20).
-        if (m == 0x0113 && !opened && File.Exists(flag)) { opened = true; keybd_event(0, 0, 0, UIntPtr.Zero); Activate(Open("V8TopLevelFrameSDIsec", "ITL fake settings form")); }
+        if (m == 0x0113 && activationTrace != null) {
+            File.WriteAllText(flag + ".activation", activationTrace);
+            activationTrace = null;
+        }
+        if (m == 0x0113 && !opened && File.Exists(flag)) {
+            opened = true;
+            keybd_event(0, 0, 0, UIntPtr.Zero);
+            IntPtr form = Open("V8TopLevelFrameSDIsec", "ITL fake settings form");
+            bool foregroundAfterShow = GetForegroundWindow() == form;
+            bool activationAccepted = Activate(form);
+            activationTrace = "foregroundAfterShow=" + foregroundAfterShow +
+                ", activationAccepted=" + activationAccepted +
+                ", foregroundAfterActivation=" + (GetForegroundWindow() == form);
+        }
         // A busy 1C thread answers WM_PRINT late.
         if (m == 0x0317 || m == 0x0318) Thread.Sleep(400);
         return DefWindowProc(h, m, w, l);
@@ -867,12 +880,13 @@ static class FakeFormClient {
         ShowWindow(h, 5);
         return h;
     }
-    static void Activate(IntPtr h) {
+    static bool Activate(IntPtr h) {
         uint fg = GetWindowThreadProcessId(GetForegroundWindow(), IntPtr.Zero), me = GetCurrentThreadId();
         bool attached = fg != 0 && fg != me && AttachThreadInput(me, fg, true);
         BringWindowToTop(h);
-        SetForegroundWindow(h);
+        bool accepted = SetForegroundWindow(h);
         if (attached) AttachThreadInput(me, fg, false);
+        return accepted;
     }
     [STAThread] static void Main(string[] args) {
         flag = args[0];
@@ -903,9 +917,17 @@ static class FakeFormClient {
             while ([DateTime]::UtcNow -lt $deadline -and -not (@(& $form | Where-Object { $_.event -eq 'hidden' }).Count -and @(& $form | Where-Object { $_.event -eq 'foreground-returned' }).Count)) { Start-Sleep -Milliseconds 100 }
             $entries = @(& $form)
             $events = @($entries | ForEach-Object { [string]$_.event })
-            $events | Should -Contain 'foreground-returned' -Because 'the stand-in form takes the foreground the way 1C does'
-            $events | Should -Contain 'hidden'
-            [array]::IndexOf($events, 'foreground-returned') | Should -BeLessThan ([array]::IndexOf($events, 'hidden')) -Because 'the focus returns before the capture of the form'
+            $activationPath = $flag + '.activation'
+            $activation = if (Test-Path -LiteralPath $activationPath -PathType Leaf) {
+                Get-Content -LiteralPath $activationPath -Raw -Encoding UTF8
+            } else {
+                'activation trace unavailable'
+            }
+            $orderedEvents = ConvertTo-Json -InputObject @($entries | Select-Object t, event, reason, result, exposureMs) -Compress
+            $evidence = "$activation, journal=$orderedEvents"
+            $events | Should -Contain 'foreground-returned' -Because "the stand-in form takes the foreground the way 1C does ($evidence)"
+            $events | Should -Contain 'hidden' -Because $evidence
+            [array]::IndexOf($events, 'foreground-returned') | Should -BeLessThan ([array]::IndexOf($events, 'hidden')) -Because "the focus returns before the capture of the form ($evidence)"
             $returned = $entries[[array]::IndexOf($events, 'foreground-returned')]
             [string]$returned.role | Should -Be 'testclient'
             [int64]$returned.exposureMs | Should -BeLessThan 400 -Because 'the return does not wait for the busy WM_PRINT'
@@ -1050,7 +1072,8 @@ static class FakeListClient {
             [WhTest.DropDesk]::IsWindowVisible((& $list 3)) | Should -BeTrue -Because 'the list of the selection stays visible inside its lease'
 
             $osInput = Send-ItlWindowHelperRequest -Directory $group.directory -Operation lease -Fields @{ scope = 'сценарий списка'; pid = $client.Id } -DeadlineUtc ([DateTime]::UtcNow.AddSeconds(15))
-            $osInput.status | Should -Be 'ok' -Because 'OS input of the same step joins the pending selection'
+            $inputResult = $osInput | Select-Object status, code, reason, leaseState, stateWaitMs, queueWaitMs, requiredIdleMs, userInputAgoMs, foregroundClass, foregroundProcess | ConvertTo-Json -Compress
+            $osInput.status | Should -Be 'ok' -Because "OS input of the same step joins the pending selection ($inputResult)"
             $osInput.activation | Should -Be 'kept'
 
             [IO.File]::WriteAllText((Join-Path $fakeDir 'user.flag'), 'click')
