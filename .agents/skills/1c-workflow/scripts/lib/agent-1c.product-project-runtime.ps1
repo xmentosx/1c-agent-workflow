@@ -11,7 +11,11 @@ function Read-ItlProductProjectRecord {
     $path=Get-ItlProductProjectPath $Kind
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $null }
     try {
-        $record=ConvertTo-ItlCatalogCanonicalValue (Read-Utf8Text -Path $path | ConvertFrom-Json -ErrorAction Stop)
+        $json = Read-Utf8Text -Path $path
+        # A catalog context hashes ISO timestamps as strings across Windows PowerShell and pwsh.
+        $parse = @{InputObject=$json;ErrorAction='Stop'}
+        if ($PSVersionTable.PSVersion -ge [version]'7.5') { $parse['DateKind'] = 'String' }
+        $record=ConvertTo-ItlCatalogCanonicalValue (ConvertFrom-Json @parse)
         if ($record.schemaVersion -ne 1) { throw 'unsupported schema' }
         if ([IO.Path]::GetFullPath([string]$record.projectRoot).TrimEnd('\') -ine [IO.Path]::GetFullPath($script:ProjectRoot).TrimEnd('\')) { throw 'record belongs to another root' }
         if($Kind -eq 'applied' -and ($record.catalogRevision -cnotmatch '^(?:[a-f0-9]{40}|[a-f0-9]{64})$' -or $record.catalogRevision -cne $record.context.catalogRevision -or $record.contextHash -cne (Get-ItlCatalogHash $record.context))){throw 'applied context/hash/revision is invalid'}
@@ -79,6 +83,90 @@ function Assert-ItlProductProjectClientProof {
             $current=Get-ItlMcpOwnedSemanticSignature -Container $entries -Names @($name)
             if($current -cne $entry.signatures[$name]){throw "CATALOG_CLIENT_CONFLICT: $key/$name changed after its receipt; preserve the edit and resolve this owner before resume/restore."}
         }
+    }
+}
+
+function Get-ItlProductProjectRecoveryOutput {
+    param([hashtable]$Inputs)
+
+    # Reuse the existing catalog receipt. A byte hash proves the observed file,
+    # while the projection, signatures and before diff establish what it owns.
+    $ownerRelative = '.agent-1c/mcp/client-managed.json'
+    if (-not $Inputs.ContainsKey($ownerRelative)) { return }
+    $applied = Read-ItlProductProjectRecord applied
+    if (-not $applied -or $applied.configurationState -cne 'configured') { return }
+    $files = Get-ItlCatalogField (Get-ItlCatalogField $applied 'noOpInputs') 'files' @{}
+    foreach ($inputFile in $Inputs.Values) {
+        if ((Get-ItlCatalogField $files $inputFile.path) -cne $inputFile.state) { return }
+    }
+    $ownerFile = $Inputs[$ownerRelative]
+    $beforeOwner = ConvertTo-ItlCatalogCanonicalValue (Read-Utf8Text -Path $ownerFile.beforePath | ConvertFrom-Json -ErrorAction Stop)
+    $afterOwner = ConvertTo-ItlCatalogCanonicalValue (Read-ItlManagedMcpState)
+    $intents = @{}
+    foreach ($intent in (Get-ItlCatalogField $applied.context 'referenceIntents' @())) {
+        $intents[[string]$intent.name] = [string]$intent.url
+    }
+
+    $result = @{}
+    $ownerKeys = @()
+    foreach ($client in @('codex','cursor','claude-code')) {
+        $adapter = Get-ItlClientAdapter -Client $client
+        $relative = ([string]$adapter.mcpPath).Replace('\','/')
+        if (-not $Inputs.ContainsKey($relative)) { continue }
+        $inputFile = $Inputs[$relative]
+        $ownerKey = "$client/vibecoding1c"
+        $proof = Get-ItlCatalogField (Get-ItlCatalogField $applied 'proof' @{}) $ownerKey
+        if (-not $proof -or $proof.client -cne $client -or $proof.owner -cne 'vibecoding1c' -or $inputFile.path -notin @($proof.paths)) { return }
+        $beforeText = Read-Utf8Text -Path $inputFile.beforePath
+        $afterText = Read-Utf8Text -Path $inputFile.path
+        $before = Read-ItlClientMcpEntries -Client $client -Content $beforeText
+        $after = Read-ItlClientMcpEntries -Client $client -Content $afterText
+        $added = @($after.Keys | Where-Object { -not $before.Contains($_) })
+        if (-not $added.Count) { return }
+        $owners = @($afterOwner.owners[$ownerKey])
+        $baseline = Get-ItlCatalogField $afterOwner.lastWritten $ownerKey @{}
+        foreach ($name in $added) {
+            $signature = Get-ItlMcpOwnedSemanticSignature -Container $after -Names @($name)
+            if (-not $intents.ContainsKey($name) -or $after[$name].url -cne $intents[$name] -or
+                $name -notin $owners -or $name -notin @($proof.names) -or
+                $signature -cne (Get-ItlCatalogField $proof.signatures $name) -or
+                (Get-StringSha256 -Value (Get-ItlMcpOwnedSemanticSignature -Container $after -Names @($name) -IgnoreReferenceSwitch)) -cne (Get-ItlCatalogField $baseline $name)) { return }
+        }
+
+        # Exclude only the proven additions, then compare what remains.
+        if ($adapter.mcpFormat -eq 'toml') {
+            $block = '(?ms)^# >>> vibecoding1c-mcp vibecoding1c\r?\n(?<body>.*?)^# <<< vibecoding1c-mcp vibecoding1c(?:\r?\n|$)'
+            $oldBlocks = [regex]::Matches($beforeText,$block)
+            $newBlocks = [regex]::Matches($afterText,$block)
+            if ($oldBlocks.Count -ne 1 -or $newBlocks.Count -ne 1 -or
+                [regex]::Replace($beforeText,$block,'').TrimEnd() -cne [regex]::Replace($afterText,$block,'').TrimEnd()) { return }
+            $newBody = $newBlocks[0].Groups['body'].Value
+            foreach ($name in $added) {
+                $token = [regex]::Escape((ConvertTo-Vibecoding1cMcpTomlString $name))
+                $section = '(?ms)^\[mcp_servers\.' + $token + '\][^\r\n]*\r?\n.*?(?=^\[|\z)'
+                if ([regex]::Matches($newBody,$section).Count -ne 1) { return }
+                $newBody = [regex]::Replace($newBody,$section,'')
+            }
+            if ($newBody.TrimEnd() -cne $oldBlocks[0].Groups['body'].Value.TrimEnd()) { return }
+        } else {
+            $beforeConfig = ConvertTo-Vibecoding1cMcpHashtable ($beforeText | ConvertFrom-Json -ErrorAction Stop)
+            $afterConfig = ConvertTo-Vibecoding1cMcpHashtable ($afterText | ConvertFrom-Json -ErrorAction Stop)
+            $container = Get-ItlClientMcpContainer -Config $afterConfig -Path ([string]$adapter.mcpContainer)
+            foreach ($name in $added) { $container.Remove($name) }
+            Set-ItlClientMcpContainer -Config $afterConfig -Path ([string]$adapter.mcpContainer) -Container $container
+            if ((Get-ItlCatalogHash $beforeConfig) -cne (Get-ItlCatalogHash $afterConfig)) { return }
+        }
+        # Normalize the ownership document by removing only the same claims.
+        $afterOwner.owners[$ownerKey] = @($owners | Where-Object { $_ -notin $added })
+        foreach ($name in $added) { $afterOwner.lastWritten[$ownerKey].Remove($name) }
+        $ownerKeys += @($added | ForEach-Object {"$ownerKey/$_"})
+        $result[$relative] = @{owner='product-catalog';keys=@($added | Sort-Object);input=$applied.contextHash}
+    }
+    if ($result.Count -ne ($Inputs.Count - 1) -or -not $ownerKeys.Count -or
+        (Get-ItlCatalogHash $beforeOwner) -cne (Get-ItlCatalogHash $afterOwner)) { return }
+    $result[$ownerRelative] = @{owner='product-catalog';keys=@($ownerKeys | Sort-Object);input=$applied.contextHash}
+    foreach ($relative in $result.Keys) {
+        [pscustomobject]@{path=$relative;evidence=$result[$relative]}
     }
 }
 

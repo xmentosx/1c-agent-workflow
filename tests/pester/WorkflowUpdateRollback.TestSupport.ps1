@@ -5,7 +5,7 @@
     $repoRoot = $context.RepoRoot
 
     function New-WorkflowRollbackFixture {
-        param([string]$Root, [switch]$PendingInterruption, [switch]$MetadataCachedPackage, [switch]$PackageCache, [string]$Branch = 'master')
+        param([string]$Root, [switch]$PendingInterruption, [switch]$MetadataCachedPackage, [switch]$PackageCache, [string]$Branch = 'master', [switch]$CatalogBranchOutputs)
         New-Item -ItemType Directory -Force -Path (Join-Path $Root '.agent-1c/mcp'), (Join-Path $Root 'src/cf') | Out-Null
         [IO.File]::WriteAllText((Join-Path $Root '.agent-1c/project.json'), '{"aiRules":{"tools":["codex"]}}', [Text.UTF8Encoding]::new($false))
         [IO.File]::WriteAllText((Join-Path $Root '.gitignore'), ".dev.env`n.agent-1c/mcp/`n.agent-1c/snapshots/`n.agent-1c/tmp/`n", [Text.UTF8Encoding]::new($false))
@@ -13,6 +13,26 @@
         [IO.File]::WriteAllText((Join-Path $Root 'src/cf/Модуль.bsl'), 'business baseline', [Text.UTF8Encoding]::new($false))
         [IO.File]::WriteAllText((Join-Path $Root '.dev.env'), "CAVEMAN=On`n", [Text.UTF8Encoding]::new($false))
         [IO.File]::WriteAllText((Join-Path $Root '.agent-1c/mcp/client-managed.json'), '{"owners":{"old":"keep"}}', [Text.UTF8Encoding]::new($false))
+        if ($CatalogBranchOutputs) {
+            $utf8 = [Text.UTF8Encoding]::new($false)
+            $cutover = '.agents/skills/1c-workflow/scripts/execution-guard-cutover.ps1'
+            [IO.Directory]::CreateDirectory((Split-Path -Parent (Join-Path $Root $cutover))) | Out-Null
+            Copy-Item -LiteralPath (Join-Path $repoRoot $cutover) -Destination (Join-Path $Root $cutover)
+            [IO.Directory]::CreateDirectory((Join-Path $Root '.codex')) | Out-Null
+            [IO.Directory]::CreateDirectory((Join-Path $Root '.cursor')) | Out-Null
+            [IO.File]::AppendAllText((Join-Path $Root '.gitignore'), ".codex/config.toml`n.cursor/mcp.json`n.mcp.json`n.claude/settings.local.json`n", $utf8)
+            [IO.File]::WriteAllText((Join-Path $Root '.codex/config.toml'), "# >>> vibecoding1c-mcp vibecoding1c`r`n# <<< vibecoding1c-mcp vibecoding1c`r`n", $utf8)
+            [IO.File]::WriteAllText((Join-Path $Root '.cursor/mcp.json'), '{"mcpServers":{}}', $utf8)
+            [IO.File]::WriteAllText((Join-Path $Root '.mcp.json'), '{"mcpServers":{}}', $utf8)
+            $owners = [ordered]@{}
+            $baselines = [ordered]@{}
+            foreach ($client in @('codex','cursor','claude-code')) {
+                $owners["$client/vibecoding1c"] = @()
+                $baselines["$client/vibecoding1c"] = @{}
+            }
+            $managed = @{owners=$owners;lastWritten=$baselines;schemaVersion=1} | ConvertTo-Json -Depth 5
+            [IO.File]::WriteAllText((Join-Path $Root '.agent-1c/mcp/client-managed.json'), $managed, $utf8)
+        }
         $cacheRoot='.agents/skills/itl-remote-runner'
         if ($PackageCache) {
             New-Item -ItemType Directory -Force -Path (Join-Path $Root ($cacheRoot+'/scripts/__pycache__')) | Out-Null
@@ -42,6 +62,7 @@
             $source = [pscustomobject]@{ root=$repoRoot; commit=('b' * 40); ref='master'; repo='fixture'; source='path' }
             $snapshotPaths=@('AGENT-INSTALL.md', '.dev.env', '.agent-1c/mcp/client-managed.json')
             if ($PackageCache) { $snapshotPaths += $cacheRoot }
+            if ($CatalogBranchOutputs) { $snapshotPaths += @('.codex/config.toml','.cursor/mcp.json','.mcp.json') }
             $snapshot = New-WorkflowUpdateRollbackSnapshot -RelativePaths $snapshotPaths `
                 -SnapshotParent (Join-Path $Root '.agent-1c/snapshots/workflow-update')
             Save-WorkflowUpdateSnapshotReceipt -Snapshot $snapshot -Source $source -Phase prepared
@@ -63,7 +84,9 @@
                 Save-WorkflowUpdateSnapshotReceipt -Snapshot $snapshot -Source $source -Phase post-copy-running
             }
             [IO.File]::WriteAllText((Join-Path $Root '.dev.env'), "CAVEMAN=auto`n", [Text.UTF8Encoding]::new($false))
-            [IO.File]::WriteAllText((Join-Path $Root '.agent-1c/mcp/client-managed.json'), '{"owners":{"new":"keep"}}', [Text.UTF8Encoding]::new($false))
+            if (-not $CatalogBranchOutputs) {
+                [IO.File]::WriteAllText((Join-Path $Root '.agent-1c/mcp/client-managed.json'), '{"owners":{"new":"keep"}}', [Text.UTF8Encoding]::new($false))
+            }
             if ($PendingInterruption) {
                 return [pscustomobject]@{ id=(Split-Path -Leaf $snapshot.root).Substring('itl-workflow-update-rollback-'.Length); retained=$snapshot.root }
             }

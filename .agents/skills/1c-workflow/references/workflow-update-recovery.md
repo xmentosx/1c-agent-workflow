@@ -110,7 +110,7 @@ guard strict and supplies this continuation:
    Genuine user/foreign edits remain blocked for semantic reconciliation; do not
    describe them as helper output merely to continue. Partial directory output
    also requires an owner-specific repair and fresh report.
-3. For confirmed interrupted helper outputs only, write a decision file:
+3. Write a decision file for the reviewed paths:
 
    ```json
    {
@@ -125,6 +125,12 @@ guard strict and supplies this continuation:
      }]
    }
    ```
+
+   Use `resume-confirmed-helper-output` for interrupted installer output. For a
+   path with `branchEvidence`, use `preserve-confirmed-branch-output` to retain
+   the confirmed later branch context or catalog entries. Review all files of a
+   catalog write together, including its ownership file. Evidence is computed
+   only during recovery using the existing snapshot and local owner data.
 
    Cover exactly all changed paths, once each. Run `-Recovery reconcile
    -SnapshotId <pending-id> -ReconciliationFile <absolute decision path>`.
@@ -174,9 +180,11 @@ When that branch post-copy failed because the candidate itself is defective,
 `-Recovery abandon -SnapshotId <pending-id>` against the branch root returns the
 uncommitted update instead of resuming it. It accepts only a development-branch
 `post-copy-running`/`post-copy-failed` transaction at its recorded HEAD, without
-owned staged paths, an unresolved merge or a bound local patch. Every owned path
-must still be the recorded failed state or its saved before bytes; anything else
-stops with reconciliation required. The candidate checkout is not needed. The
+owned staged paths, an unresolved merge or a bound local patch. Each path must
+still match the recorded failed state or its rollback target. The target keeps
+any later branch records approved through reconciliation and restores the package
+contribution from the saved before state. Drift stops before the first write.
+The candidate checkout is not needed. The
 snapshot is renamed to `itl-workflow-update-abandoned-<id>` as evidence; repeating
 the command is a no-op. Master and committed updates keep `restore`.
 
