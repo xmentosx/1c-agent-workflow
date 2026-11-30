@@ -27,7 +27,12 @@
             function Get-DevBranchInitializationStatus { 'ready' }
             function Get-SourceUsesRepository { $Native.usesRepository }
             function Get-RepositoryTransferWorkRoot { $Root }
-            function Get-RepositoryTransferCheckedResult { [pscustomobject]@{ cfPath = 'C:\result\ветка.cf'; sha256 = $Native.cfSha; manifestPath = 'C:\result\ветка.cf.manifest.json'; head = $Native.head } }
+            function Get-RepositoryTransferCheckedResult {
+                param($State, [switch]$AsIs)
+                if ($Native.requiresAsIs -and -not $AsIs) { throw 'Checked transfer requires proof.' }
+                [pscustomobject]@{ cfPath = 'C:\result\ветка.cf'; sha256 = $Native.cfSha; manifestPath = 'C:\result\ветка.cf.manifest.json'; head = $Native.head; verification = $Native.verification; decision = 'fresh-passed' }
+            }
+            function Get-VerificationState { $Native.verification }
             function Get-RepositoryTransferScope { [ordered]@{ baseCommit = 'base'; exportPath = 'C:\src\cf'; objects = @($script:FormObject); fullObjects = @(); rootRequired = $false; loadPaths = @('C:\src\cf\Form.xml') } }
             function Assert-RepositoryTransferMasterCurrent { $Native.calls.Add('master-current') | Out-Null }
             function Get-RepositoryTransferLatestVersion { $Native.latest }
@@ -56,6 +61,7 @@
             root = $root
             state = [pscustomobject]@{ devBranch = 'itldev/задача'; safeDevBranchName = 'задача' }
             kind = 'configuration'; usesRepository = $true; cfSha = 'sha-1'; head = 'head-1'; latest = 7
+            requiresAsIs = $false; verification = [pscustomobject]@{ effectiveStatus='partial'; reason='test failed'; acceptanceRemaining=@('AC-03'); isFreshPassed=$false; verificationModel='cumulative' }
             reportSha = 'report-1'; compare = @{ '7|attempt-1-total' = @('Обработка.Проверка') }; history = @()
             calls = [System.Collections.Generic.List[string]]::new(); error = ''; report = ''
         }
@@ -110,6 +116,100 @@ Describe 'Repository transfer report parsing' {
 }
 
 Describe 'Repository transfer stages' {
+    It 'keeps a failed smoke in the report when the user later accepts the applied material as is' {
+        $native = New-TransferNative 'после неудачной проверки'
+        foreach ($step in @(@{RepositoryTransferStep='prepare';RepositoryTransferMode='auto'},@{RepositoryTransferStep='approve';RepositoryTransferDecidedBy='agent'},@{RepositoryTransferStep='apply'},@{RepositoryTransferStep='smoke';RepositoryTransferSmoke='failed';RepositoryTransferComment='unexpected result'})) {
+            Invoke-TransferStep $native.root $native $step
+            $native.error | Should -BeNullOrEmpty
+        }
+        Invoke-TransferStep $native.root $native @{RepositoryTransferStep='commit';RepositoryTransferComment='issue'}
+        $native.error | Should -Match 'REPOSITORY_TRANSFER_STAGE'
+        $native.history = @([pscustomobject]@{version=8;user='Разработчик';comment='issue';added=@();changed=@($script:FormObject);deleted=@()})
+        Invoke-TransferStep $native.root $native @{RepositoryTransferStep='commit';RepositoryTransferComment='issue';RepositoryTransferAsIs=$true}
+        Get-TransferStage $native | Should -Be 'committed'
+        $native.report | Should -Match 'failed: unexpected result'
+    }
+    It 'keeps a matching CF mandatory when the user waives tests' {
+        & {
+            . $script:TransferHelper -ProjectRoot $TestDrive -Action help *> $null
+            function Get-CurrentCommit { 'head' }
+            function Test-GitHasChanges { $false }
+            function Set-RunFailureContext {}
+            function Get-VerificationState { [pscustomobject]@{isFreshPassed=$false;currentFingerprint=$fingerprint} }
+            $fingerprint = 'current'
+            $cf = Join-Path $TestDrive 'Текущая ветка.cf'
+            Write-Utf8Text -Path $cf -Value 'test CF'
+            $manifestPath = "$cf.manifest.json"
+            $manifest = @{
+                operation='export-dev-branch-result'; commits=@{development='head'}
+                artifact=@{kind='cf';path=$cf;sha256=(Get-FileHash $cf).Hash.ToLowerInvariant()}
+                source=@{worktreeClean=$true};verification=@{decision='warn-unverified';freshPassed=$false;currentFingerprint=$fingerprint}
+            }
+            Write-Utf8Text -Path $manifestPath -Value ($manifest | ConvertTo-Json)
+            $state = [pscustomobject]@{lastResultManifestPath=$manifestPath}
+            { Get-RepositoryTransferCheckedResult -State $state } | Should -Throw '*RESULT_STALE*'
+            (Get-RepositoryTransferCheckedResult -State $state -AsIs).cfPath | Should -Be $cf
+            $fingerprint = 'changed'
+            { Get-RepositoryTransferCheckedResult -State $state -AsIs } | Should -Throw '*fingerprint*'
+            $fingerprint = 'current'
+            Write-Utf8Text -Path $cf -Value 'replaced CF'
+            { Get-RepositoryTransferCheckedResult -State $state -AsIs } | Should -Throw '*SHA-256*'
+        }
+    }
+
+    It 'requires current coverage of both transferred modules and a disposition for every pending criterion' {
+        & {
+            . $script:TransferHelper -ProjectRoot $TestDrive -Action help *> $null
+            function Read-VerificationChange { [pscustomobject]@{acceptedArtifact=@{sha256='accepted'}} }
+            function Read-VerificationChangeAcceptedRecord { $accepted }
+            function Get-RepositoryTransferScope { @{paths=$paths} }
+            $paths = @('src/cf/first.bsl','src/cf/second.bsl')
+            $v = [pscustomobject]@{verificationModel='change';changeFreshPassed=$true}
+            $accepted = [pscustomobject]@{criteria=@(@{id='older';passed=$false});checks=@(@{inputPaths=$paths})}
+            $proof = [pscustomobject]@{acceptedSha256='accepted';outside=@(@{id='older';reason='The changed modules affect calendar calculation only.'})}
+            { Assert-RepositoryTransferScopeProof $null $v $proof } | Should -Not -Throw
+            $paths += 'src/cf/third.bsl'
+            { Assert-RepositoryTransferScopeProof $null $v $proof } | Should -Throw '*PATH_UNCHECKED*'
+            $proof.outside = @()
+            { Assert-RepositoryTransferScopeProof $null $v $proof } | Should -Throw '*CRITERION_DUE*'
+            $v.changeFreshPassed = $false
+            { Assert-RepositoryTransferScopeProof $null $v $proof } | Should -Throw '*CHECKS_DUE*'
+        }
+    }
+    It 'continues an explicitly unchecked <mode> transfer to a version and completion' -TestCases @(
+        @{ mode='review'; decider='human' }, @{ mode='auto'; decider='agent' }
+    ) {
+        param($mode, $decider)
+        $native = New-TransferNative $mode
+        $native.requiresAsIs = $true
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep='checks' }
+        $native.report | Should -Match 'AC-03'
+        $native.report | Should -Match 'прогнать проверки'
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep='prepare'; RepositoryTransferMode=$mode; RepositoryTransferAsIs=$true }
+        Get-TransferStage $native | Should -Be 'prepared'
+        $native.report | Should -Match 'test failed'
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep='apply' }
+        $native.error | Should -Match 'REPOSITORY_TRANSFER_STAGE'
+        if ($mode -eq 'review') {
+            Invoke-TransferStep $native.root $native @{ RepositoryTransferStep='approve'; RepositoryTransferDecidedBy='agent' }
+            $native.error | Should -Match 'HUMAN_REVIEW_REQUIRED'
+        }
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep='approve'; RepositoryTransferDecidedBy=$decider }
+        $native.error | Should -BeNullOrEmpty
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep='apply' }
+        Get-TransferStage $native | Should -Be 'smoke-skipped'
+        $native.report | Should -Match 'skipped'
+        $native.history = @([pscustomobject]@{ version=8; user='Разработчик'; comment='as is'; added=@(); changed=@($script:FormObject); deleted=@() })
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep='commit'; RepositoryTransferComment='as is' }
+        Get-TransferStage $native | Should -Be 'committed'
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep='update-master' }
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep='complete'; RepositoryTransferMantis='skipped' }
+        Get-TransferStage $native | Should -Be 'completed'
+        $native.report | Should -Match 'AC-03'
+        @($native.calls | Where-Object { $_ -eq '/ConfigurationRepositoryCommit' }).Count | Should -Be 1
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep='prepare'; RepositoryTransferMode=$mode }
+        $native.error | Should -Match 'requires proof'
+    }
     It 'refuses extension branches and projects without a repository before any native call' {
         $native = New-TransferNative 'расширение'
         $native.kind = 'extension'

@@ -4998,7 +4998,8 @@ function New-ResultManifest {
         [bool]$WorktreeClean = $true,
         [bool]$VerificationScopeCommitted = $true,
         [bool]$UnverifiedOverride = $false,
-        [ValidateSet("", "fresh-passed", "warn-unverified")]
+        [object]$TransferScope = $null,
+        [ValidateSet("", "fresh-passed", "warn-unverified", "repository-as-is", "transfer-checked")]
         [string]$VerificationDecision = ""
     )
 
@@ -5062,6 +5063,7 @@ function New-ResultManifest {
         manualImportNote = "Import this CF/CFE into the source infobase manually after backup and normal acceptance checks. The ITL helper does not load development branch changes into the source infobase."
     }
 
+    if ($VerificationDecision -eq 'transfer-checked') { $manifest.verification['transferScope'] = $TransferScope }
     Write-Utf8Text -Path $manifestPath -Value (($manifest | ConvertTo-Json -Depth 8) + [Environment]::NewLine)
     return $manifestPath
 }
@@ -23093,7 +23095,20 @@ function Export-DevBranchResult {
     if ([string]::IsNullOrWhiteSpace($operationFingerprint)) {
         throw "export-dev-branch-result could not calculate the current verification fingerprint."
     }
-    Confirm-UnverifiedProceed -State $state -Operation "export-dev-branch-result" -VerificationState $initialVerification -Allow:$AllowUnverifiedResult -ProceedOnWarn | Out-Null
+    $transferScope = $null
+    $scopedExport = $RepositoryTransferMode -and $VerificationEvidencePath -and -not $RepositoryTransferAsIs
+    if ($RepositoryTransferAsIs -or $scopedExport) {
+        if (-not $RepositoryTransferMode -or $ResultPurpose -ne 'development') {
+            throw 'REPOSITORY_TRANSFER_MODE_REQUIRED: transfer export requires a development CF and -RepositoryTransferMode review or auto.'
+        }
+        Assert-RepositoryTransferBranch | Out-Null
+        if ($scopedExport) {
+            $transferScope = Read-Utf8Text -Path (Resolve-ProjectPath $VerificationEvidencePath) | ConvertFrom-Json
+            Assert-RepositoryTransferScopeProof -State $state -Verification $initialVerification -Proof $transferScope
+        }
+    } else {
+        Confirm-UnverifiedProceed -State $state -Operation "export-dev-branch-result" -VerificationState $initialVerification -Allow:$AllowUnverifiedResult -ProceedOnWarn | Out-Null
+    }
 
     $kind = Get-DevBranchKind -State $state
     $loadExportPath = if ($kind -eq "extension") { Assert-ExtensionFilesReady -State $state } else { Get-ExportPath }
@@ -23124,8 +23139,16 @@ function Export-DevBranchResult {
     if ([string]$verificationBeforeExport.currentFingerprint -cne $operationFingerprint) {
         throw "export-dev-branch-result stopped because source or Vanessa feature content changed during result preparation. Run /itl-check again."
     }
-    $unverifiedOverride = Confirm-UnverifiedProceed -State $state -Operation "export-dev-branch-result" -VerificationState $verificationBeforeExport -Allow:$AllowUnverifiedResult -ProceedOnWarn
-    $verificationDecision = if ($verificationBeforeExport.isFreshPassed) { "fresh-passed" } else { "warn-unverified" }
+    if ($RepositoryTransferAsIs) {
+        $unverifiedOverride = -not $verificationBeforeExport.isFreshPassed
+        $verificationDecision = 'repository-as-is'
+    } elseif ($scopedExport) {
+        $unverifiedOverride = $false
+        $verificationDecision = 'transfer-checked'
+    } else {
+        $unverifiedOverride = Confirm-UnverifiedProceed -State $state -Operation "export-dev-branch-result" -VerificationState $verificationBeforeExport -Allow:$AllowUnverifiedResult -ProceedOnWarn
+        $verificationDecision = if ($verificationBeforeExport.isFreshPassed) { "fresh-passed" } else { "warn-unverified" }
+    }
 
     $platformPreparation = Confirm-DevBranchProductionPreparation -State $state -ExportPath $loadExportPath -ContentKind $kind -LoadResult $loadResult
     Assert-DevBranchToolArtifactExportGuard -State $state -ContentKind $kind
@@ -23139,6 +23162,7 @@ function Export-DevBranchResult {
     if ($verificationDecision -eq "fresh-passed" -and -not $verificationAfterExport.isFreshPassed) {
         throw "export-dev-branch-result stopped because fresh passed Vanessa verification was lost during artifact export. Run /itl-check again."
     }
+    if ($scopedExport) { Assert-RepositoryTransferScopeProof -State $state -Verification $verificationAfterExport -Proof $transferScope }
 
     $resultKind = $(if ($kind -eq "extension") { "cfe" } else { "cf" })
     $sourceFingerprint = $(if ($loadResult.PSObject.Properties.Match("sourceFingerprint").Count -gt 0) { [string]$loadResult.sourceFingerprint } else { "" })
@@ -23159,7 +23183,7 @@ function Export-DevBranchResult {
         -WorktreeClean ([bool]$worktreeClean) `
         -VerificationScopeCommitted ([bool]$verificationScopeCommitted) `
         -UnverifiedOverride ([bool]$unverifiedOverride) `
-        -VerificationDecision $verificationDecision
+        -TransferScope $transferScope -VerificationDecision $verificationDecision
     $manifestPath = Resolve-Agent1cFullPath -Path $manifestPath
     $updates = @{}
     $updates["lastResultPath"] = $resultPath
@@ -23179,7 +23203,7 @@ function Export-DevBranchResult {
     Add-RunUserReportLine -Lines $reportLines -Label "Файл" -Value $resultPath
     Add-RunUserReportLine -Lines $reportLines -Label "Манифест" -Value $manifestPath
     Add-RunUserReportLine -Lines $reportLines -Label "Ветка" -Value $state.devBranch
-    Add-RunUserReportLine -Lines $reportLines -Label "Проверка" -Value $(if ($verificationDecision -eq "warn-unverified") { "ВНИМАНИЕ: fresh passed отсутствует; выгружено по политике warn" } else { "fresh passed" })
+    Add-RunUserReportLine -Lines $reportLines -Label "Проверка" -Value $(if ($RepositoryTransferAsIs) { "Помещение как есть по решению пользователя. Статус проверок ветки: $($verificationAfterExport.effectiveStatus)" } elseif ($scopedExport) { "Проверен состав переноса. Открытые пункты задачи: $($verificationAfterExport.acceptanceRemaining -join ', ')" } elseif ($verificationDecision -eq "warn-unverified") { "ВНИМАНИЕ: fresh passed отсутствует; выгружено по политике warn" } else { "fresh passed" })
     Add-RunUserReportLine -Lines $reportLines -Label 'Назначение' -Value $(if ($platformPreparation.purpose -eq 'production') { 'Подготовка к рабочей ИБ' } else { 'Промежуточный результат' })
     if ((Get-VerificationModel) -eq 'change') {
         # Information for the person accepting the result; it never blocks export.

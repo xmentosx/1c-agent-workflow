@@ -37,6 +37,8 @@
             function Repair-OneCSourceLineEndings {}
             function Sync-DevBranchContextToDotEnv {}
             function Get-DevBranchKind { $Kind }
+            function Get-SourceUsesRepository { $true }
+            function Get-DevBranchInitializationStatus { 'ready' }
             function Get-ExportPath { 'src/cf' }
             function Assert-ExtensionFilesReady { 'src/cfe/ТестовоеРасширение' }
             function Get-ConfigRepositoryTransferPlan { [pscustomobject]@{ baseCommit = 'master'; items = @(); unresolvedPaths = @() } }
@@ -46,6 +48,7 @@
                 $script:VerificationReads++
                 $fingerprint = if ($script:CaseFailure -eq 'source-changed' -and $script:VerificationReads -ge 3) { 'changed' } else { 'v3|fixture' }
                 $fresh = -not ($script:CaseFailure -eq 'verification-lost' -and $script:VerificationReads -ge 3)
+                if ($script:CaseFailure -eq 'unverified') { $fresh = $false }
                 [pscustomobject]@{
                     status = 'passed'; effectiveStatus = $(if ($fresh) { 'passed' } else { 'stale' }); isFreshPassed = $fresh
                     verifiedCommit = 'fixture-commit'; currentCommit = 'fixture-commit'
@@ -146,7 +149,12 @@
                 $errorMessage = ''
                 $path = ''
                 try {
-                    if ($Operation -eq 'public-export') {
+                    if ($Operation -in @('public-export','transfer-as-is')) {
+                        if ($Failure -eq 'unverified') { function Get-VerificationPolicy { 'block' } }
+                        if ($Operation -eq 'transfer-as-is') {
+                            $RepositoryTransferMode = 'auto'
+                            $RepositoryTransferAsIs = $true
+                        }
                         Export-DevBranchResult 6>$null
                         $path = $script:RunResultPath
                     } elseif ($Operation -eq 'export') {
@@ -186,6 +194,17 @@
 }
 
 Describe 'Designer exports with another infobase session' {
+    It 'keeps block policy for regular export and records an expressly requested as-is repository CF under that same policy' {
+        $regular = Invoke-SharedBaseExportFixture -Operation public-export -Failure unverified
+        $regular.error | Should -Match 'verificationPolicy=block'
+        $result = Invoke-SharedBaseExportFixture -Operation transfer-as-is -Failure unverified
+        $result.error | Should -BeNullOrEmpty
+        $manifest = Get-Content -LiteralPath $result.manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        $manifest.verification.decision | Should -Be 'repository-as-is'
+        $manifest.verification.policy | Should -Be 'block'
+        $manifest.verification.freshPassed | Should -BeFalse
+        $manifest.artifact.sha256 | Should -Be (Get-FileHash $manifest.artifact.path).Hash.ToLowerInvariant()
+    }
     It 'completes public <Kind> export with skipped load, fresh proof and the official manifest' -TestCases @(
         @{ Kind = 'configuration'; ResultKind = 'cf' }, @{ Kind = 'extension'; ResultKind = 'cfe' }
     ) {
