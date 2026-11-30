@@ -724,6 +724,11 @@ function Set-RunFailureContextFromMessage {
         Set-RunFailureContext -Category "infobase-readiness" -RequiredAction "update-auxiliary-contour"
         return
     }
+    if ($RequestedAction -eq 'repair-dev-branch-tooling' -and
+        $Message -match '^(?i:EXECUTION_GUARD_HOLDER_INVENTORY_TIMEOUT)\b') {
+        Set-RunFailureContext -Category 'runner' -RequiredAction 'report-workflow-incident'
+        return
+    }
     if ($Message -match '^(?i:EXECUTION_GUARD_BRANCH_HOLDER_RETAINED)\b') {
         # The holder is this worktree's own workflow; its single release owner
         # is the tooling repair, never a manual kill or a fresh chat.

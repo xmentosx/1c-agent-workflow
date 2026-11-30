@@ -40,6 +40,16 @@ Describe 'Shared verification failure ownership' {
         $route.requiredAction | Should -Be $RequiredAction
     }
 
+    It 'routes the holder inventory timeout during <Action>' -ForEach @(
+        @{Action='repair-dev-branch-tooling'; RequiredAction='report-workflow-incident'},
+        @{Action='update-dev-branch-base'; RequiredAction=''}
+    ) {
+        param($Action, $RequiredAction)
+        Set-RunFailureContextFromMessage -Message 'EXECUTION_GUARD_HOLDER_INVENTORY_TIMEOUT' -RequestedAction $Action
+        $script:RunErrorCategory | Should -Be 'runner'
+        $script:RunRequiredAction | Should -Be $RequiredAction
+    }
+
     It 'does not attribute a product module or unknown compilation to the diagnostic body' -ForEach @(
         @{Message='{ОбщийМодуль.Продукт.Модуль(10)}: Ошибка компиляции при вычислении выражения или выполнении фрагмента кода: {<Неизвестный модуль>(1,1)}'},
         @{Message='{ВнешняяОбработка.VanessaAutomationsingle.Форма.Тест_ВстроенныйЯзык.Форма(613)}: {ОбщийМодуль.Продукт.Модуль(10)}: Ошибка компиляции при вычислении выражения или выполнении фрагмента кода'},

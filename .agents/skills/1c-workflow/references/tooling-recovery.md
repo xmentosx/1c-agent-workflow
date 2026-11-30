@@ -10,6 +10,9 @@ or a mutating Designer that its own timeouts bound. Interactive 1C sessions rema
 foreign. A wait that only this worktree's active holder blocks ends with
 `EXECUTION_GUARD_BRANCH_HOLDER_RETAINED` and routes here; a holder that reported
 `cleanup-unconfirmed` or `idle` is released by the waiting command itself.
+If holder inventory ends with `EXECUTION_GUARD_HOLDER_INVENTORY_TIMEOUT` and
+`requiredAction=report-workflow-incident`, follow [workflow incidents](workflow-incidents.md).
+Resume tooling recovery after the incident is resolved.
 Do not call internal installation functions or edit state, locks or repair counts.
 
 Repair plans the target database, recorded runtime cleanup databases and exact

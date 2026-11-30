@@ -1,9 +1,12 @@
 # ITL Workflow feedback
 
 Use this route for a reproducible workflow defect or a workflow suggestion from
-chat. For a defect, save an immutable local handoff first under
-[incident rules](workflow-incidents.md). If delivery fails, report the local
-path or receipt ID and resume the original task.
+chat. For a confirmed defect, save an immutable local handoff under
+[incident rules](workflow-incidents.md), then run `Prepare`. When
+`capabilities` confirms organization authorization, complete duplicate search
+and delivery through `workflow_feedback` without a separate user confirmation.
+Honor a user request to keep the report local. If delivery fails, report the
+local path or receipt ID and resume the original task.
 
 ## Prepare and deliver
 
