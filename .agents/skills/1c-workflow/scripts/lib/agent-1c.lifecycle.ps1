@@ -6443,23 +6443,22 @@ function Get-AiRules1cMcpExpectedClientKeys {
 }
 
 function Assert-AiRules1cMcpReconcileIntegrity {
-    param([string[]]$ExpectedClientNames, [hashtable]$PlannedOwnedKeys = @{})
+    param([string[]]$ExpectedClientNames, [hashtable]$PlannedOwnedKeys = @{}, [hashtable]$PlannedAbsentKeys = @{})
 
     foreach ($client in @(Get-AgentTargets)) {
-    $expectedKeys = @(Get-AiRules1cMcpExpectedClientKeys -ClientNames $ExpectedClientNames -Client $client)
-    # Required ready endpoints remain mandatory. Additional owned keys come
-    # only from the authoritative writer's preflight, never from actual state.
-    if ($PlannedOwnedKeys.ContainsKey($client)) {
-        $expectedKeys = @(@($expectedKeys) + @($PlannedOwnedKeys[$client]) | Select-Object -Unique)
-    }
-    $actualKeys = @(Get-ItlClientMcpEndpointKeys -Client $client)
-    $managedKeys = @(Get-ItlManagedMcpOwnerKeys -Client $client -Owner "vibecoding1c")
-    $missingActual = @($expectedKeys | Where-Object { $actualKeys -notcontains $_ })
-    $missingManaged = @($expectedKeys | Where-Object { $managedKeys -notcontains $_ })
-    $unexpectedManaged = @($managedKeys | Where-Object { $expectedKeys -notcontains $_ })
-    if ($missingActual.Count -gt 0 -or $missingManaged.Count -gt 0 -or $unexpectedManaged.Count -gt 0) {
-        throw "ITL_MCP_RECONCILE_INTEGRITY_FAILED: client=$client missingClient=[$($missingActual -join ', ')] missingManaged=[$($missingManaged -join ', ')] unexpectedManaged=[$($unexpectedManaged -join ', ')]."
-    }
+        $requiredKeys = @(Get-AiRules1cMcpExpectedClientKeys -ClientNames $ExpectedClientNames -Client $client)
+        # Additional ownership comes from the prepared writer or the verified catalog receipt.
+        $expectedKeys = @($requiredKeys + @($PlannedOwnedKeys[$client]) | Where-Object { $_ } | Select-Object -Unique)
+        $actualKeys = @(Get-ItlClientMcpEndpointKeys -Client $client)
+        $managedKeys = @(Get-ItlManagedMcpOwnerKeys -Client $client -Owner "vibecoding1c")
+        $missingActual = @($expectedKeys | Where-Object {
+            $_ -notin $actualKeys -and ($_ -in $requiredKeys -or $_ -notin $PlannedAbsentKeys[$client])
+        })
+        $missingManaged = @($expectedKeys | Where-Object { $managedKeys -notcontains $_ })
+        $unexpectedManaged = @($managedKeys | Where-Object { $expectedKeys -notcontains $_ })
+        if ($missingActual.Count -gt 0 -or $missingManaged.Count -gt 0 -or $unexpectedManaged.Count -gt 0) {
+            throw "ITL_MCP_RECONCILE_INTEGRITY_FAILED: client=$client missingClient=[$($missingActual -join ', ')] missingManaged=[$($missingManaged -join ', ')] unexpectedManaged=[$($unexpectedManaged -join ', ')]."
+        }
     }
 }
 
@@ -6615,12 +6614,14 @@ function Invoke-AiRules1cManagedMcpConfigReconcile {
         # This reconcile replaces ai_rules/vibecoding defaults only. Explicit
         # sync-client-mcp/package setup owns changes to facade/UI families.
         $plannedOwnedKeys = @{}
+        $plannedAbsentKeys = @{}
         $captureClaims = {
             param($prepared)
             foreach ($claim in @($prepared.ownedKeys)) {
                 if ([string]$claim.ownerKey -cmatch '^([^/]+)/vibecoding1c$') {
                     $clientKey = $Matches[1]
-                    $plannedOwnedKeys[$clientKey] = @(@($plannedOwnedKeys[$clientKey]) + @([string]$claim.name) | Where-Object { $_ } | Select-Object -Unique)
+                    $plannedOwnedKeys[$clientKey] += @([string]$claim.name)
+                    if ($claim.entryExpected -eq $false) { $plannedAbsentKeys[$clientKey] += @([string]$claim.name) }
                 }
             }
         }.GetNewClosure()
@@ -6632,7 +6633,7 @@ function Invoke-AiRules1cManagedMcpConfigReconcile {
             $removed = @(Remove-AiRules1cManagedMcpConfig -ServerIds $replacementServerIds)
             $pruned = @(Remove-StaleAiRules1cDataMcpConfig)
         }
-        Assert-AiRules1cMcpReconcileIntegrity -ExpectedClientNames $readyClientNames -PlannedOwnedKeys $plannedOwnedKeys
+        Assert-AiRules1cMcpReconcileIntegrity -ExpectedClientNames $readyClientNames -PlannedOwnedKeys $plannedOwnedKeys -PlannedAbsentKeys $plannedAbsentKeys
         Write-Host "Reconciled ai_rules_1c MCP client entries with ITL vibecoding1c MCP config: $($replacementServerIds -join ', ')."
         return [pscustomobject]@{
             reconciled = $true

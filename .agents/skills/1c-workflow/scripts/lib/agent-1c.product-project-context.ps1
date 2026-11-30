@@ -500,8 +500,33 @@ function Register-ItlProductProjectPostCopyVerification {
     }catch{Remove-Variable ItlProductProjectPostCopyVerification -Scope Script -ErrorAction SilentlyContinue}
 }
 
+function Get-ItlProductProjectProvenMcpPlan {
+    param([object]$Applied,[string[]]$Clients,[object[]]$RetainedRequests=@())
+
+    $proof = Get-ItlCatalogField $Applied 'proof' @{}
+    $ownedKeys = @(foreach ($client in $Clients) {
+        $ownerKey = "$client/vibecoding1c"
+        $entry = Get-ItlCatalogField $proof $ownerKey
+        $request = $RetainedRequests | Where-Object { $_.client -eq $client -and $_.owner -eq 'vibecoding1c' }
+        $retained = @(Get-ItlCatalogField $request 'preserveOwnedKeys' @())
+        foreach ($name in @($entry.names | Where-Object { $_ -notin $retained })) {
+            $signature = Get-ItlCatalogField $entry.signatures $name
+            if ($signature -and $signature -cne (Get-ItlMcpOwnedSemanticSignature -Container ([ordered]@{}) -Names @($name))) {
+                [pscustomobject]@{ownerKey=$ownerKey;name=$name;entryExpected=$true}
+            }
+        }
+        if ($retained.Count) {
+            $entries = Read-ItlClientMcpEntries -Client $client
+            foreach ($name in $retained) {
+                [pscustomobject]@{ownerKey=$ownerKey;name=$name;entryExpected=$entries.Contains($name)}
+            }
+        }
+    })
+    return [pscustomobject]@{ownedKeys=$ownedKeys}
+}
+
 function Test-ItlProductProjectPostCopyVerified {
-    param([string[]]$Clients,[switch]$IncludeClientSurfaces)
+    param([string[]]$Clients,[switch]$IncludeClientSurfaces,[scriptblock]$OnPrepared=$null)
     if(-not (Get-Variable ItlWorkflowPostCopyDefersClientSurfaces -Scope Script -ValueOnly -ErrorAction SilentlyContinue)){return $false}
     $verified=Get-Variable ItlProductProjectPostCopyVerification -Scope Script -ValueOnly -ErrorAction SilentlyContinue
     if(-not $verified -or $verified.root -cne [string]$script:ProjectRoot){return $false}
@@ -527,6 +552,7 @@ function Test-ItlProductProjectPostCopyVerified {
         }
         Assert-ItlProductProjectClientProof $proof
     }catch{return $false}
+    if ($null -ne $OnPrepared) { & $OnPrepared (Get-ItlProductProjectProvenMcpPlan -Applied $applied -Clients $Clients) | Out-Null }
     return $true
 }
 
