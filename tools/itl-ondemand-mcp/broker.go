@@ -30,6 +30,7 @@ type backendInfo struct {
 	BackendVersion          string               `json:"backendVersion"`
 	CatalogSHA256           string               `json:"catalogSha256"`
 	LogPath                 string               `json:"logPath"`
+	Failure                 *brokerFailure       `json:"failure,omitempty"`
 	WindowGroupDirectory    string               `json:"windowGroupDirectory"`
 	TestClientProfile       string               `json:"testClientProfile"`
 	TestClientPID           int                  `json:"testClientPid"`
@@ -38,6 +39,14 @@ type backendInfo struct {
 	TestClientReused        bool                 `json:"testClientReused"`
 	PreviousTestClientPID   int                  `json:"previousTestClientPid"`
 	PreviousTestClientState string               `json:"previousTestClientState"`
+}
+
+type brokerFailure struct {
+	Extension string `json:"extension"`
+	Stage     string `json:"stage"`
+	Code      string `json:"code"`
+	Message   string `json:"message"`
+	Rollback  string `json:"rollback"`
 }
 
 type facadeExecutionPlan struct {
@@ -271,26 +280,51 @@ func (b *powershellBroker) invoke(ctx context.Context, operation string, extra [
 		return nil, environmentErr
 	}
 	cmd.Env = environment
-	var output bytes.Buffer
-	cmd.Stdout = &output
-	cmd.Stderr = &output
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
 	started, budget := time.Now(), remainingPhaseMilliseconds(callCtx)
 	err := cmd.Run()
-	info, parseErr := parseBrokerOutput(output.String())
-	if err != nil {
+	info, parseErr := parseBrokerOutput(stdout.String())
+	if err != nil || (parseErr == nil && info.Status == "failed" && info.Failure != nil) {
 		// CommandContext may terminate Windows PowerShell before it emits a
 		// result marker. Preserve cancellation independently of exit status.
 		reason := errors.Join(err, callCtx.Err())
-		diagnostic := resultEvidenceMessage(nil, fmt.Errorf("%s", strings.TrimSpace(output.String())))
-		if parseErr == nil && info != nil && info.Status == "failed" {
-			diagnostic = "backend reported failure; log=" + info.LogPath
+		if reason == nil {
+			reason = errors.New("backend reported failure")
 		}
+		diagnostic := brokerFailureDiagnostic(info, stdout.String(), stderr.String())
 		return nil, fmt.Errorf("backend broker %s failed: elapsedMs=%d budgetMs=%d remainingMs=%d: %w: %s", operation, time.Since(started).Milliseconds(), budget, remainingPhaseMilliseconds(callCtx), reason, diagnostic)
 	}
 	if parseErr != nil {
 		return nil, parseErr
 	}
 	return info, nil
+}
+
+func brokerFailureDiagnostic(info *backendInfo, stdout, stderr string) string {
+	if info != nil && info.Status == "failed" {
+		if failure := info.Failure; failure != nil {
+			summary := fmt.Sprintf("extension=%s installationStage=%s code=%s rollback=%s: %s",
+				failure.Extension, failure.Stage, failure.Code, failure.Rollback, failure.Message)
+			diagnostic := redactedEvidenceMessage(nil, errors.New(summary), 850)
+			if info.LogPath != "" {
+				// The helper supplies a local log path separately from error text.
+				// Keep whitespace and Unicode in the path for exact lookup.
+				diagnostic += "; log=" + info.LogPath
+			}
+			return diagnostic
+		}
+		if info.LogPath != "" {
+			return "backend reported failure; log=" + redactedEvidenceMessage(nil, errors.New(info.LogPath), 650)
+		}
+	}
+	// Older helpers report the real error on stderr after stdout progress.
+	diagnostic := strings.TrimSpace(stderr)
+	if diagnostic == "" {
+		diagnostic = strings.TrimSpace(stdout)
+	}
+	return redactedEvidenceMessage(nil, errors.New(diagnostic), 1200)
 }
 
 func parseBrokerOutput(output string) (*backendInfo, error) {

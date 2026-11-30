@@ -13,7 +13,7 @@ from unittest import mock
 from itl_remote.common import WorkError, process_identity
 from itl_remote.execution_guard import (ExecutionGuard, canonical_base, canonical_resources,
                                         decode_execution_context, resource_key, target_execution,
-                                        _OsHandle)
+                                        _OsHandle, holder_index_path)
 from itl_remote.execution_guard import encode_execution_context
 from itl_remote.execution_guard_host import read_request
 from itl_remote.execution_guard_holders import inventory
@@ -280,6 +280,53 @@ class ExecutionGuardTests(unittest.TestCase):
         self.assertFalse(listed["dead"]["alive"])
         self.assertFalse(listed["dead"]["touchesShared"])
         self.assertEqual("idle", listed["dead"]["holderState"])
+
+    def test_indexed_inventory_reads_only_live_target_executions(self):
+        state = self.root / "executions"
+        state.mkdir(parents=True)
+        archived = state / "archive.json"
+        archived.write_text(json.dumps({"protocol": "execution-guards-v2", "state": "succeeded"}), encoding="utf-8")
+        execution_id = "2" * 32
+        stale_id = "3" * 32
+        stale = {"protocol": "execution-guards-v2", "executionId": stale_id,
+                 "resources": self.a, "state": "running", "pid": os.getpid(),
+                 "supervisor": {"pid": os.getpid(), "creationId": "reused-pid"}}
+        stale_marker = holder_index_path(self.root, self.a[0], stale_id)
+        stale_marker.parent.mkdir(parents=True)
+        stale_marker.touch()
+        (state / stale_marker.name).write_text(json.dumps(stale), encoding="utf-8")
+        original_read = Path.read_text
+        opened = []
+
+        def record_read(path, **kwargs):
+            opened.append(path.name)
+            return original_read(path, **kwargs)
+
+        with ExecutionGuard(self.root, self.a + self.b, "repair-test", execution_id=execution_id) as guard:
+            with mock.patch.object(Path, "read_text", record_read):
+                result = inventory(self.root, [self.base_a, self.base_b])
+            self.assertEqual([execution_id], [holder["executionId"] for holder in result["holders"]])
+            self.assertCountEqual([guard.state_path.name, stale_marker.name], opened)
+            self.assertFalse(result["legacyScanned"])
+            self.assertFalse(stale_marker.exists())
+            # The history format is still available to deployed older readers.
+            self.assertEqual("running", json.loads(guard.state_path.read_text(encoding="utf-8"))["state"])
+        self.assertEqual("succeeded", json.loads(guard.state_path.read_text(encoding="utf-8"))["state"])
+        self.assertFalse(holder_index_path(self.root, self.a[0], execution_id).exists())
+        self.assertFalse(holder_index_path(self.root, self.b[0], execution_id).exists())
+
+    def test_legacy_inventory_respects_budget_and_keeps_history(self):
+        with ExecutionGuard(self.root, self.a, "old-holder") as guard:
+            # A previous supervisor still writes the historical format only.
+            holder_index_path(self.root, self.a[0], guard.execution_id).unlink()
+            partial = inventory(self.root, [self.base_a], legacy_budget=0)
+            self.assertTrue(partial["legacyScanned"])
+            self.assertFalse(partial["legacyComplete"])
+            self.assertEqual([], partial["holders"])
+            full = inventory(self.root, [self.base_a], legacy_budget=2)
+            self.assertTrue(full["legacyComplete"])
+            self.assertEqual([guard.execution_id], [holder["executionId"] for holder in full["holders"]])
+            self.assertTrue(guard.state_path.exists())
 
     def test_target_rejects_multi_host_server_configuration(self):
         target = {"workspace": self.temp.name,

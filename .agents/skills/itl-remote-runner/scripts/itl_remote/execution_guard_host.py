@@ -44,7 +44,9 @@ def serve():
         if record.get("state") == "waiting":
             emit({"event": "waiting", "status": "waiting-for-base",
                   "executionId": record["executionId"], "resources": record["resources"],
-                  "waitSeconds": record.get("waitSeconds", 0.0)})
+                  "waitSeconds": record.get("waitSeconds", 0.0),
+                  "waitRemainingSeconds": record.get("waitRemainingSeconds", 0.0),
+                  "waitReason": record.get("waitReason", "")})
 
     guard = ExecutionGuard(request["root"], resources, request["operation"],
                            execution_id=request["executionId"], timeout=float(request["timeout"]),

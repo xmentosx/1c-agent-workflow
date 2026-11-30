@@ -2708,6 +2708,7 @@ function Invoke-ConfigLoadDesignerAttempt {
     $applySucceeded = $false
     $applyStarted = $false
     $applyCompleted = $false
+    $checkedLoadStage = 'prepare'
     $loadLogPath = ''
     $checkLogPath = ''
     try {
@@ -2738,6 +2739,7 @@ function Invoke-ConfigLoadDesignerAttempt {
             throw "GATE6_SOURCE_CHANGED: pinned YAxUnit CFE changed before editable load. Repeat the original operation with the unchanged official artifact."
         }
     }
+    $checkedLoadStage = 'load-cfe'
     Invoke-Designer -InfoBasePath $InfoBasePath -InfoBaseKind $InfoBaseKind -User $User -Password $Password `
         -NativeEffectContract $NativeEffectContract -DesignerArgs $loadArgs | Out-Null
     $loadLogPath = [string]$script:LastLogPath
@@ -2770,6 +2772,7 @@ function Invoke-ConfigLoadDesignerAttempt {
         Assert-PlatformGate6StaticCoverageCurrent -Context $StaticCoverageContext -SourceFingerprint $SourceFingerprint `
             -InfoBaseKind $InfoBaseKind -InfoBasePath $InfoBasePath
     }
+    $checkedLoadStage = 'check-cfe'
     $evidence = Invoke-DesignerGate6CheckLadder -InfoBasePath $InfoBasePath -InfoBaseKind $InfoBaseKind `
             -CheckProfile $CheckProfile `
             -ExtensionName $ExtensionName -SourceFingerprint $SourceFingerprint -EditableLoad $editableLoad -LegacyBaseline $legacyBaseline -ValidationPurpose $ValidationPurpose `
@@ -2786,6 +2789,7 @@ function Invoke-ConfigLoadDesignerAttempt {
     # D2: a started apply can change the database configuration, so the old
     # applied tree no longer proves a partial retry.
     Clear-CheckedLoadAppliedTree -AppliedProof $AppliedProof
+    $checkedLoadStage = 'apply-cfe'
     $applyStarted = $true
     Invoke-Designer -InfoBasePath $InfoBasePath -InfoBaseKind $InfoBaseKind -User $User -Password $Password `
         -NativeEffectContract ([pscustomobject]@{ schemaVersion=1; kind='update-db-cfg'; project=[IO.Path]::GetFullPath($script:ProjectRoot)
@@ -2793,6 +2797,7 @@ function Invoke-ConfigLoadDesignerAttempt {
         -DesignerArgs $applyArgs | Out-Null
     $applyCompleted = $true
     $applyLogPath = [string]$script:LastLogPath
+    $checkedLoadStage = 'confirm-cfe'
     if ($null -ne $AfterApply) {
         try { & $AfterApply | Out-Null }
         catch {
@@ -2805,11 +2810,16 @@ function Invoke-ConfigLoadDesignerAttempt {
     $applySucceeded = $true
     return $evidence
     } catch {
+        $originalFailure = $_
+        $failureLogPath = $script:LastLogPath
+        $loadFailure = [pscustomobject]@{
+            stage=$checkedLoadStage; logPath=[string]$failureLogPath
+            primaryMessage=[string]$originalFailure.Exception.Message; rollback='not-performed'
+        }
+        $originalFailure.Exception.Data['ItlCheckedLoadFailure'] = $loadFailure
         # A borrowed snapshot belongs to the enclosing owner. After a completed
         # apply the database configuration equals the candidate (D1b).
         if ($applySucceeded -or $applyCompleted -or $snapshot.kind -ceq 'enclosing') { throw }
-        $originalFailure = $_
-        $failureLogPath = $script:LastLogPath
         try {
             $rollbackLogPath = Invoke-CheckedLoadNativeRollback -Point $snapshot -InfoBasePath $InfoBasePath -InfoBaseKind $InfoBaseKind -User $User -Password $Password
             # Only this confirmed rollback can recover the previous loaded-source
@@ -2821,10 +2831,14 @@ function Invoke-ConfigLoadDesignerAttempt {
                 applyStarted=$applyStarted; sourceFingerprint=$SourceFingerprint; restorationLogPath=$rollbackLogPath
                 nativeOperationsReleased=$true
             }
+            $loadFailure.rollback = 'confirmed'
         } catch {
             $stage = if ($applyStarted) { 'apply-failure' } else { 'check-failure' }
-            throw (New-CheckedLoadRollbackFailure -Original $originalFailure.Exception.Message -Point $snapshot -Stage $stage `
-                -LoadLogPath $loadLogPath -CheckLogPath $(if ($checkLogPath) { $checkLogPath } else { [string]$failureLogPath }) -RollbackDetail $_.Exception.Message)
+            $rollbackFailure = New-CheckedLoadRollbackFailure -Original $originalFailure.Exception.Message -Point $snapshot -Stage $stage `
+                -LoadLogPath $loadLogPath -CheckLogPath $(if ($checkLogPath) { $checkLogPath } else { [string]$failureLogPath }) -RollbackDetail $_.Exception.Message
+            $loadFailure.rollback = 'failed'
+            $rollbackFailure.Data['ItlCheckedLoadFailure'] = $loadFailure
+            throw $rollbackFailure
         } finally {
             $script:LastLogPath = $failureLogPath
         }
