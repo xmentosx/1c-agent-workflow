@@ -226,7 +226,8 @@ function Invoke-ItlProductProjectClientApply {
         [AllowNull()][object]$DesiredBinding=$null,[switch]$BindProject,
         [object]$PrivateSelection=$null,[switch]$SavePrivateSelection,
         [object]$ExpectedInputStates=$null,[string]$ExpectedOwnerState='',
-        [object[]]$ProofRequests=$null,[switch]$RestoreCompatibility,[object]$BindingRestoreFile=$null)
+        [object[]]$ProofRequests=$null,[switch]$RestoreCompatibility,[object]$BindingRestoreFile=$null,
+        [scriptblock]$OnClientPlanPrepared=$null)
     $operation=Read-ItlProductProjectRecord 'operation'
     if ($Mode -eq 'apply') {
         if ($operation -and $operation.status -notin @('completed','restored','cancelled')) { throw 'CATALOG_OPERATION_PENDING: use status/resume/restore on the pinned operation; latest tip cannot replace it.' }
@@ -318,6 +319,7 @@ function Invoke-ItlProductProjectClientApply {
             $operation.prepared=$true
         }else{Assert-ItlProductProjectClientProof $operation.expectedProof}
         $operation.status='applying';Write-ItlProductProjectRecord 'operation' $operation
+        if ($null -ne $OnClientPlanPrepared) { & $OnClientPlanPrepared $preparedSet | Out-Null }
     }
     $beforeWrite={
         param($intent)

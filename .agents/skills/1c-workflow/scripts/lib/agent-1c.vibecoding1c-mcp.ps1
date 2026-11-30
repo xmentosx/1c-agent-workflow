@@ -4114,7 +4114,7 @@ function Write-Vibecoding1cMcpClientConfig {
         $context=ConvertTo-ItlCatalogCanonicalValue (Get-ItlProductProjectOperationContext)
         if($context.Contains('configurationStage')){$context.Remove('configurationStage')}
         $selectedClients=if($Clients.Count){@($Clients)}elseif($Client){@($Client)}else{@(Get-ItlActiveClient)}
-        if(Test-ItlProductProjectPostCopyVerified -Clients $selectedClients -IncludeClientSurfaces:$IncludeClientSurfaces){
+        if(Test-ItlProductProjectPostCopyVerified -Clients $selectedClients -IncludeClientSurfaces:$IncludeClientSurfaces -OnPrepared $OnPrepared){
             Write-Host 'Catalog MCP configuration was verified earlier in this update; catalog-owned client entries are unchanged.'
             return
         }
@@ -4122,8 +4122,17 @@ function Write-Vibecoding1cMcpClientConfig {
         $decisionValue=Get-Variable CatalogDecision -ErrorAction SilentlyContinue
         $decision=if($decisionValue){[string]$decisionValue.Value}else{''}
         $chosen=Resolve-ItlProductProjectPreviewDecision $preview -Decision $decision -AllowPrompt:(Test-InteractiveInputAvailable)
-        if(Test-ItlProductProjectPreviewAlreadyApplied $preview $chosen $decision){return}
-        $null=Invoke-ItlProductProjectClientApply $chosen.context $chosen.requests -ProofRequests $chosen.proofRequests -SavePrivateSelection -PrivateSelection $chosen.preferences -ExpectedInputStates $preview.plan.fileStates -ExpectedOwnerState $preview.plan.ownerState
+        if(Test-ItlProductProjectPreviewAlreadyApplied $preview $chosen $decision){
+            if ($null -ne $OnPrepared -and $chosen.requests.Count) {
+                $prepared = Write-ItlClientMcpEndpointSet -Requests $chosen.requests -ExpectedInputStates $preview.plan.fileStates -ExpectedOwnerState $preview.plan.ownerState -PreserveUserChanges -ReturnPlan
+                & $OnPrepared $prepared | Out-Null
+            }
+            return
+        }
+        if ($null -ne $OnPrepared -and $chosen.deferred) {
+            & $OnPrepared (Get-ItlProductProjectProvenMcpPlan -Applied $preview.applied -Clients $selectedClients -RetainedRequests $chosen.proofRequests) | Out-Null
+        }
+        $null=Invoke-ItlProductProjectClientApply $chosen.context $chosen.requests -ProofRequests $chosen.proofRequests -SavePrivateSelection -PrivateSelection $chosen.preferences -ExpectedInputStates $preview.plan.fileStates -ExpectedOwnerState $preview.plan.ownerState -OnClientPlanPrepared $OnPrepared
         Set-ItlProductProjectOperationContext $chosen.context
         if($memoryInitApplied -and (Get-ItlCatalogField $memoryInitApplied 'configurationState') -eq 'binding-only'){
             . Import-ItlMemory

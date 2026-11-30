@@ -179,6 +179,75 @@
         {Invoke-AiRules1cManagedMcpConfigReconcile}|Should -Throw '*ITL_MCP_RECONCILE_INTEGRITY_FAILED*'
         Should -Invoke Get-Vibecoding1cMcpSelectionCompleteness -Times 1
     }
+    It 'reconciles a catalog-bound Codex project with legacy selection and reference MCPs' -Tag CatalogMcpReconcile {
+        git -C $root init --quiet
+        $legacy = @{schemaVersion=1;servers=@(@{id='code';enabled=$true;provider='remote';configId='five'})}
+        Write-Vibecoding1cMcpJsonFile (Get-Vibecoding1cMcpSelectionPath) $legacy
+        $candidate = Select-ItlProductProjectCandidate five
+        Set-ItlProductProjectSetting binding $candidate.binding $null
+        Set-ItlProductProjectOperationContext $candidate.context
+        $required = '1c-code-metadata-mcp'
+        $references = @(
+            'itl-ref-erppm5-lts-code-23b7d7a290ac','itl-ref-erppm5-lts-graph-b29e9b43d886',
+            'itl-ref-erppm4-code-5d0570e00cf6','itl-ref-erppm4-graph-74a09d9899ab',
+            'itl-ref-unfpm5-code-3163983bcb4e','itl-ref-unfpm5-graph-34c0d3f19cb7'
+        )
+        Mock Get-Vibecoding1cMcpSelectionCompleteness { [pscustomobject]@{isComplete=$true;reasons=@()} }
+        Mock Get-Vibecoding1cMcpReadyClientConfigNames { @($required) }
+        Mock Get-Vibecoding1cMcpSelectedClientConfigNames { @($required) }
+        Mock Get-Vibecoding1cMcpClientConfigEndpointSet {
+            @{
+                allEndpoints=@(@{name=$required;url='https://project.invalid/mcp'})
+                referenceIntents=@($references | ForEach-Object { @{name=$_;url="https://reference.invalid/$_"} })
+            }
+        }
+
+        (Invoke-AiRules1cManagedMcpConfigReconcile -Operation 'catalog apply').reconciled | Should -BeTrue
+        $path = Join-Path $root '.codex/config.toml'
+        $ownerPath = Get-ItlManagedMcpStatePath
+        $appliedPath = Get-ItlProductProjectPath applied
+        $before = Get-ItlMcpFileState $path
+        $beforeApplied = Get-ItlMcpFileState $appliedPath
+        (Invoke-AiRules1cManagedMcpConfigReconcile -Operation 'catalog no-op').reconciled | Should -BeTrue
+        (Get-ItlMcpFileState $path) | Should -BeExactly $before
+        (Get-ItlMcpFileState $appliedPath) | Should -BeExactly $beforeApplied
+
+        $script:ItlWorkflowPostCopyDefersClientSurfaces = $true
+        try {
+            Register-ItlProductProjectPostCopyVerification
+            Should -Invoke Get-Vibecoding1cMcpClientConfigEndpointSet -Times 2 -Exactly
+            (Invoke-AiRules1cManagedMcpConfigReconcile -Operation 'catalog post-copy reuse').reconciled | Should -BeTrue
+            Should -Invoke Get-Vibecoding1cMcpClientConfigEndpointSet -Times 2 -Exactly
+        } finally {
+            Remove-Variable ItlWorkflowPostCopyDefersClientSurfaces,ItlProductProjectPostCopyVerification -Scope Script -ErrorAction SilentlyContinue
+        }
+
+        $retained = $references[0]
+        Write-Utf8TextAtomic $path ((Read-Utf8Text $path).Replace("https://reference.invalid/$retained",'https://local.invalid/mcp'))
+        (Invoke-AiRules1cManagedMcpConfigReconcile -Operation 'catalog local override').reconciled | Should -BeTrue
+        (Read-ItlClientMcpEntries codex)[$retained].url | Should -BeExactly 'https://local.invalid/mcp'
+        (Read-ItlClientMcpEntries codex)[$references[1]].enabled | Should -BeFalse
+        @(Get-ItlManagedMcpOwnerKeys -Client codex -Owner vibecoding1c | Sort-Object) | Should -Be (@($required) + @($references | Sort-Object))
+
+        $before = Get-ItlMcpFileState $path
+        $beforeOwner = Get-ItlMcpFileState $ownerPath
+        Mock Remove-AiRules1cManagedMcpConfig {
+            $state = ConvertTo-Vibecoding1cMcpHashtable (Read-ItlManagedMcpState)
+            $owners = ConvertTo-Vibecoding1cMcpHashtable $state.owners
+            $owners['codex/vibecoding1c'] = @($owners['codex/vibecoding1c']) + 'itl-ref-unplanned'
+            $state['owners'] = $owners
+            Write-ItlManagedMcpState $state
+        }
+        { Invoke-AiRules1cManagedMcpConfigReconcile -Operation 'unexpected late ownership' } |
+            Should -Throw '*rolled back*unexpectedManaged=*itl-ref-unplanned*'
+        (Get-ItlMcpFileState $ownerPath) | Should -BeExactly $beforeOwner
+        Mock Remove-AiRules1cManagedMcpConfig {
+            Write-Utf8TextAtomic $path ((Read-Utf8Text $path).Replace($required,'renamed-after-plan'))
+        }
+        { Invoke-AiRules1cManagedMcpConfigReconcile -Operation 'required endpoint missing' } |
+            Should -Throw "*rolled back*missingClient=*$required*"
+        (Get-ItlMcpFileState $path) | Should -BeExactly $before
+    }
     It 'retains legacy presence for an existing empty native selection file' -Tag CatalogLegacyEnrollment {
         $path=Get-Vibecoding1cMcpSelectionPath
         Write-Vibecoding1cMcpJsonFile $path @{}

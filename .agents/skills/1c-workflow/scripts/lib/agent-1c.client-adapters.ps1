@@ -1607,6 +1607,7 @@ function Write-ItlClientMcpEndpointSet {
     }
     $plans = @()
     $finalSetClaims = @()
+    $plannedOwnedKeys = @()
     $claims = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal)
     $fileStates = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::OrdinalIgnoreCase)
     $ownerPath = Get-ItlManagedMcpStatePath
@@ -1651,6 +1652,15 @@ function Write-ItlClientMcpEndpointSet {
             $finalSetClaims += [pscustomobject]@{ownerKey=$plan.ownerKey;path=[string]$claim.path;name=$name;entry=$claim.entry}
         }
         if ($arguments.Client -eq 'opencode') { $arguments['PreparedClaims'] = @($plan.claims) }
+        if ($ReturnPlan -or $null -ne $OnPrepared) {
+            foreach ($name in @($plan.afterOwnership.owners[$plan.ownerKey] | Where-Object { $_ })) {
+                $plannedOwnedKeys += [pscustomobject]@{
+                    ownerKey = $plan.ownerKey
+                    name = $name
+                    entryExpected = $name -notin $arguments.PreserveOwnedKeys -or $plan.afterEntries.Contains($name)
+                }
+            }
+        }
         $plans += [pscustomobject]@{ arguments=$arguments; path=[string]$plan.path; afterEntries=$plan.afterEntries; releaseCleanup=$false }
     }
     # Check every input before the first write, including a later client's file.
@@ -1658,13 +1668,13 @@ function Write-ItlClientMcpEndpointSet {
         if ((Get-ItlMcpFileState -Path $path) -cne $fileStates[$path]) { throw "CLIENT_MCP_FINAL_SET_CHANGED: '$path' changed after preflight; no MCP config was written. Preserve it and rebuild the final set." }
     }
     if ((Get-ItlMcpFileState -Path $ownerPath) -cne $ownerState) { throw 'CLIENT_MCP_FINAL_SET_CHANGED: ownership changed after preflight; no MCP config was written. Preserve it and rebuild the final set.' }
-    if($ReturnPlan){return [pscustomobject]@{requests=$Requests;fileStates=$fileStates;ownerState=$ownerState;ownerPath=$ownerPath;projections=@($plans|ForEach-Object {[pscustomobject]@{client=$_.arguments.Client;owner=$_.arguments.Owner;path=$_.path;entries=$_.afterEntries}})}}
-    if ($PlanOnly) { return @($plans.path | Select-Object -Unique) }
-    if ($null -ne $OnPrepared) {
+    if ($ReturnPlan -or (-not $PlanOnly -and $null -ne $OnPrepared)) {
         $projections=@($plans | ForEach-Object {[pscustomobject]@{client=$_.arguments.Client;owner=$_.arguments.Owner;path=$_.path;entries=$_.afterEntries}})
-        $ownedKeys = @($finalSetClaims | ForEach-Object { [pscustomobject]@{ownerKey=$_.ownerKey;name=$_.name} })
-        & $OnPrepared ([pscustomobject]@{requests=$Requests;fileStates=$fileStates;ownerState=$ownerState;ownerPath=$ownerPath;projections=$projections;ownedKeys=$ownedKeys}) | Out-Null
+        $prepared = [pscustomobject]@{requests=$Requests;fileStates=$fileStates;ownerState=$ownerState;ownerPath=$ownerPath;projections=$projections;ownedKeys=$plannedOwnedKeys}
+        if ($ReturnPlan) { return $prepared }
+        & $OnPrepared $prepared | Out-Null
     }
+    if ($PlanOnly) { return @($plans.path | Select-Object -Unique) }
     $executionPlans = [Collections.Generic.List[object]]::new()
     foreach ($plan in $plans) { $executionPlans.Add($plan) }
     for ($planIndex = 0; $planIndex -lt $executionPlans.Count; $planIndex++) {
