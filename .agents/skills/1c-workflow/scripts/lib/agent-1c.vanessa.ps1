@@ -8903,19 +8903,22 @@ function Install-VanessaMcpExtensionCfe {
         [string]$Password = ""
     )
 
-    if (-not (Test-Path -LiteralPath $CfePath -PathType Leaf)) {
-        throw "Vanessa UI MCP CFE was not found: $CfePath"
+    try {
+        if (-not (Test-Path -LiteralPath $CfePath -PathType Leaf)) {
+            throw "ITL_VANESSA_CFE_NOT_FOUND: Vanessa UI MCP CFE was not found: $CfePath"
+        }
+        Write-Host "Installing 1C extension '$ExtensionName' from: $CfePath"
+        $installation = Invoke-GuardedCfeExtensionApply -CheckProfile (Get-PlatformCheckProfile) `
+            -InfoBasePath $InfoBasePath `
+            -InfoBaseKind $InfoBaseKind `
+            -User $User `
+            -Password $Password `
+            -CfePath $CfePath -ExtensionName $ExtensionName
+        return $installation.logPath
+    } catch {
+        $_.Exception.Data['ItlVanessaInstallExtension'] = $ExtensionName
+        throw
     }
-
-    Write-Host "Installing 1C extension '$ExtensionName' from: $CfePath"
-    $installation = Invoke-GuardedCfeExtensionApply -CheckProfile (Get-PlatformCheckProfile) `
-        -InfoBasePath $InfoBasePath `
-        -InfoBaseKind $InfoBaseKind `
-        -User $User `
-        -Password $Password `
-        -CfePath $CfePath -ExtensionName $ExtensionName
-
-    return $installation.logPath
 }
 
 function Get-VanessaDesignerAgentPortRange {
@@ -9488,6 +9491,8 @@ function Test-VanessaMcpSafeModeProofMatchesState {
 }
 
 function Install-VanessaMcp {
+    param([object]$ServiceInfoBase)
+
     Write-Section "Install Vanessa UI MCP"
 
     $state = Read-CurrentDevBranchStateForVanessaMcp -Operation "install-vanessa-mcp"
@@ -9496,7 +9501,7 @@ function Install-VanessaMcp {
     if ($runtime.processAlive) {
         throw "Stop Vanessa UI MCP for this branch before reinstalling MCP extensions. PID: $($runtime.pid)"
     }
-    $serviceInfoBase = Ensure-VanessaServiceInfoBase -State $state
+    if ($null -eq $ServiceInfoBase) { $ServiceInfoBase = Ensure-VanessaServiceInfoBase -State $state }
     $state = Read-DevBranchState -Name (Get-StateValue -State $state -Name "devBranchName" -Default "")
 
     $vanessa = Ensure-VanessaAutomationReady
@@ -9527,6 +9532,8 @@ function Install-VanessaMcp {
         -User ([string](Get-EnvValue -Name "IB_USER")) `
         -Password ([string](Get-EnvValue -Name "IB_PASSWORD"))
 
+    $confirmExtension = 'client_mcp'
+    try {
     $clientSafeModeProof = Set-VanessaMcpExtensionUnsafeMode `
         -State $state `
         -InfoBaseKind $serviceInfoBase.kind `
@@ -9536,6 +9543,7 @@ function Install-VanessaMcp {
         -User $serviceInfoBase.user `
         -Password $serviceInfoBase.password `
         -Scope "service-client-mcp"
+    $confirmExtension = 'VAExtension'
     $vaSafeModeProof = Set-VanessaMcpExtensionUnsafeMode `
         -State $state `
         -InfoBaseKind ([string]$state.infoBaseKind) `
@@ -9546,10 +9554,20 @@ function Install-VanessaMcp {
         -Password ([string](Get-EnvValue -Name "IB_PASSWORD")) `
         -Scope "target-va-extension"
     $serviceState = [pscustomobject]@{ infoBaseKind = $serviceInfoBase.kind; devBranchInfoBasePath = $serviceInfoBase.path }
+    $confirmExtension = 'client_mcp'
     $clientRuntime = @(Get-ToolingRuntimeExtensions -State $serviceState -Names @("client_mcp") -User $serviceInfoBase.user -Password $serviceInfoBase.password)[0]
-    $vaRuntime = @(Get-ToolingRuntimeExtensions -State $state -Names @("VAExtension"))[0]
     Assert-ToolingRuntimeExtensionReady -Runtime $clientRuntime -Name "client_mcp" -RequireUnsafeMode
+    $confirmExtension = 'VAExtension'
+    $vaRuntime = @(Get-ToolingRuntimeExtensions -State $state -Names @("VAExtension"))[0]
     Assert-ToolingRuntimeExtensionReady -Runtime $vaRuntime -Name "VAExtension" -RequireUnsafeMode
+    } catch {
+        $_.Exception.Data['ItlVanessaInstallExtension'] = $confirmExtension
+        $_.Exception.Data['ItlCheckedLoadFailure'] = [pscustomobject]@{
+            stage='confirm-cfe'; logPath=[string]$script:LastLogPath
+            primaryMessage=[string]$_.Exception.Message; rollback='not-performed'
+        }
+        throw
+    }
     $safeModeProof = [pscustomobject][ordered]@{
         schemaVersion = 3
         targetInfoBaseGeneration = [string]$state.toolingInfoBaseGeneration
@@ -9612,7 +9630,7 @@ function Ensure-VanessaMcpInstalled {
     }
 
     Write-Host "Vanessa UI MCP dependencies are not installed for this branch; installing them now."
-    Install-VanessaMcp
+    Install-VanessaMcp -ServiceInfoBase $serviceInfoBase
     return Read-DevBranchState -Name (Get-StateValue -State $State -Name "devBranchName" -Default "")
 }
 

@@ -2472,6 +2472,27 @@ function Invoke-ItlOnDemandBackendBroker {
         }
         if ($null -eq $result) { $result = Stop-ItlOnDemandBackendInstance -Family $Family -InstanceId $InstanceId -StrictOwnership -ExpectedRuntimeState $(if ($null -ne $invocation -and $ExpectedPid -gt 0) { $invocation.expectedBackend.nativeLaunchProof } else { $null }) }
     }
+    } catch {
+        $extension = [string]$_.Exception.Data['ItlVanessaInstallExtension']
+        if ($extension) {
+            $loadFailure = $_.Exception.Data['ItlCheckedLoadFailure']
+            $message = [string](Get-StateValue $loadFailure 'primaryMessage' $_.Exception.Message)
+            $code = if ($message -match '^([A-Z][A-Z0-9_]+):') { $Matches[1] } else { '' }
+            $failure = [ordered]@{
+                extension=$extension; stage=[string](Get-StateValue $loadFailure 'stage' 'prepare')
+                code=$code; message=(Protect-VanessaVerificationDiagnosticText -Text $message -MaxLength 750)
+                rollback=[string](Get-StateValue $loadFailure 'rollback' 'not-performed')
+            }
+            $result = [ordered]@{
+                schemaVersion=1; status='failed'; family=$Family; instanceId=$InstanceId
+                logPath=[string](Get-StateValue $loadFailure 'logPath' ''); failure=$failure
+            }
+            $json = $result | ConvertTo-Json -Compress -Depth 5
+            # The result must survive Windows PowerShell's redirected console encoding.
+            $ascii = [regex]::Replace($json, '[^\x00-\x7f]', { param($match) ('\u{0:x4}' -f [int][char]$match.Value) })
+            Write-Output "ITL_ONDEMAND_RESULT=$ascii"
+        }
+        throw
     } finally {
         if ($null -ne $startHandle) { $startHandle.Dispose() }
     }

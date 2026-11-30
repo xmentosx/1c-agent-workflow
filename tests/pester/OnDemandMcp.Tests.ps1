@@ -2403,6 +2403,39 @@ Describe 'On-demand execution guard plan' {
         Should -Invoke Start-ItlOnDemandBackendInstance -Times 0
     }
 
+    It 'emits the primary CFE failure and Unicode log on the existing broker channel' {
+        $log = Join-Path $root 'Журнал применения клиентского расширения.log'
+        Mock Read-ItlOnDemandExecutionInvocation { $null }
+        Mock Start-ItlOnDemandBackendInstance {
+            $script:LastLogPath = $log
+            $errorCause = [InvalidOperationException]::new('GATE6_ROLLBACK_RECOVERY_FAILED: secondary failure')
+            $errorCause.Data['ItlVanessaInstallExtension'] = 'client_mcp'
+            $errorCause.Data['ItlCheckedLoadFailure'] = [pscustomobject]@{
+                stage='apply-cfe'; logPath=$log; rollback='failed'
+                primaryMessage='PLATFORM_APPLY_FAILED: Причина применения password=never-emit'
+            }
+            throw $errorCause
+        }
+        $resultLines = [Collections.Generic.List[string]]::new()
+        try {
+            Invoke-ItlOnDemandBackendBroker -Operation ensure -Family vanessa-ui -InstanceId $instanceId |
+                ForEach-Object { $resultLines.Add([string]$_) }
+            throw 'expected broker failure'
+        } catch {
+            $_.Exception.Message | Should -Match '^GATE6_ROLLBACK_RECOVERY_FAILED:'
+        }
+        $line = $resultLines | Where-Object { $_ -like 'ITL_ONDEMAND_RESULT=*' } | Select-Object -Last 1
+        $line | Should -Not -Match '[^\x00-\x7f]|never-emit'
+        $evidence = $line.Substring('ITL_ONDEMAND_RESULT='.Length) | ConvertFrom-Json
+        $evidence.status | Should -Be 'failed'
+        $evidence.logPath | Should -BeExactly $log
+        $evidence.failure.extension | Should -Be 'client_mcp'
+        $evidence.failure.stage | Should -Be 'apply-cfe'
+        $evidence.failure.code | Should -Be 'PLATFORM_APPLY_FAILED'
+        $evidence.failure.message | Should -Match 'Причина применения'
+        $evidence.failure.rollback | Should -Be 'failed'
+    }
+
     It 'rejects malformed signed invocation before backend work' {
         $saved = $env:ITL_EXECUTION_INVOCATION
         try {
