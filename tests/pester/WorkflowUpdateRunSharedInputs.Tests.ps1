@@ -8,7 +8,7 @@
         # update-workflow process. Expensive machine-scoped owners are counted;
         # branch-local writers (.dev.env settings) stay real.
         function Invoke-RunFixture {
-            param([Parameter(Mandatory = $true)][string]$Parent, [switch]$Shared, [hashtable]$RoctupVersionByRoot = @{})
+            param([Parameter(Mandatory = $true)][string]$Parent, [switch]$Shared, [switch]$ReuseCurrentRules, [hashtable]$RoctupVersionByRoot = @{})
             $roots = @(foreach ($leaf in @('Мастер проект с пробелом', 'Ветка один с пробелом', 'Ветка два с пробелом')) {
                 $root = Join-Path $Parent $leaf
                 New-Item -ItemType Directory -Force -Path (Join-Path $root '.agent-1c') | Out-Null
@@ -30,7 +30,7 @@ param([string]$Command, [string]$ProjectRoot, [string]$Source, [string]$Tools, [
             $facadeBytes = [Text.Encoding]::UTF8.GetBytes('fixture facade')
             $facadeSha = ([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($facadeBytes)) -replace '-', '').ToLowerInvariant()
             $counts = [ordered]@{ preflight=0; roctup=0; vanessaEpf=0; vanessaUiMcp=0; vanessaUiMcpLock=0; ondemand=0
-                registry=0; agentBrowser=0; windowsMcp=0; windowsMcpWarnings=0; installer=0; commandSurface=0 }
+                registry=0; agentBrowser=0; windowsMcp=0; windowsMcpWarnings=0; installer=0; commandSurface=0; mcpReconcile=0 }
             $previousAutoInstall = $env:ITL_UI_TOOLS_AUTO_INSTALL
             $previousCounter = $env:ITL_TEST_PREFLIGHT_COUNTER
             try {
@@ -57,6 +57,7 @@ param([string]$Command, [string]$ProjectRoot, [string]$Source, [string]$Tools, [
                     function Get-AiRulesMigrationPlan { [pscustomobject]@{eligible=$false;status='current';suppressRegularUpdate=$false;reason=''} }
                     function Sync-AiRules1cCheckout { [pscustomobject]@{root=$fork;repo='https://example.invalid/ai_rules_1c.git';ref='itl-fixture';commit=('a' * 40)} }
                     function Invoke-AiRules1cInstaller { param([string]$Command) $counts.installer++ }
+                    function Invoke-AiRules1cManagedMcpConfigReconcile { $counts.mcpReconcile++ }
                     function Sync-ItlClientSurfaces { param([string]$SourceRoot) $counts.commandSurface++ }
                     function Write-Warning { param([Parameter(Position = 0)][string]$Message, [Parameter(ValueFromRemainingArguments = $true)][object[]]$Rest) if ($Message -match 'WINDOWS_MCP_UVX_REQUIRED') { $counts.windowsMcpWarnings++ } }
                     # ROCTUP: shared artifact acquisition; settings stay real.
@@ -128,7 +129,7 @@ param([string]$Command, [string]$ProjectRoot, [string]$Source, [string]$Tools, [
                                 Get-AiRulesCandidateInstallInventory -Checkout $checkout -Tools @(Get-AgentTargets) | Out-Null
                                 Invoke-AiRulesMigrationCandidatePreflight -Plan ([pscustomobject]@{tools=@(Get-AgentTargets);target=[pscustomobject]@{
                                     repo=$checkout.repo;ref=$checkout.ref;commit=$checkout.commit;upstreamCommit=('f' * 40);explicitWorkflowAdoption=$true}}) | Out-Null
-                                Invoke-WorkflowPackageFilePostCopy *> $null
+                                Invoke-WorkflowPackageFilePostCopy -ReuseCurrentRules:$ReuseCurrentRules *> $null
                             }
                         }
                     }
@@ -218,6 +219,14 @@ param([string]$Command, [string]$ProjectRoot, [string]$Source, [string]$Tools, [
             & $writeReceipt
             { Get-WorkflowUpdatePendingSnapshot } | Should -Throw '*outside project root*'
         }
+    }
+
+    It 'keeps the MCP reconciliation and client surfaces when the installed rules are reused' {
+        $run = Invoke-RunFixture -Parent (Join-Path $TestDrive 'Готовая установка правил') -Shared -ReuseCurrentRules
+        $run.counts.installer | Should -Be 0
+        $run.counts.commandSurface | Should -Be 3
+        $run.counts.mcpReconcile | Should -Be 3
+        $run.counts.registry | Should -Be 1
     }
 
     It 'reuses snapshot path hashes within one update while file metadata is unchanged and drops them on managed or installer writes' {
