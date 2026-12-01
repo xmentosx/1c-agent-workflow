@@ -661,7 +661,7 @@ function Start-ReleaseStagePrerun {
         $reportPath = Join-Path $outputRoot 'release-e2e-prerun-summary.json'
         $arguments = @('-ProjectRoot', ([IO.Path]::GetFullPath($releaseFixtureRoot)), '-AiRulesSource', $rulesSource,
             '-HelperPath', (Join-Path $repoRoot '.agents\skills\1c-workflow\scripts\agent-1c.ps1'), '-OutputPath', $reportPath,
-            '-ResumeMode', 'Auto', '-Capabilities', ($Capabilities -join ','))
+            '-ResumeMode', 'Auto', '-Capabilities', ($Capabilities -join ','), '-QualificationContextPath', $releaseContextPath)
         if ($AgentTarget) { $arguments += @('-AgentTarget', $AgentTarget) }
         $child = Start-PowerShellChildProcess -ScriptPath (Join-Path $repoRoot 'scripts\invoke-release-e2e.ps1') -Arguments $arguments -LogName 'release-e2e-prerun'
         $script:stagePreruns['release-e2e-prerun'] = [pscustomobject]@{ child = $child; blocking = $false; timeoutSeconds = [int]$budget.e2eHardSeconds
@@ -1530,7 +1530,7 @@ try {
         Invoke-GateStage -Name "release-e2e" -Reason "always-run release runtime proof" -Detail $e2eReportPath -Body {
             $releaseRulesSource = $(if ($forkSourceRoot) { $forkSourceRoot } elseif ($aiRulesRelease) { [string]$aiRulesRelease.sourceRoot } else { $resolvedAiRulesSource })
             $releaseProgressPaths = @(Get-ReleaseE2EProgressPaths -ProjectRoot $releaseFixtureRoot)
-            $releaseE2EArguments = @("-ProjectRoot", ([System.IO.Path]::GetFullPath($releaseFixtureRoot)), "-AiRulesSource", $releaseRulesSource, "-HelperPath", $releaseHelperPath, "-OutputPath", $e2eReportPath, "-ResumeMode", $ReleaseResumeMode)
+            $releaseE2EArguments = @("-ProjectRoot", ([System.IO.Path]::GetFullPath($releaseFixtureRoot)), "-AiRulesSource", $releaseRulesSource, "-HelperPath", $releaseHelperPath, "-OutputPath", $e2eReportPath, "-ResumeMode", $ReleaseResumeMode, "-QualificationContextPath", $releaseContextPath)
             if (-not [string]::IsNullOrWhiteSpace($AgentTarget)) { $releaseE2EArguments += @("-AgentTarget", $AgentTarget) }
             if ($selectedReleaseCapabilities.Count -gt 0) { $releaseE2EArguments += @("-Capabilities", ($selectedReleaseCapabilities -join ',')) }
             Invoke-PowerShellChild -ScriptPath $e2eScript -Arguments $releaseE2EArguments -TimeoutSeconds $releaseE2EHardBudgetSeconds -NoProgressSeconds 900 -ProgressPaths $releaseProgressPaths -LogName "release-e2e"
