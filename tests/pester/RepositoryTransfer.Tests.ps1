@@ -115,6 +115,37 @@ Describe 'Repository transfer report parsing' {
         }
     }
 
+    It 'renders object navigation and escaped code with direction from the native report' {
+        $text = @(
+            "`t-->- Объект присутствует только в конфигурации хранилища"
+            "`t<--- Объект присутствует только в файле"
+            "`t- ***Конфигурация.Тест"
+            "`t`t- ***ОбщийМодуль.Первый"
+            "`t`t`t- Модуль - Различаются значения"
+            "`t`t`t`tИзменено: 1 - 2"
+            '				< "До & после"'
+            '				> "<img src=example onerror=alert(1)>"'
+            "`t`t`t`tОбъект присутствует только в файле: 4 - 4"
+            '				"Только в файле"'
+            "`t`t- -->ОбщийМодуль.Исключённый"
+        ) -join "`n"
+        & {
+            . $script:TransferHelper -ProjectRoot $TestDrive -Action help *> $null
+            $report = ConvertFrom-RepositoryTransferCompareReport -Text $text
+            $report | Add-Member -NotePropertyName path -NotePropertyValue (Join-Path $TestDrive 'полный отчёт.txt')
+            $partition = Split-RepositoryTransferCompare -Report $report -Scope @{ objects = @('ОбщийМодуль.Первый'); rootRequired = $false }
+            $review = Write-RepositoryTransferReviewHtml -Report $report -Partition $partition -Title 'Итог относительно хранилища' -Basis 'Версия 2 и CF' -TextPath (Join-Path $TestDrive 'состав.txt')
+            $html = Get-Content -LiteralPath $review -Encoding utf8 -Raw
+            $html | Should -Match 'href="#object-1"'
+            $html | Should -Match 'id="object-1" open'
+            $html | Should -Match 'id="object-2"><summary>ОбщийМодуль.Исключённый'
+            $html | Should -Match 'class="line before".*?До &amp; после'
+            $html | Should -Match 'class="line after".*?&lt;img src=example onerror=alert\(1\)&gt;'
+            $html | Should -Match 'class="line after".*?Только в файле'
+            $html | Should -Not -Match '<img'
+        }
+    }
+
     It 'reads versions, users, comments and object lists from the MXL history' {
         $bytes = New-TransferMxl -Cells @('Отчет по версиям хранилища:', 'C:\Хранилище с пробелом', 'Версия:', '4', 'Пользователь:', 'Разработчик', 'Дата создания:', '25.11.2026', 'Время создания:', '23:18:53',
             'Комментарий:', '0001234: "Задача"', 'Добавлены:', 'ОбщийМодуль.Новый', 'Изменены:', 'Конфигурация.Тест', 'Справочник.Товары', 'Удалены:', 'ОбщийМакет.Старый',
@@ -399,6 +430,8 @@ Describe 'Repository transfer stages' {
         Invoke-TransferStep $native.root $native @{ RepositoryTransferStep = 'prepare'; RepositoryTransferMode = 'review' }
         $native.error | Should -BeNullOrEmpty
         $native.report | Should -Match 'Игнорировать отличия вне состава'
+        $native.report | Should -Match 'Итог относительно хранилища.*\.html'
+        Test-Path -LiteralPath $native.state.repositoryTransfer.totalReviewPath | Should -BeTrue
         $native.report | Should -Match 'Если среди исключений есть зависимость'
         $native.report | Should -Match 'Проверьте захваты|проверьте захваты'
         $native.report | Should -Match 'Новая версия не создаётся'

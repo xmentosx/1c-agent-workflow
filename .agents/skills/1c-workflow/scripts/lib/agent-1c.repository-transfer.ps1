@@ -398,6 +398,156 @@ function Write-RepositoryTransferScopedComparison {
     return $path
 }
 
+function ConvertTo-RepositoryTransferReviewDetails {
+    param([object]$Change, [hashtable]$Sides)
+    $html = [Text.StringBuilder]::new()
+    $rows = @($Change.lines[$Change.start..$Change.end])
+    for ($index = 0; $index -lt $rows.Count; $index++) {
+        $line = $rows[$index].TrimStart([char]9)
+        if ([string]::IsNullOrWhiteSpace($line)) { continue }
+        if ($line -match '^(?:Изменено|Объект присутствует только (?<location>.+)):\s*(?<range>\d+(?:\s*-\s*\d+)?)$') {
+            $range = $Matches.range
+            $location = [string]$Matches['location']
+            $side = if ($Sides.ContainsKey($location)) { $Sides[$location] } else { '' }
+            $following = $index + 1
+            $code = [System.Collections.Generic.List[object]]::new()
+            while ($following -lt $rows.Count -and $rows[$following].TrimStart([char]9) -match '^(?:(?<sign>[<>]) )?"(?<text>.*)"$') {
+                $code.Add([pscustomobject]@{ sign = [string]$Matches['sign']; text = $Matches.text })
+                $following++
+            }
+            $index = $following - 1
+            $signs = ($code | ForEach-Object { $_.sign }) -join ''
+            $hasTwoSides = $signs.Length -eq $code.Count -and $signs -match '^<+>+$'
+            $label = switch ($side) { 'before' { 'Удаление' } 'after' { 'Добавление' } default { 'Изменение' } }
+            [void]$html.AppendLine(('<div class="hunk"><p>{0} · строки {1}</p><pre>' -f $label, [Net.WebUtility]::HtmlEncode($range)))
+            foreach ($row in $code) {
+                $rowSide = if ($hasTwoSides) { if ($row.sign -eq '<') { 'before' } else { 'after' } } else { $side }
+                $sign = switch ($rowSide) { 'before' { '−' } 'after' { '+' } default { $row.sign } }
+                $codeLine = [regex]::Replace($row.text, '^·+', [Text.RegularExpressions.MatchEvaluator]{ param($match) ' ' * $match.Length })
+                [void]$html.Append(('<code class="line {0}"><span>{1}</span>{2}</code>' -f $rowSide, [Net.WebUtility]::HtmlEncode($sign), [Net.WebUtility]::HtmlEncode($codeLine)))
+            }
+            if (-not $code.Count) { [void]$html.Append([Net.WebUtility]::HtmlEncode($line)) }
+            [void]$html.AppendLine('</pre></div>')
+            continue
+        }
+        if ($line -match '^- (?<marker>\^?(?:\*\*\*|-->|<--)?)(?<value>.*)$') {
+            $label = switch ($Matches.marker) { '-->' { 'Удалено' } '<--' { 'Добавлено' } '^' { 'Порядок изменён' } default { '' } }
+            $value = if ($Matches.value -ne $Change.name) { [Net.WebUtility]::HtmlEncode($Matches.value) } else { '' }
+            $badge = if ($label) { '<span class="tag">' + $label + '</span> ' } else { '' }
+            if ($value -or $badge) { [void]$html.AppendLine(('<p class="property">{0}{1}</p>' -f $badge, $value)) }
+        } else {
+            [void]$html.AppendLine(('<div class="raw">{0}</div>' -f [Net.WebUtility]::HtmlEncode($line)))
+        }
+    }
+    return $html.ToString()
+}
+
+function Write-RepositoryTransferReviewHtml {
+    param([object]$Report, [object]$Partition, [string]$Title, [string]$Basis, [string]$TextPath)
+    $path = [IO.Path]::ChangeExtension($TextPath, '.html')
+    $htmlTitle = [Net.WebUtility]::HtmlEncode($Title)
+    $htmlBasis = [Net.WebUtility]::HtmlEncode($Basis)
+    $sides = @{}
+    foreach ($line in $Report.preamble) {
+        if ($line -match '^\s*(?<marker>-->|<--)-\s*Объект присутствует только (?<location>.+)$') {
+            $sides[$Matches.location.Trim()] = if ($Matches.marker -eq '-->') { 'before' } else { 'after' }
+        }
+    }
+    $nav = [Text.StringBuilder]::new()
+    $content = [Text.StringBuilder]::new()
+    $number = 0
+    foreach ($group in @(
+        @{ title = 'В составе переноса'; changes = $Partition.selected; open = ' open' }
+        @{ title = 'Вне состава'; changes = $Partition.excluded; open = '' }
+    )) {
+        $objects = @($group.changes | Group-Object -Property name)
+        if (-not $objects.Count) { continue }
+        [void]$nav.AppendLine(('<details class="nav-group"{2}><summary>{0} <span>{1}</span></summary>' -f $group.title, $objects.Count, $group.open))
+        [void]$content.AppendLine(('<section class="objects"><h2>{0} <span>{1}</span></h2>' -f $group.title, $objects.Count))
+        foreach ($object in $objects) {
+            $number++
+            $name = [Net.WebUtility]::HtmlEncode($object.Name)
+            [void]$nav.AppendLine(('<a data-object="{0}" href="#object-{0}">{1}</a>' -f $number, $name))
+            [void]$content.AppendLine(('<details data-object="{0}" id="object-{0}"{2}><summary>{1}</summary><div class="details">' -f $number, $name, $group.open))
+            foreach ($change in $object.Group) {
+                [void]$content.Append((ConvertTo-RepositoryTransferReviewDetails -Change $change -Sides $sides))
+            }
+            [void]$content.AppendLine('</div></details>')
+        }
+        [void]$nav.AppendLine('</details>')
+        [void]$content.AppendLine('</section>')
+    }
+    if (-not $number) { [void]$content.AppendLine('<p>В этом сравнении изменений нет.</p>') }
+    $textLink = [Net.WebUtility]::HtmlEncode([Uri]::EscapeDataString([IO.Path]::GetFileName($TextPath)))
+    $fullLink = if ($Report.path -ne $TextPath) {
+        '<a href="' + [Net.WebUtility]::HtmlEncode([Uri]::EscapeDataString([IO.Path]::GetFileName($Report.path))) + '">Полное сравнение 1С</a>'
+    }
+    $style = @'
+<style>
+:root{color-scheme:light dark;--page:#f4f6fb;--card:#fff;--text:#17233c;--muted:#4b5a72;--stroke:#dbe2ef;--accent:#184ca8;--before:#fee7e7;--before-text:#8c1d27;--after:#ddf6e8;--after-text:#145537}
+@media(prefers-color-scheme:dark){:root{--page:#111928;--card:#19243a;--text:#eff4ff;--muted:#b0bfd8;--stroke:#34435f;--accent:#a9c5ff;--before:#48262f;--before-text:#ffb5bb;--after:#1c3e36;--after-text:#a7e8c5}}
+*{box-sizing:border-box}body{margin:0;background:var(--page);color:var(--text);font:15px/1.5 system-ui,sans-serif}
+.wrapper{max-width:1450px;margin:auto;padding:30px clamp(16px,4vw,48px)}
+header{border-bottom:1px solid var(--stroke);padding-bottom:20px;margin-bottom:24px}
+h1{font-size:clamp(24px,4vw,36px);line-height:1.15;margin:0 0 8px}h2{font-size:16px;margin:0 0 12px}
+header p{color:var(--muted);margin:0}a{color:var(--accent)}
+.layout{display:grid;grid-template-columns:minmax(180px,265px) minmax(0,1fr);gap:24px;align-items:start}
+nav{position:sticky;top:16px;max-height:calc(100vh - 32px);overflow:auto;background:var(--card);border:1px solid var(--stroke);border-radius:12px;padding:14px}
+label{font-weight:600}input{display:block;width:100%;margin:7px 0 15px;padding:8px 10px;border:1px solid var(--stroke);border-radius:7px;background:var(--page);color:var(--text);font:inherit}
+.nav-group{border:0;margin:0 0 10px}.nav-group summary{padding:4px 0}
+.nav-group summary span{color:var(--muted);font-weight:500;margin-left:4px}
+.nav-group a{display:block;padding:5px 0;overflow-wrap:anywhere;line-height:1.3}
+h2 span{color:var(--muted);font-weight:500;margin-left:4px}
+.objects{margin-bottom:24px}details{background:var(--card);border:1px solid var(--stroke);border-radius:11px;margin:0 0 10px;overflow:hidden;scroll-margin-top:14px}
+details:target{outline:2px solid var(--accent)}summary{cursor:pointer;padding:12px 14px;font-weight:650;overflow-wrap:anywhere}.details{border-top:1px solid var(--stroke);padding:10px 14px 14px}
+.property,.raw{margin:6px 0;overflow-wrap:anywhere}.property{font-weight:600}.raw{white-space:pre-wrap;color:var(--muted)}
+.tag{font-weight:500;color:var(--accent);margin-right:5px}
+.hunk{margin:8px 0;border:1px solid var(--stroke);border-radius:7px;overflow:hidden}.hunk p{margin:0;padding:4px 8px;color:var(--muted);background:var(--page)}
+.hunk pre{margin:0;padding:0 0 3px;white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.45 Consolas,monospace}
+.line{display:block;padding:2px 6px}.line span{display:inline-block;width:2ch;font-weight:700}
+.before{background:var(--before);color:var(--before-text)}.after{background:var(--after);color:var(--after-text)}
+.legend{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 13px}.legend span{padding:3px 7px;border-radius:4px}
+footer{display:flex;flex-wrap:wrap;gap:12px;border-top:1px solid var(--stroke);padding-top:12px}
+[hidden]{display:none!important}:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+@media(max-width:760px){.layout{grid-template-columns:minmax(0,1fr)}nav{position:static;max-height:260px}}
+</style>
+'@
+    $scriptText = @'
+<script>
+const search = document.querySelector('#object-search');
+const entries = [...document.querySelectorAll('details[data-object]')];
+const links = [...document.querySelectorAll('a[data-object]')];
+document.querySelector('#search-box').hidden = !entries.length;
+search.addEventListener('input', () => {
+  const term = search.value.trim().toLocaleLowerCase('ru');
+  for (const [index, entry] of entries.entries()) {
+    const matches = entry.querySelector('summary').textContent.toLocaleLowerCase('ru').includes(term);
+    entry.hidden = links[index].hidden = !matches;
+    if (term && matches) links[index].closest('.nav-group').open = true;
+  }
+  document.querySelector('#no-matches').hidden = !entries.length || entries.some(entry => !entry.hidden);
+});
+for (const link of links) link.addEventListener('click', () => document.querySelector(link.hash).open = true);
+</script>
+'@
+    $document = @"
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>$htmlTitle</title>$style</head>
+<body><div class="wrapper">
+<header><h1>$htmlTitle</h1><p>$htmlBasis</p></header>
+<div class="layout"><nav aria-label="Объекты"><div id="search-box" hidden><label for="object-search">Поиск по объектам</label>
+<input id="object-search" type="search" placeholder="Имя или тип объекта"></div>$nav</nav>
+<main><div class="legend"><span class="before">− Исходное содержимое</span><span class="after">+ CF ветки</span></div>
+<p id="no-matches" hidden aria-live="polite">Объекты не найдены.</p>$content
+<footer><a href="$textLink">Текст отчёта</a>$fullLink</footer>
+</main></div></div>$scriptText</body></html>
+"@
+    Write-Utf8Text -Path $path -Value $document
+    return $path
+}
+
 function Test-RepositoryTransferAppliedResult {
     param([object]$Record, [string]$ReportPath)
     $branch = Invoke-RepositoryTransferCompare -SecondFile ([string]$Record.cfCopyPath) -ReportPath $ReportPath
@@ -459,7 +609,7 @@ function Add-RepositoryTransferStatusLines {
     }
     foreach ($pair in @(
         @('Этап', 'stage'), @('Режим просмотра', 'mode'), @('Попытка', 'attempt'), @('Версия хранилища до переноса', 'baseVersion'),
-        @('CF', 'cfPath'), @('SHA-256 CF', 'cfSha256'), @('Итог относительно хранилища', 'totalReportPath'), @('Изменения в ИБ сейчас', 'nowReportPath'),
+        @('CF', 'cfPath'), @('SHA-256 CF', 'cfSha256'),
         @('Проверки ветки при подготовке', 'verificationSummary'),
         @('Решение', 'decision'), @('Дымовая проверка', 'smoke'), @('Созданная версия', 'committedVersion'), @('master', 'masterCommit'), @('Mantis', 'mantis'), @('Ошибка', 'lastError'))) {
         $value = [string](Get-RepositoryTransferValue -Record $Record -Name $pair[1] -Default '')
@@ -468,6 +618,18 @@ function Add-RepositoryTransferStatusLines {
             $value = "Как есть по решению пользователя. $(Get-RepositoryTransferVerificationText -Status $Matches.status)"
         }
         if ($value) { Add-RunUserReportLine -Lines $Lines -Label $pair[0] -Value $value }
+    }
+    $previousReportPath = ''
+    foreach ($pair in @(@('Итог относительно хранилища', 'totalReviewPath', 'totalReportPath'), @('Изменения в ИБ сейчас', 'nowReviewPath', 'nowReportPath'))) {
+        $textPath = [string](Get-RepositoryTransferValue -Record $Record -Name $pair[2] -Default '')
+        if ($textPath) {
+            $reviewPath = [string](Get-RepositoryTransferValue -Record $Record -Name $pair[1] -Default '')
+            $displayPath = if ($reviewPath -and (Test-Path -LiteralPath $reviewPath -PathType Leaf)) { $reviewPath } else { $textPath }
+            if ($displayPath -ne $previousReportPath) {
+                Add-RunUserReportLine -Lines $Lines -Label $pair[0] -Value $displayPath
+                $previousReportPath = $displayPath
+            }
+        }
     }
     $objects = @(Get-RepositoryTransferValue -Record $Record -Name 'objects' -Default @())
     if ($objects.Count -gt 0) { $Lines.Add('Объекты: ' + ($objects -join ', ')) | Out-Null }
@@ -624,9 +786,18 @@ function Invoke-RepositoryTransferPrepare {
     }
     $now = if ($null -ne $applied) { Invoke-RepositoryTransferCompare -SecondFile $result.cfPath -ReportPath (Join-Path $workRoot "attempt-$attempt-now.txt") } else { $total }
     $totalReportPath = Write-RepositoryTransferScopedComparison -Report $total -Partition $partition
-    $nowReportPath = if ($null -ne $applied) {
-        Write-RepositoryTransferScopedComparison -Report $now -Partition (Split-RepositoryTransferCompare -Report $now -Scope $scope)
-    } else { $totalReportPath }
+    $nowPartition = if ($null -ne $applied) { Split-RepositoryTransferCompare -Report $now -Scope $scope } else { $partition }
+    $nowReportPath = if ($null -ne $applied) { Write-RepositoryTransferScopedComparison -Report $now -Partition $nowPartition } else { $totalReportPath }
+    $totalReviewPath = ''
+    $nowReviewPath = ''
+    try {
+        $totalReviewPath = Write-RepositoryTransferReviewHtml -Report $total -Partition $partition -Title 'Итог относительно хранилища' -Basis "Версия хранилища $latest и CF ветки" -TextPath $totalReportPath
+        $nowReviewPath = if ($null -ne $applied) {
+            Write-RepositoryTransferReviewHtml -Report $now -Partition $nowPartition -Title 'Изменения в подключённой ИБ' -Basis 'Текущая конфигурация подключённой ИБ и CF ветки' -TextPath $nowReportPath
+        } else { $totalReviewPath }
+    } catch {
+        Write-Host "ITL repository transfer HTML report: $($_.Exception.Message)"
+    }
     $record = [ordered]@{
         id = $(if ($Existing) { [string](Get-RepositoryTransferValue -Record $Existing -Name 'id' -Default ([guid]::NewGuid().ToString('N'))) } else { [guid]::NewGuid().ToString('N') })
         mode = $RepositoryTransferMode
@@ -644,8 +815,10 @@ function Invoke-RepositoryTransferPrepare {
         exportPath = $scope.exportPath
         loadPaths = @($scope.loadPaths)
         totalReportPath = $totalReportPath
+        totalReviewPath = $totalReviewPath
         totalReportSha256 = $total.sha256
         nowReportPath = $nowReportPath
+        nowReviewPath = $nowReviewPath
         fullReportPath = $total.path
         excludedDifferences = @($partition.excluded | ForEach-Object { $_.name } | Sort-Object -Unique)
         applied = $applied
