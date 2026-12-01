@@ -17,10 +17,12 @@ function ConvertFrom-RepositoryTransferCompareReport {
     param([AllowEmptyString()][string]$Text)
     $objects = [System.Collections.Generic.List[string]]::new()
     $rootProperties = [System.Collections.Generic.List[string]]::new()
-    $entries = 0
-    foreach ($line in ($Text -split "`r?`n")) {
+    $lines = $Text.TrimEnd("`r", "`n") -split "`r?`n"
+    $headers = [System.Collections.Generic.List[object]]::new()
+    for ($index = 0; $index -lt $lines.Count; $index++) {
+        $line = $lines[$index]
         if ($line -notmatch '^(?<tabs>\t+)- (?<body>.+)$') { continue }
-        $entries++
+        $headers.Add([pscustomobject]@{ index = $index; depth = $Matches.tabs.Length; body = $Matches.body })
         if ($Matches.tabs.Length -ne 2) { continue }
         $body = [string]$Matches.body
         if ($body -match '^\^?(\*\*\*|-->|<--)?(?<name>[^\s.]+\.[^\s]+)$') {
@@ -31,9 +33,62 @@ function ConvertFrom-RepositoryTransferCompareReport {
         }
     }
     return [pscustomobject]@{
-        empty = ($entries -eq 0)
+        empty = ($headers.Count -eq 0)
         objects = @($objects | Sort-Object -Unique)
         rootProperties = @($rootProperties)
+        changes = @(Get-RepositoryTransferCompareChanges -Lines $lines -Headers $headers)
+        preamble = @(if ($headers.Count -gt 0 -and $headers[0].index -gt 0) { $lines[0..($headers[0].index - 1)] })
+    }
+}
+
+function Get-RepositoryTransferCompareChanges {
+    param([string[]]$Lines, [System.Collections.Generic.List[object]]$Headers)
+    # Metadata headings are fully qualified. Ordinary properties belong to the
+    # nearest metadata heading, and their full report subtree is kept verbatim.
+    $parents = [System.Collections.Generic.List[object]]::new()
+    for ($index = 0; $index -lt $Headers.Count; $index++) {
+        $header = $Headers[$index]
+        while ($parents.Count -gt 0 -and $parents[$parents.Count - 1].depth -ge $header.depth) {
+            $parents.RemoveAt($parents.Count - 1)
+        }
+        $owner = if ($parents.Count -gt 0) { $parents[$parents.Count - 1].name } else { 'Конфигурация' }
+        $name = ''
+        $marker = ''
+        if ($header.depth -eq 1) {
+            $name = 'Конфигурация'
+        } elseif ($header.body -match '^(?<marker>\^?(?:\*\*\*|-->|<--)?)(?<name>[^\s.]+\.[^\s]+)$') {
+            if ($header.depth -eq 2 -or $Matches.name.StartsWith("$owner.", [StringComparison]::OrdinalIgnoreCase)) {
+                $name = $Matches.name
+                $marker = $Matches.marker
+            }
+        }
+        $next = $index + 1
+        $hasChildren = $next -lt $Headers.Count -and $Headers[$next].depth -gt $header.depth
+        if ($name) {
+            $header | Add-Member -NotePropertyName name -NotePropertyValue $name
+            $hasOwnText = $false
+            if ($hasChildren) {
+                for ($lineIndex = $header.index + 1; $lineIndex -lt $Headers[$next].index; $lineIndex++) {
+                    if (-not [string]::IsNullOrWhiteSpace($Lines[$lineIndex])) { $hasOwnText = $true; break }
+                }
+            }
+            if ($hasChildren -and $marker -in @('', '***') -and -not $hasOwnText) {
+                $parents.Add($header)
+                continue
+            }
+        } else {
+            while ($next -lt $Headers.Count -and $Headers[$next].depth -gt $header.depth) { $next++ }
+        }
+        $end = if ($next -lt $Headers.Count) { $Headers[$next].index - 1 } else { $Lines.Count - 1 }
+        [pscustomobject]@{
+            name = $(if ($name) { $name } else { $owner })
+            parents = @($parents | ForEach-Object { $_.index })
+            start = $header.index
+            end = $end
+            lines = $Lines
+        }
+        if ($name) { $parents.Add($header) }
+        $index = $next - 1
     }
 }
 
@@ -306,15 +361,58 @@ function Get-RepositoryTransferTopLevelNames {
     return @($Objects | ForEach-Object { $parts = ([string]$_).Split('.'); if ($parts.Count -ge 2) { $parts[0] + '.' + $parts[1] } else { [string]$_ } } | Sort-Object -Unique)
 }
 
-function Assert-RepositoryTransferReportScope {
-    param([object]$Report, [Collections.IDictionary]$Scope)
-    $allowed = Get-RepositoryTransferTopLevelNames -Objects $Scope.objects
-    $outside = @($Report.objects | Where-Object { $_ -notin $allowed })
-    if (@($Report.rootProperties).Count -gt 0 -and -not $Scope.rootRequired) { $outside += 'Конфигурация (свойства)' }
-    if ($outside.Count -gt 0) {
-        Set-RunFailureContext -Category 'source-integrity' -RequiredAction 'Run /itl-refresh so the branch includes the latest repository version, then /itl-check, /itl-result and the transfer command again.'
-        throw "REPOSITORY_TRANSFER_SCOPE_MISMATCH: the repository comparison changes objects outside the task: $($outside -join ', '). Report: $($Report.path)"
+function Test-RepositoryTransferObjectInScope {
+    param([string]$Name, [object]$Scope)
+    if ($Name -eq 'Конфигурация') { return [bool]$Scope.rootRequired }
+    if ($Name -in @($Scope.objects)) { return $true }
+    foreach ($full in @(Get-RepositoryTransferValue -Record $Scope -Name 'fullObjects' -Default @())) {
+        if ($Name.StartsWith("$full.", [StringComparison]::OrdinalIgnoreCase)) { return $true }
     }
+    return $false
+}
+
+function Split-RepositoryTransferCompare {
+    param([object]$Report, [object]$Scope)
+    $selected = [System.Collections.Generic.List[object]]::new()
+    $excluded = [System.Collections.Generic.List[object]]::new()
+    foreach ($change in $Report.changes) {
+        if (Test-RepositoryTransferObjectInScope -Name $change.name -Scope $Scope) {
+            $selected.Add($change)
+        } else {
+            $excluded.Add($change)
+        }
+    }
+    return [pscustomobject]@{ selected = $selected.ToArray(); excluded = $excluded.ToArray() }
+}
+
+function Write-RepositoryTransferScopedComparison {
+    param([object]$Report, [object]$Partition)
+    if ($Partition.excluded.Count -eq 0) { return $Report.path }
+    $path = [IO.Path]::ChangeExtension($Report.path, 'scope.txt')
+    $lineIndexes = [System.Collections.Generic.SortedSet[int]]::new()
+    foreach ($change in $Partition.selected) {
+        $lineIndexes.UnionWith([int[]](@($change.parents) + @($change.start..$change.end)))
+    }
+    $lines = @(if ($Partition.selected.Count -gt 0) { $Partition.selected[0].lines[@($lineIndexes)] })
+    Write-Utf8Text -Path $path -Value ((@($Report.preamble) + $lines) -join "`r`n")
+    return $path
+}
+
+function Test-RepositoryTransferAppliedResult {
+    param([object]$Record, [string]$ReportPath)
+    $branch = Invoke-RepositoryTransferCompare -SecondFile ([string]$Record.cfCopyPath) -ReportPath $ReportPath
+    if (@(Get-RepositoryTransferValue -Record $Record -Name 'excludedDifferences' -Default @()).Count -eq 0) {
+        return [pscustomobject]@{ matches = $branch.empty; path = $branch.path; differences = @($branch.changes | ForEach-Object { $_.name } | Sort-Object -Unique) }
+    }
+    # Compare both sides with Designer. In-scope values must equal the reviewed
+    # CF; out-of-scope values must equal the pinned repository version.
+    $different = (Split-RepositoryTransferCompare -Report $branch -Scope $Record).selected
+    if ($different.Count -gt 0) {
+        return [pscustomobject]@{ matches = $false; path = $branch.path; differences = @($different | ForEach-Object { $_.name } | Sort-Object -Unique) }
+    }
+    $basis = Invoke-RepositoryTransferCompare -FirstVersion ([int]$Record.baseVersion) -ReportPath ([IO.Path]::ChangeExtension($ReportPath, 'basis.txt'))
+    $different = (Split-RepositoryTransferCompare -Report $basis -Scope $Record).excluded
+    return [pscustomobject]@{ matches = ($different.Count -eq 0); path = $basis.path; differences = @($different | ForEach-Object { $_.name } | Sort-Object -Unique) }
 }
 
 function Get-RepositoryTransferVersionTime {
@@ -373,6 +471,60 @@ function Add-RepositoryTransferStatusLines {
     }
     $objects = @(Get-RepositoryTransferValue -Record $Record -Name 'objects' -Default @())
     if ($objects.Count -gt 0) { $Lines.Add('Объекты: ' + ($objects -join ', ')) | Out-Null }
+    $excluded = @(Get-RepositoryTransferValue -Record $Record -Name 'excludedDifferences' -Default @())
+    if ($excluded.Count -gt 0) {
+        Add-RunUserReportLine -Lines $Lines -Label 'Отличия CF вне состава' -Value ($excluded -join ', ')
+        Add-RunUserReportLine -Lines $Lines -Label 'Полное сравнение для диагностики' -Value ([string]$Record.fullReportPath)
+    }
+}
+
+function Get-RepositoryTransferDecisionOptions {
+    param([string]$Situation)
+    $options = switch ($Situation) {
+        'review' {
+            'Принять показанный состав. В хранилище попадут только перечисленные правки. После помещения захваты этих объектов будут сняты.'
+            'Пересмотреть состав. Перенос вернётся в ветку на исправление. Следующая попытка потребует нового просмотра и проверки захватов.'
+        }
+        'excluded' {
+            'Игнорировать отличия вне состава и продолжить. В хранилище попадут только показанные правки. Захваты помещённых объектов снимутся. Исключённые объекты сохранят содержимое текущей версии и свои захваты. Если среди исключений есть зависимость задачи, она тоже не попадёт в версию.'
+            'Пересмотреть состав. Включите только необходимые зависимости задачи, затем проверьте захваты и просмотрите новый результат.'
+        }
+        'checks' {
+            'Выполнить проверки. Перенос продолжится после успешных проверок ветки и дымового сценария.'
+            'Поместить изменения как есть. В хранилище попадёт проверенный по составу результат без проверок ветки и дымового сценария. Ошибка поведения может остаться незамеченной.'
+        }
+        'smoke-failed' {
+            'Исправить ветку и повторить перенос. Потребуется новый просмотр. Текущий результат остаётся в подключённой ИБ до замены.'
+            'Поместить изменения как есть. В хранилище попадёт проверенный по составу результат с известной ошибкой дымового сценария.'
+        }
+        'smoke-unavailable' {
+            'Повторить дымовую проверку после устранения причины. Помещение будет отложено до получения результата.'
+            'Поместить по решению пользователя. В хранилище попадёт проверенный по составу результат, но работа сценария в подключённой ИБ останется неподтверждённой.'
+        }
+        'applied-mismatch' {
+            'Устранить расхождение в подключённой ИБ и повторить apply. Если подтверждён согласованный результат, workflow продолжит с обновления ИБ. Если восстановлено состояние до загрузки, workflow заново загрузит файлы задачи.'
+            'Исключить спорный объект и подготовить перенос заново. Сначала восстановите проверенное состояние ИБ и отмените текущую попытку. В версию войдёт только новый согласованный состав, поэтому задача может быть перенесена частично.'
+        }
+        'source-changed' {
+            'Уточнить происхождение расхождений и привести подключённую ИБ к ожидаемому состоянию, сохранив работу коллег. После повторной сверки перенос сможет продолжиться.'
+            'Пересмотреть состав после согласования правок в ИБ. Потребуются новое сравнение и подтверждение. До этого задача в хранилище не попадёт.'
+        }
+        'repository-advanced' {
+            'Учесть новые версии хранилища и подготовить новый перенос. Если задача уже загружена в подключённую ИБ, сначала согласуйте, как сохранить эти правки. Понадобятся новое сравнение и подтверждение.'
+        }
+        'commit-ambiguous' {
+            'Сверить историю и содержимое версий. Если нужная версия уже создана, фиксируем её результат без повторного помещения. Если её нет, дальнейший перенос требует свежего сравнения.'
+            'Разобрать кандидатов с владельцем хранилища. Повторное помещение до сверки может создать лишнюю версию.'
+        }
+    }
+    $defer = switch ($Situation) {
+        'commit-ambiguous' { 'Отложить. Уже созданные версии сохранятся. Точный итог помещения пока неизвестен.' }
+        { $_ -in @('applied-mismatch', 'smoke-failed', 'smoke-unavailable', 'source-changed', 'repository-advanced') } {
+            'Отложить. Команда не создаст новую версию. Текущее содержимое подключённой ИБ и захваты сохранятся.'
+        }
+        default { 'Отложить. Новая версия не создаётся, захваты сохраняются.' }
+    }
+    return @($options) + @($defer)
 }
 
 function Write-RepositoryTransferReport {
@@ -383,6 +535,18 @@ function Write-RepositoryTransferReport {
     $lines = [System.Collections.Generic.List[string]]::new()
     $lines.Add("## $Title") | Out-Null
     Add-RepositoryTransferStatusLines -Lines $lines -Record $Record
+    $situation = switch ($stage) {
+        'prepared' {
+            if (@(Get-RepositoryTransferValue -Record $Record -Name 'excludedDifferences' -Default @()).Count -gt 0) { 'excluded' } else { 'review' }
+        }
+        { $_ -in @('smoke-failed', 'smoke-unavailable') } { $stage }
+        'applying' { if (Get-RepositoryTransferValue -Record $Record -Name 'lastError' -Default '') { 'applied-mismatch' } }
+    }
+    if ($situation) {
+        $lines.Add('')
+        $lines.Add('Варианты дальнейших действий')
+        foreach ($option in (Get-RepositoryTransferDecisionOptions -Situation $situation)) { $lines.Add("- $option") }
+    }
     Write-AndSetRunUserReport -Lines $lines
 }
 
@@ -432,13 +596,13 @@ function Invoke-RepositoryTransferPrepare {
         $attempt = [int](Get-RepositoryTransferValue -Record $Existing -Name 'attempt' -Default 1) + 1
         $base = [int](Get-RepositoryTransferValue -Record $applied -Name 'baseVersion' -Default 0)
         if ($latest -ne $base) {
-            Set-RunFailureContext -Category 'source-integrity' -RequiredAction 'Решение человека: новые версии хранилища появились после первого применения; подключённую ИБ с непомещённым CF нельзя выгружать в master.'
+            Set-RunFailureContext -Category 'source-integrity' -RequiredAction ((Get-RepositoryTransferDecisionOptions -Situation 'repository-advanced') -join "`n")
             throw "REPOSITORY_TRANSFER_REPOSITORY_ADVANCED: the repository moved from version $base to $latest while the first CF is applied but not committed."
         }
         Set-RunStage -Stage 'repository-transfer.probe' -Detail 'Checking that the source infobase still holds only the first applied CF.'
-        $probe = Invoke-RepositoryTransferCompare -SecondFile ([string]$applied.cfCopyPath) -ReportPath (Join-Path $workRoot 'probe-applied.txt')
-        if (-not $probe.empty) {
-            Set-RunFailureContext -Category 'source-integrity' -RequiredAction 'Решение человека: в подключённой ИБ есть изменения помимо первого применённого CF.'
+        $probe = Test-RepositoryTransferAppliedResult -Record $applied -ReportPath (Join-Path $workRoot 'probe-applied.txt')
+        if (-not $probe.matches) {
+            Set-RunFailureContext -Category 'source-integrity' -RequiredAction ((Get-RepositoryTransferDecisionOptions -Situation 'source-changed') -join "`n")
             throw "REPOSITORY_TRANSFER_FOREIGN_CHANGES: the source infobase differs from the first applied CF. Report: $($probe.path)"
         }
     } else {
@@ -446,14 +610,23 @@ function Invoke-RepositoryTransferPrepare {
         Set-RunStage -Stage 'repository-transfer.probe' -Detail 'Checking the source infobase for uncommitted changes.'
         $probe = Invoke-RepositoryTransferCompare -FirstVersion $latest -ReportPath (Join-Path $workRoot 'probe-repository.txt')
         if (-not $probe.empty) {
-            Set-RunFailureContext -Category 'source-integrity' -RequiredAction 'Решение человека: в подключённой ИБ есть непомещённые изменения либо она отстаёт от хранилища (режим external: актуализируйте источник).'
+            Set-RunFailureContext -Category 'source-integrity' -RequiredAction ((Get-RepositoryTransferDecisionOptions -Situation 'source-changed') -join "`n")
             throw "REPOSITORY_TRANSFER_FOREIGN_CHANGES: the source infobase differs from repository version $latest. Report: $($probe.path)"
         }
     }
     Set-RunStage -Stage 'repository-transfer.compare' -Detail 'Comparing the repository version and the source infobase with the CF.'
     $total = Invoke-RepositoryTransferCompare -FirstVersion $latest -SecondFile $result.cfPath -ReportPath (Join-Path $workRoot "attempt-$attempt-total.txt")
-    Assert-RepositoryTransferReportScope -Report $total -Scope $scope
+    $partition = Split-RepositoryTransferCompare -Report $total -Scope $scope
+    if ($partition.selected.Count -eq 0) {
+        $excluded = @($partition.excluded | ForEach-Object { $_.name } | Sort-Object -Unique)
+        Set-RunFailureContext -Category 'source-integrity' -RequiredAction "Сверить состав задачи и пересобрать результат. Новый перенос сможет включить подтверждённые правки.`nИгнорировать все отличия или отложить. Состав останется пустым, версии не будет, захваты сохранятся."
+        throw "REPOSITORY_TRANSFER_EMPTY_COMPARISON: в сравнении с версией $latest нет правок в объектах задачи. Исключения: $($excluded -join ', '). Отчёт: $($total.path)"
+    }
     $now = if ($null -ne $applied) { Invoke-RepositoryTransferCompare -SecondFile $result.cfPath -ReportPath (Join-Path $workRoot "attempt-$attempt-now.txt") } else { $total }
+    $totalReportPath = Write-RepositoryTransferScopedComparison -Report $total -Partition $partition
+    $nowReportPath = if ($null -ne $applied) {
+        Write-RepositoryTransferScopedComparison -Report $now -Partition (Split-RepositoryTransferCompare -Report $now -Scope $scope)
+    } else { $totalReportPath }
     $record = [ordered]@{
         id = $(if ($Existing) { [string](Get-RepositoryTransferValue -Record $Existing -Name 'id' -Default ([guid]::NewGuid().ToString('N'))) } else { [guid]::NewGuid().ToString('N') })
         mode = $RepositoryTransferMode
@@ -470,9 +643,11 @@ function Invoke-RepositoryTransferPrepare {
         rootRequired = $scope.rootRequired
         exportPath = $scope.exportPath
         loadPaths = @($scope.loadPaths)
-        totalReportPath = $total.path
+        totalReportPath = $totalReportPath
         totalReportSha256 = $total.sha256
-        nowReportPath = $now.path
+        nowReportPath = $nowReportPath
+        fullReportPath = $total.path
+        excludedDifferences = @($partition.excluded | ForEach-Object { $_.name } | Sort-Object -Unique)
         applied = $applied
         createdAt = $(if ($Existing) { [string](Get-RepositoryTransferValue -Record $Existing -Name 'createdAt' -Default (Get-Date).ToString('o')) } else { (Get-Date).ToString('o') })
     }
@@ -528,54 +703,70 @@ function Invoke-RepositoryTransferApply {
     $record = ConvertTo-RepositoryTransferHashtable -Value $Existing
     Assert-RepositoryTransferStage -Record $record -Allowed @('approved', 'applying') -Step 'apply'
     $workRoot = Get-RepositoryTransferWorkRoot -State $State
-    $cfPath = [string]$record['cfPath']
     $resumed = ([string]$record['stage'] -eq 'applying')
     $loadNeeded = $true
     if ($resumed) {
-        $after = Invoke-RepositoryTransferCompare -SecondFile $cfPath -ReportPath (Join-Path $workRoot 'resume-main-vs-cf.txt')
-        $loadNeeded = -not $after.empty
+        $after = Test-RepositoryTransferAppliedResult -Record $record -ReportPath (Join-Path $workRoot 'resume-main-vs-cf.txt')
+        $loadNeeded = -not $after.matches
     } else {
         Assert-RepositoryTransferMaterialUnchanged -State $State -Record $record -WorkRoot $workRoot
         $applied = Get-RepositoryTransferValue -Record $record -Name 'applied' -Default $null
         $probe = if ($null -ne $applied) {
-            Invoke-RepositoryTransferCompare -SecondFile ([string]$applied.cfCopyPath) -ReportPath (Join-Path $workRoot 'apply-probe-applied.txt')
+            Test-RepositoryTransferAppliedResult -Record $applied -ReportPath (Join-Path $workRoot 'apply-probe-applied.txt')
         } else {
-            Invoke-RepositoryTransferCompare -FirstVersion ([int]$record['baseVersion']) -ReportPath (Join-Path $workRoot 'apply-probe-repository.txt')
+            $baseline = Invoke-RepositoryTransferCompare -FirstVersion ([int]$record['baseVersion']) -ReportPath (Join-Path $workRoot 'apply-probe-repository.txt')
+            [pscustomobject]@{ matches = $baseline.empty; path = $baseline.path }
         }
-        if (-not $probe.empty) { throw "REPOSITORY_TRANSFER_FOREIGN_CHANGES: the source infobase changed after the review. Report: $($probe.path)" }
+        if (-not $probe.matches) {
+            Set-RunFailureContext -Category 'source-integrity' -RequiredAction ((Get-RepositoryTransferDecisionOptions -Situation 'source-changed') -join "`n")
+            throw "REPOSITORY_TRANSFER_FOREIGN_CHANGES: the source infobase changed after the review. Report: $($probe.path)"
+        }
         if ([bool]$record['rootRequired']) {
             Set-RunStage -Stage 'repository-transfer.root' -Detail 'Locking the configuration root for added or removed objects.'
             Invoke-ConfigRepositoryObjectOperation -Operation '/ConfigurationRepositoryLock' -ObjectListPath (Write-RepositoryTransferObjectList -Objects @() -IncludeRoot $true -Path (Join-Path $workRoot 'root.xml'))
         }
         $record['cfCopyPath'] = Join-Path $workRoot "attempt-$($record['attempt']).cf"
-        Copy-Item -LiteralPath $cfPath -Destination $record['cfCopyPath'] -Force
+        Copy-Item -LiteralPath ([string]$record['cfPath']) -Destination $record['cfCopyPath'] -Force
         Set-RepositoryTransferStage -State $State -Record $record -Stage 'applying'
     }
     if ($loadNeeded) {
         if ($resumed) {
             # An interrupted load is repeated only when the infobase still matches its pre-load basis.
             $applied = Get-RepositoryTransferValue -Record $record -Name 'applied' -Default $null
-            $basis = if ($null -ne $applied) { Invoke-RepositoryTransferCompare -SecondFile ([string]$applied.cfCopyPath) -ReportPath (Join-Path $workRoot 'resume-basis.txt') } else { Invoke-RepositoryTransferCompare -FirstVersion ([int]$record['baseVersion']) -ReportPath (Join-Path $workRoot 'resume-basis.txt') }
-            if (-not $basis.empty) {
-                $record['lastError'] = "the source infobase matches neither the CF nor its pre-load basis; report: $($basis.path)"
+            $basis = if ($null -ne $applied) {
+                Test-RepositoryTransferAppliedResult -Record $applied -ReportPath (Join-Path $workRoot 'resume-basis.txt')
+            } else {
+                $baseline = Invoke-RepositoryTransferCompare -FirstVersion ([int]$record['baseVersion']) -ReportPath (Join-Path $workRoot 'resume-basis.txt')
+                [pscustomobject]@{ matches = $baseline.empty; path = $baseline.path }
+            }
+            if (-not $basis.matches) {
+                $record['lastError'] = "the source infobase matches neither the reviewed result nor its pre-load basis; report: $($basis.path)"
                 Save-RepositoryTransferRecord -State $State -Record $record
+                Set-RunFailureContext -Category 'source-integrity' -RequiredAction ((Get-RepositoryTransferDecisionOptions -Situation 'applied-mismatch') -join "`n")
                 throw "REPOSITORY_TRANSFER_APPLY_UNKNOWN: $($record['lastError']). A human decides how to continue or cancels."
             }
+            Assert-RepositoryTransferMaterialUnchanged -State $State -Record $record -WorkRoot $workRoot
         }
         Set-RunStage -Stage 'repository-transfer.load' -Detail 'Loading the task files into the locked objects of the source infobase.'
         $listPath = Join-Path $workRoot "attempt-$($record['attempt'])-files.txt"
         [IO.File]::WriteAllLines($listPath, [string[]]@($record['loadPaths']), [Text.UTF8Encoding]::new($true))
         Invoke-RepositoryTransferDesigner -DesignerArgs @('/LoadConfigFromFiles', [string]$record['exportPath'], '-listFile', $listPath, '-Format', 'Hierarchical') | Out-Null
-        $after = Invoke-RepositoryTransferCompare -SecondFile $cfPath -ReportPath (Join-Path $workRoot "attempt-$($record['attempt'])-main-vs-cf.txt")
-        if (-not $after.empty) {
-            $record['lastError'] = "after the load the main configuration differs from the CF; report: $($after.path)"
+        $after = Test-RepositoryTransferAppliedResult -Record $record -ReportPath (Join-Path $workRoot "attempt-$($record['attempt'])-main-vs-cf.txt")
+        if (-not $after.matches) {
+            $record['lastError'] = "after the load the main configuration differs from the reviewed result ($($after.differences -join ', ')); report: $($after.path)"
             Save-RepositoryTransferRecord -State $State -Record $record
+            Set-RunFailureContext -Category 'source-integrity' -RequiredAction ((Get-RepositoryTransferDecisionOptions -Situation 'applied-mismatch') -join "`n")
             throw "REPOSITORY_TRANSFER_APPLY_MISMATCH: $($record['lastError'])."
         }
     }
     Set-RunStage -Stage 'repository-transfer.update-db' -Detail 'Updating the database configuration of the source infobase.'
     Invoke-RepositoryTransferDesigner -DesignerArgs @('/UpdateDBCfg') | Out-Null
-    $record['applied'] = [ordered]@{ cfCopyPath = $record['cfCopyPath']; cfSha256 = $record['cfSha256']; baseVersion = $record['baseVersion']; objects = @($record['objects']); rootRequired = $record['rootRequired']; at = (Get-Date).ToString('o') }
+    $record['applied'] = [ordered]@{
+        cfCopyPath = $record['cfCopyPath']; cfSha256 = $record['cfSha256']; baseVersion = $record['baseVersion']
+        objects = @($record['objects']); fullObjects = @($record['fullObjects']); rootRequired = $record['rootRequired']
+        excludedDifferences = @(Get-RepositoryTransferValue -Record $record -Name 'excludedDifferences' -Default @())
+        at = (Get-Date).ToString('o')
+    }
     $record['lastError'] = ''
     if ($record['asIs']) {
         $record['smoke'] = 'skipped: пользователь поручил поместить как есть'
@@ -589,7 +780,7 @@ function Invoke-RepositoryTransferApply {
 function Invoke-RepositoryTransferSmoke {
     param([object]$State, [object]$Existing)
     $record = ConvertTo-RepositoryTransferHashtable -Value $Existing
-    Assert-RepositoryTransferStage -Record $record -Allowed @('applied') -Step 'smoke'
+    Assert-RepositoryTransferStage -Record $record -Allowed @('applied', 'smoke-unavailable') -Step 'smoke'
     $stage = switch ($RepositoryTransferSmoke) { 'passed' { 'smoke-passed' } 'failed' { 'smoke-failed' } 'unavailable' { 'smoke-unavailable' } default { throw 'REPOSITORY_TRANSFER_SMOKE_REQUIRED: pass -RepositoryTransferSmoke passed, failed or unavailable.' } }
     $record['smoke'] = "$RepositoryTransferSmoke$(if ($RepositoryTransferComment) { ": $RepositoryTransferComment" })"
     Set-RepositoryTransferStage -State $State -Record $record -Stage $stage
@@ -599,10 +790,18 @@ function Invoke-RepositoryTransferSmoke {
 function Find-RepositoryTransferCommittedVersion {
     param([Collections.IDictionary]$Record, [string]$WorkRoot)
     $user = [string](Get-EnvValue -Name 'REPOSITORY_USER')
-    $planned = Get-RepositoryTransferTopLevelNames -Objects @($Record['objects'])
     $candidates = @(Get-RepositoryTransferVersions -From ([int]$Record['baseVersion'] + 1) -WorkRoot $WorkRoot | Where-Object {
-        $touched = Get-RepositoryTransferTopLevelNames -Objects (@($_.added) + @($_.changed) + @($_.deleted) | Where-Object { ([string]$_).Contains('.') })
-        [string]$_.user -eq $user -and [string]$_.comment -ceq [string]$Record['commitComment'] -and @($touched | Where-Object { $_ -notin $planned }).Count -eq 0 -and @($touched).Count -gt 0
+        $touched = @((@($_.added) + @($_.changed) + @($_.deleted)) | Where-Object { ([string]$_).Contains('.') })
+        if ($Record['fullReportPath']) {
+            $outside = @($touched | Where-Object {
+                $name = if ($_ -like 'Конфигурация.*') { 'Конфигурация' } else { $_ }
+                -not (Test-RepositoryTransferObjectInScope -Name $name -Scope $Record)
+            })
+        } else {
+            $planned = Get-RepositoryTransferTopLevelNames -Objects @($Record['objects'])
+            $outside = @(Get-RepositoryTransferTopLevelNames -Objects $touched | Where-Object { $_ -notin $planned })
+        }
+        [string]$_.user -eq $user -and [string]$_.comment -ceq [string]$Record['commitComment'] -and $outside.Count -eq 0 -and $touched.Count -gt 0
     })
     return @($candidates)
 }
@@ -618,36 +817,58 @@ function Invoke-RepositoryTransferCommit {
     }
     Assert-RepositoryTransferStage -Record $record -Allowed @('smoke-passed', 'smoke-skipped', 'smoke-unavailable', 'committing') -Step 'commit'
     if ([string]$record['stage'] -eq 'smoke-unavailable' -and $RepositoryTransferDecidedBy -ne 'human') {
+        Set-RunFailureContext -Category 'source-integrity' -RequiredAction ((Get-RepositoryTransferDecisionOptions -Situation 'smoke-unavailable') -join "`n")
         throw 'REPOSITORY_TRANSFER_HUMAN_REVIEW_REQUIRED: the smoke scenario was unavailable; commit needs -RepositoryTransferDecidedBy human.'
     }
     $workRoot = Get-RepositoryTransferWorkRoot -State $State
+    $found = @()
     if ([string]$record['stage'] -ne 'committing') {
         if (-not $RepositoryTransferComment) { throw 'REPOSITORY_TRANSFER_COMMENT_REQUIRED: pass -RepositoryTransferComment "<issue>: <title>" or a short task description.' }
         $latest = Get-RepositoryTransferLatestVersion -Hint ([int]$record['baseVersion']) -WorkRoot $workRoot
-        if ($latest -ne [int]$record['baseVersion']) { throw "REPOSITORY_TRANSFER_REPOSITORY_ADVANCED: repository version $latest appeared before the commit. A human decides how to continue." }
-        $probe = Invoke-RepositoryTransferCompare -SecondFile ([string]$record['cfCopyPath']) -ReportPath (Join-Path $workRoot 'commit-probe.txt')
-        if (-not $probe.empty) { throw "REPOSITORY_TRANSFER_FOREIGN_CHANGES: the source infobase changed after the application. Report: $($probe.path)" }
+        if ($latest -ne [int]$record['baseVersion']) {
+            Set-RunFailureContext -Category 'source-integrity' -RequiredAction ((Get-RepositoryTransferDecisionOptions -Situation 'repository-advanced') -join "`n")
+            throw "REPOSITORY_TRANSFER_REPOSITORY_ADVANCED: repository version $latest appeared before the commit. A human decides how to continue."
+        }
         $record['commitComment'] = $RepositoryTransferComment
-        Set-RepositoryTransferStage -State $State -Record $record -Stage 'committing'
     } else {
         $found = @(Find-RepositoryTransferCommittedVersion -Record $record -WorkRoot $workRoot)
-        if ($found.Count -gt 1) { throw "REPOSITORY_TRANSFER_COMMIT_AMBIGUOUS: versions $(@($found.version) -join ', ') match this transfer. A human chooses the version." }
-        if ($found.Count -eq 1) { return (Complete-RepositoryTransferCommit -State $State -Record $record -Version $found[0] -WorkRoot $workRoot) }
-        $latest = Get-RepositoryTransferLatestVersion -Hint ([int]$record['baseVersion']) -WorkRoot $workRoot
-        if ($latest -ne [int]$record['baseVersion']) { throw "REPOSITORY_TRANSFER_COMMIT_AMBIGUOUS: repository version $latest exists but does not match this transfer. A human decides." }
+        if ($found.Count -gt 1) {
+            Set-RunFailureContext -Category 'source-integrity' -RequiredAction ((Get-RepositoryTransferDecisionOptions -Situation 'commit-ambiguous') -join "`n")
+            throw "REPOSITORY_TRANSFER_COMMIT_AMBIGUOUS: versions $(@($found.version) -join ', ') match this transfer. A human chooses the version."
+        }
+        if ($found.Count -eq 0) {
+            $latest = Get-RepositoryTransferLatestVersion -Hint ([int]$record['baseVersion']) -WorkRoot $workRoot
+            if ($latest -ne [int]$record['baseVersion']) {
+                Set-RunFailureContext -Category 'source-integrity' -RequiredAction ((Get-RepositoryTransferDecisionOptions -Situation 'commit-ambiguous') -join "`n")
+                throw "REPOSITORY_TRANSFER_COMMIT_AMBIGUOUS: repository version $latest exists but does not match this transfer. A human decides."
+            }
+        }
     }
+    $probe = Test-RepositoryTransferAppliedResult -Record $record -ReportPath (Join-Path $workRoot 'commit-probe.txt')
+    if (-not $probe.matches) {
+        Set-RunFailureContext -Category 'source-integrity' -RequiredAction ((Get-RepositoryTransferDecisionOptions -Situation 'source-changed') -join "`n")
+        throw "REPOSITORY_TRANSFER_FOREIGN_CHANGES: the source infobase changed after the application. Report: $($probe.path)"
+    }
+    if ($found.Count -eq 1) { return (Complete-RepositoryTransferCommit -State $State -Record $record -Version $found[0] -WorkRoot $workRoot) }
+    Set-RepositoryTransferStage -State $State -Record $record -Stage 'committing'
     Set-RunStage -Stage 'repository-transfer.commit' -Detail 'Committing the reviewed objects to the configuration repository.'
     $listPath = Write-RepositoryTransferObjectList -Objects @($record['objects']) -FullObjects @(Get-RepositoryTransferValue -Record $record -Name 'fullObjects' -Default @()) -IncludeRoot ([bool]$record['rootRequired']) -Path (Join-Path $workRoot 'commit-objects.xml')
     Invoke-RepositoryTransferDesigner -Repository -DesignerArgs @('/ConfigurationRepositoryCommit', '-Objects', $listPath, '-comment', [string]$record['commitComment']) | Out-Null
     $found = @(Find-RepositoryTransferCommittedVersion -Record $record -WorkRoot $workRoot)
-    if ($found.Count -ne 1) { throw "REPOSITORY_TRANSFER_COMMIT_UNCONFIRMED: expected one matching version after $($record['baseVersion']), found $($found.Count). Repeat commit to reconcile." }
+    if ($found.Count -ne 1) {
+        Set-RunFailureContext -Category 'source-integrity' -RequiredAction ((Get-RepositoryTransferDecisionOptions -Situation 'commit-ambiguous') -join "`n")
+        throw "REPOSITORY_TRANSFER_COMMIT_UNCONFIRMED: expected one matching version after $($record['baseVersion']), found $($found.Count). Repeat commit to reconcile."
+    }
     Complete-RepositoryTransferCommit -State $State -Record $record -Version $found[0] -WorkRoot $workRoot
 }
 
 function Complete-RepositoryTransferCommit {
     param([object]$State, [Collections.IDictionary]$Record, [object]$Version, [string]$WorkRoot)
     $check = Invoke-RepositoryTransferCompare -FirstVersion ([int]$Version.version) -ReportPath (Join-Path $WorkRoot 'committed-vs-main.txt')
-    if (-not $check.empty) { throw "REPOSITORY_TRANSFER_COMMIT_INCOMPLETE: version $($Version.version) differs from the source infobase. Report: $($check.path)" }
+    if (-not $check.empty) {
+        Set-RunFailureContext -Category 'source-integrity' -RequiredAction ((Get-RepositoryTransferDecisionOptions -Situation 'commit-ambiguous') -join "`n")
+        throw "REPOSITORY_TRANSFER_COMMIT_INCOMPLETE: version $($Version.version) differs from the source infobase. Report: $($check.path)"
+    }
     $Record['committedVersion'] = [int]$Version.version
     $Record['applied'] = $null
     Set-RepositoryTransferStage -State $State -Record $Record -Stage 'committed'
@@ -750,6 +971,7 @@ function Invoke-RepositoryTransfer {
                 'scope-assessment'
             } else {
                 $lines.Add('')
+                foreach ($option in (Get-RepositoryTransferDecisionOptions -Situation 'checks')) { $lines.Add("- $option") }
                 $lines.Add('Запустить проверки перед переносом или поместить изменения как есть, без проверок ветки и дымовой проверки?')
                 'decision-required'
             }

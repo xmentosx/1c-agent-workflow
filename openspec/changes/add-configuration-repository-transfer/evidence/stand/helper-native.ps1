@@ -25,7 +25,8 @@ $results.latestVersion = $latest
 $results.probeEmpty = (Invoke-RepositoryTransferCompare -FirstVersion $latest -ReportPath (Join-Path $work 'probe.txt')).empty
 $total = Invoke-RepositoryTransferCompare -FirstVersion $latest -SecondFile $cf -ReportPath (Join-Path $work 'total.txt')
 $results.totalObjects = @($total.objects)
-Assert-RepositoryTransferReportScope -Report $total -Scope ([ordered]@{ objects = @('Обработка.ITLОбработкаПроверкиОбработчиковФормы.Форма.ФормаПроверкиОбработчиковСДлиннымИменем'); rootRequired = $false })
+$scope = Split-RepositoryTransferCompare -Report $total -Scope ([ordered]@{ objects = @('Обработка.ITLОбработкаПроверкиОбработчиковФормы.Форма.ФормаПроверкиОбработчиковСДлиннымИменем'); rootRequired = $false })
+if (-not $scope.selected.Count -or $scope.excluded.Count) { throw "Unexpected comparison scope: $($total.path)" }
 $results.scopeAccepted = $true
 try { Invoke-RepositoryTransferCompare -FirstVersion 99 -ReportPath (Join-Path $work 'missing.txt') | Out-Null; $results.missingVersion = 'not detected' } catch { $results.missingVersion = ($_.Exception.Message -split ':')[0] }
 $listPath = Join-Path $work 'files.txt'
