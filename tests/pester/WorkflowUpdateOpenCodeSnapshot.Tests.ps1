@@ -26,6 +26,57 @@ Describe 'OpenCode project inputs stay rollback-owned and Git-foreign' -Tag 'Ope
         }
     }
 
+    It 'keeps other owners in a smaller snapshot and records fallback rule bytes before writing them' {
+        $root = New-OpenCodeSnapshotFixture -Root (Join-Path $TestDrive 'Повторное использование правил')
+        [IO.File]::WriteAllText((Join-Path $root '.agent-1c/project.json'), '{"masterBranch":"master","aiRules":{"tools":["opencode"],"modelTiersByClient":{"codex":{"coding":"fixture"}}}}')
+        . $helperPath -ProjectRoot $root -Action help *> $null
+        $rule = '.codex/rules/fixture.mdc'
+        $surface = '.agents/skills/fixture/SKILL.md'
+        foreach ($relative in @($rule, $surface)) {
+            [void][IO.Directory]::CreateDirectory((Split-Path -Parent (Join-Path $root $relative)))
+            Write-Utf8Text -Path (Join-Path $root $relative) -Value 'before'
+        }
+        $entry = @{installedHash=(Get-FileHash -LiteralPath (Join-Path $root $rule)).Hash;userModified=$false}
+        $target = [pscustomobject]@{repo='https://example.invalid/rules.git';ref='itl-fixture';commit=('a'*40)}
+        $manifest = [pscustomobject]@{
+            version=$target.ref;files=[pscustomobject]@{$rule=$entry}
+            modelTiersByClient=@{codex=@{coding='fixture';analysis='';light=''}}
+        }
+        function Get-AiRulesMigrationPlan { [pscustomobject]@{status='current';target=$target} }
+        function Assert-AiRules1cInstallation { $manifest }
+        function Get-AiRules1cProjectManifest { $manifest }
+        function Get-WorkflowUpdateClientSurfacePaths { $surface }
+        $checkout = [pscustomobject]@{root=$repoRoot}
+        Test-WorkflowUpdateCurrentRules -Target $target -Checkout $checkout -CandidatePaths @($rule) -Clients @('codex') | Should -BeTrue
+        $manifest.modelTiersByClient.codex.coding = 'old-model'
+        Test-WorkflowUpdateCurrentRules -Target $target -Checkout $checkout -CandidatePaths @($rule) -Clients @('codex') | Should -BeFalse
+        $manifest.modelTiersByClient.codex.coding = 'fixture'
+        $full = @(Get-WorkflowUpdateSnapshotRelativePaths -SourceRoot $repoRoot -AiRulesPathsAfter @($rule, $surface))
+        $narrow = @(Get-WorkflowUpdateSnapshotRelativePaths -SourceRoot $repoRoot -AiRulesPathsAfter @($rule, $surface) -WithoutRulesInstaller)
+        $full | Should -Contain $rule
+        $narrow | Should -Not -Contain $rule
+        $narrow | Should -Contain $surface
+        $narrow | Should -Contain '.opencode/opencode.json'
+        $narrow | Should -Contain 'USER-RULES.md'
+
+        $source = [pscustomobject]@{root=$repoRoot;commit=('b'*40);ref='master';repo='fixture';source='path'}
+        $snapshot = New-WorkflowUpdateRollbackSnapshot -RelativePaths $narrow -SnapshotParent (Join-Path $root '.agent-1c/snapshots/workflow-update')
+        Save-WorkflowUpdateSnapshotReceipt -Snapshot $snapshot -Source $source -Phase prepared -Details @{rulesSnapshotNarrowed=$true}
+        Save-WorkflowUpdateSnapshotReceipt -Snapshot $snapshot -Source $source -Phase copy-complete
+        $rulePath = Join-Path $root $rule
+        Write-Utf8Text -Path $rulePath -Value 'observed before fallback'
+        Test-WorkflowUpdateCurrentRules -Target $target -Checkout $checkout -CandidatePaths @($rule) -Clients @('codex') | Should -BeFalse
+        Add-WorkflowUpdateSnapshotFilePaths -Snapshot $snapshot -Pending (Get-WorkflowUpdatePendingSnapshot) -Admissions @(
+            [pscustomobject]@{relativePath=$rule;policy=''}
+        )
+        $pending = Get-WorkflowUpdatePendingSnapshot
+        $pending.receipt.rulesSnapshotNarrowed | Should -BeTrue
+        $pending.receipt.beforePathState.PSObject.Properties[$rule].Value | Should -BeExactly (Get-WorkflowUpdatePathState -RelativePath $rule)
+        Write-Utf8Text -Path $rulePath -Value 'installer output'
+        Restore-WorkflowUpdateRollbackSnapshot -Snapshot $pending.snapshot
+        (Read-Utf8Text -Path $rulePath) | Should -BeExactly 'observed before fallback'
+    }
+
     It 'captures four physical inputs including absence and completes exact rollback after a late edit is preserved' {
         $root = New-OpenCodeSnapshotFixture -Root (Join-Path $TestDrive 'Четыре слоя и точный откат')
         . $helperPath -ProjectRoot $root -Action help *> $null

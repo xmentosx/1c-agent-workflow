@@ -364,6 +364,28 @@
         }
         Should -Invoke Update-Vibecoding1cMcpRegistryCheckout -Times 1 -Exactly
     }
+    It 'reuses proof across a workflow-only lock change but keeps the raw dependency lock guard' {
+        $root = Join-Path $TestDrive 'Неизменные зависимости MCP'
+        $directory = Join-Path $root '.agent-1c'
+        [void][IO.Directory]::CreateDirectory($directory)
+        $path = Join-Path $directory 'dependency-lock.json'
+        . (Join-Path $RepoRoot '.agents/skills/1c-workflow/scripts/agent-1c.ps1') -ProjectRoot $root -Action help *> $null
+        $lock = @{schemaVersion=2;dependencies=@{workflowPackage=@{commit='old'};itlOndemandMcp=@{version='1'}}}
+        Write-Utf8Text -Path $path -Value ($lock | ConvertTo-Json -Depth 6)
+        $before = Get-ItlProductProjectNoOpInputs @{}
+        $lock.dependencies.workflowPackage.commit = 'new'
+        Write-Utf8Text -Path $path -Value ($lock | ConvertTo-Json -Depth 6)
+        $workflowOnly = Get-ItlProductProjectNoOpInputs @{}
+        $lockKey = Join-Path $root '.agent-1c/dependency-lock.json'
+        $workflowOnly.files[$lockKey] | Should -Not -BeExactly $before.files[$lockKey]
+        (Get-ItlProductProjectNoOpIdentity $workflowOnly) | Should -BeExactly (Get-ItlProductProjectNoOpIdentity $before)
+        $workflowOnly.files[$lockKey] | Should -BeExactly (Get-ItlMcpFileState $path)
+        $lock.dependencies.itlOndemandMcp.version = '2'
+        Write-Utf8Text -Path $path -Value ($lock | ConvertTo-Json -Depth 6)
+        $mcpChanged = Get-ItlProductProjectNoOpInputs @{}
+        (Get-ItlProductProjectNoOpIdentity $mcpChanged) | Should -Not -BeExactly (Get-ItlProductProjectNoOpIdentity $before)
+    }
+
     It 'reuses checked inputs before decoding blobs and lazily reads the same SHA after the tip moves' {
         $root=Join-Path $TestDrive 'Pinned early reuse'
         [void][IO.Directory]::CreateDirectory((Join-Path $root 'catalog'))

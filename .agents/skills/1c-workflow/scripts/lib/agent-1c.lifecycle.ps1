@@ -8530,24 +8530,104 @@ function Enable-WorkflowExecutionGuardForCurrentRoot {
     & $cutoverPath -ProjectRoot $script:ProjectRoot | Out-Null
 }
 
+function Test-WorkflowUpdateCurrentRules {
+    param([object]$Target, [object]$Checkout, [string[]]$CandidatePaths, [string[]]$Clients)
+
+    if ($Force -or $SkipAiRules -or -not $Clients.Count -or -not $CandidatePaths.Count) { return $false }
+    try {
+        $plan = Get-AiRulesMigrationPlan -ReadOnly
+        if ($plan.status -cne 'current' -or $plan.target.commit -cne $Target.commit -or
+            $plan.target.ref -cne $Target.ref -or
+            (Get-ItlGitRepositoryIdentity -Repo $plan.target.repo) -cne (Get-ItlGitRepositoryIdentity -Repo $Target.repo)) { return $false }
+
+        Assert-WorkflowUpdateWriteSetPathNoReparse -RelativePath '.ai-rules.json'
+        $manifest = Assert-AiRules1cInstallation -RulesDir ([string]$Checkout.root) -DesiredTools $Clients
+        if ([string](Get-ConfigValueFromObject $manifest 'version' '') -cne [string]$Target.ref) { return $false }
+
+        # An absent per-client map still needs the installer's legacy model
+        # input handling. Where the map is set, compare its explicit inputs
+        # to the manifest values that the installer rendered.
+        $configuredModels = Get-ConfigValue -Path 'aiRules.modelTiersByClient' -Default $null
+        $installedModels = Get-ConfigValueFromObject $manifest 'modelTiersByClient' $null
+        if ($null -eq $configuredModels -or $null -eq $installedModels) { return $false }
+        foreach ($client in $Clients) {
+            $configured = Get-ConfigValueFromObject $configuredModels $client $null
+            $installed = Get-ConfigValueFromObject $installedModels $client $null
+            if ($null -eq $installed) { return $false }
+            foreach ($tier in @('coding', 'analysis', 'light', 'analysisExplicit')) {
+                if (([string](Get-ConfigValueFromObject $configured $tier '')).Trim() -cne
+                    ([string](Get-ConfigValueFromObject $installed $tier '')).Trim()) { return $false }
+            }
+        }
+
+        $expected = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        foreach ($candidate in $CandidatePaths) {
+            $relative = ConvertTo-WorkflowUpdateRepoPath -Path $candidate
+            [void]$expected.Add($relative)
+        }
+        foreach ($property in @($manifest.files.PSObject.Properties)) {
+            $relative = ConvertTo-WorkflowUpdateRepoPath -Path $property.Name
+            if (-not $expected.Remove($relative)) { return $false }
+            Assert-WorkflowUpdateWriteSetPathNoReparse -RelativePath $relative
+            $path = Join-Path $script:ProjectRoot $relative
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $false }
+            if ((Test-AiRulesManifestPathOwnedByWorkflow -Path $relative) -or
+                (Test-AiRulesPlacedOnceProjectTemplate -Path $relative -ManifestEntry $property.Value)) { continue }
+            $hash = [string](Get-ConfigValueFromObject $property.Value 'installedHash' '')
+            if ([bool](Get-ConfigValueFromObject $property.Value 'userModified' $false) -or $hash -notmatch '^[a-f0-9]{64}$') { return $false }
+            if ((Get-WorkflowUpdatePathState -RelativePath $relative) -cne ('file:' + $hash.ToLowerInvariant()) -and
+                -not (Test-AiRulesFileMatchesInstalledHash -Path $path -InstalledHash $hash)) { return $false }
+        }
+        # The fork also places missing OpenSpec scaffolding outside its manifest.
+        foreach ($relative in $expected) {
+            if ($relative -notlike 'openspec/*') { return $false }
+            Assert-WorkflowUpdateWriteSetPathNoReparse -RelativePath $relative
+            if (-not (Test-Path -LiteralPath (Join-Path $script:ProjectRoot $relative) -PathType Leaf)) { return $false }
+        }
+        return $true
+    } catch {
+        Write-Verbose "The installed rules cannot be reused: $($_.Exception.Message)"
+        return $false
+    }
+}
+
 function Get-WorkflowUpdateSnapshotRelativePaths {
     param(
         [string]$SourceRoot = '',
         [string[]]$AiRulesPathsBefore = @(),
         [string[]]$AiRulesPathsAfter = @(),
         [string[]]$ClientSurfacePathsBefore = @(),
-        [AllowEmptyCollection()][string[]]$Clients
+        [AllowEmptyCollection()][string[]]$Clients,
+        [switch]$WithoutRulesInstaller
     )
 
     $directoryPaths = @(
         @(Get-WorkflowPackageCopyDirectoryPaths) + @('tests/features/Libraries/ITL')
     ) | ForEach-Object { ConvertTo-WorkflowUpdateRepoPath -Path $_ }
+    $managedPaths = @(Get-WorkflowUpdateManagedPathSpecs -AiRulesPathsBefore $AiRulesPathsBefore -ClientSurfacePathsBefore $ClientSurfacePathsBefore)
+    $rulesInstallerPaths = @($AiRulesPathsAfter)
+    if ($WithoutRulesInstaller) {
+        # The remaining owners' explicit paths always win, even under a
+        # directory normally populated by the fork.
+        $rulesPaths = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        foreach ($path in @($AiRulesPathsAfter) + @(Get-AiRules1cManifestFileEntries | ForEach-Object target)) {
+            $relative = ConvertTo-WorkflowUpdateRepoPath -Path $path
+            if ($relative -match '^(?:\.agents/skills|\.codex/(?:agents|rules)|\.claude/(?:agents|commands|rules-1c|skills)|\.cursor/(?:agents|commands|rules|skills))/') {
+                [void]$rulesPaths.Add($relative)
+            }
+        }
+        $managedPaths = @($managedPaths | Where-Object { -not $rulesPaths.Contains($_) }) +
+            @(Get-WorkflowUpdateClientSurfacePaths) + @($ClientSurfacePathsBefore) + @(Get-WorkflowUpdateTrackedInstalledClientConfigPaths)
+        $rulesInstallerPaths = @($rulesInstallerPaths | Where-Object {
+            -not $rulesPaths.Contains((ConvertTo-WorkflowUpdateRepoPath -Path $_))
+        })
+    }
     $paths = @(
         @(Get-WorkflowPackageCopyDirectoryPaths) +
         @(Get-WorkflowPackageCopyFilePaths) +
         @(Get-WorkflowUpdateEligibleLegacyPaths) +
-        @(Get-WorkflowUpdateManagedPathSpecs -AiRulesPathsBefore $AiRulesPathsBefore -ClientSurfacePathsBefore $ClientSurfacePathsBefore) +
-        @($AiRulesPathsAfter) +
+        $managedPaths +
+        $rulesInstallerPaths +
         $(if ($SourceRoot) {
             $clientInput = if ($PSBoundParameters.ContainsKey('Clients')) { @{Clients=@($Clients)} } else { @{} }
             @(Get-WorkflowUpdateExpectedClientWritePaths -SourceRoot $SourceRoot @clientInput)
@@ -9738,13 +9818,16 @@ function Add-WorkflowDotEnvPolicySnapshotPaths {
             [pscustomobject]@{ relativePath = [string]$_; policy = '' }
         })
     }
-    $missing = @($admissions | Where-Object {
-        $relative = [string]$_.relativePath
-        @($Snapshot.records | Where-Object {
-            $owned = ConvertTo-WorkflowUpdateRepoPath -Path ([string]$_.relativePath)
-            $relative -ceq $owned -or $relative.StartsWith(($owned + '/'), [StringComparison]::OrdinalIgnoreCase)
-        }).Count -eq 0
-    })
+    Add-WorkflowUpdateSnapshotFilePaths -Snapshot $Snapshot -Pending $Pending -Admissions $admissions
+}
+
+function Add-WorkflowUpdateSnapshotFilePaths {
+    param([object]$Snapshot, [object]$Pending, [object[]]$Admissions)
+
+    $matcher = New-WorkflowUpdatePathMatcher -ManagedPathSpecs @($Snapshot.records | ForEach-Object relativePath)
+    $missing = @($Admissions | Where-Object {
+        -not (Test-WorkflowUpdatePathAllowed -Path ([string]$_.relativePath) -Matcher $matcher)
+    } | Sort-Object -Property relativePath -Unique)
     if ($missing.Count -eq 0) { return }
     Assert-WorkflowUpdateSnapshotCurrentState -Pending $Pending
     $receipt = ConvertTo-Agent1cHashtable -Object $Pending.receipt
@@ -9752,14 +9835,8 @@ function Add-WorkflowDotEnvPolicySnapshotPaths {
     $receipt.pathState = ConvertTo-Agent1cHashtable -Object $receipt.pathState
     $records = @($Snapshot.records)
     $parents = ConvertTo-Agent1cHashtable -Object $Snapshot.parentStates
-    $added = $false
-    foreach ($admission in $admissions) {
+    foreach ($admission in $missing) {
         $relative = [string]$admission.relativePath
-        $covered = @($records | Where-Object {
-            $owned = ConvertTo-WorkflowUpdateRepoPath -Path ([string]$_.relativePath)
-            $relative -ceq $owned -or $relative.StartsWith(($owned + '/'), [StringComparison]::OrdinalIgnoreCase)
-        }).Count -gt 0
-        if ($covered) { continue }
         $target = Join-Path $script:ProjectRoot $relative
         Assert-WorkflowManagedTargetPath -Path $target
         Assert-WorkflowUpdateWriteSetPathNoReparse -RelativePath $relative
@@ -9796,10 +9873,8 @@ function Add-WorkflowDotEnvPolicySnapshotPaths {
         $records += [pscustomobject]@{relativePath=$relative;targetPath=$target;existed=[bool]$existed;wasDirectory=$false;backupPath=$backup}
         $receipt.beforePathState[$relative] = $before
         $receipt.pathState[$relative] = $before
-        $added = $true
     }
-    if (-not $added) { return }
-    # This runs only in the new parent, before spawning post-copy. One atomic
+    # The operation admits additional writers before invoking them. One atomic
     # receipt owns records and both state maps; a crash cannot split their scope.
     Assert-WorkflowUpdateSnapshotCurrentState -Pending ([pscustomobject]@{
         snapshot = [pscustomobject]@{root=$Snapshot.root;records=$records}; receipt=$receipt; receiptPath=$Pending.receiptPath
@@ -10705,10 +10780,13 @@ function Assert-VerificationModelPolicyUpdateSnapshot {
 }
 
 function Invoke-WorkflowPackageFilePostCopy {
-    Invoke-Vibecoding1cMcpRegistryOperation { Invoke-WorkflowPackageFilePostCopyCore }
+    param([switch]$ReuseCurrentRules)
+    Invoke-Vibecoding1cMcpRegistryOperation { Invoke-WorkflowPackageFilePostCopyCore -ReuseCurrentRules:$ReuseCurrentRules }
 }
 
 function Invoke-WorkflowPackageFilePostCopyCore {
+    param([switch]$ReuseCurrentRules)
+
     $previousMcpProtection = Get-Variable -Name ItlMcpPreserveUserChanges -Scope Script -ErrorAction SilentlyContinue
     $previousMcpProtectionValue = if ($null -ne $previousMcpProtection) { $previousMcpProtection.Value } else { $null }
     $previousOpenCodeMode = Get-Variable -Name ItlOpenCodeOperationConfigPathsMode -Scope Script -ErrorAction SilentlyContinue
@@ -10779,6 +10857,8 @@ function Invoke-WorkflowPackageFilePostCopyCore {
             if ($migrationPlan.status -eq "eligible") {
                 Write-Host "ai_rules_1c migration remains pending because -SkipAiRules was specified: $($migrationPlan.target.ref)"
             }
+        } elseif ($ReuseCurrentRules) {
+            Write-Host 'ai_rules_1c: verified the installed release, clients and files; reusing the current installation.'
         } else {
             $migration = Invoke-AiRulesBaselineMigration
             Assert-AiRulesBaselineMigrationResult -Migration $migration
@@ -10843,7 +10923,11 @@ function Invoke-WorkflowPackageFilePostCopyCore {
             } catch {
                 Write-Warning "MCP registry refresh failed during update-workflow; existing client connections are preserved. $($_.Exception.Message)"
             }
-            if ($mcpRegistryRefreshed) {
+            if ($ReuseCurrentRules) {
+                # Rules chose delegated MCP at install time. Keep that
+                # integrity check here, after the catalog has proved its state.
+                Invoke-AiRules1cManagedMcpConfigReconcile -Operation 'workflow update with current ai_rules_1c' | Out-Null
+            } elseif ($mcpRegistryRefreshed) {
                 $mcpSelection = Read-Vibecoding1cMcpSelection
                 $mcpSelectionCompleteness = Get-Vibecoding1cMcpSelectionCompleteness -Selection $mcpSelection
                 if ($mcpSelectionCompleteness.isComplete) {
@@ -11044,6 +11128,7 @@ function Invoke-WorkflowDevelopmentBranchUpdateCore {
         }
     }
 
+    $narrowRulesSnapshot = $false
     if ($null -eq $pending) {
         $conflicts = @(Get-WorkflowUpdateRootWriteSetConflicts -Root $script:ProjectRoot)
         if ($conflicts.Count -gt 0) {
@@ -11067,17 +11152,21 @@ function Invoke-WorkflowDevelopmentBranchUpdateCore {
                 $rulesCheckout = Sync-AiRules1cCheckout -RepoOverride $rulesTarget.repo -RefOverride $rulesTarget.ref -CommitOverride $rulesTarget.commit
                 $rulesClients = if ($recordClientMembership) { @($TargetClients) } else { @(Get-AgentTargets) }
                 $candidateRulesPaths = @(Get-AiRulesCandidateInstallInventory -Checkout $rulesCheckout -Tools $rulesClients)
+                if (-not $recordClientMembership) {
+                    $narrowRulesSnapshot = Test-WorkflowUpdateCurrentRules -Target $rulesTarget -Checkout $rulesCheckout -CandidatePaths $candidateRulesPaths -Clients $rulesClients
+                }
             } finally { Write-RunStepMarker 'workflow-update.branch-rules-inventory' -End }
         }
         $clientSnapshotInput = if ($recordClientMembership) { @{Clients=@($TargetClients)} } else { @{} }
         Write-RunStepMarker 'workflow-update.branch-snapshot'
         try {
             $snapshot = New-WorkflowUpdateRollbackSnapshot `
-                -RelativePaths @(Get-WorkflowUpdateSnapshotRelativePaths -SourceRoot ([string]$Source.root) -AiRulesPathsAfter $candidateRulesPaths @clientSnapshotInput) `
+                -RelativePaths @(Get-WorkflowUpdateSnapshotRelativePaths -SourceRoot ([string]$Source.root) -AiRulesPathsAfter $candidateRulesPaths -WithoutRulesInstaller:$narrowRulesSnapshot @clientSnapshotInput) `
                 -SnapshotParent (Join-Path $script:ProjectRoot '.agent-1c/snapshots/workflow-update')
         } finally { Write-RunStepMarker 'workflow-update.branch-snapshot' -End }
         try {
             $snapshotDetails = @{ dependencyPlan=$dependencyPlan }
+            if ($narrowRulesSnapshot) { $snapshotDetails.rulesSnapshotNarrowed = $true }
             if ($recordClientMembership) {
                 $snapshotDetails.clientMembership = [ordered]@{ schemaVersion=1; before=@(Get-AgentTargets); target=@($TargetClients)
                     beforeConfigState=$clientConfigState; rulePaths=@($candidateRulesPaths) }
@@ -11128,6 +11217,34 @@ function Invoke-WorkflowDevelopmentBranchUpdateCore {
     $snapshot = $pending.snapshot
     if ([string]$pending.receipt.phase -ne 'branch-commit-ready') {
         Add-WorkflowDotEnvPolicySnapshotPaths -Snapshot $snapshot -Pending (Get-WorkflowUpdatePendingSnapshot)
+        $currentPending = Get-WorkflowUpdatePendingSnapshot
+        $reuseCurrentRules = $false
+        if (-not $SkipAiRules -and (Get-ConfigValueFromObject $currentPending.receipt 'rulesSnapshotNarrowed' $false)) {
+            if (-not $narrowRulesSnapshot) {
+                # An interrupted update has to reconstruct its immutable
+                # inputs. A fresh run already verified these before copy.
+                $rulesTarget = Get-AiRulesBaselineTarget -TemplateRoot ([string]$Source.root)
+                $rulesClients = @(Get-AgentTargets)
+                $rulesCheckout = Sync-AiRules1cCheckout -RepoOverride $rulesTarget.repo -RefOverride $rulesTarget.ref -CommitOverride $rulesTarget.commit
+                $candidateRulesPaths = @(Get-AiRulesCandidateInstallInventory -Checkout $rulesCheckout -Tools $rulesClients)
+            }
+            $reuseCurrentRules = Test-WorkflowUpdateCurrentRules -Target $rulesTarget -Checkout $rulesCheckout -CandidatePaths $candidateRulesPaths -Clients $rulesClients
+            if (-not $reuseCurrentRules) {
+                $fullPaths = @(Get-WorkflowUpdateSnapshotRelativePaths -SourceRoot ([string]$Source.root) -AiRulesPathsAfter $candidateRulesPaths)
+                $covered = New-WorkflowUpdatePathMatcher -ManagedPathSpecs @($snapshot.records | ForEach-Object relativePath)
+                $uncovered = @($fullPaths | Where-Object { -not (Test-WorkflowUpdatePathAllowed -Path $_ -Matcher $covered) })
+                $uncoveredMatcher = New-WorkflowUpdatePathMatcher -ManagedPathSpecs $uncovered
+                $conflicts = @(Get-WorkflowUpdateRootWriteSetConflicts -Root $script:ProjectRoot | Where-Object {
+                    Test-WorkflowUpdatePathAllowed -Path $_ -Matcher $uncoveredMatcher
+                })
+                if ($conflicts.Count) {
+                    throw "WORKFLOW_UPDATE_BRANCH_WRITE_SET_CONFLICT: '$script:ProjectRoot' has user changes in owned paths: $($conflicts -join ', '). Preserve them and repeat update-workflow after resolving the named paths."
+                }
+                Add-WorkflowUpdateSnapshotFilePaths -Snapshot $snapshot -Pending $currentPending -Admissions @($uncovered | ForEach-Object {
+                    [pscustomobject]@{ relativePath = $_; policy = '' }
+                })
+            }
+        }
         Save-WorkflowUpdateSnapshotReceipt -Snapshot $snapshot -Source $Source -Phase post-copy-running
         try {
             $membership = Get-ConfigValueFromObject (Get-WorkflowUpdatePendingSnapshot).receipt 'clientMembership' $null
@@ -11142,9 +11259,11 @@ function Invoke-WorkflowDevelopmentBranchUpdateCore {
                 Read-ProjectConfig
             }
             if (Get-ConfigValueFromObject $pending.receipt 'preservedBranchOutputs' $null) {
-                $fileResult = Invoke-WorkflowUpdatePreservingBranchOutputs -Pending $pending -Body { Invoke-WorkflowPackageFilePostCopy }
+                $fileResult = Invoke-WorkflowUpdatePreservingBranchOutputs -Pending $pending -Body {
+                    Invoke-WorkflowPackageFilePostCopy -ReuseCurrentRules:$reuseCurrentRules
+                }
             } else {
-                $fileResult = Invoke-WorkflowPackageFilePostCopy
+                $fileResult = Invoke-WorkflowPackageFilePostCopy -ReuseCurrentRules:$reuseCurrentRules
             }
             if ($null -ne $membership) {
                 foreach ($relative in @(Get-ConfigValueFromObject $membership 'rulePaths' @())) {
@@ -11157,10 +11276,11 @@ function Invoke-WorkflowDevelopmentBranchUpdateCore {
                 }
             }
             Assert-WorkflowUpdateLegacyRetirementSnapshot -Snapshot $snapshot -BeforeCommit ([string](Get-WorkflowUpdatePendingSnapshot).receipt.preUpdateHead) -RequireOriginalIndex
-            $ownedPaths = @(Get-WorkflowUpdateManagedPathSpecs -AiRulesPathsBefore @($fileResult.aiRulesPathsBefore) `
-                -ClientSurfacePathsBefore @($fileResult.clientSurfacePathsBefore)) +
-                @(Get-WorkflowUpdateDeletedLegacyPaths) +
-                @($snapshot.records | ForEach-Object { [string]$_.relativePath })
+            $ownedPaths = @($snapshot.records | ForEach-Object { [string]$_.relativePath })
+            if (-not $reuseCurrentRules) {
+                $ownedPaths += @(Get-WorkflowUpdateManagedPathSpecs -AiRulesPathsBefore @($fileResult.aiRulesPathsBefore) `
+                    -ClientSurfacePathsBefore @($fileResult.clientSurfacePathsBefore)) + @(Get-WorkflowUpdateDeletedLegacyPaths)
+            }
             $plan = New-WorkflowBranchCommitPlan -ManagedPathSpecs $ownedPaths
             Save-WorkflowBranchCommitPlanReceipt -Snapshot $snapshot -Plan $plan
             Save-WorkflowUpdateSnapshotReceipt -Snapshot $snapshot -Source $Source -Phase branch-commit-ready
