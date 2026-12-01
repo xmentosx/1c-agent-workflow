@@ -98,20 +98,38 @@ Describe 'Repository transfer report parsing' {
         $versions[1].changed | Should -Be @('Обработка.Проверка.Форма.Основная')
     }
 
-    It 'finds the latest version with one-version probes when no hint exists' {
+    It 'finds the tip in an open-ended MXL report with gaps and grouped version numbers' {
         $result = & {
             . $script:TransferHelper -ProjectRoot $TestDrive -Action help *> $null
-            $script:Probes = [System.Collections.Generic.List[string]]::new()
-            function Get-RepositoryTransferVersions { param([int]$From, [int]$To = 0, [string]$WorkRoot)
-                $script:Probes.Add("$From-$To") | Out-Null
-                $last = if ($To -gt 0) { [Math]::Min($To, 37) } else { 37 }
-                @($From..$last | Where-Object { $_ -le 37 -and $_ -ge $From } | ForEach-Object { [pscustomobject]@{ version = $_ } })
+            $requests = [System.Collections.Generic.List[int]]::new()
+            $numbers = [ordered]@{
+                '63'=63; '65'=65; '999'=999; "1$([char]0xA0)000"=1000
+                "8$([char]0xA0)925"=8925
             }
-            [pscustomobject]@{ plain = (Get-RepositoryTransferLatestVersion -WorkRoot $TestDrive); hinted = (Get-RepositoryTransferLatestVersion -Hint 30 -WorkRoot $TestDrive); probes = $script:Probes.Count }
+            function Invoke-RepositoryTransferDesigner {
+                param([string[]]$DesignerArgs, [switch]$Repository)
+                $Repository.IsPresent | Should -BeTrue
+                $DesignerArgs[0] | Should -Be '/ConfigurationRepositoryReport'
+                $DesignerArgs | Should -Not -Contain '-NEnd'
+                $from = [int]$DesignerArgs[3]
+                $requests.Add($from)
+                $cells = @(
+                    foreach ($entry in $numbers.GetEnumerator()) {
+                        if ($entry.Value -ge $from) { 'Версия:'; $entry.Key; 'Дата создания:'; '30.11.2026' }
+                    }
+                )
+                [IO.File]::WriteAllBytes($DesignerArgs[1], (New-TransferMxl -Cells $cells))
+            }
+
+            $plain = Get-RepositoryTransferLatestVersion -WorkRoot $TestDrive
+            $gappedHint = Get-RepositoryTransferLatestVersion -Hint 64 -WorkRoot $TestDrive
+            $obsoleteHint = Get-RepositoryTransferLatestVersion -Hint 9000 -WorkRoot $TestDrive
+            $numbers.Clear()
+            { Get-RepositoryTransferLatestVersion -WorkRoot $TestDrive } | Should -Throw '*REPOSITORY_TRANSFER_HISTORY_UNREADABLE*'
+            [pscustomobject]@{versions=@($plain,$gappedHint,$obsoleteHint);requests=@($requests)}
         }
-        $result.plain | Should -Be 37
-        $result.hinted | Should -Be 37
-        $result.probes | Should -BeLessThan 16
+        $result.versions | Should -Be @(8925,8925,8925)
+        $result.requests | Should -Be @(1,64,9000,1,1)
     }
 }
 

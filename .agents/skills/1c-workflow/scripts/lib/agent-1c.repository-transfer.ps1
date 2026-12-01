@@ -55,8 +55,10 @@ function ConvertFrom-RepositoryTransferHistoryReport {
         if ($trimmed.EndsWith(':')) { $field = ''; continue }
         if (-not $field) { continue }
         if ($field -eq 'version') {
-            if ($trimmed -notmatch '^\d+$') { $field = ''; continue }
-            $current = [ordered]@{ version = [int]$trimmed; user = ''; date = ''; time = ''; comment = ''; added = @(); changed = @(); deleted = @() }
+            # MXL renders large version numbers with a localized grouping space.
+            if ($trimmed -notmatch '^(?:[0-9]+|[0-9]{1,3}(?:[ \u00a0\u202f][0-9]{3})+)$') { $field = ''; continue }
+            $number = [int]($trimmed -replace '[ \u00a0\u202f]', '')
+            $current = [ordered]@{ version = $number; user = ''; date = ''; time = ''; comment = ''; added = @(); changed = @(); deleted = @() }
             $versions.Add($current) | Out-Null
             $field = ''
             continue
@@ -126,22 +128,19 @@ function Get-RepositoryTransferVersions {
 }
 
 function Get-RepositoryTransferLatestVersion {
-    # A one-version report of a missing version is empty, so the latest number is
-    # found without reading the whole history.
     param([int]$Hint = 0, [Parameter(Mandatory = $true)][string]$WorkRoot)
-    if ($Hint -gt 0) {
-        $tail = @(Get-RepositoryTransferVersions -From $Hint -WorkRoot $WorkRoot)
-        if ($tail.Count -gt 0) { return [int](($tail | Measure-Object -Property version -Maximum).Maximum) }
+
+    # A repository can contain gaps. An open-ended report covers all versions
+    # through its current tip, even when the requested starting number is absent.
+    $from = [Math]::Max(1, $Hint)
+    $tail = @(Get-RepositoryTransferVersions -From $from -WorkRoot $WorkRoot)
+    if ($tail.Count -eq 0 -and $from -gt 1) {
+        $tail = @(Get-RepositoryTransferVersions -From 1 -WorkRoot $WorkRoot)
     }
-    $exists = { param([int]$Number) @(Get-RepositoryTransferVersions -From $Number -To $Number -WorkRoot $WorkRoot | Where-Object version -eq $Number).Count -gt 0 }
-    if (-not (& $exists 1)) { throw 'REPOSITORY_TRANSFER_REPOSITORY_EMPTY: the configuration repository has no versions.' }
-    $low = 1; $high = 2
-    while (& $exists $high) { $low = $high; $high *= 2 }
-    while ($high - $low -gt 1) {
-        $middle = [int][math]::Floor(($low + $high) / 2)
-        if (& $exists $middle) { $low = $middle } else { $high = $middle }
+    if ($tail.Count -eq 0) {
+        throw 'REPOSITORY_TRANSFER_HISTORY_UNREADABLE: Designer returned no readable versions in the open-ended history report. Check the repository connection and report, then retry the same transfer step.'
     }
-    return $low
+    return [int](($tail | Measure-Object -Property version -Maximum).Maximum)
 }
 
 function Get-RepositoryTransferValue {
