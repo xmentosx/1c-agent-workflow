@@ -329,6 +329,11 @@ function Get-RepositoryTransferScope {
         if ((Test-Path -LiteralPath $full -PathType Leaf) -and ([IO.Path]::GetFileName($repoPath) -ine 'ConfigDumpInfo.xml')) { $loadPaths.Add((Resolve-Agent1cFullPath -Path $full)) | Out-Null }
     }
     if ($rootRequired) { $loadPaths.Add((Resolve-Agent1cFullPath -Path (Join-Path $script:ProjectRoot ($prefix + 'Configuration.xml')))) | Out-Null }
+    $modulePaths = @{}
+    foreach ($item in $plan.items) {
+        $paths = @($item.paths | Where-Object { [IO.Path]::GetExtension($_) -ieq '.bsl' })
+        if ($paths.Count) { $modulePaths[$item.name] = $paths }
+    }
     return [ordered]@{
         baseCommit = [string]$plan.baseCommit
         exportPath = (Resolve-Agent1cFullPath -Path (Join-Path $script:ProjectRoot $plan.exportPath))
@@ -337,6 +342,7 @@ function Get-RepositoryTransferScope {
         rootRequired = [bool]$rootRequired
         paths = @(@($items | ForEach-Object { $_.paths }) + @(if ($rootRequired) { $prefix + 'Configuration.xml' }) | Sort-Object -Unique)
         loadPaths = @($loadPaths | Sort-Object -Unique)
+        modulePaths = $modulePaths
     }
 }
 
@@ -398,6 +404,155 @@ function Write-RepositoryTransferScopedComparison {
     return $path
 }
 
+function ConvertTo-RepositoryReviewBsl {
+    param([AllowEmptyString()][string]$Line)
+    $pattern = @'
+(?<comment>//.*$)|(?<directive>^[\t ]*[#&].*$)|(?<string>"(?:[^"]|"")*(?:"|$)|^[\t ]*\|(?:[^"]|"")*(?:"|$)|'[^']*')|(?<number>(?<![\p{L}\p{N}_])\d+(?:\.\d+)?(?![\p{L}\p{N}_]))|(?<keyword>\b(?:Асинх|Ждать|Процедура|КонецПроцедуры|Функция|КонецФункции|Экспорт|Перем|Знач|Если|Тогда|ИначеЕсли|Иначе|КонецЕсли|Для|Каждого|Из|По|Пока|Цикл|КонецЦикла|Прервать|Продолжить|Возврат|Попытка|Исключение|КонецПопытки|ВызватьИсключение|Новый|Выполнить|Перейти|И|Или|Не|Истина|Ложь|Неопределено|Null|Async|Await|Procedure|EndProcedure|Function|EndFunction|Export|Var|Val|If|Then|ElsIf|Else|EndIf|For|Each|In|To|While|Do|EndDo|Break|Continue|Return|Try|Except|EndTry|Raise|New|Execute|Goto|And|Or|Not|True|False|Undefined)\b)
+'@
+    $builder = [Text.StringBuilder]::new()
+    $offset = 0
+    foreach ($token in [regex]::Matches($Line, $pattern, [Text.RegularExpressions.RegexOptions]::IgnoreCase)) {
+        [void]$builder.Append([Net.WebUtility]::HtmlEncode($Line.Substring($offset, $token.Index - $offset)))
+        $kind = foreach ($group in @('comment', 'directive', 'string', 'number', 'keyword')) {
+            if ($token.Groups[$group].Success) { $group; break }
+        }
+        [void]$builder.Append(('<span class="bsl-{0}">{1}</span>' -f $kind, [Net.WebUtility]::HtmlEncode($token.Value)))
+        $offset = $token.Index + $token.Length
+    }
+    [void]$builder.Append([Net.WebUtility]::HtmlEncode($Line.Substring($offset)))
+    return $builder.ToString()
+}
+
+function Get-RepositoryReviewSourceSide {
+    param([AllowEmptyString()][string]$Text, [Collections.Generic.HashSet[int]]$Changed)
+    $lines = @(if ($Text) { $Text -split '\r?\n' })
+    if ($lines.Count -gt 0 -and $lines[-1] -eq '') { $lines = @($lines | Select-Object -First ($lines.Count - 1)) }
+    $regions = [Collections.Generic.List[object]]::new()
+    $start = 1
+    foreach ($method in @(Get-OneCBslDeclarationRecords -Text $Text)) {
+        if ($method.line -gt $start) { $regions.Add(@{ name = 'Вне методов'; start = $start; end = $method.line - 1 }) }
+        $end = $method.line
+        while ($end -le $lines.Count -and $lines[$end - 1] -notmatch '^\s*(КонецПроцедуры|КонецФункции|EndProcedure|EndFunction)\b') { $end++ }
+        $end = [Math]::Min($end, $lines.Count)
+        $regions.Add(@{ name = $method.name; start = $method.line; end = $end })
+        $start = $end + 1
+    }
+    if ($start -le $lines.Count) { $regions.Add(@{ name = 'Вне методов'; start = $start; end = $lines.Count }) }
+    return @{ lines = $lines; changed = $Changed; regions = $regions.ToArray() }
+}
+
+function Get-RepositoryReviewModules {
+    param([object]$Scope, [string]$Base, [string]$Head)
+    $modules = @{}
+    $pathsByOwner = Get-RepositoryTransferValue -Record $Scope -Name 'modulePaths' -Default @{}
+    if (-not $Base -or -not $Head -or -not $pathsByOwner.Count) { return $modules }
+    $git = (Get-Command git -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+    foreach ($owner in $pathsByOwner.Keys) {
+        $modules[$owner] = @(foreach ($path in $pathsByOwner[$owner]) {
+            try {
+                $diff = Invoke-ItlNativeProcessCapture -FilePath $git -Arguments @('--literal-pathspecs', 'diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--no-color', '--unified=0', $Base, $Head, '--', $path) -TimeoutSeconds 30
+                if ($diff.exitCode -ne 0) { throw $diff.stderr }
+                $beforeMarked = [Collections.Generic.HashSet[int]]::new()
+                $afterMarked = [Collections.Generic.HashSet[int]]::new()
+                foreach ($hunk in [regex]::Matches($diff.stdout, '(?m)^@@ -(?<old>\d+)(?:,(?<oc>\d+))? \+(?<new>\d+)(?:,(?<nc>\d+))? @@')) {
+                    $oldCount = if ($hunk.Groups['oc'].Success) { [int]$hunk.Groups['oc'].Value } else { 1 }
+                    $newCount = if ($hunk.Groups['nc'].Success) { [int]$hunk.Groups['nc'].Value } else { 1 }
+                    $oldStart = [int]$hunk.Groups['old'].Value
+                    $newStart = [int]$hunk.Groups['new'].Value
+                    for ($i = 0; $i -lt $oldCount; $i++) { [void]$beforeMarked.Add($oldStart + $i) }
+                    for ($i = 0; $i -lt $newCount; $i++) { [void]$afterMarked.Add($newStart + $i) }
+                }
+                if (-not ($beforeMarked.Count -or $afterMarked.Count)) { continue }
+                @{
+                    path = $path; base = $Base; head = $Head
+                    before = Get-RepositoryReviewSourceSide -Text (Get-GitBlobTextAtCommit -Commit $Base -RepoPath $path) -Changed $beforeMarked
+                    after = Get-RepositoryReviewSourceSide -Text (Get-GitBlobTextAtCommit -Commit $Head -RepoPath $path) -Changed $afterMarked
+                }
+            } catch {
+                Write-Host "ITL repository transfer BSL review ($path): $($_.Exception.Message)"
+            }
+        })
+    }
+    return $modules
+}
+
+function Add-RepositoryReviewSourceLines {
+    param([Text.StringBuilder]$Html, [object]$Side, [int[]]$Numbers, [string]$Anchor)
+    [void]$Html.Append('<pre class="source-code">')
+    $previous = 0
+    foreach ($number in $Numbers) {
+        if ($previous -and $number -gt $previous + 1) { [void]$Html.Append('<span class="gap">…</span>') }
+        $style = if ($Side.source.changed.Contains($number)) { " changed $($Side.type)" } else { '' }
+        $id = if ($Anchor -and $style) { ' id="' + "$Anchor-$($Side.type)-$number" + '"' } else { '' }
+        [void]$Html.Append(('<code class="line{0}"{3}><span class="line-number">{1}</span>{2}</code>' -f $style, $number, (ConvertTo-RepositoryReviewBsl $Side.source.lines[$number - 1]), $id))
+        $previous = $number
+    }
+    [void]$Html.Append('</pre>')
+}
+
+function ConvertTo-RepositoryReviewModule {
+    param([object]$Module, [string]$Anchor = 'bsl-1-1')
+    $html = [Text.StringBuilder]::new()
+    $path = [Net.WebUtility]::HtmlEncode($Module.path)
+    [void]$html.Append(('<section class="bsl-module"><h3>{0}</h3><p class="provenance">Исходники Git · {1} → {2}</p>' -f $path, $Module.base.Substring(0, 8), $Module.head.Substring(0, 8)))
+    $sides = @(
+        @{ label = 'До'; type = 'before'; source = $Module.before }
+        @{ label = 'После'; type = 'after'; source = $Module.after }
+    )
+    [void]$html.Append('<details class="bsl-expand" data-view="module"><summary>Весь модуль</summary>')
+    foreach ($view in $sides) {
+        if (-not $view.source.lines.Count) { continue }
+        [void]$html.Append(('<details class="bsl-expand"><summary>{0} · {1} строк</summary>' -f $view.label, $view.source.lines.Count))
+        Add-RepositoryReviewSourceLines -Html $html -Side $view -Numbers (1..$view.source.lines.Count) -Anchor $Anchor
+        [void]$html.Append('</details>')
+    }
+    [void]$html.Append('</details>')
+    $methods = [ordered]@{}
+    foreach ($view in $sides) {
+        $changed = $view.source.changed
+        $marked = @($changed | Sort-Object)
+        foreach ($region in $view.source.regions) {
+            $context = [Collections.Generic.SortedSet[int]]::new()
+            foreach ($line in $marked) {
+                if ($line -lt $region.start -or $line -gt $region.end) { continue }
+                $first = [Math]::Max($region.start, $line - 3)
+                $last = [Math]::Min($region.end, $line + 3)
+                $context.UnionWith([int[]]($first..$last))
+            }
+            if ($context.Count) {
+                if (-not $methods.Contains($region.name)) { $methods[$region.name] = $true }
+                $region.firstChanged = @($context | Where-Object { $changed.Contains($_) })[0]
+            }
+            $region.context = [int[]]@($context)
+        }
+    }
+    foreach ($method in $methods.Keys) {
+        $label = [Net.WebUtility]::HtmlEncode($method)
+        [void]$html.Append(('<section class="bsl-method"><h4>{0}</h4>' -f $label))
+        foreach ($view in $sides) {
+            foreach ($region in $view.source.regions) {
+                if ($region.name -ne $method -or -not $region.context.Count) { continue }
+                [void]$html.Append(('<p class="source-label">{0} · <a class="source-jump" href="#{1}-{2}-{3}">Строка {3} в полном модуле</a></p>' -f $view.label, $Anchor, $view.type, $region.firstChanged))
+                Add-RepositoryReviewSourceLines -Html $html -Side $view -Numbers $region.context
+            }
+        }
+        if ($method -ne 'Вне методов') {
+            [void]$html.Append('<details class="bsl-expand" data-view="method"><summary>Весь код метода</summary>')
+            foreach ($view in $sides) {
+                foreach ($region in $view.source.regions) {
+                    if ($region.name -ne $method) { continue }
+                    [void]$html.Append(('<p class="source-label">{0}</p>' -f $view.label))
+                    Add-RepositoryReviewSourceLines -Html $html -Side $view -Numbers ($region.start..$region.end)
+                }
+            }
+            [void]$html.Append('</details>')
+        }
+        [void]$html.Append('</section>')
+    }
+    [void]$html.Append('</section>')
+    return $html.ToString()
+}
+
 function ConvertTo-RepositoryTransferReviewDetails {
     param([object]$Change, [hashtable]$Sides)
     $html = [Text.StringBuilder]::new()
@@ -424,7 +579,7 @@ function ConvertTo-RepositoryTransferReviewDetails {
                 $rowSide = if ($hasTwoSides) { if ($row.sign -eq '<') { 'before' } else { 'after' } } else { $side }
                 $sign = switch ($rowSide) { 'before' { '−' } 'after' { '+' } default { $row.sign } }
                 $codeLine = [regex]::Replace($row.text, '^·+', [Text.RegularExpressions.MatchEvaluator]{ param($match) ' ' * $match.Length })
-                [void]$html.Append(('<code class="line {0}"><span>{1}</span>{2}</code>' -f $rowSide, [Net.WebUtility]::HtmlEncode($sign), [Net.WebUtility]::HtmlEncode($codeLine)))
+                [void]$html.Append(('<code class="line {0}"><span class="line-sign">{1}</span>{2}</code>' -f $rowSide, [Net.WebUtility]::HtmlEncode($sign), (ConvertTo-RepositoryReviewBsl $codeLine)))
             }
             if (-not $code.Count) { [void]$html.Append([Net.WebUtility]::HtmlEncode($line)) }
             [void]$html.AppendLine('</pre></div>')
@@ -443,7 +598,7 @@ function ConvertTo-RepositoryTransferReviewDetails {
 }
 
 function Write-RepositoryTransferReviewHtml {
-    param([object]$Report, [object]$Partition, [string]$Title, [string]$Basis, [string]$TextPath)
+    param([object]$Report, [object]$Partition, [string]$Title, [string]$Basis, [string]$TextPath, [hashtable]$Modules = @{})
     $path = [IO.Path]::ChangeExtension($TextPath, '.html')
     $htmlTitle = [Net.WebUtility]::HtmlEncode($Title)
     $htmlBasis = [Net.WebUtility]::HtmlEncode($Basis)
@@ -469,9 +624,19 @@ function Write-RepositoryTransferReviewHtml {
             $name = [Net.WebUtility]::HtmlEncode($object.Name)
             [void]$nav.AppendLine(('<a data-object="{0}" href="#object-{0}">{1}</a>' -f $number, $name))
             [void]$content.AppendLine(('<details data-object="{0}" id="object-{0}"{2}><summary>{1}</summary><div class="details">' -f $number, $name, $group.open))
+            $hasSource = $Modules.ContainsKey($object.Name) -and $Modules[$object.Name].Count -gt 0
+            if ($hasSource) {
+                $moduleNumber = 0
+                foreach ($module in $Modules[$object.Name]) {
+                    $moduleNumber++
+                    [void]$content.Append((ConvertTo-RepositoryReviewModule -Module $module -Anchor "bsl-$number-$moduleNumber"))
+                }
+                [void]$content.AppendLine('<details class="bsl-expand"><summary>Сравнение Конфигуратора</summary><div class="details">')
+            }
             foreach ($change in $object.Group) {
                 [void]$content.Append((ConvertTo-RepositoryTransferReviewDetails -Change $change -Sides $sides))
             }
+            if ($hasSource) { [void]$content.AppendLine('</div></details>') }
             [void]$content.AppendLine('</div></details>')
         }
         [void]$nav.AppendLine('</details>')
@@ -484,8 +649,8 @@ function Write-RepositoryTransferReviewHtml {
     }
     $style = @'
 <style>
-:root{color-scheme:light dark;--page:#f4f6fb;--card:#fff;--text:#17233c;--muted:#4b5a72;--stroke:#dbe2ef;--accent:#184ca8;--before:#fee7e7;--before-text:#8c1d27;--after:#ddf6e8;--after-text:#145537}
-@media(prefers-color-scheme:dark){:root{--page:#111928;--card:#19243a;--text:#eff4ff;--muted:#b0bfd8;--stroke:#34435f;--accent:#a9c5ff;--before:#48262f;--before-text:#ffb5bb;--after:#1c3e36;--after-text:#a7e8c5}}
+:root{color-scheme:light dark;--page:#f4f6fb;--card:#fff;--text:#17233c;--muted:#4b5a72;--stroke:#dbe2ef;--accent:#184ca8;--before:#fee7e7;--before-text:#8c1d27;--after:#ddf6e8;--after-text:#145537;--keyword:#6731a6;--string:#8b330e;--comment:#4e6d50;--number:#155ca1}
+@media(prefers-color-scheme:dark){:root{--page:#111928;--card:#19243a;--text:#eff4ff;--muted:#b0bfd8;--stroke:#34435f;--accent:#a9c5ff;--before:#48262f;--before-text:#ffb5bb;--after:#1c3e36;--after-text:#a7e8c5;--keyword:#dfbaff;--string:#ffbf91;--comment:#a3d8a1;--number:#8bd5ff}}
 *{box-sizing:border-box}body{margin:0;background:var(--page);color:var(--text);font:15px/1.5 system-ui,sans-serif}
 .wrapper{max-width:1450px;margin:auto;padding:30px clamp(16px,4vw,48px)}
 header{border-bottom:1px solid var(--stroke);padding-bottom:20px;margin-bottom:24px}
@@ -504,8 +669,18 @@ details:target{outline:2px solid var(--accent)}summary{cursor:pointer;padding:12
 .tag{font-weight:500;color:var(--accent);margin-right:5px}
 .hunk{margin:8px 0;border:1px solid var(--stroke);border-radius:7px;overflow:hidden}.hunk p{margin:0;padding:4px 8px;color:var(--muted);background:var(--page)}
 .hunk pre{margin:0;padding:0 0 3px;white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.45 Consolas,monospace}
-.line{display:block;padding:2px 6px}.line span{display:inline-block;width:2ch;font-weight:700}
+.line{display:block;padding:2px 6px}.line-sign{display:inline-block;width:2ch;font-weight:700}
 .before{background:var(--before);color:var(--before-text)}.after{background:var(--after);color:var(--after-text)}
+.bsl-module h3{margin:4px 0;font:600 14px/1.5 system-ui,sans-serif;overflow-wrap:anywhere}
+.provenance,.source-label{margin:6px 0;color:var(--muted);font-size:13px}
+.bsl-method{padding:10px 0 14px;border-top:1px solid var(--stroke)}.bsl-method h4{margin:0 0 6px;font-size:16px;overflow-wrap:anywhere}
+.bsl-expand{margin:8px 0}.bsl-expand>summary{padding:7px 10px}.bsl-expand>pre,.bsl-expand>p,.bsl-expand>details{margin:6px 8px}
+.source-code{margin:0;border:1px solid var(--stroke);border-radius:7px;padding:4px 0;overflow:auto;max-height:70vh;color:var(--text);font:13px/1.5 Consolas,monospace}
+.source-code .line{min-width:max-content;border-left:3px solid transparent;padding:1px 7px 1px 4px}
+.source-code .changed.before{border-color:var(--before-text)}.source-code .changed.after{border-color:var(--after-text)}
+.source-code .changed{color:inherit}.line-number{display:inline-block;width:7ch;text-align:right;padding-right:2ch;color:var(--muted);user-select:none}.gap{display:block;padding-left:2ch;color:var(--muted)}
+.source-code .line:target{outline:2px solid var(--accent);outline-offset:-2px;scroll-margin-block:14px}
+.bsl-keyword,.bsl-directive{color:var(--keyword);font-weight:600}.bsl-string{color:var(--string)}.bsl-comment{color:var(--comment);font-style:italic}.bsl-number{color:var(--number)}
 .legend{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 13px}.legend span{padding:3px 7px;border-radius:4px}
 footer{display:flex;flex-wrap:wrap;gap:12px;border-top:1px solid var(--stroke);padding-top:12px}
 [hidden]{display:none!important}:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
@@ -528,6 +703,11 @@ search.addEventListener('input', () => {
   document.querySelector('#no-matches').hidden = !entries.length || entries.some(entry => !entry.hidden);
 });
 for (const link of links) link.addEventListener('click', () => document.querySelector(link.hash).open = true);
+for (const link of document.querySelectorAll('.source-jump')) link.addEventListener('click', () => {
+  for (let parent = document.querySelector(link.hash).parentElement; parent; parent = parent.parentElement) {
+    if (parent.tagName === 'DETAILS') parent.open = true;
+  }
+});
 </script>
 '@
     $document = @"
@@ -644,49 +824,60 @@ function Get-RepositoryTransferDecisionOptions {
     param([string]$Situation)
     $options = switch ($Situation) {
         'review' {
-            'Принять показанный состав. В хранилище попадут только перечисленные правки. После помещения захваты этих объектов будут сняты.'
-            'Пересмотреть состав. Перенос вернётся в ветку на исправление. Следующая попытка потребует нового просмотра и проверки захватов.'
+            @{ action = 'approve'; label = 'Принять показанный состав'; effect = 'В хранилище попадут только перечисленные правки. После помещения захваты этих объектов будут сняты.' }
+            @{ action = 'reconsider'; label = 'Пересмотреть состав'; effect = 'Перенос вернётся в ветку на исправление. Следующая попытка потребует нового просмотра и проверки захватов.' }
         }
         'excluded' {
-            'Игнорировать отличия вне состава и продолжить. В хранилище попадут только показанные правки. Захваты помещённых объектов снимутся. Исключённые объекты сохранят содержимое текущей версии и свои захваты. Если среди исключений есть зависимость задачи, она тоже не попадёт в версию.'
-            'Пересмотреть состав. Включите только необходимые зависимости задачи, затем проверьте захваты и просмотрите новый результат.'
+            @{
+                action = 'ignore-exclusions'; label = 'Игнорировать отличия вне состава и продолжить'
+                effect = 'В хранилище попадут только показанные правки. Захваты помещённых объектов снимутся. Исключённые объекты сохранят содержимое текущей версии и свои захваты.'
+                risk = 'Если среди исключений есть зависимость задачи, она тоже не попадёт в версию.'
+            }
+            @{ action = 'reconsider'; label = 'Пересмотреть состав'; effect = 'Включите только необходимые зависимости задачи, затем проверьте захваты и просмотрите новый результат.' }
         }
         'checks' {
-            'Выполнить проверки. Перенос продолжится после успешных проверок ветки и дымового сценария.'
-            'Поместить изменения как есть. В хранилище попадёт проверенный по составу результат без проверок ветки и дымового сценария. Ошибка поведения может остаться незамеченной.'
+            @{ action = 'check'; label = 'Выполнить проверки'; effect = 'Перенос продолжится после успешных проверок ветки и дымового сценария.' }
+            @{ action = 'as-is'; label = 'Поместить изменения как есть'; effect = 'В хранилище попадёт проверенный по составу результат без проверок ветки и дымового сценария.'; risk = 'Ошибка поведения может остаться незамеченной.' }
         }
         'smoke-failed' {
-            'Исправить ветку и повторить перенос. Потребуется новый просмотр. Текущий результат остаётся в подключённой ИБ до замены.'
-            'Поместить изменения как есть. В хранилище попадёт проверенный по составу результат с известной ошибкой дымового сценария.'
+            @{ action = 'fix-branch'; label = 'Исправить ветку и повторить перенос'; effect = 'Потребуется новый просмотр. Текущий результат остаётся в подключённой ИБ до замены.' }
+            @{ action = 'as-is'; label = 'Поместить изменения как есть'; effect = 'В хранилище попадёт проверенный по составу результат с известной ошибкой дымового сценария.' }
         }
         'smoke-unavailable' {
-            'Повторить дымовую проверку после устранения причины. Помещение будет отложено до получения результата.'
-            'Поместить по решению пользователя. В хранилище попадёт проверенный по составу результат, но работа сценария в подключённой ИБ останется неподтверждённой.'
+            @{ action = 'retry-smoke'; label = 'Повторить дымовую проверку после устранения причины'; effect = 'Помещение будет отложено до получения результата.' }
+            @{ action = 'commit-by-human'; label = 'Поместить по решению пользователя'; effect = 'В хранилище попадёт проверенный по составу результат.'; risk = 'Работа сценария в подключённой ИБ останется неподтверждённой.' }
         }
         'applied-mismatch' {
-            'Устранить расхождение в подключённой ИБ и повторить apply. Если подтверждён согласованный результат, workflow продолжит с обновления ИБ. Если восстановлено состояние до загрузки, workflow заново загрузит файлы задачи.'
-            'Исключить спорный объект и подготовить перенос заново. Сначала восстановите проверенное состояние ИБ и отмените текущую попытку. В версию войдёт только новый согласованный состав, поэтому задача может быть перенесена частично.'
+            @{ action = 'retry-apply'; label = 'Устранить расхождение в подключённой ИБ и повторить apply'; effect = 'Если подтверждён согласованный результат, workflow продолжит с обновления ИБ. Если восстановлено состояние до загрузки, workflow заново загрузит файлы задачи.' }
+            @{ action = 'exclude-object'; label = 'Исключить спорный объект и подготовить перенос заново'; effect = 'Сначала восстановите проверенное состояние ИБ и отмените текущую попытку. В версию войдёт только новый согласованный состав.'; risk = 'Задача может быть перенесена частично.' }
         }
         'source-changed' {
-            'Уточнить происхождение расхождений и привести подключённую ИБ к ожидаемому состоянию, сохранив работу коллег. После повторной сверки перенос сможет продолжиться.'
-            'Пересмотреть состав после согласования правок в ИБ. Потребуются новое сравнение и подтверждение. До этого задача в хранилище не попадёт.'
+            @{ action = 'restore-source'; label = 'Уточнить происхождение расхождений и привести подключённую ИБ к ожидаемому состоянию, сохранив работу коллег'; effect = 'После повторной сверки перенос сможет продолжиться.' }
+            @{ action = 'reconsider'; label = 'Пересмотреть состав после согласования правок в ИБ'; effect = 'Потребуются новое сравнение и подтверждение. До этого задача в хранилище не попадёт.' }
         }
         'repository-advanced' {
-            'Учесть новые версии хранилища и подготовить новый перенос. Если задача уже загружена в подключённую ИБ, сначала согласуйте, как сохранить эти правки. Понадобятся новое сравнение и подтверждение.'
+            @{ action = 'prepare-again'; label = 'Учесть новые версии хранилища и подготовить новый перенос'; effect = 'Если задача уже загружена в подключённую ИБ, сначала согласуйте, как сохранить эти правки. Понадобятся новое сравнение и подтверждение.' }
         }
         'commit-ambiguous' {
-            'Сверить историю и содержимое версий. Если нужная версия уже создана, фиксируем её результат без повторного помещения. Если её нет, дальнейший перенос требует свежего сравнения.'
-            'Разобрать кандидатов с владельцем хранилища. Повторное помещение до сверки может создать лишнюю версию.'
+            @{ action = 'verify-history'; label = 'Сверить историю и содержимое версий'; effect = 'Если нужная версия уже создана, фиксируем её результат без повторного помещения. Если её нет, дальнейший перенос требует свежего сравнения.' }
+            @{ action = 'inspect-with-owner'; label = 'Разобрать кандидатов с владельцем хранилища'; effect = 'Повторное помещение до сверки может создать лишнюю версию.' }
         }
     }
     $defer = switch ($Situation) {
-        'commit-ambiguous' { 'Отложить. Уже созданные версии сохранятся. Точный итог помещения пока неизвестен.' }
+        'commit-ambiguous' { 'Уже созданные версии сохранятся. Точный итог помещения пока неизвестен.' }
         { $_ -in @('applied-mismatch', 'smoke-failed', 'smoke-unavailable', 'source-changed', 'repository-advanced') } {
-            'Отложить. Команда не создаст новую версию. Текущее содержимое подключённой ИБ и захваты сохранятся.'
+            'Команда не создаст новую версию. Текущее содержимое подключённой ИБ и захваты сохранятся.'
         }
-        default { 'Отложить. Новая версия не создаётся, захваты сохраняются.' }
+        default { 'Новая версия не создаётся, захваты сохраняются.' }
     }
-    return @($options) + @($defer)
+    return @($options) + @{ action = 'defer'; label = 'Отложить'; effect = $defer }
+}
+
+function Format-RepositoryTransferDecisionOptions {
+    param([string]$Situation)
+    foreach ($option in (Get-RepositoryTransferDecisionOptions -Situation $Situation)) {
+        "$($option.label). $($option.effect)$(if ($option.ContainsKey('risk')) { ' ' + $option.risk })"
+    }
 }
 
 function Write-RepositoryTransferReport {
@@ -707,7 +898,7 @@ function Write-RepositoryTransferReport {
     if ($situation) {
         $lines.Add('')
         $lines.Add('Варианты дальнейших действий')
-        foreach ($option in (Get-RepositoryTransferDecisionOptions -Situation $situation)) { $lines.Add("- $option") }
+        foreach ($option in (Format-RepositoryTransferDecisionOptions -Situation $situation)) { $lines.Add("- $option") }
     }
     Write-AndSetRunUserReport -Lines $lines
 }
@@ -758,13 +949,13 @@ function Invoke-RepositoryTransferPrepare {
         $attempt = [int](Get-RepositoryTransferValue -Record $Existing -Name 'attempt' -Default 1) + 1
         $base = [int](Get-RepositoryTransferValue -Record $applied -Name 'baseVersion' -Default 0)
         if ($latest -ne $base) {
-            Set-RunFailureContext -Category 'source-integrity' -RequiredAction ((Get-RepositoryTransferDecisionOptions -Situation 'repository-advanced') -join "`n")
+            Set-RunFailureContext -Category 'source-integrity' -RequiredAction ((Format-RepositoryTransferDecisionOptions -Situation 'repository-advanced') -join "`n")
             throw "REPOSITORY_TRANSFER_REPOSITORY_ADVANCED: the repository moved from version $base to $latest while the first CF is applied but not committed."
         }
         Set-RunStage -Stage 'repository-transfer.probe' -Detail 'Checking that the source infobase still holds only the first applied CF.'
         $probe = Test-RepositoryTransferAppliedResult -Record $applied -ReportPath (Join-Path $workRoot 'probe-applied.txt')
         if (-not $probe.matches) {
-            Set-RunFailureContext -Category 'source-integrity' -RequiredAction ((Get-RepositoryTransferDecisionOptions -Situation 'source-changed') -join "`n")
+            Set-RunFailureContext -Category 'source-integrity' -RequiredAction ((Format-RepositoryTransferDecisionOptions -Situation 'source-changed') -join "`n")
             throw "REPOSITORY_TRANSFER_FOREIGN_CHANGES: the source infobase differs from the first applied CF. Report: $($probe.path)"
         }
     } else {
@@ -772,7 +963,7 @@ function Invoke-RepositoryTransferPrepare {
         Set-RunStage -Stage 'repository-transfer.probe' -Detail 'Checking the source infobase for uncommitted changes.'
         $probe = Invoke-RepositoryTransferCompare -FirstVersion $latest -ReportPath (Join-Path $workRoot 'probe-repository.txt')
         if (-not $probe.empty) {
-            Set-RunFailureContext -Category 'source-integrity' -RequiredAction ((Get-RepositoryTransferDecisionOptions -Situation 'source-changed') -join "`n")
+            Set-RunFailureContext -Category 'source-integrity' -RequiredAction ((Format-RepositoryTransferDecisionOptions -Situation 'source-changed') -join "`n")
             throw "REPOSITORY_TRANSFER_FOREIGN_CHANGES: the source infobase differs from repository version $latest. Report: $($probe.path)"
         }
     }
@@ -791,9 +982,11 @@ function Invoke-RepositoryTransferPrepare {
     $totalReviewPath = ''
     $nowReviewPath = ''
     try {
-        $totalReviewPath = Write-RepositoryTransferReviewHtml -Report $total -Partition $partition -Title 'Итог относительно хранилища' -Basis "Версия хранилища $latest и CF ветки" -TextPath $totalReportPath
+        $totalModules = Get-RepositoryReviewModules -Scope $scope -Base ([string](Get-RepositoryTransferValue -Record $scope -Name 'baseCommit' -Default '')) -Head $result.head
+        $totalReviewPath = Write-RepositoryTransferReviewHtml -Report $total -Partition $partition -Title 'Итог относительно хранилища' -Basis "Версия хранилища $latest и CF ветки" -TextPath $totalReportPath -Modules $totalModules
         $nowReviewPath = if ($null -ne $applied) {
-            Write-RepositoryTransferReviewHtml -Report $now -Partition $nowPartition -Title 'Изменения в подключённой ИБ' -Basis 'Текущая конфигурация подключённой ИБ и CF ветки' -TextPath $nowReportPath
+            $nowModules = Get-RepositoryReviewModules -Scope $scope -Base ([string](Get-RepositoryTransferValue -Record $applied -Name 'head' -Default '')) -Head $result.head
+            Write-RepositoryTransferReviewHtml -Report $now -Partition $nowPartition -Title 'Изменения в подключённой ИБ' -Basis 'Текущая конфигурация подключённой ИБ и CF ветки' -TextPath $nowReportPath -Modules $nowModules
         } else { $totalReviewPath }
     } catch {
         Write-Host "ITL repository transfer HTML report: $($_.Exception.Message)"
@@ -891,7 +1084,7 @@ function Invoke-RepositoryTransferApply {
             [pscustomobject]@{ matches = $baseline.empty; path = $baseline.path }
         }
         if (-not $probe.matches) {
-            Set-RunFailureContext -Category 'source-integrity' -RequiredAction ((Get-RepositoryTransferDecisionOptions -Situation 'source-changed') -join "`n")
+            Set-RunFailureContext -Category 'source-integrity' -RequiredAction ((Format-RepositoryTransferDecisionOptions -Situation 'source-changed') -join "`n")
             throw "REPOSITORY_TRANSFER_FOREIGN_CHANGES: the source infobase changed after the review. Report: $($probe.path)"
         }
         if ([bool]$record['rootRequired']) {
@@ -915,7 +1108,7 @@ function Invoke-RepositoryTransferApply {
             if (-not $basis.matches) {
                 $record['lastError'] = "the source infobase matches neither the reviewed result nor its pre-load basis; report: $($basis.path)"
                 Save-RepositoryTransferRecord -State $State -Record $record
-                Set-RunFailureContext -Category 'source-integrity' -RequiredAction ((Get-RepositoryTransferDecisionOptions -Situation 'applied-mismatch') -join "`n")
+                Set-RunFailureContext -Category 'source-integrity' -RequiredAction ((Format-RepositoryTransferDecisionOptions -Situation 'applied-mismatch') -join "`n")
                 throw "REPOSITORY_TRANSFER_APPLY_UNKNOWN: $($record['lastError']). A human decides how to continue or cancels."
             }
             Assert-RepositoryTransferMaterialUnchanged -State $State -Record $record -WorkRoot $workRoot
@@ -928,14 +1121,14 @@ function Invoke-RepositoryTransferApply {
         if (-not $after.matches) {
             $record['lastError'] = "after the load the main configuration differs from the reviewed result ($($after.differences -join ', ')); report: $($after.path)"
             Save-RepositoryTransferRecord -State $State -Record $record
-            Set-RunFailureContext -Category 'source-integrity' -RequiredAction ((Get-RepositoryTransferDecisionOptions -Situation 'applied-mismatch') -join "`n")
+            Set-RunFailureContext -Category 'source-integrity' -RequiredAction ((Format-RepositoryTransferDecisionOptions -Situation 'applied-mismatch') -join "`n")
             throw "REPOSITORY_TRANSFER_APPLY_MISMATCH: $($record['lastError'])."
         }
     }
     Set-RunStage -Stage 'repository-transfer.update-db' -Detail 'Updating the database configuration of the source infobase.'
     Invoke-RepositoryTransferDesigner -DesignerArgs @('/UpdateDBCfg') | Out-Null
     $record['applied'] = [ordered]@{
-        cfCopyPath = $record['cfCopyPath']; cfSha256 = $record['cfSha256']; baseVersion = $record['baseVersion']
+        cfCopyPath = $record['cfCopyPath']; cfSha256 = $record['cfSha256']; baseVersion = $record['baseVersion']; head = $record['head']
         objects = @($record['objects']); fullObjects = @($record['fullObjects']); rootRequired = $record['rootRequired']
         excludedDifferences = @(Get-RepositoryTransferValue -Record $record -Name 'excludedDifferences' -Default @())
         at = (Get-Date).ToString('o')
@@ -990,7 +1183,7 @@ function Invoke-RepositoryTransferCommit {
     }
     Assert-RepositoryTransferStage -Record $record -Allowed @('smoke-passed', 'smoke-skipped', 'smoke-unavailable', 'committing') -Step 'commit'
     if ([string]$record['stage'] -eq 'smoke-unavailable' -and $RepositoryTransferDecidedBy -ne 'human') {
-        Set-RunFailureContext -Category 'source-integrity' -RequiredAction ((Get-RepositoryTransferDecisionOptions -Situation 'smoke-unavailable') -join "`n")
+        Set-RunFailureContext -Category 'source-integrity' -RequiredAction ((Format-RepositoryTransferDecisionOptions -Situation 'smoke-unavailable') -join "`n")
         throw 'REPOSITORY_TRANSFER_HUMAN_REVIEW_REQUIRED: the smoke scenario was unavailable; commit needs -RepositoryTransferDecidedBy human.'
     }
     $workRoot = Get-RepositoryTransferWorkRoot -State $State
@@ -999,27 +1192,27 @@ function Invoke-RepositoryTransferCommit {
         if (-not $RepositoryTransferComment) { throw 'REPOSITORY_TRANSFER_COMMENT_REQUIRED: pass -RepositoryTransferComment "<issue>: <title>" or a short task description.' }
         $latest = Get-RepositoryTransferLatestVersion -Hint ([int]$record['baseVersion']) -WorkRoot $workRoot
         if ($latest -ne [int]$record['baseVersion']) {
-            Set-RunFailureContext -Category 'source-integrity' -RequiredAction ((Get-RepositoryTransferDecisionOptions -Situation 'repository-advanced') -join "`n")
+            Set-RunFailureContext -Category 'source-integrity' -RequiredAction ((Format-RepositoryTransferDecisionOptions -Situation 'repository-advanced') -join "`n")
             throw "REPOSITORY_TRANSFER_REPOSITORY_ADVANCED: repository version $latest appeared before the commit. A human decides how to continue."
         }
         $record['commitComment'] = $RepositoryTransferComment
     } else {
         $found = @(Find-RepositoryTransferCommittedVersion -Record $record -WorkRoot $workRoot)
         if ($found.Count -gt 1) {
-            Set-RunFailureContext -Category 'source-integrity' -RequiredAction ((Get-RepositoryTransferDecisionOptions -Situation 'commit-ambiguous') -join "`n")
+            Set-RunFailureContext -Category 'source-integrity' -RequiredAction ((Format-RepositoryTransferDecisionOptions -Situation 'commit-ambiguous') -join "`n")
             throw "REPOSITORY_TRANSFER_COMMIT_AMBIGUOUS: versions $(@($found.version) -join ', ') match this transfer. A human chooses the version."
         }
         if ($found.Count -eq 0) {
             $latest = Get-RepositoryTransferLatestVersion -Hint ([int]$record['baseVersion']) -WorkRoot $workRoot
             if ($latest -ne [int]$record['baseVersion']) {
-                Set-RunFailureContext -Category 'source-integrity' -RequiredAction ((Get-RepositoryTransferDecisionOptions -Situation 'commit-ambiguous') -join "`n")
+                Set-RunFailureContext -Category 'source-integrity' -RequiredAction ((Format-RepositoryTransferDecisionOptions -Situation 'commit-ambiguous') -join "`n")
                 throw "REPOSITORY_TRANSFER_COMMIT_AMBIGUOUS: repository version $latest exists but does not match this transfer. A human decides."
             }
         }
     }
     $probe = Test-RepositoryTransferAppliedResult -Record $record -ReportPath (Join-Path $workRoot 'commit-probe.txt')
     if (-not $probe.matches) {
-        Set-RunFailureContext -Category 'source-integrity' -RequiredAction ((Get-RepositoryTransferDecisionOptions -Situation 'source-changed') -join "`n")
+        Set-RunFailureContext -Category 'source-integrity' -RequiredAction ((Format-RepositoryTransferDecisionOptions -Situation 'source-changed') -join "`n")
         throw "REPOSITORY_TRANSFER_FOREIGN_CHANGES: the source infobase changed after the application. Report: $($probe.path)"
     }
     if ($found.Count -eq 1) { return (Complete-RepositoryTransferCommit -State $State -Record $record -Version $found[0] -WorkRoot $workRoot) }
@@ -1029,7 +1222,7 @@ function Invoke-RepositoryTransferCommit {
     Invoke-RepositoryTransferDesigner -Repository -DesignerArgs @('/ConfigurationRepositoryCommit', '-Objects', $listPath, '-comment', [string]$record['commitComment']) | Out-Null
     $found = @(Find-RepositoryTransferCommittedVersion -Record $record -WorkRoot $workRoot)
     if ($found.Count -ne 1) {
-        Set-RunFailureContext -Category 'source-integrity' -RequiredAction ((Get-RepositoryTransferDecisionOptions -Situation 'commit-ambiguous') -join "`n")
+        Set-RunFailureContext -Category 'source-integrity' -RequiredAction ((Format-RepositoryTransferDecisionOptions -Situation 'commit-ambiguous') -join "`n")
         throw "REPOSITORY_TRANSFER_COMMIT_UNCONFIRMED: expected one matching version after $($record['baseVersion']), found $($found.Count). Repeat commit to reconcile."
     }
     Complete-RepositoryTransferCommit -State $State -Record $record -Version $found[0] -WorkRoot $workRoot
@@ -1039,7 +1232,7 @@ function Complete-RepositoryTransferCommit {
     param([object]$State, [Collections.IDictionary]$Record, [object]$Version, [string]$WorkRoot)
     $check = Invoke-RepositoryTransferCompare -FirstVersion ([int]$Version.version) -ReportPath (Join-Path $WorkRoot 'committed-vs-main.txt')
     if (-not $check.empty) {
-        Set-RunFailureContext -Category 'source-integrity' -RequiredAction ((Get-RepositoryTransferDecisionOptions -Situation 'commit-ambiguous') -join "`n")
+        Set-RunFailureContext -Category 'source-integrity' -RequiredAction ((Format-RepositoryTransferDecisionOptions -Situation 'commit-ambiguous') -join "`n")
         throw "REPOSITORY_TRANSFER_COMMIT_INCOMPLETE: version $($Version.version) differs from the source infobase. Report: $($check.path)"
     }
     $Record['committedVersion'] = [int]$Version.version
@@ -1144,7 +1337,7 @@ function Invoke-RepositoryTransfer {
                 'scope-assessment'
             } else {
                 $lines.Add('')
-                foreach ($option in (Get-RepositoryTransferDecisionOptions -Situation 'checks')) { $lines.Add("- $option") }
+                foreach ($option in (Format-RepositoryTransferDecisionOptions -Situation 'checks')) { $lines.Add("- $option") }
                 $lines.Add('Запустить проверки перед переносом или поместить изменения как есть, без проверок ветки и дымовой проверки?')
                 'decision-required'
             }
