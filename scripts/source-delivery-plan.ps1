@@ -139,7 +139,9 @@ function Save-DeliveryStageEvidence {
         [Parameter(Mandatory = $true)][object]$Stage,
         [Parameter(Mandatory = $true)][string]$CandidateCommit,
         [Parameter(Mandatory = $true)][string]$CandidateTree,
-        [string]$ProofPath = ""
+        [string]$ProofPath = "",
+        [object]$RetainedExtension,
+        [string]$SupportingJUnitPath
     )
     $path = Get-DeliveryStageEvidencePath -StageId ([string]$Stage.id) -Fingerprint ([string]$Stage.inputFingerprint)
     if (Test-Path -LiteralPath $path -PathType Leaf) {
@@ -170,6 +172,13 @@ function Save-DeliveryStageEvidence {
         candidate = [ordered]@{ commit=$CandidateCommit; tree=$CandidateTree }
         proof = $proof
         savedAt = [DateTime]::UtcNow.ToString("o")
+    }
+    if ($RetainedExtension) {
+        $junit = Join-Path $directory 'junit.xml'
+        Copy-Item -LiteralPath $SupportingJUnitPath -Destination $junit -Force
+        if ((Get-DeliveryFileSha256 -Path $junit) -cne [string]$RetainedExtension.junitSha256 -or
+            $proof.sha256 -cne [string]$RetainedExtension.evidenceSha256) { throw 'Retained extension proof changed during sealing.' }
+        $record['retainedExtension'] = $RetainedExtension
     }
     $temporary = "$path.$([guid]::NewGuid().ToString('N')).tmp"
     [IO.File]::WriteAllText($temporary, (($record | ConvertTo-Json -Depth 12) + [Environment]::NewLine), [Text.UTF8Encoding]::new($false))
@@ -597,7 +606,7 @@ function Save-DeliveryPlanGateEvidence {
     $candidateCommit = [string]$Plan.candidate.commit; $candidateTree = [string]$Plan.candidate.tree
     $releaseSummary = $null
     if ($Mode -eq "Release" -and [string]$summary.e2eReportPath -and (Test-Path -LiteralPath ([string]$summary.e2eReportPath) -PathType Leaf)) {
-        $releaseSummary = Get-Content -LiteralPath ([string]$summary.e2eReportPath) -Raw -Encoding UTF8 | ConvertFrom-Json
+        $releaseSummary = Get-Content -LiteralPath ([string]$summary.e2eReportPath) -Raw -Encoding UTF8 | ConvertFrom-DeliveryProofJson
     }
     foreach ($stage in @($Plan.stages | Where-Object mode -eq $Mode)) {
         $proofPath = $summaryPath
@@ -610,6 +619,22 @@ function Save-DeliveryPlanGateEvidence {
             if ([string]$nested.Value.evidencePath) { $proofPath = [string]$nested.Value.evidencePath }
         }
         [void](Save-DeliveryStageEvidence -Stage $stage -CandidateCommit $candidateCommit -CandidateTree $candidateTree -ProofPath $proofPath)
+    }
+    if ($releaseSummary -and [string]$releaseSummary.status -ceq 'passed' -and [string]$summary.status -ceq 'passed' -and
+        $releaseSummary.PSObject.Properties['retainedExtensionProducer'] -and $releaseSummary.retainedExtensionProducer) {
+        try {
+            . (Join-Path $PSScriptRoot 'release-e2e/retained-extension-proof.ps1')
+            $producer = $releaseSummary.retainedExtensionProducer
+            $stage = $releaseSummary.stages.'extension-smoke'
+            if ([string]$producer.sourceCommit -ceq $candidateCommit -and [string]$producer.sourceTree -ceq $candidateTree -and
+                [string]$stage.status -ceq 'passed' -and [string]$stage.evidenceSha256 -ceq [string]$producer.evidenceSha256 -and
+                [string]$releaseSummary.retainedExtensionKey -ceq (Get-RetainedExtensionDigest $producer) -and
+                (Get-DeliveryFileSha256 -Path ([string]$stage.evidencePath)) -ceq [string]$producer.evidenceSha256) {
+                $retainedStage = @{id='release.retained-extension-smoke'; version=1; inputFingerprint=[string]$releaseSummary.retainedExtensionKey}
+                [void](Save-DeliveryStageEvidence -Stage $retainedStage -CandidateCommit $candidateCommit -CandidateTree $candidateTree `
+                    -ProofPath ([string]$stage.evidencePath) -RetainedExtension $producer -SupportingJUnitPath ([string]$releaseSummary.retainedExtensionJUnitPath))
+            }
+        } catch { Write-Warning 'Could not seal retained extension evidence. Current Release qualification is still valid.' }
     }
 }
 

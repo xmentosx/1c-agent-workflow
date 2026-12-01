@@ -1003,7 +1003,9 @@ $script:DeliveryRunHotIndexLockTimeoutMilliseconds = 30000
 . (Join-Path $PSScriptRoot 'source-proof-json.ps1')
 
 function Get-DeliveryRunHotIndexPath {
-    return Join-Path (Get-DeliveryCommonGitDirectory) "itl\run-index\v1\hot.json"
+    param([string]$CommonGitDirectory)
+    if (-not $CommonGitDirectory) { $CommonGitDirectory = Get-DeliveryCommonGitDirectory }
+    return Join-Path $CommonGitDirectory "itl\run-index\v1\hot.json"
 }
 
 function Get-DeliveryRunHotIndexPendingRoot {
@@ -1158,10 +1160,11 @@ function Write-DeliveryRunHotIndex {
 }
 
 function Read-DeliveryRunHotIndex {
-    param([switch]$IgnoreSourceStamp)
-    $path = Get-DeliveryRunHotIndexPath
+    param([switch]$IgnoreSourceStamp, [string]$CommonGitDirectory)
+    if (-not $CommonGitDirectory) { $CommonGitDirectory = Get-DeliveryCommonGitDirectory }
+    $path = Get-DeliveryRunHotIndexPath -CommonGitDirectory $CommonGitDirectory
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return [pscustomobject]@{ status="missing"; path=$path; index=$null } }
-    $pendingRoot = Get-DeliveryRunHotIndexPendingRoot
+    $pendingRoot = Join-Path (Split-Path -Parent $path) 'pending'
     if ((Test-Path -LiteralPath $pendingRoot -PathType Container) -and
         $null -ne (Get-ChildItem -LiteralPath $pendingRoot -File -Filter '*.pending' -ErrorAction SilentlyContinue | Select-Object -First 1)) {
         return [pscustomobject]@{ status="stale"; path=$path; index=$null; error='pending raw run records require serialized repair' }
@@ -1173,7 +1176,7 @@ function Read-DeliveryRunHotIndex {
             [int64]$index.validRunCount -lt @($index.entries).Count -or [string]$index.contentSha256 -notmatch '^[a-f0-9]{64}$') { throw "unsupported or inconsistent index schema" }
         if ([string]$index.contentSha256 -cne (Get-DeliveryRunHotIndexContentSha256 -Index $index) -and
             [string]$index.contentSha256 -cne (Get-DeliveryRunHotIndexContentSha256 -Index $index -LegacyCore)) { throw "SHA-mismatched index schema" }
-        $runRoot = Join-Path (Get-DeliveryCommonGitDirectory) "itl\runs"
+        $runRoot = Join-Path $CommonGitDirectory 'itl/runs'
         if ([IO.Path]::GetFullPath([string]$index.sourceDirectory) -cne [IO.Path]::GetFullPath($runRoot)) { throw "source directory mismatch" }
         if (-not $IgnoreSourceStamp) {
             $actualStamp = if (Test-Path -LiteralPath $runRoot -PathType Container) { (Get-Item -LiteralPath $runRoot).LastWriteTimeUtc.ToString("o") } else { "" }
@@ -1400,6 +1403,9 @@ function Write-DeliveryRunRecord {
                 invalidatedStages = @($e2e.invalidatedStages)
                 invalidationDetails = $(if ($e2e.PSObject.Properties["invalidationDetails"]) { @($e2e.invalidationDetails) } else { @() })
                 slowestStages = @($e2eStages | Where-Object execution -eq "executed" | Sort-Object durationMs -Descending | Select-Object -First 5)
+            }
+            if ($e2e.PSObject.Properties['retainedExtensionKey']) {
+                $releaseE2E | Add-Member -NotePropertyName retainedExtensionKey -NotePropertyValue ([string]$e2e.retainedExtensionKey)
             }
         } catch { $releaseE2E = $null }
     }
