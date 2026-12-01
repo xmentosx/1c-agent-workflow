@@ -189,7 +189,7 @@
         $required = '1c-code-metadata-mcp'
         $references = @(
             'itl-ref-erppm5-lts-code-23b7d7a290ac','itl-ref-erppm5-lts-graph-b29e9b43d886',
-            'itl-ref-erppm4-code-5d0570e00cf6','itl-ref-erppm4-graph-74a09d9899ab',
+            'itl-ref-pm4-corp-code-5d0570e00cf6','itl-ref-pm4-corp-graph-74a09d9899ab',
             'itl-ref-unfpm5-code-3163983bcb4e','itl-ref-unfpm5-graph-34c0d3f19cb7'
         )
         Mock Get-Vibecoding1cMcpSelectionCompleteness { [pscustomobject]@{isComplete=$true;reasons=@()} }

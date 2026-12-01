@@ -56,6 +56,24 @@
         $result[0] | Should -BeOfType ([Management.Automation.WarningRecord])
         $result[0].Message | Should -Match 'CATALOG_SOURCE_URL_INVALID'
     }
+    It 'labels a shared PM4 binding by its source product even if a borrower sorts first' {
+        $setting = @{mode='own';sourceId='pm4-code'}
+        $snapshot.catalog.products += @(
+            @{productId='erppm4';name='ERP+PM4';roles=@{code=$setting}},
+            @{productId='pm4-corp';name='PM4 CORP';roles=@{code=$setting}}
+        )
+        $snapshot.catalog.sources += @{sourceId='pm4-code';role='code';origin=@{productId='pm4-corp'};endpoint=@{hostId='a';serverId='code';configId='pm4corp'}}
+        $snapshot.registry.hosts[0].configurations += @{id='pm4corp'}
+        $snapshot.registry.hosts[0].servers += @{id='code';family='vibecoding1c';scope='project';configId='pm4corp';url='http://pm4.invalid/mcp'}
+
+        $result = Resolve-ItlProductProjectRuntimeContext $snapshot $binding
+        $result.referenceIntents.Count | Should -Be 1
+        $reference = $result.referenceIntents[0]
+        $digest = Get-ItlProductProjectEndpointBindingHash $reference
+        $reference.name | Should -BeExactly "itl-ref-pm4-corp-code-$($digest.Substring(0, 12))"
+        $reference.url | Should -BeExactly 'http://pm4.invalid/mcp'
+        $result.endpointIntents.code.configId | Should -BeExactly 'corp'
+    }
     It 'uses registry versions and a successful legacy Code read without requiring index stamps' {
         $snapshot.registry.hosts[0].configurations[0].configurationName='PM5 CORP'
         $snapshot.registry.hosts[0].configurations[0].configurationVersion='5.0.3.59'
