@@ -454,17 +454,18 @@ function Get-RepositoryReviewModules {
                 if ($diff.exitCode -ne 0) { throw $diff.stderr }
                 $beforeMarked = [Collections.Generic.HashSet[int]]::new()
                 $afterMarked = [Collections.Generic.HashSet[int]]::new()
-                foreach ($hunk in [regex]::Matches($diff.stdout, '(?m)^@@ -(?<old>\d+)(?:,(?<oc>\d+))? \+(?<new>\d+)(?:,(?<nc>\d+))? @@')) {
+                $hunks = @(foreach ($hunk in [regex]::Matches($diff.stdout, '(?m)^@@ -(?<old>\d+)(?:,(?<oc>\d+))? \+(?<new>\d+)(?:,(?<nc>\d+))? @@')) {
                     $oldCount = if ($hunk.Groups['oc'].Success) { [int]$hunk.Groups['oc'].Value } else { 1 }
                     $newCount = if ($hunk.Groups['nc'].Success) { [int]$hunk.Groups['nc'].Value } else { 1 }
                     $oldStart = [int]$hunk.Groups['old'].Value
                     $newStart = [int]$hunk.Groups['new'].Value
                     for ($i = 0; $i -lt $oldCount; $i++) { [void]$beforeMarked.Add($oldStart + $i) }
                     for ($i = 0; $i -lt $newCount; $i++) { [void]$afterMarked.Add($newStart + $i) }
-                }
-                if (-not ($beforeMarked.Count -or $afterMarked.Count)) { continue }
+                    @{ oldStart = $oldStart; oldCount = $oldCount; newStart = $newStart; newCount = $newCount }
+                })
+                if (-not $hunks.Count) { continue }
                 @{
-                    path = $path; base = $Base; head = $Head
+                    path = $path; base = $Base; head = $Head; hunks = $hunks
                     before = Get-RepositoryReviewSourceSide -Text (Get-GitBlobTextAtCommit -Commit $Base -RepoPath $path) -Changed $beforeMarked
                     after = Get-RepositoryReviewSourceSide -Text (Get-GitBlobTextAtCommit -Commit $Head -RepoPath $path) -Changed $afterMarked
                 }
@@ -476,18 +477,57 @@ function Get-RepositoryReviewModules {
     return $modules
 }
 
+function Add-RepositoryReviewSourceLine {
+    param([Text.StringBuilder]$Html, [AllowEmptyString()][string]$Line, [int]$Number, [string]$Side, [string]$Anchor, [int]$Change)
+    $style = if ($Side) { " changed $Side" } else { '' }
+    $sign = switch ($Side) { 'before' { '−' } 'after' { '+' } default { ' ' } }
+    $attributes = if ($Anchor) { ' id="{0}" data-change="{1}"' -f "$Anchor-$Side-$Number", $Change } else { '' }
+    [void]$Html.Append(('<code class="line{0}"{4}><span class="line-number">{1}</span><span class="line-sign">{2}</span>{3}</code>' -f $style, $Number, $sign, (ConvertTo-RepositoryReviewBsl $Line), $attributes))
+}
+
 function Add-RepositoryReviewSourceLines {
-    param([Text.StringBuilder]$Html, [object]$Side, [int[]]$Numbers, [string]$Anchor)
+    param([Text.StringBuilder]$Html, [object]$Side, [int[]]$Numbers)
     [void]$Html.Append('<pre class="source-code">')
     $previous = 0
     foreach ($number in $Numbers) {
         if ($previous -and $number -gt $previous + 1) { [void]$Html.Append('<span class="gap">…</span>') }
-        $style = if ($Side.source.changed.Contains($number)) { " changed $($Side.type)" } else { '' }
-        $id = if ($Anchor -and $style) { ' id="' + "$Anchor-$($Side.type)-$number" + '"' } else { '' }
-        [void]$Html.Append(('<code class="line{0}"{3}><span class="line-number">{1}</span>{2}</code>' -f $style, $number, (ConvertTo-RepositoryReviewBsl $Side.source.lines[$number - 1]), $id))
+        $kind = if ($Side.source.changed.Contains($number)) { $Side.type } else { '' }
+        Add-RepositoryReviewSourceLine -Html $Html -Line $Side.source.lines[$number - 1] -Number $number -Side $kind
         $previous = $number
     }
     [void]$Html.Append('</pre>')
+}
+
+function Add-RepositoryReviewUnifiedModule {
+    param([Text.StringBuilder]$Html, [object]$Module, [string]$Anchor)
+    [void]$Html.Append('<details class="bsl-expand" data-view="module"><summary>Весь модуль</summary>')
+    [void]$Html.Append('<div class="module-nav" hidden><button type="button" data-prev disabled>← Предыдущее</button><output aria-live="polite"></output><button type="button" data-next>Следующее →</button></div>')
+    [void]$Html.Append('<pre class="source-code module-code">')
+    $cursor = 1
+    $change = 0
+    foreach ($hunk in $Module.hunks) {
+        # A zero-length range starts at the preceding line, including 0 at BOF.
+        $position = $hunk.newStart + [int]($hunk.newCount -eq 0)
+        for (; $cursor -lt $position; $cursor++) {
+            Add-RepositoryReviewSourceLine -Html $Html -Line $Module.after.lines[$cursor - 1] -Number $cursor
+        }
+        $kind, $label = if (-not $hunk.oldCount) { 'insert', 'Вставка' } elseif (-not $hunk.newCount) { 'delete', 'Удаление' } else { 'replace', 'Изменение' }
+        [void]$Html.Append(('<span class="module-change" data-kind="{0}">{1}</span>' -f $kind, $label))
+        for ($offset = 0; $offset -lt $hunk.oldCount; $offset++) {
+            $number = $hunk.oldStart + $offset
+            Add-RepositoryReviewSourceLine -Html $Html -Line $Module.before.lines[$number - 1] -Number $number -Side before -Anchor $Anchor -Change $change
+        }
+        for ($offset = 0; $offset -lt $hunk.newCount; $offset++) {
+            $number = $position + $offset
+            Add-RepositoryReviewSourceLine -Html $Html -Line $Module.after.lines[$number - 1] -Number $number -Side after -Anchor $Anchor -Change $change
+        }
+        $cursor = $position + $hunk.newCount
+        $change++
+    }
+    for (; $cursor -le $Module.after.lines.Count; $cursor++) {
+        Add-RepositoryReviewSourceLine -Html $Html -Line $Module.after.lines[$cursor - 1] -Number $cursor
+    }
+    [void]$Html.Append('</pre></details>')
 }
 
 function ConvertTo-RepositoryReviewModule {
@@ -499,14 +539,7 @@ function ConvertTo-RepositoryReviewModule {
         @{ label = 'До'; type = 'before'; source = $Module.before }
         @{ label = 'После'; type = 'after'; source = $Module.after }
     )
-    [void]$html.Append('<details class="bsl-expand" data-view="module"><summary>Весь модуль</summary>')
-    foreach ($view in $sides) {
-        if (-not $view.source.lines.Count) { continue }
-        [void]$html.Append(('<details class="bsl-expand"><summary>{0} · {1} строк</summary>' -f $view.label, $view.source.lines.Count))
-        Add-RepositoryReviewSourceLines -Html $html -Side $view -Numbers (1..$view.source.lines.Count) -Anchor $Anchor
-        [void]$html.Append('</details>')
-    }
-    [void]$html.Append('</details>')
+    Add-RepositoryReviewUnifiedModule -Html $html -Module $Module -Anchor $Anchor
     $methods = [ordered]@{}
     foreach ($view in $sides) {
         $changed = $view.source.changed
@@ -680,6 +713,11 @@ details:target{outline:2px solid var(--accent)}summary{cursor:pointer;padding:12
 .source-code .changed.before{border-color:var(--before-text)}.source-code .changed.after{border-color:var(--after-text)}
 .source-code .changed{color:inherit}.line-number{display:inline-block;width:7ch;text-align:right;padding-right:2ch;color:var(--muted);user-select:none}.gap{display:block;padding-left:2ch;color:var(--muted)}
 .source-code .line:target{outline:2px solid var(--accent);outline-offset:-2px;scroll-margin-block:14px}
+.module-nav{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:6px 8px;color:var(--muted)}
+.module-nav button{padding:5px 9px;border:1px solid var(--stroke);border-radius:5px;background:var(--card);color:var(--accent);font:inherit;cursor:pointer}
+.module-nav button:disabled{color:var(--muted);opacity:.6;cursor:default}
+.module-change{display:block;min-width:max-content;padding:3px 8px;background:var(--page);border-block:1px solid var(--stroke);color:var(--muted);font-weight:600}
+.module-change.is-current,.module-code .is-current{outline:2px solid var(--accent);outline-offset:-2px}
 .bsl-keyword,.bsl-directive{color:var(--keyword);font-weight:600}.bsl-string{color:var(--string)}.bsl-comment{color:var(--comment);font-style:italic}.bsl-number{color:var(--number)}
 .legend{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 13px}.legend span{padding:3px 7px;border-radius:4px}
 footer{display:flex;flex-wrap:wrap;gap:12px;border-top:1px solid var(--stroke);padding-top:12px}
@@ -703,10 +741,59 @@ search.addEventListener('input', () => {
   document.querySelector('#no-matches').hidden = !entries.length || entries.some(entry => !entry.hidden);
 });
 for (const link of links) link.addEventListener('click', () => document.querySelector(link.hash).open = true);
-for (const link of document.querySelectorAll('.source-jump')) link.addEventListener('click', () => {
-  for (let parent = document.querySelector(link.hash).parentElement; parent; parent = parent.parentElement) {
+const moduleNavigators = new Map();
+for (const moduleView of document.querySelectorAll('details[data-view="module"]')) {
+  const code = moduleView.querySelector('.module-code');
+  const changes = [...code.querySelectorAll('.module-change')];
+  const bar = moduleView.querySelector('.module-nav');
+  const previous = bar.querySelector('[data-prev]');
+  const next = bar.querySelector('[data-next]');
+  const counter = bar.querySelector('output');
+  let index = -1;
+  let highlighted;
+  let lastJumpScroll;
+  function select(targetIndex, row) {
+    highlighted?.classList.remove('is-current');
+    highlighted = row || changes[targetIndex];
+    highlighted?.classList.add('is-current');
+    index = targetIndex;
+    counter.textContent = (index + 1) + ' / ' + changes.length;
+    previous.disabled = index < 1;
+    next.disabled = index >= changes.length - 1;
+  }
+  function jump(targetIndex, row = changes[targetIndex]) {
+    if (!row) return;
+    select(targetIndex, row);
+    code.scrollTop += row.getBoundingClientRect().top - code.getBoundingClientRect().top - 8;
+    lastJumpScroll = code.scrollTop;
+  }
+  previous.addEventListener('click', () => jump(index - 1));
+  next.addEventListener('click', () => jump(index + 1));
+  code.addEventListener('scroll', () => {
+    if (lastJumpScroll === code.scrollTop) return;
+    lastJumpScroll = undefined;
+    const top = code.getBoundingClientRect().top + 9;
+    let active = -1;
+    for (const change of changes) {
+      if (change.getBoundingClientRect().top > top) break;
+      active++;
+    }
+    if (active !== index) select(active);
+  }, {passive: true});
+  select(-1);
+  bar.hidden = false;
+  moduleNavigators.set(moduleView, jump);
+}
+for (const link of document.querySelectorAll('.source-jump')) link.addEventListener('click', event => {
+  const row = document.querySelector(link.hash);
+  if (!row) return;
+  event.preventDefault();
+  for (let parent = row.parentElement; parent; parent = parent.parentElement) {
     if (parent.tagName === 'DETAILS') parent.open = true;
   }
+  const moduleView = row.closest('details[data-view="module"]');
+  moduleView.scrollIntoView({block: 'start'});
+  moduleNavigators.get(moduleView)(Number(row.dataset.change), row);
 });
 </script>
 '@

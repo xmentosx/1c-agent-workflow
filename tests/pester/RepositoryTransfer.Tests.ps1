@@ -192,6 +192,7 @@ Describe 'Repository transfer report parsing' {
             [void]$marked.Add(10)
             $module = @{
                 path = 'src/cf/CommonModules/Цель/Ext/Module.bsl'; base = '11111111'; head = '22222222'
+                hunks = @(@{ oldStart = 10; oldCount = 1; newStart = 10; newCount = 1 })
                 before = Get-RepositoryReviewSourceSide -Text $before -Changed $marked
                 after = Get-RepositoryReviewSourceSide -Text $after -Changed $marked
             }
@@ -214,6 +215,40 @@ Describe 'Repository transfer report parsing' {
             $html | Should -Match 'Соседняя процедура'
             $html.Contains('<span class="bsl-keyword">Функция</span>') | Should -BeTrue
             $html | Should -Match 'class="bsl-number">7'
+        }
+    }
+
+    It 'renders insertions, deletions and replacements in one full module at their original positions' {
+        & {
+            . $script:TransferHelper -ProjectRoot $TestDrive -Action help *> $null
+            $module = @{
+                before = @{ lines = @('RemovedStart', 'SameOne', 'OldValue', 'SameTwo', 'RemovedMiddle', 'SameThree', 'SameFour') }
+                after = @{ lines = @('SameOne', 'NewValue', 'SameTwo', 'SameThree', 'SameFour', 'AppendedValue') }
+                hunks = @(
+                    @{ oldStart = 1; oldCount = 1; newStart = 0; newCount = 0 }
+                    @{ oldStart = 3; oldCount = 1; newStart = 2; newCount = 1 }
+                    @{ oldStart = 5; oldCount = 1; newStart = 3; newCount = 0 }
+                    @{ oldStart = 7; oldCount = 0; newStart = 6; newCount = 1 }
+                )
+            }
+            $buffer = [Text.StringBuilder]::new()
+            Add-RepositoryReviewUnifiedModule -Html $buffer -Module $module -Anchor 'bsl-3-1'
+            $html = $buffer.ToString()
+            $changes = [regex]::Matches($html, 'data-kind="(?<kind>[^"]+)"')
+            @($changes | ForEach-Object { $_.Groups['kind'].Value }) | Should -Be @('delete', 'replace', 'delete', 'insert')
+            $lines = [regex]::Matches($html, '<code\b[^>]*>.*?</span><span class="line-sign">(?<sign>.)</span>(?<text>[^<]*)</code>')
+            @($lines | ForEach-Object { $_.Groups['sign'].Value + $_.Groups['text'].Value }) | Should -Be @(
+                '−RemovedStart', ' SameOne', '−OldValue', '+NewValue', ' SameTwo', '−RemovedMiddle', ' SameThree', ' SameFour', '+AppendedValue'
+            )
+            @([regex]::Matches($html, '<pre\b')).Count | Should -Be 1
+            $targets = @{}
+            foreach ($target in [regex]::Matches($html, 'id="(?<id>[^"]+)" data-change="(?<index>\d+)"')) {
+                $targets[$target.Groups['id'].Value] = [int]$target.Groups['index'].Value
+            }
+            $targets['bsl-3-1-before-1'] | Should -Be 0
+            $targets['bsl-3-1-after-6'] | Should -Be 3
+            $html | Should -Match 'data-prev'
+            $html | Should -Match 'data-next'
         }
     }
 
