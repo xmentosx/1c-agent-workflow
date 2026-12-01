@@ -33,6 +33,8 @@
                 [pscustomobject]@{ cfPath = 'C:\result\ветка.cf'; sha256 = $Native.cfSha; manifestPath = 'C:\result\ветка.cf.manifest.json'; head = $Native.head; verification = $Native.verification; decision = 'fresh-passed' }
             }
             function Get-VerificationState { $Native.verification }
+            function Read-VerificationChange { $Native.change }
+            function Set-RunStage { param([string]$Stage, [string]$Detail) $Native.runStage = $Stage; $Native.runDetail = $Detail }
             function Get-RepositoryTransferScope { [ordered]@{ baseCommit = 'base'; exportPath = 'C:\src\cf'; objects = @($script:FormObject); fullObjects = @(); rootRequired = $false; loadPaths = @('C:\src\cf\Form.xml') } }
             function Assert-RepositoryTransferMasterCurrent { $Native.calls.Add('master-current') | Out-Null }
             function Get-RepositoryTransferLatestVersion { $Native.latest }
@@ -63,7 +65,7 @@
             kind = 'configuration'; usesRepository = $true; cfSha = 'sha-1'; head = 'head-1'; latest = 7
             requiresAsIs = $false; verification = [pscustomobject]@{ effectiveStatus='partial'; reason='test failed'; acceptanceRemaining=@('AC-03'); isFreshPassed=$false; verificationModel='cumulative' }
             reportSha = 'report-1'; compare = @{ '7|attempt-1-total' = @('Обработка.Проверка') }; history = @()
-            calls = [System.Collections.Generic.List[string]]::new(); error = ''; report = ''
+            calls = [System.Collections.Generic.List[string]]::new(); error = ''; report = ''; change = $null; runStage = ''; runDetail = ''
         }
     }
 
@@ -112,6 +114,70 @@ Describe 'Repository transfer report parsing' {
         $result.plain | Should -Be 37
         $result.hinted | Should -Be 37
         $result.probes | Should -BeLessThan 16
+    }
+}
+
+Describe 'Repository transfer user report' {
+    It 'asks a direct localized question when verification evidence is stale' {
+        $native = New-TransferNative 'устаревшие проверки'
+        $native.verification.effectiveStatus = 'stale'
+        $native.verification.reason = 'The classified inventory has no retained acceptance suite. VERIFICATION_CHANGE_STALE: update the impact plan with begin-verification-change.'
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep='checks'; RepositoryTransferMode='review' }
+
+        $native.error | Should -BeNullOrEmpty
+        $native.report | Should -Match 'Результаты проверок устарели'
+        $question = ($native.report -split "`n")[-1]
+        $question | Should -Match '^[А-ЯЁ]'
+        $question | Should -Match 'проверки'
+        $question | Should -Match 'как есть'
+        $question | Should -Match '\?$'
+        $native.report | Should -Match 'AC-03'
+        $native.report | Should -Not -Match 'Доступное действие|спросить|classified inventory|VERIFICATION_CHANGE_STALE|begin-verification-change'
+        $native.runStage | Should -Be 'repository-transfer.checks.decision-required'
+        $native.runDetail | Should -Match 'VERIFICATION_CHANGE_STALE'
+    }
+
+    It 'keeps the accepted scope receipt available to the agent without asking prematurely' {
+        $native = New-TransferNative 'принятое изменение'
+        $native.verification.verificationModel = 'change'
+        $native.verification | Add-Member -NotePropertyName changeFreshPassed -NotePropertyValue $true
+        $native.change = [pscustomobject]@{status='accepted';acceptedArtifact=[pscustomobject]@{sha256=('a' * 64)}}
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep='checks' }
+
+        $native.error | Should -BeNullOrEmpty
+        $native.report | Should -Match 'отдельного изменения'
+        $native.report | Should -Not -Match '\?|test failed|acceptedSha256'
+        $native.runStage | Should -Be 'repository-transfer.checks.scope-assessment'
+        $native.runDetail | Should -Match "acceptedSha256=$('a' * 64)"
+    }
+
+    It 'skips the choice when the user already selected as-is or the evidence is current' -TestCases @(
+        @{ asIs=$true; fresh=$false; expected='as-is' }, @{ asIs=$false; fresh=$true; expected='ready' }
+    ) {
+        param($asIs, $fresh, $expected)
+        $native = New-TransferNative $expected
+        $native.verification.isFreshPassed = $fresh
+        if ($fresh) { $native.verification.effectiveStatus = 'passed' }
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep='checks'; RepositoryTransferAsIs=$asIs }
+
+        $native.error | Should -BeNullOrEmpty
+        $native.report | Should -Not -Match '\?|Доступное действие|test failed'
+        $native.runStage | Should -Be "repository-transfer.checks.$expected"
+    }
+
+    It 'keeps instructions and old technical summaries out of the resumed user report' {
+        $native = New-TransferNative 'ранее начатый перенос'
+        $native.state | Add-Member -NotePropertyName repositoryTransfer -NotePropertyValue ([pscustomobject]@{
+            stage='prepared'; mode='review'; nextAction='покажите человеку итоговое сравнение; после его ответа: approve или reject'
+            verificationSummary='Как есть по решению пользователя. stale; Preserve evidence and update the impact plan.'
+        })
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep='status' }
+
+        $native.error | Should -BeNullOrEmpty
+        $native.report | Should -Match 'Результаты проверок устарели'
+        $native.report | Should -Not -Match 'Preserve evidence|покажите человеку|Доступное действие'
+        $native.runStage | Should -Be 'repository-transfer.prepared'
+        $native.runDetail | Should -Match 'approve или reject'
     }
 }
 
@@ -184,10 +250,11 @@ Describe 'Repository transfer stages' {
         $native.requiresAsIs = $true
         Invoke-TransferStep $native.root $native @{ RepositoryTransferStep='checks' }
         $native.report | Should -Match 'AC-03'
-        $native.report | Should -Match 'прогнать проверки'
+        $native.runStage | Should -Be 'repository-transfer.checks.decision-required'
         Invoke-TransferStep $native.root $native @{ RepositoryTransferStep='prepare'; RepositoryTransferMode=$mode; RepositoryTransferAsIs=$true }
         Get-TransferStage $native | Should -Be 'prepared'
-        $native.report | Should -Match 'test failed'
+        $native.report | Should -Match 'Проверки выполнены частично'
+        $native.report | Should -Not -Match 'test failed|Доступное действие'
         Invoke-TransferStep $native.root $native @{ RepositoryTransferStep='apply' }
         $native.error | Should -Match 'REPOSITORY_TRANSFER_STAGE'
         if ($mode -eq 'review') {

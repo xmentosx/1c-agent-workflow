@@ -366,16 +366,21 @@ function Add-RepositoryTransferStatusLines {
         @('Проверки ветки при подготовке', 'verificationSummary'),
         @('Решение', 'decision'), @('Дымовая проверка', 'smoke'), @('Созданная версия', 'committedVersion'), @('master', 'masterCommit'), @('Mantis', 'mantis'), @('Ошибка', 'lastError'))) {
         $value = [string](Get-RepositoryTransferValue -Record $Record -Name $pair[1] -Default '')
+        if ($pair[1] -eq 'verificationSummary' -and $value -match '^Как есть по решению пользователя\. (?<status>[a-z-]+)(?:;|$)') {
+            # Old transfers stored the technical verifier diagnostic in this field.
+            $value = "Как есть по решению пользователя. $(Get-RepositoryTransferVerificationText -Status $Matches.status)"
+        }
         if ($value) { Add-RunUserReportLine -Lines $Lines -Label $pair[0] -Value $value }
     }
     $objects = @(Get-RepositoryTransferValue -Record $Record -Name 'objects' -Default @())
     if ($objects.Count -gt 0) { $Lines.Add('Объекты: ' + ($objects -join ', ')) | Out-Null }
-    $next = [string](Get-RepositoryTransferValue -Record $Record -Name 'nextAction' -Default '')
-    if ($next) { Add-RunUserReportLine -Lines $Lines -Label 'Доступное действие' -Value $next }
 }
 
 function Write-RepositoryTransferReport {
     param([string]$Title, [object]$Record)
+    $stage = [string](Get-RepositoryTransferValue -Record $Record -Name 'stage' -Default 'not-started')
+    $next = [string](Get-RepositoryTransferValue -Record $Record -Name 'nextAction' -Default '')
+    Set-RunStage -Stage "repository-transfer.$stage" -Detail $next
     $lines = [System.Collections.Generic.List[string]]::new()
     $lines.Add("## $Title") | Out-Null
     Add-RepositoryTransferStatusLines -Lines $lines -Record $Record
@@ -703,10 +708,25 @@ function Invoke-RepositoryTransferCancel {
     Write-RepositoryTransferReport -Title 'Перенос в хранилище отменён' -Record $record
 }
 
+function Get-RepositoryTransferVerificationText {
+    param([string]$Status)
+    switch ($Status) {
+        'passed' { return 'Проверки пройдены.' }
+        'stale' { return 'Результаты проверок устарели.' }
+        'partial' { return 'Проверки выполнены частично.' }
+        'failed' { return 'Проверки завершились с ошибкой.' }
+        'missing' { return 'Результат проверок отсутствует.' }
+        'skipped' { return 'Проверки пропущены.' }
+        default { return 'Статус проверок не установлен.' }
+    }
+}
+
 function Format-RepositoryTransferVerification {
     param([object]$Verification)
-    $details = @($Verification.effectiveStatus, $Verification.reason) + @($Verification.acceptanceRemaining)
-    return (($details | Where-Object { $_ }) -join '; ')
+    $text = Get-RepositoryTransferVerificationText -Status $Verification.effectiveStatus
+    $remaining = @($Verification.acceptanceRemaining | Where-Object { $_ })
+    if ($remaining.Count -gt 0) { $text += " Открытые критерии — $($remaining -join ', ')." }
+    return $text
 }
 
 function Invoke-RepositoryTransfer {
@@ -718,18 +738,28 @@ function Invoke-RepositoryTransfer {
             $verification = Get-VerificationState -State $state
             $lines = [System.Collections.Generic.List[string]]::new()
             $lines.Add("Проверки ветки: $(Format-RepositoryTransferVerification $verification)")
-            $next = if ($verification.isFreshPassed) {
-                'Использовать свежий результат и продолжить перенос.'
+            $acceptedSha = ''
+            $outcome = if ($RepositoryTransferAsIs) {
+                $lines.Add('Перенос продолжится без проверок ветки и дымовой проверки по вашему решению.')
+                'as-is'
+            } elseif ($verification.isFreshPassed) {
+                'ready'
             } elseif ($verification.verificationModel -eq 'change' -and $verification.changeFreshPassed) {
                 $change = Read-VerificationChange
-                if ($change.status -eq 'accepted') {
-                    Add-RunUserReportLine -Lines $lines -Label 'Принятая проверка изменения' -Value $change.acceptedArtifact.sha256
-                }
-                'Сверить проверки со всем составом переноса и определить, какие открытые критерии относятся к нему. При недостающей проверке использовать выбор пользователя.'
+                if ($change.status -eq 'accepted') { $acceptedSha = [string]$change.acceptedArtifact.sha256 }
+                $lines.Add('Проверка отдельного изменения принята. Покрытие всего состава переноса уточняется.')
+                'scope-assessment'
             } else {
-                'Если решение ещё не дано, спросить один раз: прогнать проверки или поместить как есть без дымовой проверки?'
+                $lines.Add('')
+                $lines.Add('Запустить проверки перед переносом или поместить изменения как есть, без проверок ветки и дымовой проверки?')
+                'decision-required'
             }
-            Add-RunUserReportLine -Lines $lines -Label 'Доступное действие' -Value $next
+            $detail = "verificationStatus=$($verification.effectiveStatus)$(if ($acceptedSha) { "; acceptedSha256=$acceptedSha" })"
+            if ($verification.reason) {
+                $detail += "; $($verification.reason)"
+                Write-Host "ITL repository transfer verification: $($verification.reason)"
+            }
+            Set-RunStage -Stage "repository-transfer.checks.$outcome" -Detail $detail
             Write-AndSetRunUserReport -Lines $lines
             return
         }
