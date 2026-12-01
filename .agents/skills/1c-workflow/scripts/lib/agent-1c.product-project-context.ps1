@@ -239,15 +239,25 @@ function Get-ItlProductProjectReferenceIntents {
         [void]$seen.Add((Get-ItlProductProjectEndpointBindingHash $intent))
     }
 
+    $references = [ordered]@{}
+    $borrowedLabels = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $records = @($profiles | Sort-Object { $_.profileId }) + @($Snapshot.catalog.products | Sort-Object { $_.productId })
     foreach ($record in $records) {
         if ($record.productId -ceq $Context.productId) { continue }
         $profileId = [string](Get-ItlCatalogField $record 'profileId')
-        $label = if ($profileId) { $profileId } else { $record.productId }
         foreach ($role in @('code','graph')) {
             $setting = Get-ItlCatalogField (Get-ItlCatalogField $record 'roles') $role
             if ((Get-ItlCatalogField $setting 'mode') -cne 'own') { continue }
             $source = $sources[$setting.sourceId]
+            $originProductId = Get-ItlCatalogField (Get-ItlCatalogField $source 'origin') 'productId'
+            $borrowed = $originProductId -and $record.productId -cne $originProductId
+            $label = if ($borrowed) {
+                $originProductId
+            } elseif ($profileId) {
+                $profileId
+            } else {
+                $record.productId
+            }
             try {
                 $intent = Resolve-ItlProductProjectEndpointIntent $source $Snapshot.registry
             } catch {
@@ -255,12 +265,15 @@ function Get-ItlProductProjectReferenceIntents {
                 continue
             }
             $identity = Get-ItlProductProjectEndpointBindingHash $intent
-            if (-not $seen.Add($identity)) { continue }
+            if ($seen.Contains($identity)) { continue }
+            if ($references.Contains($identity) -and ($borrowed -or -not $borrowedLabels.Remove($identity))) { continue }
+            if ($borrowed) { [void]$borrowedLabels.Add($identity) }
             # A changed binding must start off even in clients whose switch is keyed only by name.
             $intent['name'] = "itl-ref-$label-$role-$($identity.Substring(0, 12))"
-            $intent
+            $references[$identity] = $intent
         }
     }
+    $references.Values
 }
 
 function Get-ItlProductProjectEndpointBindingHash {

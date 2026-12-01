@@ -134,6 +134,9 @@ function Write-ItlOpenCodeMcpEndpoints {
         $name = [string]$endpoint.name
         $candidates = @($bindings | Where-Object { (ConvertTo-ItlClientMcpKey -Name $_.name -Client opencode) -ceq $name })
         if (-not $candidates.Count) { $candidates = @($allBindings | Where-Object { (ConvertTo-ItlClientMcpKey -Name $_.name -Client opencode) -ceq $name -and $_.relativePath -in @($view.layers.relativePath) }) }
+        if (-not $candidates.Count -and $endpoint.previousName) {
+            $candidates = @($bindings | Where-Object name -CEQ $endpoint.previousName)
+        }
         $candidatePaths = @($candidates | ForEach-Object { $_.relativePath } | Select-Object -Unique)
         $candidateNames = @($candidates | ForEach-Object { $_.name } | Select-Object -Unique)
         $prepared = @($PreparedClaims | Where-Object name -CEQ $name)
