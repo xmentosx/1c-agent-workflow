@@ -725,6 +725,63 @@ function Get-ItlClientMcpEndpointKeys {
     return @((Read-ItlClientMcpEntries -Client $Client).Keys | ForEach-Object { [string]$_ })
 }
 
+function Invoke-ItlCodexReferenceMcpSwitch {
+    param(
+        [ValidateSet('reference-list','reference-enable','reference-disable')][string]$Mode,
+        [string]$Name = ''
+    )
+
+    $path = @(Get-ItlClientMcpConfigPaths -Client codex)[0]
+    $configState = Get-ItlMcpFileState $path
+    $ownerPath = Get-ItlManagedMcpStatePath
+    $ownerState = Get-ItlMcpFileState $ownerPath
+    $existing = if ($configState -eq 'absent') { '' } else { (Get-Utf8Encoding).GetString([IO.File]::ReadAllBytes($path)) }
+    $entries = Read-ItlClientMcpEntries -Client codex -Content $existing
+    $names = @(Get-ItlManagedMcpOwnerKeys -Client codex -Owner vibecoding1c | Where-Object {
+        $_ -cmatch '^itl-ref-[a-z0-9][a-z0-9-]*-(?:code|graph)-[a-f0-9]{12}$' -and $entries.Contains($_)
+    } | Sort-Object -Unique)
+    if ($Mode -eq 'reference-list') {
+        $servers = @(foreach ($key in $names) {
+            [pscustomobject]@{name=$key; enabled=(Get-Vibecoding1cMcpObjectValue $entries[$key] 'enabled' $true)}
+        })
+        return [pscustomobject]@{configPath=$path; servers=$servers}
+    }
+
+    if ($Name -cnotin $names) {
+        throw 'CATALOG_REFERENCE_UNKNOWN: specify one managed reference name with -McpServerId from vibecoding1c-mcp-status -CatalogAction reference-list. If none are available, use sync-client-mcp -Client codex in this worktree first.'
+    }
+    $operation = Read-ItlProductProjectRecord operation
+    if ($operation -and $operation.status -notin @('completed','restored','cancelled')) {
+        throw 'CATALOG_OPERATION_PENDING: use vibecoding1c-mcp-status -CatalogAction status, then vibecoding1c-mcp-select -CatalogAction resume or restore before repeating the switch.'
+    }
+    $blocks = [regex]::Matches($existing, '(?ms)^# >>> vibecoding1c-mcp vibecoding1c\r?\n.*?^# <<< vibecoding1c-mcp vibecoding1c(?:\r?\n|$)')
+    $token = [regex]::Escape((ConvertTo-Vibecoding1cMcpTomlString $Name)) + '|' + [regex]::Escape($Name) + '|''' + [regex]::Escape($Name) + ''''
+    $sections = [regex]::Matches($existing, '(?ms)^[ \t]*\[mcp_servers\.(?:' + $token + ')\][ \t]*(?:#[^\r\n]*)?\r?\n(?<body>.*?)(?=^[ \t]*\[|^# >>>|^# <<<|\z)')
+    $section = if ($sections.Count -eq 1) { $sections[0] } else { $null }
+    if ($blocks.Count -ne 1 -or $null -eq $section -or $section.Index -lt $blocks[0].Index -or
+        ($section.Index + $section.Length) -gt ($blocks[0].Index + $blocks[0].Length)) {
+        throw 'CATALOG_REFERENCE_CONFIG: the reference must have one section in the managed Codex block. Preserve the file and reconcile the reference with sync-client-mcp -Client codex before retrying.'
+    }
+    $body = $section.Groups['body']
+    $switches = [regex]::Matches($body.Value, '(?m)^[ \t]*enabled[ \t]*=[ \t]*(?<state>true|false)[ \t]*(?:#[^\r\n]*)?\r?$')
+    if ($switches.Count -ne 1) {
+        throw 'CATALOG_REFERENCE_CONFIG: expected one boolean enabled field. Preserve the file and reconcile the reference with sync-client-mcp -Client codex before retrying.'
+    }
+    $state = $switches[0].Groups['state']
+    $enabled = $Mode -eq 'reference-enable'
+    $value = ([string]$enabled).ToLowerInvariant()
+    $changed = $state.Value -cne $value
+    if ((Get-ItlMcpFileState $path) -cne $configState -or (Get-ItlMcpFileState $ownerPath) -cne $ownerState) {
+        throw 'CLIENT_MCP_FINAL_SET_CHANGED: Codex config or its ownership changed during inspection. Repeat the same reference command.'
+    }
+    if ($changed) {
+        $updated = $existing.Remove($body.Index + $state.Index, $state.Length).Insert($body.Index + $state.Index, $value)
+        Write-Utf8TextAtomic -Path $path -Value $updated
+    }
+    $adapter = Get-ItlClientAdapter -Client codex
+    return [pscustomobject]@{name=$Name; enabled=$enabled; changed=$changed; configPath=$path; clientActivation='unverified'; nextAction=$(if ($changed) { $adapter.mcpReloadUserReport })}
+}
+
 function Get-ItlClientMcpEnablementObservation {
     param([string]$Client = "")
 

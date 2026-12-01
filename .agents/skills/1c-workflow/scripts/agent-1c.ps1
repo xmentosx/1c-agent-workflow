@@ -4,7 +4,7 @@ param(
     [string]$Action = "help",
 
     [string]$ProjectRoot = (Get-Location).Path,
-    [ValidateSet('', 'status', 'resume', 'restore', 'cancel', 'restore-compatible', 'list', 'preview', 'select', 'create', 'sync', 'context')]
+    [ValidateSet('', 'status', 'resume', 'restore', 'cancel', 'restore-compatible', 'list', 'preview', 'select', 'create', 'sync', 'context', 'reference-list', 'reference-enable', 'reference-disable')]
     [string]$CatalogAction = '',
     [ValidateSet('', 'auto', 'enable', 'disable', 'status', 'checkpoint')]
     [string]$MemoryAction = '',
@@ -373,6 +373,7 @@ function Get-Agent1cReexecArguments {
     Add-Agent1cReexecArgument -Arguments $arguments -Name "McpDistributionPath" -Value $McpDistributionPath
     Add-Agent1cReexecArgument -Arguments $arguments -Name "McpScope" -Value $McpScope
     Add-Agent1cReexecArgument -Arguments $arguments -Name "McpServerId" -Value $McpServerId
+    if ($CatalogAction -like 'reference-*') { Add-Agent1cReexecArgument -Arguments $arguments -Name "CatalogAction" -Value $CatalogAction }
     Add-Agent1cReexecArgument -Arguments $arguments -Name "McpProvider" -Value $McpProvider
     Add-Agent1cReexecArgument -Arguments $arguments -Name "McpConfigId" -Value $McpConfigId
     Add-Agent1cReexecArgument -Arguments $arguments -Name "McpHostId" -Value $McpHostId
@@ -560,7 +561,8 @@ try {
         . Import-ItlMemory
     }
     if($CatalogAction){
-        if($InternalOnDemandOperation -or $Action -notin @('vibecoding1c-mcp-select','vibecoding1c-mcp-status') -or ($Action -eq 'vibecoding1c-mcp-status' -and $CatalogAction -notin @('status','list','preview','context'))){throw 'CATALOG_ACTION_SCOPE: use vibecoding1c-mcp-select for mutation/recovery or vibecoding1c-mcp-status for read-only catalog commands.'}
+        if($InternalOnDemandOperation -or $Action -notin @('vibecoding1c-mcp-select','vibecoding1c-mcp-status') -or ($Action -eq 'vibecoding1c-mcp-status' -and $CatalogAction -notin @('status','list','preview','context','reference-list')) -or ($Action -eq 'vibecoding1c-mcp-select' -and $CatalogAction -eq 'reference-list')){throw 'CATALOG_ACTION_SCOPE: use vibecoding1c-mcp-select for mutation/recovery or vibecoding1c-mcp-status for read-only catalog commands.'}
+        if($CatalogAction -like 'reference-*' -and $Client -and $Client -ne 'codex'){throw 'CATALOG_REFERENCE_CLIENT: use Client codex for project-local reference switches. For other clients use their project MCP switch.'}
         . Import-ItlProductProject
         if($CatalogAction -in @('list','preview','select','create','sync','context')){. Import-ItlProductProjectSetup}
         # Cooperative cancellation only signals the current operation. It never
@@ -643,6 +645,8 @@ try {
     } elseif($MemoryAction){
         $checkpoint=if($MemoryCheckpointPath){Read-ItlMemoryJson $MemoryCheckpointPath}else{$null}
         Invoke-ItlMemorySetup -Mode $MemoryAction -SettingsPath $MemorySettingsPath -PolicyPath $MemoryPolicyPath -Client $(if($Client){$Client}else{Get-ItlActiveClient}) -Checkpoint $checkpoint | ConvertTo-Json -Depth 20 -Compress
+    } elseif ($CatalogAction -like 'reference-*') {
+        Invoke-ItlCodexReferenceMcpSwitch -Mode $CatalogAction -Name $McpServerId
     } else { switch ($Action) {
         "help" { Show-Help }
         "doctor" { Show-ItlDoctor }
