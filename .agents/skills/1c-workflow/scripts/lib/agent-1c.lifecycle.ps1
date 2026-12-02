@@ -11150,9 +11150,13 @@ function Invoke-WorkflowDevelopmentBranchUpdateCore {
             try {
                 Assert-WorkflowUpdateRulesRootReady -SourceRoot ([string]$Source.root)
                 $rulesCheckout = Sync-AiRules1cCheckout -RepoOverride $rulesTarget.repo -RefOverride $rulesTarget.ref -CommitOverride $rulesTarget.commit
-                $rulesClients = if ($recordClientMembership) { @($TargetClients) } else { @(Get-AgentTargets) }
+                $installedClients = @(Get-AgentTargets)
+                $rulesClients = if ($recordClientMembership) { @($TargetClients) } else { $installedClients }
                 $candidateRulesPaths = @(Get-AiRulesCandidateInstallInventory -Checkout $rulesCheckout -Tools $rulesClients)
-                if (-not $recordClientMembership) {
+                # A rollout records its required client set even if no client
+                # is being added. Keep that receipt and reuse verified rules.
+                $addedClients = @($rulesClients | Where-Object { $_ -notin $installedClients })
+                if ($addedClients.Count -eq 0) {
                     $narrowRulesSnapshot = Test-WorkflowUpdateCurrentRules -Target $rulesTarget -Checkout $rulesCheckout -CandidatePaths $candidateRulesPaths -Clients $rulesClients
                 }
             } finally { Write-RunStepMarker 'workflow-update.branch-rules-inventory' -End }
