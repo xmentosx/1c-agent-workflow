@@ -1,6 +1,32 @@
 ﻿BeforeAll { . (Join-Path $PSScriptRoot "SourceDelivery.TestSupport.ps1") }
 
 Describe "Source develop queue and delivery" {
+    It 'admits only the latest passing Develop observation for the exact published candidate' {
+        $definition = Get-DeliveryFunctionDefinitions -Names @('Get-PublishedDevelopRunForRelease')
+        . ([scriptblock]::Create($definition.Extent.Text))
+        $candidate = 'a' * 40
+        $tree = 'b' * 40
+        $passed = [pscustomobject]@{
+            mode='Develop'; commit=$candidate; tree=$tree; status='passed'
+            id=('d' * 32); exitCode=0; finishedAt='2026-12-01T10:00:00Z'
+        }
+        $later = [pscustomobject]@{
+            mode='Develop'; commit=$candidate; tree=('e' * 40); status='failed'
+            id=('f' * 32); exitCode=1; finishedAt='2026-12-01T10:01:00Z'
+        }
+        $journal = [pscustomobject]@{ status='ready'; index=[pscustomobject]@{entries=@($passed,$later)} }
+        function Read-DeliveryRunHotIndex { $journal }
+        function ConvertTo-DeliveryUtcDateTime($Value) { [datetime]$Value }
+
+        (Get-PublishedDevelopRunForRelease -Candidate $candidate -Tree $tree).id | Should -Be $passed.id
+        Get-PublishedDevelopRunForRelease -Candidate ('c' * 40) -Tree $tree | Should -BeNullOrEmpty
+        $later.tree = $tree
+        Get-PublishedDevelopRunForRelease -Candidate $candidate -Tree $tree | Should -BeNullOrEmpty
+        $later.tree = 'e' * 40
+        $journal.status = 'stale'
+        Get-PublishedDevelopRunForRelease -Candidate $candidate -Tree $tree | Should -BeNullOrEmpty
+    }
+
     It "promotes one exact qualified candidate through develop and master without repeating gates" {
             $fixture = $null
             try {

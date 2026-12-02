@@ -21,6 +21,11 @@
     # and evidence writers. Recovery and readiness each launch their real child.
     $candidateAst = Get-RecoverySourceAst 'scripts/source-delivery-candidate.ps1'
     $script:recoveryPublicationBlocks = @{}
+    $publishedRunOwner = $candidateAst.Find({
+        param($node)
+        $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq 'Get-PublishedDevelopRunForRelease'
+    }, $false)
+    . ([scriptblock]::Create($publishedRunOwner.Extent.Text))
     foreach ($name in @('Publish-AccumulatedDevelop', 'Release-DevelopToMaster')) {
         $owner = @($candidateAst.FindAll({ param($node)
             $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq $name
@@ -45,6 +50,10 @@
 
 Describe 'Mutating source publication Release recovery' {
     BeforeEach {
+        # The fixture executes the qualification branch without the outer
+        # ReleaseMaster body that initializes the decision's output fields.
+        $publishedDevelopRunId = ''
+        $publishedDevelopValidationMs = $null
         $standReadyBeforePlan = $false
         $script:DeliveryCustomGateBoundary = $false
         $script:recoveryCandidate = Join-Path $TestDrive ('candidate путь ' + [guid]::NewGuid().ToString('N'))
@@ -90,6 +99,7 @@ if($dirty){exit 9}
         $RequireRelease = $true; $attempt = [pscustomobject]@{ phase = 'candidate-built' }
         $ReusePrequalifiedGates = $false; $worktree = [pscustomobject]@{ path = $script:recoveryCandidate }
         $remoteDevelop = 'fixture'; $deliveryPlan = @{}; $candidateTree = 'fixture'
+        $customGate = $false; $candidateBeforeGate = ''
         & $script:recoveryPublicationBlocks[$Caller]
         $order = @(Get-Content -LiteralPath $script:recoveryOrderPath -Encoding UTF8)
         $order[0] | Should -Be 'recovery'; $order[1] | Should -Be 'readiness'
@@ -104,6 +114,55 @@ if($dirty){exit 9}
             $marker = if ($stream -eq 'stdout') { 'Восстановлен путь: ' } else { 'Диагностика восстановления: ' }
             $actual | Should -Be ($marker + $script:E2EProjectRoot)
         }
+    }
+
+    It 'continues separate ReleaseMaster after a published Develop observation with <Case> inputs' -ForEach @(
+        @{ Case='matching'; Expected=@('recovery','readiness','probe','Release') },
+        @{ Case='changed'; Expected=@('recovery','readiness','probe','Develop','Release') },
+        @{ Case='failed-later'; Expected=@('recovery','readiness','Develop','Release') },
+        @{ Case='merged'; Expected=@('recovery','readiness','Develop','Release') }
+    ) {
+        $ReusePrequalifiedGates = $false
+        $customGate = $false
+        $worktree = [pscustomobject]@{path=$script:recoveryCandidate}
+        $remoteDevelop = 'a' * 40
+        $candidateBeforeGate = if ($Case -eq 'merged') { 'b' * 40 } else { $remoteDevelop }
+        $candidateTree = 'c' * 40
+        $deliveryPlan = @{stages=@([pscustomobject]@{id='develop.fresh'})}
+        $script:FreshProjectsRoot = Join-Path $TestDrive 'Отдельный путь'
+        $entry = [pscustomobject]@{
+            id=('d' * 32);mode='Develop';commit=$remoteDevelop;tree=$candidateTree
+            status='passed';exitCode=0;finishedAt='2026-12-01T10:00:00Z'
+        }
+        $records = @($entry)
+        if ($Case -eq 'failed-later') {
+            $records += [pscustomobject]@{
+                id=('e' * 32);mode='Develop';commit=$remoteDevelop;tree=$candidateTree
+                status='failed';exitCode=1;finishedAt='2026-12-01T10:01:00Z'
+            }
+        }
+        function Read-DeliveryRunHotIndex {
+            [pscustomobject]@{ status='ready';index=[pscustomobject]@{entries=$records} }
+        }
+
+        $probe = @'
+param($Mode,$PublishedDevelopReuseContextPath,$PublishedDevelopRequiredJourneys,$OutputDirectory,$E2EProjectRoot,$AiRulesSource,$FreshProjectsRoot,$AgentTarget)
+$ErrorActionPreference='Stop'
+[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
+Add-Content -LiteralPath (Join-Path $E2EProjectRoot 'order.log') -Encoding UTF8 -Value 'probe'
+if ($Mode -cne 'Develop' -or $AgentTarget -cne 'codex' -or $PublishedDevelopRequiredJourneys -cne 'fresh' -or
+    -not (Test-Path -LiteralPath $PublishedDevelopReuseContextPath) -or $FreshProjectsRoot -cnotmatch 'Отдельный путь$') {
+    throw 'Child arguments did not round-trip.'
+}
+if (-not (Test-Path -LiteralPath (Join-Path $E2EProjectRoot 'changed.txt'))) {
+    Write-Output 'ITL_PUBLISHED_DEVELOP_REUSABLE'
+}
+'@
+        [IO.File]::WriteAllText((Join-Path $script:recoveryCandidate 'scripts/check.ps1'), $probe, [Text.UTF8Encoding]::new($true))
+        if ($Case -eq 'changed') { [IO.File]::WriteAllText((Join-Path $script:E2EProjectRoot 'changed.txt'), '') }
+
+        & $script:recoveryPublicationBlocks['Release-DevelopToMaster']
+        @(Get-Content -LiteralPath $script:recoveryOrderPath -Encoding UTF8) | Should -Be $Expected
     }
 
     It 'preserves residue and stops before readiness when recovery fails' {
