@@ -18,7 +18,7 @@ function Resolve-QualificationFixtureChild {
 
 function Read-QualificationFixtureJson {
     param([string]$Path)
-    return ConvertFrom-DeliveryProofJson -Json (Read-Utf8Text -Path $Path)
+    return ConvertFrom-DeliveryProofJson -Json ([IO.File]::ReadAllText($Path, [Text.Encoding]::UTF8))
 }
 
 function Remove-QualificationFixtureRuntimeEnvironmentAssignments {

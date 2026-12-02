@@ -5,6 +5,74 @@
 }
 
 Describe "Release gate scripts" {
+    It 'requires current stand context, complete static proof, and the planned Develop journey coverage' {
+        $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $RepoRoot 'scripts/check.ps1'), [ref]$null, [ref]$null)
+        $definition = $ast.Find({
+            param($node)
+            $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Test-PublishedDevelopQualification'
+        }, $true)
+        . ([scriptblock]::Create($definition.Extent.Text))
+
+        $repoRoot = $RepoRoot
+        $commit = 'a' * 40
+        $tree = 'b' * 40
+        $E2EProjectRoot = Join-Path $TestDrive 'release fixture'
+        $AgentTarget = 'codex'
+        $AiRulesSource = Join-Path $TestDrive 'fork'
+        $outputRoot = Join-Path $TestDrive 'probe-output'
+        $qualificationFullPath = Join-Path $TestDrive 'full.json'
+        $PublishedDevelopReuseContextPath = Join-Path $TestDrive 'readiness.json'
+        $PublishedDevelopRequiredJourneys = 'upgrade,fresh'
+        $context = [ordered]@{
+            status='passed'; kind='itl-release-context'; mode='Release'
+            repository=[ordered]@{root=$repoRoot;commit=$commit;tree=$tree;worktreeClean=$true}
+            stand=[ordered]@{projectRoot=$E2EProjectRoot}
+        }
+        $context | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $PublishedDevelopReuseContextPath -Encoding UTF8
+        New-Item -ItemType Directory -Path (Join-Path $E2EProjectRoot '.agent-1c') -Force | Out-Null
+        '{"qualificationFixtures":{"Develop":{"path":"manifest.json","sha256":"capsule-sha"}}}' |
+            Set-Content -LiteralPath (Join-Path $E2EProjectRoot '.agent-1c/release-e2e.json') -Encoding UTF8
+
+        function Invoke-RepositoryGit {
+            param($RepositoryRoot,$Arguments)
+            $value = if ($Arguments[1] -eq 'HEAD') { $commit } else { $tree }
+            [pscustomobject]@{stdout=$value}
+        }
+        function Get-RepositoryGitPathList {}
+        function Get-DevelopPositiveStandRoot {}
+        function Read-QualificationFixtureCapsule {
+            param($ManifestPath,$Sha256)
+            $ManifestPath | Should -Be 'manifest.json'
+            $Sha256 | Should -Be 'capsule-sha'
+            if ($evidence.capsuleDamaged) { throw 'capsule SHA mismatch' }
+        }
+        function Get-LocalForkRelease { [pscustomobject]@{commit=('e'*40)} }
+        function Find-SourceE2EArtifactBinding { [pscustomobject]@{kind='fixture-artifact-binding'} }
+        function Test-WorkflowQualification { [pscustomobject]@{reuseKind='exact-commit';canReusePester=$evidence.staticMatches} }
+        function Get-DevelopE2EIdentitySha256 { 'expected-identity' }
+        function Get-DevelopE2EStandStateSha256 { 'expected-state' }
+        function Test-DevelopQualification {
+            param($Commit,$Tree,$FullProof,$ExpectedIdentitySha256,$ExpectedStandStateSha256)
+            $ExpectedIdentitySha256 | Should -Be 'expected-identity'
+            $ExpectedStandStateSha256 | Should -Be 'expected-state'
+            [pscustomobject]@{reuseKind='exact-commit';qualification=[pscustomobject]@{schemaVersion=4;journeys=$evidence.routes}}
+        }
+
+        $evidence = [ordered]@{capsuleDamaged=$false;staticMatches=$true;routes=[pscustomobject]@{upgrade=@{};fresh=@{}}}
+        Test-PublishedDevelopQualification | Should -BeTrue
+        Test-Path -LiteralPath (Join-Path $outputRoot 'check-summary.json') | Should -BeFalse
+        $evidence.routes.PSObject.Properties.Remove('fresh')
+        Test-PublishedDevelopQualification | Should -BeFalse
+        $evidence.staticMatches = $false
+        $PublishedDevelopRequiredJourneys = 'upgrade'
+        Test-PublishedDevelopQualification | Should -BeFalse
+        $evidence.capsuleDamaged = $true
+        { Test-PublishedDevelopQualification } | Should -Throw '*capsule SHA mismatch*'
+        $context.repository.tree = 'c' * 40
+        $context | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $PublishedDevelopReuseContextPath -Encoding UTF8
+        Test-PublishedDevelopQualification | Should -BeFalse
+    }
+
     It 'validates the Release capsule once via Prepare and retains both captures in Develop' {
         $tokens = $null; $errors = $null
         $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $RepoRoot 'scripts/check.ps1'), [ref]$tokens, [ref]$errors)

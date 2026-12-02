@@ -570,6 +570,19 @@ function Test-ExactPassedDeliveryRun {
     return $false
 }
 
+function Get-PublishedDevelopRunForRelease {
+    param([string]$Candidate, [string]$Tree)
+    $history = Read-DeliveryRunHotIndex
+    if ([string]$history.status -cne 'ready') { return $null }
+    try {
+        $latest = $history.index.entries | Where-Object { $_.mode -ceq 'Develop' -and $_.tree -ceq $Tree } |
+            Sort-Object { ConvertTo-DeliveryUtcDateTime -Value $_.finishedAt } -Descending | Select-Object -First 1
+        if (-not $latest -or [string]$latest.id -cnotmatch '^[a-f0-9]{32}$' -or
+            [string]$latest.commit -cne $Candidate -or [string]$latest.status -cne 'passed' -or [int]$latest.exitCode -ne 0) { return $null }
+        return $latest
+    } catch { return $null }
+}
+
 function Complete-InterruptedDevelopPublication {
     param([Parameter(Mandatory = $true)][string]$RemoteBefore, [Parameter(Mandatory = $true)][object[]]$Entries)
     $attempt = Read-DevelopPublicationAttempt
@@ -1400,6 +1413,8 @@ function Release-DevelopToMaster {
         [void](Restore-DeliveryQualification -CandidateRoot $worktree.path -Tree $candidateTree)
         [void](Restore-DeliveryPlanQualification -Plan $deliveryPlan -CandidateRoot $worktree.path)
         $qualificationReused = $false
+        $publishedDevelopRunId = ''
+        $publishedDevelopValidationMs = $null
         if ($ReusePrequalifiedGates -and $candidateBeforeGate -ceq $PrequalifiedCommit -and $candidateTree -ceq $PrequalifiedTree -and
             (Test-ExactPassedDeliveryRun -Mode "Develop" -Candidate $candidateBeforeGate -Tree $candidateTree -NotBefore $PrequalifiedNotBefore) -and
             (Test-ExactPassedDeliveryRun -Mode "Release" -Candidate $candidateBeforeGate -Tree $candidateTree -NotBefore $PrequalifiedNotBefore)) {
@@ -1407,11 +1422,28 @@ function Release-DevelopToMaster {
             Write-Verbose "Release train reuses exact-candidate Develop and Release qualification; no runtime gate is repeated."
         } else {
             Invoke-DeliveryReleaseStandRecovery -CandidateRoot $worktree.path
-            Assert-DeliveryReleaseStandReady -CandidateRoot $worktree.path
-            Invoke-SourceGate -Mode "Develop" -WorkingRoot $worktree.path -TargetBaseRef $remoteDevelop -HardBudgetSeconds (Get-DeliveryPlanGateBudgetSeconds -Plan $deliveryPlan -Mode "Develop")
-            [void](Save-DeliveryQualification -CandidateRoot $worktree.path -Tree $candidateTree)
-            Save-DeliveryPlanGateEvidence -Plan $deliveryPlan -CandidateRoot $worktree.path -Mode "Develop"
-            [void](Register-DeliveryGateResources -Plan $deliveryPlan -CandidateRoot $worktree.path -Mode "Develop")
+            $readinessPath = Assert-DeliveryReleaseStandReady -CandidateRoot $worktree.path -PassThru
+            if (-not $customGate -and -not $ReusePrequalifiedGates -and $candidateBeforeGate -ceq $remoteDevelop) {
+                $priorDevelop = Get-PublishedDevelopRunForRelease -Candidate $candidateBeforeGate -Tree $candidateTree
+                $requiredJourneys = @($deliveryPlan.stages | Where-Object id -in @('develop.upgrade','develop.fresh') |
+                    ForEach-Object { ([string]$_.id).Substring('develop.'.Length) })
+                if ($priorDevelop) {
+                    $reuseWatch = [Diagnostics.Stopwatch]::StartNew()
+                    if (Test-DeliveryPublishedDevelopQualification -CandidateRoot $worktree.path -ContextPath $readinessPath -RequiredJourneys $requiredJourneys) {
+                        $stillCurrent = Get-PublishedDevelopRunForRelease -Candidate $candidateBeforeGate -Tree $candidateTree
+                        if ($stillCurrent -and $stillCurrent.id -ceq $priorDevelop.id) { $publishedDevelopRunId = [string]$priorDevelop.id }
+                    }
+                    $publishedDevelopValidationMs = $reuseWatch.ElapsedMilliseconds
+                }
+            }
+            if ($publishedDevelopRunId) {
+                Write-Verbose "ReleaseMaster reuses published Develop run $publishedDevelopRunId."
+            } else {
+                Invoke-SourceGate -Mode "Develop" -WorkingRoot $worktree.path -TargetBaseRef $remoteDevelop -HardBudgetSeconds (Get-DeliveryPlanGateBudgetSeconds -Plan $deliveryPlan -Mode "Develop")
+                [void](Save-DeliveryQualification -CandidateRoot $worktree.path -Tree $candidateTree)
+                Save-DeliveryPlanGateEvidence -Plan $deliveryPlan -CandidateRoot $worktree.path -Mode "Develop"
+                [void](Register-DeliveryGateResources -Plan $deliveryPlan -CandidateRoot $worktree.path -Mode "Develop")
+            }
             Invoke-SourceGate -Mode "Release" -WorkingRoot $worktree.path -HardBudgetSeconds (Get-DeliveryPlanGateBudgetSeconds -Plan $deliveryPlan -Mode "Release")
             Save-DeliveryPlanGateEvidence -Plan $deliveryPlan -CandidateRoot $worktree.path -Mode "Release"
             [void](Register-DeliveryGateResources -Plan $deliveryPlan -CandidateRoot $worktree.path -Mode "Release")
@@ -1447,6 +1479,7 @@ function Release-DevelopToMaster {
             developPublished = $true; dependenciesInstallable = [bool]$installability.installable; masterReleased = $true
             aiRulesCompatibility = [string]$installability.aiRulesStatus
             qualificationReused = $qualificationReused
+            publishedDevelopRunId = $publishedDevelopRunId; publishedDevelopValidationMs = $publishedDevelopValidationMs
             planId = [string]$deliveryPlan.planId; planPath = $deliveryPlanPath
             qualificationTiming = Get-DeliveryQualificationTimingSummary -Tree $candidateTree -NotBefore $(if ($PrequalifiedNotBefore -gt [DateTime]::MinValue) { $PrequalifiedNotBefore } else { $operationStartedAt }) -OperationStartedAt $operationStartedAt
         }
