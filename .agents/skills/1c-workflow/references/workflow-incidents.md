@@ -24,9 +24,15 @@ note, entry or message is a lead, not proof that its cause or remedy applies to
 this project.
 
 Apply the verified workaround in the current task and save a local handoff
-under the boundaries below. Keep shared workarounds in organization memory
-with their conditions and observed generation. Follow [workflow feedback](workflow-feedback.md)
-to record the note, share a permitted report and show the user its result.
+under the boundaries below. For a confirmed workflow defect, use the
+[workflow feedback report format](workflow-feedback.md#prepare-and-deliver)
+when creating the handoff. After saving it, run
+`.agents/skills/1c-workflow/scripts/workflow-feedback.ps1 -Action Prepare -ReportPath <handoff>`
+from the project root and follow its returned action. Honor requests to keep
+the report local and use the feedback route's authorization checks before
+delivery. Tell the user the confirmed link, pending receipt ID, or local report
+path and reason, then continue the original task. Keep shared workarounds in
+organization memory with their conditions and observed generation.
 A released fix hides obsolete workaround generations in the installation that
 contains it. Preserve the shared note for installations that still need it.
 
