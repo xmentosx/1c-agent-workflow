@@ -1092,6 +1092,7 @@ Describe 'E2E client delivery inputs' {
             $check=[Management.Automation.Language.Parser]::ParseFile((Join-Path $RepoRoot 'scripts/check.ps1'),[ref]$tokens,[ref]$errors)
             $E2EProjectRoot=$TestDrive;$releaseFixtureRoot=$E2EProjectRoot;$FreshProjectsRoot=Join-Path $TestDrive 'qualification roots';$repoRoot=$RepoRoot;$script:developRulesSource=$RepoRoot;$rawPath='raw.json';$Journey='upgrade'
             $releaseRulesSource=$RepoRoot;$releaseHelperPath='helper.ps1';$e2eReportPath='release.json';$AgentTarget='kilocode'
+            $releaseContextPath=Join-Path $TestDrive 'контекст квалификации.json'
             foreach($variable in @('developArguments','releaseE2EArguments')){
                 $assignment=$check.Find({param($n)$n -is [Management.Automation.Language.AssignmentStatementAst] -and $n.Left -is [Management.Automation.Language.VariableExpressionAst] -and $n.Left.VariablePath.UserPath -ceq $variable -and $n.Operator -eq 'Equals'},$true)
                 $append=$check.Find({param($n)$n -is [Management.Automation.Language.IfStatementAst] -and $n.Extent.Text -like ('if (-not [[]string[]]::IsNullOrWhiteSpace($AgentTarget))*$'+$variable+' +=*')},$true)
@@ -1101,6 +1102,9 @@ Describe 'E2E client delivery inputs' {
                 @($forwarded|Where-Object{$_ -ceq '-AgentTarget'}).Count|Should -Be 1
                 $forwarded[[Array]::IndexOf($forwarded,'-AgentTarget')+1]|Should -BeExactly 'kilocode'
             }
+            @($releaseE2EArguments | Where-Object { $_ -ceq '-QualificationContextPath' }).Count | Should -Be 1
+            $releaseE2EArguments[[Array]::IndexOf($releaseE2EArguments,'-QualificationContextPath')+1] | Should -BeExactly $releaseContextPath
+            $developArguments | Should -Not -Contain '-QualificationContextPath'
         }
     }
 }

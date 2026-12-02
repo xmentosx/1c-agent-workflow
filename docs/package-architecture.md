@@ -951,8 +951,12 @@ it may partially load the task's changed files (with `Configuration.xml` when
 objects are added or removed) into its locked objects, run `/UpdateDBCfg`, commit
 the listed task objects without `-keepLocked`, and then dump that infobase into
 `master` without a repository update. `/MergeCfg` is not used. Before the load the
-latest repository version must equal the main configuration, and after it the
-main configuration must equal the checked CF; either mismatch stops the transfer.
+latest repository version must equal the main configuration (or the previously
+verified result on a retry). After loading, the selected objects must equal the
+checked CF and all excluded objects must equal the pinned repository version.
+An actual mismatch in the source infobase stops the transfer. Differences in the
+full branch CF outside the selection remain available for review. The branch
+transfer owner proves the same result before database update, commit and retry.
 State is one ignored per-branch stage record; no cross-branch coordinator,
 service, queue or elevation is added, because the user does not run concurrent
 transfers or a transfer alongside a repository refresh in another branch. A

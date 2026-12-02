@@ -56,6 +56,24 @@
         $result[0] | Should -BeOfType ([Management.Automation.WarningRecord])
         $result[0].Message | Should -Match 'CATALOG_SOURCE_URL_INVALID'
     }
+    It 'labels a shared PM4 binding by its source product even if a borrower sorts first' {
+        $setting = @{mode='own';sourceId='pm4-code'}
+        $snapshot.catalog.products += @(
+            @{productId='erppm4';name='ERP+PM4';roles=@{code=$setting}},
+            @{productId='pm4-corp';name='PM4 CORP';roles=@{code=$setting}}
+        )
+        $snapshot.catalog.sources += @{sourceId='pm4-code';role='code';origin=@{productId='pm4-corp'};endpoint=@{hostId='a';serverId='code';configId='pm4corp'}}
+        $snapshot.registry.hosts[0].configurations += @{id='pm4corp'}
+        $snapshot.registry.hosts[0].servers += @{id='code';family='vibecoding1c';scope='project';configId='pm4corp';url='http://pm4.invalid/mcp'}
+
+        $result = Resolve-ItlProductProjectRuntimeContext $snapshot $binding
+        $result.referenceIntents.Count | Should -Be 1
+        $reference = $result.referenceIntents[0]
+        $digest = Get-ItlProductProjectEndpointBindingHash $reference
+        $reference.name | Should -BeExactly "itl-ref-pm4-corp-code-$($digest.Substring(0, 12))"
+        $reference.url | Should -BeExactly 'http://pm4.invalid/mcp'
+        $result.endpointIntents.code.configId | Should -BeExactly 'corp'
+    }
     It 'uses registry versions and a successful legacy Code read without requiring index stamps' {
         $snapshot.registry.hosts[0].configurations[0].configurationName='PM5 CORP'
         $snapshot.registry.hosts[0].configurations[0].configurationVersion='5.0.3.59'
@@ -346,6 +364,28 @@
         }
         Should -Invoke Update-Vibecoding1cMcpRegistryCheckout -Times 1 -Exactly
     }
+    It 'reuses proof across a workflow-only lock change but keeps the raw dependency lock guard' {
+        $root = Join-Path $TestDrive 'Неизменные зависимости MCP'
+        $directory = Join-Path $root '.agent-1c'
+        [void][IO.Directory]::CreateDirectory($directory)
+        $path = Join-Path $directory 'dependency-lock.json'
+        . (Join-Path $RepoRoot '.agents/skills/1c-workflow/scripts/agent-1c.ps1') -ProjectRoot $root -Action help *> $null
+        $lock = @{schemaVersion=2;dependencies=@{workflowPackage=@{commit='old'};itlOndemandMcp=@{version='1'}}}
+        Write-Utf8Text -Path $path -Value ($lock | ConvertTo-Json -Depth 6)
+        $before = Get-ItlProductProjectNoOpInputs @{}
+        $lock.dependencies.workflowPackage.commit = 'new'
+        Write-Utf8Text -Path $path -Value ($lock | ConvertTo-Json -Depth 6)
+        $workflowOnly = Get-ItlProductProjectNoOpInputs @{}
+        $lockKey = Join-Path $root '.agent-1c/dependency-lock.json'
+        $workflowOnly.files[$lockKey] | Should -Not -BeExactly $before.files[$lockKey]
+        (Get-ItlProductProjectNoOpIdentity $workflowOnly) | Should -BeExactly (Get-ItlProductProjectNoOpIdentity $before)
+        $workflowOnly.files[$lockKey] | Should -BeExactly (Get-ItlMcpFileState $path)
+        $lock.dependencies.itlOndemandMcp.version = '2'
+        Write-Utf8Text -Path $path -Value ($lock | ConvertTo-Json -Depth 6)
+        $mcpChanged = Get-ItlProductProjectNoOpInputs @{}
+        (Get-ItlProductProjectNoOpIdentity $mcpChanged) | Should -Not -BeExactly (Get-ItlProductProjectNoOpIdentity $before)
+    }
+
     It 'reuses checked inputs before decoding blobs and lazily reads the same SHA after the tip moves' {
         $root=Join-Path $TestDrive 'Pinned early reuse'
         [void][IO.Directory]::CreateDirectory((Join-Path $root 'catalog'))

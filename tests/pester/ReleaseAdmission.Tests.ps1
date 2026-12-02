@@ -184,3 +184,117 @@ Describe 'Shared Release admission decisions' -Tag 'ReleaseAdmissionContract' {
         $decision.continuationProof | Should -BeNullOrEmpty
     }
 }
+
+Describe 'Retained extension proof across Release copies' {
+    BeforeAll {
+        foreach ($module in @('source-delivery-process.ps1','source-delivery-plan.ps1','lifecycle-qualification-fixture.ps1','release-e2e/admission.ps1','release-e2e/retained-extension-proof.ps1')) {
+            . (Join-Path (Join-Path $RepoRoot 'scripts') $module)
+        }
+        function Get-DeliveryCommonGitDirectory { return $script:retainedProofTestRoot }
+        function New-RetainedEvidenceFixture {
+            param([string]$Common)
+            $script:retainedProofTestRoot = $Common
+            $script:DeliverySupervisorCommit = '1' * 40
+            $capsule = 'a' * 64
+            $commit = 'b' * 40
+            $tree = 'c' * 40
+            $inputs = [ordered]@{ capsuleSha256=$capsule; snapshotSha256=('d' * 64); platformSha256=('e' * 64); artifactSha256=('f' * 64) }
+            $proofText = '{"extensionUiTestClientPassed":true,"extensionUiJunitTests":1}'
+            $junitText = '<testsuite tests="1" failures="0" errors="0"/>'
+            $proofSource = Join-Path $Common 'source.json'
+            $junitSource = Join-Path $Common 'source.xml'
+            [IO.File]::WriteAllText($proofSource, $proofText)
+            [IO.File]::WriteAllText($junitSource, $junitText)
+            $producer = [ordered]@{
+                sourceCommit=$commit; sourceTree=$tree; inputs=$inputs; proofFinishedAt='2026-12-01T10:00:00.1234567Z'; proofDurationMs=500000
+                evidenceSha256=(Get-DeliveryFileSha256 $proofSource); junitSha256=(Get-DeliveryFileSha256 $junitSource)
+            }
+            $key = Get-RetainedExtensionDigest $producer
+            $manifestPath = Get-RetainedExtensionManifestPath $Common $key
+            $parent = Split-Path -Parent $manifestPath
+            $oldRoot = Join-Path $Common 'условно удалённая копия'
+            $archive = Join-Path $Common ('itl/evidence/fixture-cleanup/release-' + $capsule.Substring(0,12) + '-' + $commit.Substring(0,12))
+            $results = Join-Path $Common 'build/test-results/local'
+            [void][IO.Directory]::CreateDirectory($results)
+            [void][IO.Directory]::CreateDirectory($archive)
+            $proof = Join-Path $parent 'proof.json'
+            $junit = Join-Path $parent 'junit.xml'
+            $reportPath = Join-Path $results 'release-e2e-summary.json'
+            $report = [ordered]@{
+                status='passed'; stages=@{'extension-smoke'=@{status='passed'; evidencePath=$proofSource; evidenceSha256=$producer.evidenceSha256}}
+                retainedExtensionKey=$key; retainedExtensionProducer=$producer; retainedExtensionJUnitPath=$junitSource
+            }
+            [IO.File]::WriteAllText($reportPath, (ConvertTo-DeliveryProofJson $report -Depth 20 -Compress))
+            [IO.File]::WriteAllText((Join-Path $results 'check-summary.json'), (ConvertTo-DeliveryProofJson @{status='passed';e2eReportPath=$reportPath} -Compress))
+            Save-DeliveryPlanGateEvidence -Plan @{candidate=@{commit=$commit;tree=$tree};stages=@()} -CandidateRoot $Common -Mode Release
+            [IO.File]::WriteAllText((Join-Path $archive 'qualification-fixture.json'), (ConvertTo-DeliveryProofJson @{schemaVersion=2;kind='itl-qualification-fixture-target';status='disposed';phase='Release';candidateCommit=$commit;capsuleSha256=$capsule;copyRoot=$oldRoot;workflowCommonGit=$Common} -Depth 8 -Compress))
+            return @{inputs=$inputs; commit=$commit; proof=$proof; junit=$junit; observed=@{status='passed';releaseE2E=@{retainedExtensionKey=$key}}}
+        }
+    }
+
+    It 'verifies immutable evidence from the disposed fixture and preserves both original files' {
+        $common = Join-Path $TestDrive 'журнал с пробелами'
+        [void][IO.Directory]::CreateDirectory($common)
+        $fixture = New-RetainedEvidenceFixture $common
+        $hashes = @(Get-DeliveryFileSha256 $fixture.proof; Get-DeliveryFileSha256 $fixture.junit)
+
+        $result = Read-RetainedExtensionEvidence $common $fixture.inputs $fixture.observed
+
+        $result.sourceCommit | Should -Be $fixture.commit
+        $result.path | Should -Be $fixture.proof
+        $result.junit | Should -Be $fixture.junit
+        @(Get-DeliveryFileSha256 $fixture.proof; Get-DeliveryFileSha256 $fixture.junit) | Should -Be $hashes
+    }
+
+    It 'binds each copy to the same workload when only owned paths differ' {
+        Mock Get-E2EAdmissionStageFingerprint { return Get-RetainedExtensionDigest $Context.clientSelection }
+        $bin = Join-Path $TestDrive 'платформа с пробелами'
+        [void][IO.Directory]::CreateDirectory($bin)
+        $platform = Join-Path $bin '1cv8.exe'
+        [IO.File]::WriteAllText($platform, 'platform')
+        [IO.File]::WriteAllText((Join-Path $bin '1cv8c.exe'), 'thin client')
+        $readiness = @{artifacts=@{vanessaAutomation=@{sha256=('a' * 64)}}; managedPackage=@{sha256=('b' * 64)}}
+        $inputs = @(foreach ($name in @('первая копия', 'вторая копия')) {
+            $copy = Join-Path $TestDrive $name
+            [void][IO.Directory]::CreateDirectory($copy)
+            $branch = Join-Path $copy 'branch'
+            $state = Join-Path $copy 'state.json'
+            $env = Join-Path $copy 'branch.env'
+            [IO.File]::WriteAllText($state, (ConvertTo-DeliveryProofJson @{worktreePath=$branch} -Compress))
+            [IO.File]::WriteAllText($env, "INFOBASE_PATH=$branch")
+            $context = [ordered]@{
+                clientSelection=(ConvertTo-DeliveryProofJson @{targets=@(@{role='worktreePath';root=$branch;configuredClients=@('codex')})} -Depth 8 -Compress)
+                runnerSha256=('c' * 64)
+            }
+            $claim = @{copyRoot=$copy; capsuleSha256=('d' * 64)}
+            $checkpoint = @{
+                snapshots=@{postConfig=@{sha256=('e' * 64)}}
+                stateFiles=@{postConfig=@{stateCopyPath=$state;stateSha256=(Get-DeliveryFileSha256 $state);envCopyPath=$env;envSha256=(Get-DeliveryFileSha256 $env)}}
+            }
+            Get-RetainedExtensionWorkload $context $claim $checkpoint $readiness $platform
+        })
+        (Get-RetainedExtensionDigest $inputs[0]) | Should -Be (Get-RetainedExtensionDigest $inputs[1])
+        $checkpoint.snapshots.postConfig.sha256 = 'f' * 64
+        $changed = Get-RetainedExtensionWorkload $context $claim $checkpoint $readiness $platform
+        (Get-RetainedExtensionDigest $changed) | Should -Not -Be (Get-RetainedExtensionDigest $inputs[0])
+    }
+
+    It 'falls back for changed inputs, a newer failure, or damaged JUnit' {
+        $common = Join-Path $TestDrive 'второй журнал'
+        [void][IO.Directory]::CreateDirectory($common)
+        $fixture = New-RetainedEvidenceFixture $common
+        foreach ($field in @($fixture.inputs.Keys)) {
+            $changed = [ordered]@{}
+            foreach ($name in $fixture.inputs.Keys) { $changed[$name] = $fixture.inputs[$name] }
+            $changed[$field] = '0' * 64
+            $answer = Read-RetainedExtensionEvidence $common $changed $fixture.observed
+            $answer['path'] | Should -BeNullOrEmpty
+            $answer.reason | Should -Be "retained extension workload differs: $field"
+        }
+        (Read-RetainedExtensionEvidence $common $fixture.inputs @{status='failed'}).reason | Should -Be 'newer Release did not pass'
+        [IO.File]::WriteAllText($fixture.junit, '<testsuite/>')
+        $answer = Read-RetainedExtensionEvidence $common $fixture.inputs $fixture.observed
+        $answer['path'] | Should -BeNullOrEmpty
+        $answer.reason | Should -Be 'retained extension evidence is unavailable or invalid'
+    }
+}

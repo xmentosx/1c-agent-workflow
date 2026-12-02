@@ -218,6 +218,16 @@ continuations for complete stored relations and `read_sppr_object` for fields.
 
 ## Product and MCP source context
 
+For Codex, run these from the worktree that should use the reference:
+
+```powershell
+& .\.agents\skills\1c-workflow\scripts\agent-1c.ps1 -Action vibecoding1c-mcp-status -CatalogAction reference-list
+& .\.agents\skills\1c-workflow\scripts\agent-1c.ps1 -Action vibecoding1c-mcp-select -CatalogAction reference-enable -McpServerId <name-from-list>
+& .\.agents\skills\1c-workflow\scripts\agent-1c.ps1 -Action vibecoding1c-mcp-select -CatalogAction reference-disable -McpServerId <name-from-list>
+```
+
+The switch belongs to the local Codex file in this worktree. A branch refresh or workflow update preserves it for the same binding and classifies it as normal reference enablement. Follow the [MCP reload path](#availability-recovery-and-return-to-work) when the switch changes.
+
 `-Action vibecoding1c-mcp-status -CatalogAction context` reads the applied
 selection without network calls or settings writes. The CLI emits compact UTF-8
 JSON, including nested values; no extra serialization pipeline is needed.

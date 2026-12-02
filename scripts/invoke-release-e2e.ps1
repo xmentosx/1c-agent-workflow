@@ -8,6 +8,7 @@ param(
     [ValidateSet("Auto", "Restart")]
     [string]$ResumeMode = "Auto",
     [string]$Capabilities = "",
+    [string]$QualificationContextPath = "",
     # Internal mutating publication subphase; never used by Plan/readiness.
     [switch]$RecoverInterruptedExtensionOnly
 )
@@ -177,6 +178,7 @@ $roundtripEvidencePath = ""
 $roundtripEvidence = $null
 $extensionSmokeEvidencePath = ""
 $extensionSmokeEvidence = $null
+$retainedExtensionDecision = ''
 $onDemandMcpEvidencePath = Join-Path $outputRoot "ondemand-mcp.json"
 $onDemandMcpEvidence = $null
 $onDemandMaxConcurrentSessions = 0
@@ -1665,6 +1667,8 @@ $stageModuleRoot = Join-Path $PSScriptRoot "release-e2e"
 . (Join-Path $stageModuleRoot "common.ps1")
 . (Join-Path $stageModuleRoot "workflow-transition.ps1")
 . (Join-Path $stageModuleRoot "admission.ps1")
+. (Join-Path $PSScriptRoot 'lifecycle-qualification-fixture.ps1')
+. (Join-Path $stageModuleRoot 'retained-extension-proof.ps1')
 
 function Test-E2EManagedRefreshHead {
     param([Parameter(Mandatory = $true)][string]$RepositoryRoot, [Parameter(Mandatory = $true)][string]$CurrentHead,
@@ -1705,6 +1709,7 @@ function Get-E2EReleaseAdmissionContext {
     $context.workflowTree = $workflowTree; $context.runnerSha256 = $runnerSha256; $context.helperSha256 = $helperSha256
     return $context
 }
+
 foreach ($stageModule in @("seed-parallel.ps1", "server-reset.ps1", "config-cadence.ps1", "config-roundtrip.ps1", "extension-smoke.ps1", "ondemand-mcp.ps1", "result-cleanup.ps1")) {
     . (Join-Path $stageModuleRoot $stageModule)
 }
@@ -2160,7 +2165,7 @@ function Import-E2ECapabilityCache {
 }
 
 if (Test-Path -LiteralPath $checkpointPath -PathType Leaf) {
-    try { $checkpoint = ConvertTo-E2EHashtable (Get-Content -LiteralPath $checkpointPath -Raw -Encoding UTF8 | ConvertFrom-Json) }
+    try { $checkpoint = ConvertTo-E2EHashtable (Get-Content -LiteralPath $checkpointPath -Raw -Encoding UTF8 | ConvertFrom-DeliveryProofJson) }
     catch { throw "RELEASE_E2E_RESUME_STATE_MISMATCH: checkpoint is corrupt: $checkpointPath. $($_.Exception.Message)" }
 }
 
@@ -2599,10 +2604,36 @@ try {
 
     if (Test-ReleaseE2ECapabilitySelected -Name "extension-smoke") {
     $extensionSmokeEvidencePath = Join-Path $worktreePath "build\test-results\release-e2e\extension-smoke.json"
-    if (-not (Test-E2EStagePassed -Name "extension-smoke")) {
+    $existingExtension = $checkpoint.stages['extension-smoke']
+    $importedExtension = [bool](Get-E2ERecordValue $existingExtension 'retainedExtensionSourceCommit')
+    $extensionPassed = -not $importedExtension -and (Test-E2EStagePassed -Name 'extension-smoke')
+    $extensionContext = $null
+    if (-not $extensionPassed -or $importedExtension) {
+        try {
+            $extensionContext = Get-E2ERetainedExtensionContext
+            if ($extensionContext -and (-not $existingExtension -or $importedExtension)) {
+                $retained = Find-E2ERetainedExtension $extensionContext
+                $retainedExtensionDecision = $retained.reason
+                if ($retained['path']) {
+                    Import-E2ERetainedExtension $retained
+                    $extensionPassed = $true
+                } elseif ($importedExtension) { $extensionPassed = $false }
+            } else {
+                $retainedExtensionDecision = if ($extensionContext) { 'same-copy checkpoint requires execution' } else { 'current Release qualification context is unavailable' }
+                if ($importedExtension) { $extensionPassed = $false }
+            }
+        } catch {
+            $retainedExtensionDecision = 'retained extension inputs or evidence could not be verified'
+            if ($importedExtension) { $extensionPassed = $false }
+        }
+    }
+    if (-not $extensionPassed) {
         # The extension stage always starts from the exact post-configuration
         # snapshot so any resumed run starts from deterministic state.
         Restore-E2EInfobaseSnapshot -Snapshot $checkpoint["snapshots"]["postConfig"] -StateFiles $checkpoint["stateFiles"]["postConfig"]
+        if ($existingExtension) {
+            foreach ($field in @('retainedExtensionKey','retainedExtensionSourceCommit','retainedExtensionProducer','retainedExtensionJUnitPath')) { $existingExtension.Remove($field) }
+        }
         Set-E2EStageStatus -Name "extension-smoke" -Status "running"
         $executedStages += "extension-smoke"
         $recoveryContext = Get-E2EExtensionRecoveryContext -Record $checkpoint
@@ -2659,6 +2690,8 @@ try {
                 throw "Release E2E extension evidence does not prove transactional content preservation, explicit metadata updates, Empty/CFE roundtrip, idempotence, real TestClient UI, and database restoration."
             }
             Set-E2EStageStatus -Name "extension-smoke" -Status "passed" -EvidencePath $extensionSmokeEvidencePath
+            try { Add-E2ERetainedExtensionProducer $extensionContext $extensionSmokeEvidence }
+            catch { Write-Warning 'Extension E2E passed, but its retained evidence could not be prepared.' }
             $extensionOwnership['status'] = 'completed'
             Write-E2ECheckpoint
         } catch {
@@ -2685,7 +2718,8 @@ try {
         }
     } else {
         $resumedStages += "extension-smoke"
-        Set-E2EStageReused -Name "extension-smoke" -Reason $(if ($crossReleaseReuse) { "exact stage fingerprint across workflow release" } else { "same release checkpoint" })
+        $retainedSource = [string](Get-E2ERecordValue $checkpoint.stages.'extension-smoke' 'retainedExtensionSourceCommit')
+        Set-E2EStageReused -Name "extension-smoke" -Reason $(if ($retainedSource) { "matching retained extension workload from $retainedSource" } elseif ($crossReleaseReuse) { "exact stage fingerprint across workflow release" } else { "same release checkpoint" })
         $extensionSmokeEvidencePath = Get-E2EReusedStageEvidencePath -Name "extension-smoke" -DefaultPath $extensionSmokeEvidencePath
         $extensionSmokeEvidence = Get-Content -LiteralPath $extensionSmokeEvidencePath -Raw -Encoding UTF8 | ConvertFrom-Json
     }
@@ -3143,6 +3177,16 @@ try {
         resultManifestPath = $resultManifestPath
         cleanupFailures = @($cleanupFailures)
         error = $failure
+    }
+    if ('extension-smoke' -in $selectedCapabilities) {
+        $extensionRecord = $checkpoint.stages['extension-smoke']
+        $summary['retainedExtensionDecision'] = $retainedExtensionDecision
+        $summary['retainedExtensionKey'] = [string](Get-E2ERecordValue $extensionRecord 'retainedExtensionKey')
+        $summary['retainedExtensionProducer'] = Get-E2ERecordValue $extensionRecord 'retainedExtensionProducer'
+        $summary['retainedExtensionJUnitPath'] = [string](Get-E2ERecordValue $extensionRecord 'retainedExtensionJUnitPath')
+        if (Get-E2ERecordValue $extensionRecord 'retainedExtensionSourceCommit') {
+            $summary['extensionUiReportPath'] = Split-Path -Parent $summary['retainedExtensionJUnitPath']
+        }
     }
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
     [System.IO.File]::WriteAllText($OutputPath, ($summary | ConvertTo-Json -Depth 8), $utf8NoBom)

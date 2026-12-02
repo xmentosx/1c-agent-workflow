@@ -33,7 +33,10 @@
                 [pscustomobject]@{ cfPath = 'C:\result\ветка.cf'; sha256 = $Native.cfSha; manifestPath = 'C:\result\ветка.cf.manifest.json'; head = $Native.head; verification = $Native.verification; decision = 'fresh-passed' }
             }
             function Get-VerificationState { $Native.verification }
-            function Get-RepositoryTransferScope { [ordered]@{ baseCommit = 'base'; exportPath = 'C:\src\cf'; objects = @($script:FormObject); fullObjects = @(); rootRequired = $false; loadPaths = @('C:\src\cf\Form.xml') } }
+            function Read-VerificationChange { $Native.change }
+            function Set-RunStage { param([string]$Stage, [string]$Detail) $Native.runStage = $Stage; $Native.runDetail = $Detail }
+            function Set-RunFailureContext { param([string]$Category, [string]$RequiredAction) $Native.failureAction = $RequiredAction }
+            function Get-RepositoryTransferScope { [ordered]@{ baseCommit = 'base'; exportPath = 'C:\src\cf'; objects = @($Native.objects); fullObjects = @(); rootRequired = $false; loadPaths = @('C:\src\cf\Form.xml') } }
             function Assert-RepositoryTransferMasterCurrent { $Native.calls.Add('master-current') | Out-Null }
             function Get-RepositoryTransferLatestVersion { $Native.latest }
             function Get-RepositoryTransferVersions { @($Native.history) }
@@ -41,7 +44,11 @@
                 $key = "$FirstVersion|$([IO.Path]::GetFileNameWithoutExtension($ReportPath))"
                 $Native.calls.Add("compare:$key") | Out-Null
                 $objects = @(if ($Native.compare.ContainsKey($key)) { $Native.compare[$key] })
-                [pscustomobject]@{ empty = ($objects.Count -eq 0); objects = $objects; rootProperties = @(); path = $ReportPath; sha256 = $Native.reportSha }
+                $text = if ($objects.Count) { (@("`t- ***Конфигурация.Тест") + @($objects | ForEach-Object { "`t`t- ***$_`n`t`t`t- Изменено" })) -join "`n" } else { '' }
+                $parsed = ConvertFrom-RepositoryTransferCompareReport -Text $text
+                $parsed | Add-Member -NotePropertyName path -NotePropertyValue $ReportPath
+                $parsed | Add-Member -NotePropertyName sha256 -NotePropertyValue $Native.reportSha
+                $parsed
             }
             function Invoke-RepositoryTransferDesigner { param([string[]]$DesignerArgs, [switch]$Repository) $Native.calls.Add($DesignerArgs[0]) | Out-Null; '' }
             function Invoke-ConfigRepositoryObjectOperation { param($Operation, $ObjectListPath) $Native.calls.Add($Operation) | Out-Null }
@@ -62,12 +69,30 @@
             state = [pscustomobject]@{ devBranch = 'itldev/задача'; safeDevBranchName = 'задача' }
             kind = 'configuration'; usesRepository = $true; cfSha = 'sha-1'; head = 'head-1'; latest = 7
             requiresAsIs = $false; verification = [pscustomobject]@{ effectiveStatus='partial'; reason='test failed'; acceptanceRemaining=@('AC-03'); isFreshPassed=$false; verificationModel='cumulative' }
-            reportSha = 'report-1'; compare = @{ '7|attempt-1-total' = @('Обработка.Проверка') }; history = @()
-            calls = [System.Collections.Generic.List[string]]::new(); error = ''; report = ''
+            reportSha = 'report-1'; compare = @{ '7|attempt-1-total' = @($script:FormObject) }; history = @(); objects = @($script:FormObject)
+            calls = [System.Collections.Generic.List[string]]::new(); error = ''; report = ''; change = $null; runStage = ''; runDetail = ''; failureAction = ''
         }
     }
 
     function Get-TransferStage { param([hashtable]$Native) [string]$Native.state.repositoryTransfer.stage }
+
+    function Assert-TransferOptions {
+        param([string]$Report, [string]$Situation, [string[]]$Actions, [string]$RiskyAction)
+        & {
+            . $script:TransferHelper -ProjectRoot $TestDrive -Action help *> $null
+            $options = @(Get-RepositoryTransferDecisionOptions -Situation $Situation)
+            @($options | ForEach-Object { $_.action }) | Should -Be $Actions
+            foreach ($option in $options) {
+                $option.effect | Should -Not -BeNullOrEmpty
+                $Report.Contains($option.label) | Should -BeTrue
+                $Report.Contains($option.effect) | Should -BeTrue
+                if ($option.action -eq $RiskyAction) {
+                    $option.risk | Should -Not -BeNullOrEmpty
+                    $Report.Contains($option.risk) | Should -BeTrue
+                }
+            }
+        }
+    }
 }
 
 Describe 'Repository transfer report parsing' {
@@ -80,6 +105,151 @@ Describe 'Repository transfer report parsing' {
         $parsed.empty | Should -BeFalse
         $parsed.objects | Should -Be @('Обработка.Проверка', 'ОбщийМакет.Удалённый', 'ОбщийМодуль.Новый')
         $parsed.rootProperties | Should -Be @('Синоним - Различаются значения')
+    }
+
+    It 'keeps the edited form and its report context while excluding the sibling and parent properties' {
+        $text = @(
+            "`t- ***Конфигурация.Тест"
+            "`t`t- ***Обработка.Проверка"
+            "`t`t`t- Синоним - Различаются значения"
+            "`t`t`t- ***Обработка.Проверка.Форма.Основная"
+            "`t`t`t`t- Модуль - Различаются значения"
+            "`t`t`t`t`t< Строка задачи"
+            "`t`t`t- ***Обработка.Проверка.Форма.Чужая"
+            "`t`t`t`t- Модуль - Различаются значения"
+        ) -join "`n"
+        & {
+            . $script:TransferHelper -ProjectRoot $TestDrive -Action help *> $null
+            $report = ConvertFrom-RepositoryTransferCompareReport -Text $text
+            $report | Add-Member -NotePropertyName path -NotePropertyValue (Join-Path $TestDrive 'полный отчёт.txt')
+            $scope = @{ objects = @($script:FormObject); rootRequired = $false }
+            $partition = Split-RepositoryTransferCompare -Report $report -Scope $scope
+            @($partition.selected.name) | Should -Be @($script:FormObject)
+            @($partition.excluded.name) | Should -Be @('Обработка.Проверка', 'Обработка.Проверка.Форма.Чужая')
+            $projected = Get-Content -LiteralPath (Write-RepositoryTransferScopedComparison -Report $report -Partition $partition) -Raw -Encoding utf8
+            $projected | Should -Match 'Обработка.Проверка\r?\n'
+            $projected | Should -Match 'Строка задачи'
+            $projected | Should -Not -Match 'Чужая|Синоним'
+        }
+    }
+
+    It 'renders object navigation and escaped code with direction from the native report' {
+        $text = @(
+            "`t-->- Объект присутствует только в конфигурации хранилища"
+            "`t<--- Объект присутствует только в файле"
+            "`t- ***Конфигурация.Тест"
+            "`t`t- ***ОбщийМодуль.Первый"
+            "`t`t`t- Модуль - Различаются значения"
+            "`t`t`t`tИзменено: 1 - 2"
+            '				< "До & после"'
+            '				> "<img src=example onerror=alert(1)>"'
+            "`t`t`t`tОбъект присутствует только в файле: 4 - 4"
+            '				"Только в файле"'
+            "`t`t- -->ОбщийМодуль.Исключённый"
+        ) -join "`n"
+        & {
+            . $script:TransferHelper -ProjectRoot $TestDrive -Action help *> $null
+            $report = ConvertFrom-RepositoryTransferCompareReport -Text $text
+            $report | Add-Member -NotePropertyName path -NotePropertyValue (Join-Path $TestDrive 'полный отчёт.txt')
+            $partition = Split-RepositoryTransferCompare -Report $report -Scope @{ objects = @('ОбщийМодуль.Первый'); rootRequired = $false }
+            $review = Write-RepositoryTransferReviewHtml -Report $report -Partition $partition -Title 'Итог относительно хранилища' -Basis 'Версия 2 и CF' -TextPath (Join-Path $TestDrive 'состав.txt')
+            $html = Get-Content -LiteralPath $review -Encoding utf8 -Raw
+            $html | Should -Match 'href="#object-1"'
+            $html | Should -Match 'id="object-1" open'
+            $html | Should -Match 'id="object-2">'
+            $html | Should -Match 'ОбщийМодуль\.Исключённый'
+            $code = [regex]::Matches($html, '<code class="line (?<side>before|after)">(?<value>.*?)</code>')
+            @($code | ForEach-Object { $_.Groups['side'].Value }) | Should -Be @('before', 'after', 'after')
+            $text = @($code | ForEach-Object { [Net.WebUtility]::HtmlDecode(($_.Groups['value'].Value -replace '<[^>]+>', '')) })
+            $text | Should -Be @('−До & после', '+<img src=example onerror=alert(1)>', '+Только в файле')
+            $html | Should -Not -Match '<img'
+        }
+    }
+
+    It 'shows the changed method with local context, its full body and the complete highlighted module' {
+        $before = @(
+            'Процедура Соседняя()'
+            '    Сообщить("Соседняя процедура");'
+            'КонецПроцедуры'
+            ''
+            'Функция Цель() Экспорт'
+            '    ДалекоДо = 0;'
+            '    ТриСтрокиДо = 1;'
+            '    ДвеСтрокиДо = 2;'
+            '    ОднаСтрокаДо = 3;'
+            '    Результат = "старое"; // комментарий'
+            '    ОднаСтрокаПосле = 4;'
+            '    ДвеСтрокиПосле = 5;'
+            '    ТриСтрокиПосле = 6;'
+            '    ДалекоПосле = 7;'
+            '    Возврат Результат;'
+            'КонецФункции'
+        ) -join "`n"
+        $after = $before.Replace('"старое"', '"новое // строка"')
+        & {
+            . $script:TransferHelper -ProjectRoot $TestDrive -Action help *> $null
+            $marked = [Collections.Generic.HashSet[int]]::new()
+            [void]$marked.Add(10)
+            $module = @{
+                path = 'src/cf/CommonModules/Цель/Ext/Module.bsl'; base = '11111111'; head = '22222222'
+                hunks = @(@{ oldStart = 10; oldCount = 1; newStart = 10; newCount = 1 })
+                before = Get-RepositoryReviewSourceSide -Text $before -Changed $marked
+                after = Get-RepositoryReviewSourceSide -Text $after -Changed $marked
+            }
+            $html = ConvertTo-RepositoryReviewModule -Module $module
+            $method = ($html -split '<section class="bsl-method">', 2)[1]
+            $context = ($method -split '<details', 2)[0]
+            $context | Should -Match '<h4>Цель</h4>'
+            $context | Should -Match 'ТриСтрокиДо'
+            $context | Should -Match 'ТриСтрокиПосле'
+            $context | Should -Not -Match 'Далеко|Соседняя'
+            $classes = [regex]::Matches($context, '<code class="(?<classes>[^"]+)">') | ForEach-Object { $_.Groups['classes'].Value }
+            @($classes | Where-Object { 'changed' -in ($_ -split ' ') -and 'after' -in ($_ -split ' ') }).Count | Should -Be 1
+            $tokens = [regex]::Matches($context, '<span class="bsl-(?<kind>\w+)">(?<value>.*?)</span>')
+            @($tokens | Where-Object { $_.Groups['kind'].Value -eq 'string' } | ForEach-Object { [Net.WebUtility]::HtmlDecode($_.Groups['value'].Value) }) | Should -Contain '"новое // строка"'
+            @($tokens | Where-Object { $_.Groups['kind'].Value -eq 'comment' } | ForEach-Object { $_.Groups['value'].Value }) | Should -Contain '// комментарий'
+            $html | Should -Match 'data-view="method"'
+            $html | Should -Match 'data-view="module"'
+            $html | Should -Match 'id="bsl-1-1-after-10"'
+            $context | Should -Match 'href="#bsl-1-1-after-10"'
+            $html | Should -Match 'Соседняя процедура'
+            $html.Contains('<span class="bsl-keyword">Функция</span>') | Should -BeTrue
+            $html | Should -Match 'class="bsl-number">7'
+        }
+    }
+
+    It 'renders insertions, deletions and replacements in one full module at their original positions' {
+        & {
+            . $script:TransferHelper -ProjectRoot $TestDrive -Action help *> $null
+            $module = @{
+                before = @{ lines = @('RemovedStart', 'SameOne', 'OldValue', 'SameTwo', 'RemovedMiddle', 'SameThree', 'SameFour') }
+                after = @{ lines = @('SameOne', 'NewValue', 'SameTwo', 'SameThree', 'SameFour', 'AppendedValue') }
+                hunks = @(
+                    @{ oldStart = 1; oldCount = 1; newStart = 0; newCount = 0 }
+                    @{ oldStart = 3; oldCount = 1; newStart = 2; newCount = 1 }
+                    @{ oldStart = 5; oldCount = 1; newStart = 3; newCount = 0 }
+                    @{ oldStart = 7; oldCount = 0; newStart = 6; newCount = 1 }
+                )
+            }
+            $buffer = [Text.StringBuilder]::new()
+            Add-RepositoryReviewUnifiedModule -Html $buffer -Module $module -Anchor 'bsl-3-1'
+            $html = $buffer.ToString()
+            $changes = [regex]::Matches($html, 'data-kind="(?<kind>[^"]+)"')
+            @($changes | ForEach-Object { $_.Groups['kind'].Value }) | Should -Be @('delete', 'replace', 'delete', 'insert')
+            $lines = [regex]::Matches($html, '<code\b[^>]*>.*?</span><span class="line-sign">(?<sign>.)</span>(?<text>[^<]*)</code>')
+            @($lines | ForEach-Object { $_.Groups['sign'].Value + $_.Groups['text'].Value }) | Should -Be @(
+                '−RemovedStart', ' SameOne', '−OldValue', '+NewValue', ' SameTwo', '−RemovedMiddle', ' SameThree', ' SameFour', '+AppendedValue'
+            )
+            @([regex]::Matches($html, '<pre\b')).Count | Should -Be 1
+            $targets = @{}
+            foreach ($target in [regex]::Matches($html, 'id="(?<id>[^"]+)" data-change="(?<index>\d+)"')) {
+                $targets[$target.Groups['id'].Value] = [int]$target.Groups['index'].Value
+            }
+            $targets['bsl-3-1-before-1'] | Should -Be 0
+            $targets['bsl-3-1-after-6'] | Should -Be 3
+            $html | Should -Match 'data-prev'
+            $html | Should -Match 'data-next'
+        }
     }
 
     It 'reads versions, users, comments and object lists from the MXL history' {
@@ -98,20 +268,102 @@ Describe 'Repository transfer report parsing' {
         $versions[1].changed | Should -Be @('Обработка.Проверка.Форма.Основная')
     }
 
-    It 'finds the latest version with one-version probes when no hint exists' {
+    It 'finds the tip in an open-ended MXL report with gaps and grouped version numbers' {
         $result = & {
             . $script:TransferHelper -ProjectRoot $TestDrive -Action help *> $null
-            $script:Probes = [System.Collections.Generic.List[string]]::new()
-            function Get-RepositoryTransferVersions { param([int]$From, [int]$To = 0, [string]$WorkRoot)
-                $script:Probes.Add("$From-$To") | Out-Null
-                $last = if ($To -gt 0) { [Math]::Min($To, 37) } else { 37 }
-                @($From..$last | Where-Object { $_ -le 37 -and $_ -ge $From } | ForEach-Object { [pscustomobject]@{ version = $_ } })
+            $requests = [System.Collections.Generic.List[int]]::new()
+            $numbers = [ordered]@{
+                '63'=63; '65'=65; '999'=999; "1$([char]0xA0)000"=1000
+                "8$([char]0xA0)925"=8925
             }
-            [pscustomobject]@{ plain = (Get-RepositoryTransferLatestVersion -WorkRoot $TestDrive); hinted = (Get-RepositoryTransferLatestVersion -Hint 30 -WorkRoot $TestDrive); probes = $script:Probes.Count }
+            function Invoke-RepositoryTransferDesigner {
+                param([string[]]$DesignerArgs, [switch]$Repository)
+                $Repository.IsPresent | Should -BeTrue
+                $DesignerArgs[0] | Should -Be '/ConfigurationRepositoryReport'
+                $DesignerArgs | Should -Not -Contain '-NEnd'
+                $from = [int]$DesignerArgs[3]
+                $requests.Add($from)
+                $cells = @(
+                    foreach ($entry in $numbers.GetEnumerator()) {
+                        if ($entry.Value -ge $from) { 'Версия:'; $entry.Key; 'Дата создания:'; '30.11.2026' }
+                    }
+                )
+                [IO.File]::WriteAllBytes($DesignerArgs[1], (New-TransferMxl -Cells $cells))
+            }
+
+            $plain = Get-RepositoryTransferLatestVersion -WorkRoot $TestDrive
+            $gappedHint = Get-RepositoryTransferLatestVersion -Hint 64 -WorkRoot $TestDrive
+            $obsoleteHint = Get-RepositoryTransferLatestVersion -Hint 9000 -WorkRoot $TestDrive
+            $numbers.Clear()
+            { Get-RepositoryTransferLatestVersion -WorkRoot $TestDrive } | Should -Throw '*REPOSITORY_TRANSFER_HISTORY_UNREADABLE*'
+            [pscustomobject]@{versions=@($plain,$gappedHint,$obsoleteHint);requests=@($requests)}
         }
-        $result.plain | Should -Be 37
-        $result.hinted | Should -Be 37
-        $result.probes | Should -BeLessThan 16
+        $result.versions | Should -Be @(8925,8925,8925)
+        $result.requests | Should -Be @(1,64,9000,1,1)
+    }
+}
+
+Describe 'Repository transfer user report' {
+    It 'asks a direct localized question when verification evidence is stale' {
+        $native = New-TransferNative 'устаревшие проверки'
+        $native.verification.effectiveStatus = 'stale'
+        $native.verification.reason = 'The classified inventory has no retained acceptance suite. VERIFICATION_CHANGE_STALE: update the impact plan with begin-verification-change.'
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep='checks'; RepositoryTransferMode='review' }
+
+        $native.error | Should -BeNullOrEmpty
+        $native.report | Should -Match 'Результаты проверок устарели'
+        $question = ($native.report -split "`n")[-1]
+        $question | Should -Match '^[А-ЯЁ]'
+        $question | Should -Match 'проверки'
+        $question | Should -Match 'как есть'
+        $question | Should -Match '\?$'
+        $native.report | Should -Match 'AC-03'
+        $native.report | Should -Not -Match 'Доступное действие|спросить|classified inventory|VERIFICATION_CHANGE_STALE|begin-verification-change'
+        $native.runStage | Should -Be 'repository-transfer.checks.decision-required'
+        $native.runDetail | Should -Match 'VERIFICATION_CHANGE_STALE'
+    }
+
+    It 'keeps the accepted scope receipt available to the agent without asking prematurely' {
+        $native = New-TransferNative 'принятое изменение'
+        $native.verification.verificationModel = 'change'
+        $native.verification | Add-Member -NotePropertyName changeFreshPassed -NotePropertyValue $true
+        $native.change = [pscustomobject]@{status='accepted';acceptedArtifact=[pscustomobject]@{sha256=('a' * 64)}}
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep='checks' }
+
+        $native.error | Should -BeNullOrEmpty
+        $native.report | Should -Match 'отдельного изменения'
+        $native.report | Should -Not -Match '\?|test failed|acceptedSha256'
+        $native.runStage | Should -Be 'repository-transfer.checks.scope-assessment'
+        $native.runDetail | Should -Match "acceptedSha256=$('a' * 64)"
+    }
+
+    It 'skips the choice when the user already selected as-is or the evidence is current' -TestCases @(
+        @{ asIs=$true; fresh=$false; expected='as-is' }, @{ asIs=$false; fresh=$true; expected='ready' }
+    ) {
+        param($asIs, $fresh, $expected)
+        $native = New-TransferNative $expected
+        $native.verification.isFreshPassed = $fresh
+        if ($fresh) { $native.verification.effectiveStatus = 'passed' }
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep='checks'; RepositoryTransferAsIs=$asIs }
+
+        $native.error | Should -BeNullOrEmpty
+        $native.report | Should -Not -Match '\?|Доступное действие|test failed'
+        $native.runStage | Should -Be "repository-transfer.checks.$expected"
+    }
+
+    It 'keeps instructions and old technical summaries out of the resumed user report' {
+        $native = New-TransferNative 'ранее начатый перенос'
+        $native.state | Add-Member -NotePropertyName repositoryTransfer -NotePropertyValue ([pscustomobject]@{
+            stage='prepared'; mode='review'; nextAction='покажите человеку итоговое сравнение; после его ответа: approve или reject'
+            verificationSummary='Как есть по решению пользователя. stale; Preserve evidence and update the impact plan.'
+        })
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep='status' }
+
+        $native.error | Should -BeNullOrEmpty
+        $native.report | Should -Match 'Результаты проверок устарели'
+        $native.report | Should -Not -Match 'Preserve evidence|покажите человеку|Доступное действие'
+        $native.runStage | Should -Be 'repository-transfer.prepared'
+        $native.runDetail | Should -Match 'approve или reject'
     }
 }
 
@@ -184,10 +436,11 @@ Describe 'Repository transfer stages' {
         $native.requiresAsIs = $true
         Invoke-TransferStep $native.root $native @{ RepositoryTransferStep='checks' }
         $native.report | Should -Match 'AC-03'
-        $native.report | Should -Match 'прогнать проверки'
+        $native.runStage | Should -Be 'repository-transfer.checks.decision-required'
         Invoke-TransferStep $native.root $native @{ RepositoryTransferStep='prepare'; RepositoryTransferMode=$mode; RepositoryTransferAsIs=$true }
         Get-TransferStage $native | Should -Be 'prepared'
-        $native.report | Should -Match 'test failed'
+        $native.report | Should -Match 'Проверки выполнены частично'
+        $native.report | Should -Not -Match 'test failed|Доступное действие'
         Invoke-TransferStep $native.root $native @{ RepositoryTransferStep='apply' }
         $native.error | Should -Match 'REPOSITORY_TRANSFER_STAGE'
         if ($mode -eq 'review') {
@@ -271,16 +524,64 @@ Describe 'Repository transfer stages' {
         @($native.calls) | Should -Not -Contain '/LoadConfigFromFiles'
     }
 
-    It 'hands foreign infobase changes and out-of-task objects to a human' {
+    It 'blocks foreign infobase changes and offers a scoped transfer for foreign CF differences' {
         $native = New-TransferNative 'посторонние'
         $native.compare['7|probe-repository'] = @('Справочник.Чужой')
         Invoke-TransferStep -Root $native.root -Native $native -Parameters @{ RepositoryTransferStep = 'prepare'; RepositoryTransferMode = 'auto' }
         $native.error | Should -Match '^REPOSITORY_TRANSFER_FOREIGN_CHANGES'
+        Assert-TransferOptions -Report $native.failureAction -Situation 'source-changed' -Actions @('restore-source', 'reconsider', 'defer')
         $native.compare.Remove('7|probe-repository')
-        $native.compare['7|attempt-1-total'] = @('Обработка.Проверка', 'Справочник.Чужой')
-        Invoke-TransferStep -Root $native.root -Native $native -Parameters @{ RepositoryTransferStep = 'prepare'; RepositoryTransferMode = 'auto' }
-        $native.error | Should -Match '^REPOSITORY_TRANSFER_SCOPE_MISMATCH'
-        $native.state.PSObject.Properties['repositoryTransfer'] | Should -BeNullOrEmpty
+        $native.objects = @('ОбщийМодуль.Первый', 'ОбщийМодуль.Второй')
+        $native.compare['7|attempt-1-total'] = @($native.objects) + @('Справочник.Чужой')
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep = 'prepare'; RepositoryTransferMode = 'review' }
+        $native.error | Should -BeNullOrEmpty
+        Assert-TransferOptions -Report $native.report -Situation 'excluded' -Actions @('ignore-exclusions', 'reconsider', 'defer') -RiskyAction 'ignore-exclusions'
+        $native.report.Contains($native.state.repositoryTransfer.totalReviewPath) | Should -BeTrue
+        [IO.Path]::GetExtension($native.state.repositoryTransfer.totalReviewPath) | Should -Be '.html'
+        Test-Path -LiteralPath $native.state.repositoryTransfer.totalReviewPath | Should -BeTrue
+        $native.state.repositoryTransfer.excludedDifferences | Should -Be @('Справочник.Чужой')
+        $native.compare['0|attempt-1-main-vs-cf'] = @('Справочник.Чужой')
+        $native.compare['7|attempt-1-main-vs-cf.basis'] = @($native.objects)
+        $native.compare['0|commit-probe'] = @('Справочник.Чужой')
+        $native.compare['7|commit-probe.basis'] = @($native.objects)
+        $native.history = @([pscustomobject]@{ version = 8; user = 'Разработчик'; comment = 'два модуля'; added = @(); changed = @($native.objects); deleted = @() })
+        $steps = @(
+            @{ RepositoryTransferStep = 'approve'; RepositoryTransferDecidedBy = 'human' }
+            @{ RepositoryTransferStep = 'apply' }
+            @{ RepositoryTransferStep = 'smoke'; RepositoryTransferSmoke = 'passed' }
+            @{ RepositoryTransferStep = 'commit'; RepositoryTransferComment = 'два модуля' }
+        )
+        foreach ($step in $steps) {
+            Invoke-TransferStep $native.root $native $step
+            $native.error | Should -BeNullOrEmpty
+        }
+        $native.state.repositoryTransfer.committedVersion | Should -Be 8
+        $list = Get-Content -LiteralPath (Join-Path $native.root 'commit-objects.xml') -Raw -Encoding utf8
+        $list | Should -Match 'Первый'
+        $list | Should -Match 'Второй'
+        $list | Should -Not -Match 'Чужой'
+    }
+
+    It 'blocks a collateral change copied from the full CF before updating the database' {
+        $native = New-TransferNative 'побочный эффект'
+        $foreign = 'Обработка.Проверка.Форма.Чужая'
+        $native.compare['7|attempt-1-total'] = @($script:FormObject, $foreign)
+        $native.compare['7|attempt-1-main-vs-cf.basis'] = @($script:FormObject, $foreign)
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep = 'prepare'; RepositoryTransferMode = 'auto' }
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep = 'approve'; RepositoryTransferDecidedBy = 'agent' }
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep = 'apply' }
+        $native.error | Should -Match '^REPOSITORY_TRANSFER_APPLY_MISMATCH'
+        $native.error | Should -Match ([regex]::Escape($foreign))
+        Assert-TransferOptions -Report $native.failureAction -Situation 'applied-mismatch' -Actions @('retry-apply', 'exclude-object', 'defer') -RiskyAction 'exclude-object'
+        @($native.calls) | Should -Not -Contain '/UpdateDBCfg'
+        $native.calls.Clear()
+        $native.compare['0|resume-main-vs-cf'] = @($foreign)
+        $native.compare['7|resume-main-vs-cf.basis'] = @($script:FormObject)
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep = 'apply' }
+        $native.error | Should -BeNullOrEmpty
+        $native.state.repositoryTransfer.stage | Should -Be 'applied'
+        @($native.calls) | Should -Not -Contain '/LoadConfigFromFiles'
+        @($native.calls) | Should -Contain '/UpdateDBCfg'
     }
 
     It 'retries after a failed smoke against the applied CF and stops when the repository advanced' {
@@ -290,7 +591,7 @@ Describe 'Repository transfer stages' {
         }
         Get-TransferStage $native | Should -Be 'smoke-failed'
         $native.cfSha = 'sha-2'; $native.head = 'head-2'
-        $native.compare['7|attempt-2-total'] = @('Обработка.Проверка')
+        $native.compare['7|attempt-2-total'] = @($script:FormObject)
         $native.calls.Clear()
         Invoke-TransferStep -Root $native.root -Native $native -Parameters @{ RepositoryTransferStep = 'prepare'; RepositoryTransferMode = 'auto' }
         $native.error | Should -BeNullOrEmpty

@@ -275,6 +275,9 @@ function New-DeliveryNativeQualityPlanForCandidate {
             $alwaysExecute = $definition.PSObject.Properties["alwaysExecute"] -and [bool]$definition.alwaysExecute
             $proof = if ($alwaysExecute) { $null } else { Test-DeliveryStageEvidence -StageId $stageId -Fingerprint $fingerprint -EvidenceRoot $evidenceRoot }
             $stages.Add([pscustomobject][ordered]@{ id=$stageId; version=[int]$definition.version; mode="Release"; dependsOn=@($definition.dependsOn | ForEach-Object { "release.$_" }); budgetSeconds=[int]$definition.budgetSeconds; alwaysExecute=[bool]$alwaysExecute; inputFingerprint=$fingerprint; execution=$(if($proof){"reuse"}else{"execute"}); reason=$(if($alwaysExecute){"freshness and cleanup contract"}elseif($proof){"matching stage evidence"}else{"required Release capability"}) }) | Out-Null
+            if ($stageId -eq 'release.extension-smoke') {
+                $stages[$stages.Count-1] | Add-Member -NotePropertyName retainedEvidence -NotePropertyValue 'Release verifies retained evidence after observing the current post-configuration workload.'
+            }
         }
     }
     }

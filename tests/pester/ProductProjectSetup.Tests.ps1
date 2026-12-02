@@ -189,7 +189,7 @@
         $required = '1c-code-metadata-mcp'
         $references = @(
             'itl-ref-erppm5-lts-code-23b7d7a290ac','itl-ref-erppm5-lts-graph-b29e9b43d886',
-            'itl-ref-erppm4-code-5d0570e00cf6','itl-ref-erppm4-graph-74a09d9899ab',
+            'itl-ref-pm4-corp-code-5d0570e00cf6','itl-ref-pm4-corp-graph-74a09d9899ab',
             'itl-ref-unfpm5-code-3163983bcb4e','itl-ref-unfpm5-graph-34c0d3f19cb7'
         )
         Mock Get-Vibecoding1cMcpSelectionCompleteness { [pscustomobject]@{isComplete=$true;reasons=@()} }
@@ -221,6 +221,35 @@
         } finally {
             Remove-Variable ItlWorkflowPostCopyDefersClientSurfaces,ItlProductProjectPostCopyVerification -Scope Script -ErrorAction SilentlyContinue
         }
+
+        $toggle = $references[2]
+        $ownerBeforeToggle = Get-ItlMcpFileState $ownerPath
+        $list = & $HelperPath -ProjectRoot $root -Action vibecoding1c-mcp-status -CatalogAction reference-list
+        $list.configPath | Should -BeExactly $path
+        @($list.servers.name | Sort-Object) | Should -Be @($references | Sort-Object)
+        @($list.servers | Where-Object enabled).Count | Should -Be 0
+        $enabled = & $HelperPath -ProjectRoot $root -Action vibecoding1c-mcp-select -CatalogAction reference-enable -McpServerId $toggle
+        $enabled.changed | Should -BeTrue
+        $enabled.clientActivation | Should -BeExactly 'unverified'
+        (Get-ItlMcpFileState $ownerPath) | Should -BeExactly $ownerBeforeToggle
+        (Get-ItlMcpFileState $appliedPath) | Should -BeExactly $beforeApplied
+        (Read-ItlClientMcpEntries codex)[$toggle].enabled | Should -BeTrue
+        $enabledAgain = & $HelperPath -ProjectRoot $root -Action vibecoding1c-mcp-select -CatalogAction reference-enable -McpServerId $toggle
+        $enabledAgain.changed | Should -BeFalse
+        $beforeInvalid = Get-ItlMcpFileState $path
+        & $HelperPath -ProjectRoot $root -Action vibecoding1c-mcp-select -CatalogAction reference-disable -McpServerId $required | Out-Null
+        $LASTEXITCODE | Should -Be 1
+        (Get-ItlMcpFileState $path) | Should -BeExactly $beforeInvalid
+        $preview = New-ItlProductProjectPreview $candidate.context @('codex')
+        @($preview.changes | Where-Object name -CEQ $toggle).Count | Should -Be 0
+        Remove-ItlLegacyBranchMcpEntries -Client codex
+        (Invoke-AiRules1cManagedMcpConfigReconcile -Operation 'workflow update after reference switch').reconciled | Should -BeTrue
+        (Read-ItlClientMcpEntries codex)[$toggle].enabled | Should -BeTrue
+        (Read-ItlClientMcpEntries codex)[$references[3]].enabled | Should -BeFalse
+        $disabled = & $HelperPath -ProjectRoot $root -Action vibecoding1c-mcp-select -CatalogAction reference-disable -McpServerId $toggle
+        $disabled.changed | Should -BeTrue
+        (Invoke-AiRules1cManagedMcpConfigReconcile -Operation 'workflow update after disabling reference').reconciled | Should -BeTrue
+        (Read-ItlClientMcpEntries codex)[$toggle].enabled | Should -BeFalse
 
         $retained = $references[0]
         Write-Utf8TextAtomic $path ((Read-Utf8Text $path).Replace("https://reference.invalid/$retained",'https://local.invalid/mcp'))

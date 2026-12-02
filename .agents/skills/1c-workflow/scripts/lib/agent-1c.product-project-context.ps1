@@ -117,7 +117,7 @@ function Read-ItlProductProjectSnapshot {
         # Reuse only the existing checked receipt, never a new persistent cache.
         # An unreadable/changed input takes the normal full validation path.
         $inputsMatch=$false
-        try{$inputs=Get-ItlProductProjectNoOpInputs $NoOpApplied.proof -IncludeClientSurfaces:([bool](Get-ItlCatalogField $NoOpApplied.noOpInputs 'includeClientSurfaces' $false));$inputsMatch=(Get-ItlCatalogHash $inputs) -ceq (Get-ItlCatalogHash $NoOpApplied.noOpInputs)}catch{}
+        try{$inputs=Get-ItlProductProjectNoOpInputs $NoOpApplied.proof -IncludeClientSurfaces:([bool](Get-ItlCatalogField $NoOpApplied.noOpInputs 'includeClientSurfaces' $false));$inputsMatch=(Get-ItlProductProjectNoOpIdentity $inputs) -ceq (Get-ItlProductProjectNoOpIdentity $NoOpApplied.noOpInputs)}catch{}
         if($inputsMatch){
             $root=Get-ItlCatalogField $state 'catalogPinnedRoot' (Get-Vibecoding1cMcpRegistryRoot)
             $revision=Get-ItlCatalogField $state 'catalogPinnedRevision' ''
@@ -239,15 +239,25 @@ function Get-ItlProductProjectReferenceIntents {
         [void]$seen.Add((Get-ItlProductProjectEndpointBindingHash $intent))
     }
 
+    $references = [ordered]@{}
+    $borrowedLabels = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $records = @($profiles | Sort-Object { $_.profileId }) + @($Snapshot.catalog.products | Sort-Object { $_.productId })
     foreach ($record in $records) {
         if ($record.productId -ceq $Context.productId) { continue }
         $profileId = [string](Get-ItlCatalogField $record 'profileId')
-        $label = if ($profileId) { $profileId } else { $record.productId }
         foreach ($role in @('code','graph')) {
             $setting = Get-ItlCatalogField (Get-ItlCatalogField $record 'roles') $role
             if ((Get-ItlCatalogField $setting 'mode') -cne 'own') { continue }
             $source = $sources[$setting.sourceId]
+            $originProductId = Get-ItlCatalogField (Get-ItlCatalogField $source 'origin') 'productId'
+            $borrowed = $originProductId -and $record.productId -cne $originProductId
+            $label = if ($borrowed) {
+                $originProductId
+            } elseif ($profileId) {
+                $profileId
+            } else {
+                $record.productId
+            }
             try {
                 $intent = Resolve-ItlProductProjectEndpointIntent $source $Snapshot.registry
             } catch {
@@ -255,12 +265,15 @@ function Get-ItlProductProjectReferenceIntents {
                 continue
             }
             $identity = Get-ItlProductProjectEndpointBindingHash $intent
-            if (-not $seen.Add($identity)) { continue }
+            if ($seen.Contains($identity)) { continue }
+            if ($references.Contains($identity) -and ($borrowed -or -not $borrowedLabels.Remove($identity))) { continue }
+            if ($borrowed) { [void]$borrowedLabels.Add($identity) }
             # A changed binding must start off even in clients whose switch is keyed only by name.
             $intent['name'] = "itl-ref-$label-$role-$($identity.Substring(0, 12))"
-            $intent
+            $references[$identity] = $intent
         }
     }
+    $references.Values
 }
 
 function Get-ItlProductProjectEndpointBindingHash {
@@ -463,7 +476,7 @@ function Get-ItlProductProjectPublisherContext {
     # catalog/relation blobs; any input/registry business change uses full preview.
     $inputs=Get-ItlCatalogField $Snapshot 'checkedNoOpInputs'
     if(-not $inputs -or -not $Applied -or $Applied.configurationState -ne 'configured' -or
-        (Get-ItlCatalogHash $inputs) -cne (Get-ItlCatalogHash $Applied.noOpInputs)){return $null}
+        (Get-ItlProductProjectNoOpIdentity $inputs) -cne (Get-ItlProductProjectNoOpIdentity $Applied.noOpInputs)){return $null}
     foreach($path in @('registry.json','catalog/catalog.json','catalog/product-relations.json')){
         $old=Get-ItlCatalogField $Applied.context.inputGitObjectIds $path
         $new=Get-ItlCatalogField $Snapshot.inputGitObjectIds $path
@@ -604,7 +617,7 @@ function Initialize-ItlProductProjectContext {
         (Get-ItlProductProjectResolvedHash $applied.context) -ceq (Get-ItlProductProjectResolvedHash $context) -and
         (-not $IncludeClientSurfaces -or (Get-ItlCatalogField $cachedInputs 'includeClientSurfaces' $false))){
         $currentInputs=Get-ItlProductProjectNoOpInputs $applied.proof -IncludeClientSurfaces:([bool](Get-ItlCatalogField $cachedInputs 'includeClientSurfaces' $false))
-        if((Get-ItlCatalogHash $cachedInputs) -ceq (Get-ItlCatalogHash $currentInputs)){Set-ItlProductProjectOperationContext $applied.context;Register-ItlProductProjectPostCopyVerification -IncludeClientSurfaces:$IncludeClientSurfaces;return}
+        if((Get-ItlProductProjectNoOpIdentity $cachedInputs) -ceq (Get-ItlProductProjectNoOpIdentity $currentInputs)){Set-ItlProductProjectOperationContext $applied.context;Register-ItlProductProjectPostCopyVerification -IncludeClientSurfaces:$IncludeClientSurfaces;return}
     }
     $preview=New-ItlProductProjectPreview $context $clients -IncludeClientSurfaces:$IncludeClientSurfaces
     $defer=Get-ItlCatalogField $preferences 'defer'
@@ -615,7 +628,7 @@ function Initialize-ItlProductProjectContext {
     if(-not $chosen.deferred -and -not $hasClientChanges){$chosen.proofRequests=$chosen.requests;$chosen.requests=@()}
     if(Test-ItlProductProjectPreviewAlreadyApplied $preview $chosen $Decision){
         $newInputs=Get-ItlProductProjectNoOpInputs $applied.proof -IncludeClientSurfaces:$IncludeClientSurfaces
-        if((Get-ItlCatalogHash $cachedInputs) -cne (Get-ItlCatalogHash $newInputs)){$applied['noOpInputs']=$newInputs;Write-ItlProductProjectRecord applied $applied}
+        if((Get-ItlProductProjectNoOpIdentity $cachedInputs) -cne (Get-ItlProductProjectNoOpIdentity $newInputs)){$applied['noOpInputs']=$newInputs;Write-ItlProductProjectRecord applied $applied}
         # A narrower preview did not replace the applied receipt. Nested owners
         # must retain that receipt's exact context and full hash.
         Set-ItlProductProjectOperationContext $applied.context;Register-ItlProductProjectPostCopyVerification -IncludeClientSurfaces:$IncludeClientSurfaces;return
@@ -634,20 +647,51 @@ function Get-ItlProductProjectResolvedHash {
     return Get-ItlCatalogHash $projection
 }
 
+function Get-ItlProductProjectNoOpIdentity {
+    param([object]$Inputs)
+
+    $identity = ConvertTo-Agent1cHashtable $Inputs
+    if ($identity.Contains('dependencyState')) {
+        $identity['files'] = ConvertTo-Agent1cHashtable $identity.files
+        $identity.files.Remove((Join-Path $script:ProjectRoot '.agent-1c/dependency-lock.json'))
+    }
+    return Get-ItlCatalogHash $identity
+}
+
 function Get-ItlProductProjectNoOpInputs {
     param([object]$Proof,[switch]$IncludeClientSurfaces)
     $paths=@($script:ConfigPath,(Get-Vibecoding1cMcpSelectionPath),(Get-ItlManagedMcpStatePath),(Join-Path $script:ProjectRoot '.dev.env'),(Get-Vibecoding1cMcpLocalPath 'state.json'),(Get-Vibecoding1cMcpLocalPath 'config.env'),(Join-Path (Get-Vibecoding1cMcpDistributionRoot) 'vibecoding1c-mcp.manifest.json'),(Join-Path (Get-Vibecoding1cMcpDistributionRoot) 'config.env'))
     foreach($key in @(Get-ItlCatalogKeys $Proof)){$paths+=@($Proof[$key].paths)}
-    $paths+=Join-Path $script:ProjectRoot '.agent-1c/dependency-lock.json'
-    foreach($leaf in @('core','client-adapters','client-opencode','client-jsonc','vibecoding1c-mcp','ondemand-mcp','product-catalog','product-project-runtime','product-project-context')){$paths+=Join-Path $PSScriptRoot "agent-1c.$leaf.ps1"}
+    $dependencyPath = Join-Path $script:ProjectRoot '.agent-1c/dependency-lock.json'
+    $paths += $dependencyPath
+    foreach($leaf in @('core','dependencies','client-adapters','client-opencode','client-jsonc','vibecoding1c-mcp','ondemand-mcp','product-catalog','product-project-runtime','product-project-context','product-source-evidence')){$paths+=Join-Path $PSScriptRoot "agent-1c.$leaf.ps1"}
     foreach($schema in @('catalog','product-relations')){$paths+=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot "../../../../../templates/product-project-registry/schemas/$schema.schema.json"))}
     foreach($relative in @('../../assets/ondemand-mcp/compatibility.json','../../assets/ondemand-mcp/roctup.catalog.json','../../assets/ondemand-mcp/vanessa-ui.catalog.json')){$paths+=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot $relative))}
     $files=[ordered]@{};foreach($path in @($paths|Where-Object {$_}|Sort-Object -Unique)){$files[$path]=Get-ItlMcpFileState $path}
     $invocation=[ordered]@{}
     foreach($name in @('McpScope','McpServerId','McpProvider','McpConfigId','McpHostId','McpLocalScope','AgentTarget')){$variable=Get-Variable $name -ErrorAction SilentlyContinue;$invocation[$name]=if($variable){$variable.Value}else{$null}}
     foreach($entry in [Environment]::GetEnvironmentVariables('Process').GetEnumerator()){if([string]$entry.Key -like 'VIBECODING1C_MCP_*'){$invocation[[string]$entry.Key]=[string]$entry.Value}}
-    # Only hashes persist; any input change returns to full preview.
-    return [ordered]@{files=$files;invocationHash=(Get-ItlCatalogHash $invocation);includeClientSurfaces=$IncludeClientSurfaces.IsPresent}
+    $dependencyState = $files[$dependencyPath]
+    if ($dependencyState -like 'file:*') {
+        $dependencyLock = ConvertTo-Agent1cHashtable (Read-Utf8Text -Path $dependencyPath | ConvertFrom-Json -ErrorAction Stop)
+        $dependencies = Get-ItlCatalogField $dependencyLock 'dependencies'
+        if ($dependencies -isnot [pscustomobject] -and $dependencies -isnot [System.Collections.IDictionary]) {
+            throw 'Catalog proof requires a readable dependency map.'
+        }
+        $dependencies = ConvertTo-Agent1cHashtable $dependencies
+        $dependencyLock['dependencies'] = $dependencies
+        # The package checkout identity is recorded here on every rollout. The
+        # exact catalog/client implementation files above and all other locks
+        # still invalidate the proof when a relevant input changes.
+        $dependencies.Remove('workflowPackage')
+        if ((Get-ItlMcpFileState $dependencyPath) -cne $dependencyState) {
+            throw 'The dependency lock changed while reading catalog inputs.'
+        }
+        $dependencyState = Get-ItlCatalogHash $dependencyLock
+    }
+    # Keep the byte state for compare-and-swap. Only proof reuse projects out
+    # the raw lock hash. A receipt from the old format takes full preview.
+    return [ordered]@{files=$files;dependencyState=$dependencyState;invocationHash=(Get-ItlCatalogHash $invocation);includeClientSurfaces=$IncludeClientSurfaces.IsPresent}
 }
 
 function Get-ItlProductProjectSetupContext {

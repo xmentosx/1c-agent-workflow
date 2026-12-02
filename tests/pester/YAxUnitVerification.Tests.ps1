@@ -39,7 +39,7 @@
 
         $init | Should -Match 'Ensure-YAxUnitForInit'
         $postCopy = [regex]::Match($lifecycle, '(?s)function Invoke-WorkflowPackageFilePostCopy \{(?<body>.*?)(?=\nfunction )').Groups['body'].Value
-        $postCopy | Should -Match 'Invoke-Vibecoding1cMcpRegistryOperation \{ Invoke-WorkflowPackageFilePostCopyCore \}'
+        $postCopy | Should -Match 'Invoke-Vibecoding1cMcpRegistryOperation \{ Invoke-WorkflowPackageFilePostCopyCore -ReuseCurrentRules:\$ReuseCurrentRules \}'
         $postCopyCore = [regex]::Match($lifecycle, '(?s)function Invoke-WorkflowPackageFilePostCopyCore \{(?<body>.*?)(?=\nfunction )').Groups['body'].Value
         $postCopyCore | Should -Match 'Sync-WorkflowManagedDependencyLockEntries \| Out-Null\s+Install-YAxUnit \| Out-Null'
     }

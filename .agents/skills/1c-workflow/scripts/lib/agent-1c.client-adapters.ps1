@@ -725,6 +725,63 @@ function Get-ItlClientMcpEndpointKeys {
     return @((Read-ItlClientMcpEntries -Client $Client).Keys | ForEach-Object { [string]$_ })
 }
 
+function Invoke-ItlCodexReferenceMcpSwitch {
+    param(
+        [ValidateSet('reference-list','reference-enable','reference-disable')][string]$Mode,
+        [string]$Name = ''
+    )
+
+    $path = @(Get-ItlClientMcpConfigPaths -Client codex)[0]
+    $configState = Get-ItlMcpFileState $path
+    $ownerPath = Get-ItlManagedMcpStatePath
+    $ownerState = Get-ItlMcpFileState $ownerPath
+    $existing = if ($configState -eq 'absent') { '' } else { (Get-Utf8Encoding).GetString([IO.File]::ReadAllBytes($path)) }
+    $entries = Read-ItlClientMcpEntries -Client codex -Content $existing
+    $names = @(Get-ItlManagedMcpOwnerKeys -Client codex -Owner vibecoding1c | Where-Object {
+        $_ -cmatch '^itl-ref-[a-z0-9][a-z0-9-]*-(?:code|graph)-[a-f0-9]{12}$' -and $entries.Contains($_)
+    } | Sort-Object -Unique)
+    if ($Mode -eq 'reference-list') {
+        $servers = @(foreach ($key in $names) {
+            [pscustomobject]@{name=$key; enabled=(Get-Vibecoding1cMcpObjectValue $entries[$key] 'enabled' $true)}
+        })
+        return [pscustomobject]@{configPath=$path; servers=$servers}
+    }
+
+    if ($Name -cnotin $names) {
+        throw 'CATALOG_REFERENCE_UNKNOWN: specify one managed reference name with -McpServerId from vibecoding1c-mcp-status -CatalogAction reference-list. If none are available, use sync-client-mcp -Client codex in this worktree first.'
+    }
+    $operation = Read-ItlProductProjectRecord operation
+    if ($operation -and $operation.status -notin @('completed','restored','cancelled')) {
+        throw 'CATALOG_OPERATION_PENDING: use vibecoding1c-mcp-status -CatalogAction status, then vibecoding1c-mcp-select -CatalogAction resume or restore before repeating the switch.'
+    }
+    $blocks = [regex]::Matches($existing, '(?ms)^# >>> vibecoding1c-mcp vibecoding1c\r?\n.*?^# <<< vibecoding1c-mcp vibecoding1c(?:\r?\n|$)')
+    $token = [regex]::Escape((ConvertTo-Vibecoding1cMcpTomlString $Name)) + '|' + [regex]::Escape($Name) + '|''' + [regex]::Escape($Name) + ''''
+    $sections = [regex]::Matches($existing, '(?ms)^[ \t]*\[mcp_servers\.(?:' + $token + ')\][ \t]*(?:#[^\r\n]*)?\r?\n(?<body>.*?)(?=^[ \t]*\[|^# >>>|^# <<<|\z)')
+    $section = if ($sections.Count -eq 1) { $sections[0] } else { $null }
+    if ($blocks.Count -ne 1 -or $null -eq $section -or $section.Index -lt $blocks[0].Index -or
+        ($section.Index + $section.Length) -gt ($blocks[0].Index + $blocks[0].Length)) {
+        throw 'CATALOG_REFERENCE_CONFIG: the reference must have one section in the managed Codex block. Preserve the file and reconcile the reference with sync-client-mcp -Client codex before retrying.'
+    }
+    $body = $section.Groups['body']
+    $switches = [regex]::Matches($body.Value, '(?m)^[ \t]*enabled[ \t]*=[ \t]*(?<state>true|false)[ \t]*(?:#[^\r\n]*)?\r?$')
+    if ($switches.Count -ne 1) {
+        throw 'CATALOG_REFERENCE_CONFIG: expected one boolean enabled field. Preserve the file and reconcile the reference with sync-client-mcp -Client codex before retrying.'
+    }
+    $state = $switches[0].Groups['state']
+    $enabled = $Mode -eq 'reference-enable'
+    $value = ([string]$enabled).ToLowerInvariant()
+    $changed = $state.Value -cne $value
+    if ((Get-ItlMcpFileState $path) -cne $configState -or (Get-ItlMcpFileState $ownerPath) -cne $ownerState) {
+        throw 'CLIENT_MCP_FINAL_SET_CHANGED: Codex config or its ownership changed during inspection. Repeat the same reference command.'
+    }
+    if ($changed) {
+        $updated = $existing.Remove($body.Index + $state.Index, $state.Length).Insert($body.Index + $state.Index, $value)
+        Write-Utf8TextAtomic -Path $path -Value $updated
+    }
+    $adapter = Get-ItlClientAdapter -Client codex
+    return [pscustomobject]@{name=$Name; enabled=$enabled; changed=$changed; configPath=$path; clientActivation='unverified'; nextAction=$(if ($changed) { $adapter.mcpReloadUserReport })}
+}
+
 function Get-ItlClientMcpEnablementObservation {
     param([string]$Client = "")
 
@@ -1055,7 +1112,7 @@ function ConvertTo-ItlClientMcpEntry {
 }
 
 function Sync-ItlClientMcpApproval {
-    param([string]$Client, [System.Collections.IDictionary]$State, [switch]$MemoryEndpointAdded, [string[]]$NewReferenceNames = @())
+    param([string]$Client, [System.Collections.IDictionary]$State, [switch]$MemoryEndpointAdded, [string[]]$NewReferenceNames = @(), [System.Collections.IDictionary]$ReferenceAliases = @{})
 
     # Claude Code starts project .mcp.json servers only after a per-checkout
     # approval. Approve exactly this client's ITL-owned keys in this checkout,
@@ -1089,16 +1146,21 @@ function Sync-ItlClientMcpApproval {
     $key = [string]$adapter.mcpApprovalKey
     $denyKey = [string]$adapter.mcpApprovalDenyKey
     $denied = @($(if ($settings.Contains($denyKey)) { @($settings[$denyKey]) }) | ForEach-Object { [string]$_ } | Where-Object { $_ })
-    $addDenials = @($NewReferenceNames | Where-Object { $_ -cnotin $denied })
+    $current = @($(if ($settings.Contains($key)) { @($settings[$key]) }) | ForEach-Object { [string]$_ } | Where-Object { $_ })
+    $renamedGrants = @($NewReferenceNames | Where-Object {
+        $oldName = $ReferenceAliases[$_]
+        $oldName -and $oldName -cin $current -and $oldName -cnotin $denied -and $_ -cnotin $denied
+    })
+    $addDenials = @($NewReferenceNames | Where-Object { $_ -cnotin $denied -and $_ -cnotin $renamedGrants })
     if ($addDenials.Count) {
         $denied += $addDenials
         $settings[$denyKey] = @($denied)
     }
-    $current = @($(if ($settings.Contains($key)) { @($settings[$key]) }) | ForEach-Object { [string]$_ } | Where-Object { $_ })
     $granted = @($desired | Where-Object { $_ -cnotin $denied })
     # Withdraw only what ITL granted before; keep the user's order and entries.
     $next = @($current | Where-Object { $_ -cnotin $previous -or $_ -cin $granted })
     $next += @($granted | Where-Object { $_ -cnotin $next })
+    $next += @($renamedGrants | Where-Object { $_ -cnotin $next })
     $approvalChanged = ($next -join "`n") -cne ($current -join "`n")
     $changed = $approvalChanged -or $addDenials.Count -gt 0
     if ($approvalChanged) { if ($next.Count -gt 0) { $settings[$key] = @($next) } else { $settings.Remove($key) } }
@@ -1166,6 +1228,7 @@ function Write-ItlClientMcpEndpoints {
         if ($name -and (($transport -eq "remote" -and $url) -or ($transport -eq "stdio" -and $command))) {
             [pscustomobject]@{
                 name = (ConvertTo-ItlClientMcpKey -Name $name -Client $Client)
+                previousName = [string](Get-Vibecoding1cMcpObjectValue -Object $_ -Name 'previousName' -Default '')
                 transport = $transport
                 url = $url
                 command = $command
@@ -1242,7 +1305,8 @@ function Write-ItlClientMcpEndpoints {
                 $lines.Add("url = $(ConvertTo-Vibecoding1cMcpTomlString $endpoint.url)")
             }
             $enabledDefault = if ($endpoint.name -like 'itl-ref-*') { $endpoint.enabled } else { $true }
-            $enabled = Get-Vibecoding1cMcpObjectValue -Object $beforeEntries[$endpoint.name] -Name "enabled" -Default $enabledDefault
+            $previousName = if ($beforeEntries.Contains($endpoint.name) -or -not $endpoint.previousName) { $endpoint.name } else { $endpoint.previousName }
+            $enabled = Get-Vibecoding1cMcpObjectValue -Object $beforeEntries[$previousName] -Name "enabled" -Default $enabledDefault
             $lines.Add("enabled = $(([string]$enabled).ToLowerInvariant())")
             $lines.Add("startup_timeout_sec = $($endpoint.startupTimeoutSeconds)")
             $lines.Add("tool_timeout_sec = $($endpoint.toolTimeoutSeconds)")
@@ -1254,7 +1318,7 @@ function Write-ItlClientMcpEndpoints {
                     $lines.Add("$(ConvertTo-Vibecoding1cMcpTomlString ([string]$key)) = $(ConvertTo-Vibecoding1cMcpTomlString ([string]$environment[$key]))")
                 }
             }
-            $nameToken = '(?:' + [regex]::Escape((ConvertTo-Vibecoding1cMcpTomlString $endpoint.name)) + '|' + [regex]::Escape($endpoint.name) + '|''' + [regex]::Escape($endpoint.name) + ''')'
+            $nameToken = '(?:' + [regex]::Escape((ConvertTo-Vibecoding1cMcpTomlString $previousName)) + '|' + [regex]::Escape($previousName) + '|''' + [regex]::Escape($previousName) + ''')'
             $rootMatch = [regex]::Match($existingText, '(?ms)^\s*\[mcp_servers\.' + $nameToken + '\][^\r\n]*\r?\n(?<body>.*?)(?=^\s*\[|^# >>>|^# <<<|\z)')
             $policyLines = [Collections.Generic.List[string]]::new()
             $keep = $false
@@ -1272,7 +1336,14 @@ function Write-ItlClientMcpEndpoints {
             }
             $lines.InsertRange($rootInsert, [string[]]@($policyLines))
             foreach ($subtable in [regex]::Matches($existingText, '(?ms)^\s*\[mcp_servers\.' + $nameToken + '\.(?<sub>[^\]]+)\][^\r\n]*\r?\n.*?(?=^\s*\[|^# >>>|^# <<<|\z)')) {
-                if ((ConvertFrom-ItlMcpTomlValue -Text $subtable.Groups['sub'].Value) -ne 'env') { $lines.Add($subtable.Value.TrimEnd()) }
+                if ((ConvertFrom-ItlMcpTomlValue -Text $subtable.Groups['sub'].Value) -eq 'env') { continue }
+                $subtableText = $subtable.Value
+                if ($previousName -cne $endpoint.name) {
+                    $nameStart = $subtable.Value.IndexOf('[mcp_servers.', [StringComparison]::Ordinal) + '[mcp_servers.'.Length
+                    $nameLength = $subtable.Groups['sub'].Index - $subtable.Index - $nameStart - 1
+                    $subtableText = $subtableText.Remove($nameStart, $nameLength).Insert($nameStart, (ConvertTo-Vibecoding1cMcpTomlString $endpoint.name))
+                }
+                $lines.Add($subtableText.TrimEnd())
             }
             $lines.Add("")
         }
@@ -1376,7 +1447,7 @@ function Write-ItlClientMcpEndpoints {
         $ownedAlias = $false
         if (-not $beforeContainer.Contains($previousKey)) {
             $aliases = @($beforeContainer.Keys | Where-Object {
-                (ConvertTo-ItlClientMcpKey -Name ([string]$_) -Client $Client) -ceq $endpoint.name -and
+                ($_ -ceq $endpoint.previousName -or (ConvertTo-ItlClientMcpKey -Name ([string]$_) -Client $Client) -ceq $endpoint.name) -and
                 ($_ -in @($owners[$stateKey]) -or $_ -in $legacyNames)
             })
             if ($aliases.Count -gt 1) { throw "CLIENT_MCP_OWNER_CONFLICT: several previously owned keys map to '$($endpoint.name)'; preserve them and reconcile their policy before retrying." }
@@ -1441,12 +1512,19 @@ function Write-ItlClientMcpEndpoints {
             }
         }
     }
-    $newReferences = @($written | Where-Object { $_ -like 'itl-ref-*' -and $_ -notin @($owners[$stateKey]) })
+    $newReferences = @($written | Where-Object { $_ -like 'itl-ref-*' -and $_ -notin @($owners[$stateKey]) -and -not $RestoreEntries.Contains($_) })
+    $referenceAliases = @{}
+    foreach ($endpoint in $normalized) {
+        if ($endpoint.name -in $newReferences -and $endpoint.previousName) { $referenceAliases[$endpoint.name] = $endpoint.previousName }
+    }
     if ($Client -eq 'qwen' -and $newReferences.Count) {
         $mcpPolicy = Get-Vibecoding1cMcpObjectValue -Object $config -Name 'mcp' -Default @{}
         $excluded = @(Get-Vibecoding1cMcpObjectValue -Object $mcpPolicy -Name 'excluded' -Default @())
-        $excluded = @($excluded + $newReferences | Select-Object -Unique)
-        $content = Set-ItlJsoncObjectProperty -Text $content -PropertyPath @('mcp','excluded') -Value $excluded
+        $initialExclusions = @($newReferences | Where-Object { -not $referenceAliases[$_] -or $referenceAliases[$_] -cin $excluded })
+        if ($initialExclusions.Count) {
+            $excluded = @($excluded + $initialExclusions | Select-Object -Unique)
+            $content = Set-ItlJsoncObjectProperty -Text $content -PropertyPath @('mcp','excluded') -Value $excluded
+        }
     }
     $expectedFileState = Get-ItlMcpTextState -Text $content
     if ($PlanOnly) {
@@ -1466,7 +1544,7 @@ function Write-ItlClientMcpEndpoints {
         -not $beforeContainer.Contains('itl-scoped-cognee') -and $orderedContainer.Contains('itl-scoped-cognee')
     if ($Client -eq 'claude-code' -and $newReferences.Count) {
         # Write explicit denials before exposing the entries to project-wide approval.
-        Sync-ItlClientMcpApproval -Client $Client -State $state -NewReferenceNames $newReferences
+        Sync-ItlClientMcpApproval -Client $Client -State $state -NewReferenceNames $newReferences -ReferenceAliases $referenceAliases
     }
     if ($null -eq $existingJsonText -or $content -cne $existingJsonText) { Write-Utf8TextAtomic -Path $path -Value $content }
     if ($beforeSemanticSignature -cne $afterSemanticSignature) {
@@ -1594,7 +1672,36 @@ function Write-ItlClientMcpEndpointSet {
                 if (-not $PlanOnly) { Write-Warning "MCP setting preserved: $($request.client)/$name differs from its last write or has no proven baseline. Review the managed settings; for approved vibecoding1c defaults use vibecoding1c-mcp-write-client-config -Client $($request.client). Other families require their explicit owner sync. Automatic update will keep this override." }
             }
         }
-        $request['endpoints'] = @($request.endpoints | Where-Object { (ConvertTo-ItlClientMcpKey -Name $_.name -Client $request.client) -notin $protected })
+        $referenceAliases = @{}
+        if ($request.owner -eq 'vibecoding1c') {
+            foreach ($endpoint in @($request.endpoints | Where-Object name -like 'itl-ref-*')) {
+                $name = ConvertTo-ItlClientMcpKey -Name $endpoint.name -Client $request.client
+                $bindingSuffix = [regex]::Match($name, '-(?:code|graph)-[a-f0-9]{12}$').Value
+                if (-not $bindingSuffix) { continue }
+                # Existing reference keys carry the role and binding hash. Only
+                # aliases owned by this same writer can donate native policy.
+                $aliases = @($owned | Where-Object { $_ -clike "itl-ref-*$bindingSuffix" -and $_ -cne $name } | Select-Object -Unique)
+                if (-not $aliases.Count) { continue }
+                $sharedOutsidePlan = @($aliases | Where-Object { $_ -in $sharedOwned }).Count -and
+                    -not @($Requests | Where-Object { $_.client -eq $sharedClient -and $_.owner -eq $request.owner }).Count
+                if ($aliases.Count -gt 1 -or $name -in $protected -or $sharedOutsidePlan -or @($aliases | Where-Object { $_ -in $preserve }).Count) {
+                    $preserve += $aliases
+                    if (-not $entries.Contains($name) -or $name -notin $owned) { $protected += $name }
+                    if (-not $PlanOnly) { Write-Warning "Optional MCP '$($request.client)/$name' retained its old key because the rename could not be applied safely." }
+                } elseif ($entries.Contains($aliases[0]) -and -not $entries.Contains($name)) {
+                    $referenceAliases[$name] = $aliases[0]
+                }
+            }
+        }
+        $request['endpoints'] = @(foreach ($endpoint in $request.endpoints) {
+            $name = ConvertTo-ItlClientMcpKey -Name $endpoint.name -Client $request.client
+            if ($name -in $protected) { continue }
+            if ($referenceAliases.Contains($name)) {
+                $endpoint = ConvertTo-Vibecoding1cMcpHashtable $endpoint
+                $endpoint['previousName'] = $referenceAliases[$name]
+            }
+            $endpoint
+        })
         $request['preserveOwnedKeys'] = @($preserve | Select-Object -Unique)
         $requestsToWrite += [pscustomobject]$request
     }
