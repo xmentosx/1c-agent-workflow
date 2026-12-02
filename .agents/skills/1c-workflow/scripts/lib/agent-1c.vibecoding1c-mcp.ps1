@@ -4102,6 +4102,14 @@ function Write-Vibecoding1cMcpKiloConfig {
     Write-Vibecoding1cMcpJsonFile -Path $path -Value $config
 }
 
+function Write-ItlWorkflowMcpStepMarker {
+    param([string]$Name, [switch]$End)
+
+    if (Get-Variable -Name ItlWorkflowPostCopyDefersClientSurfaces -Scope Script -ValueOnly -ErrorAction SilentlyContinue) {
+        Write-RunStepMarker -Name "workflow-update.mcp.$Name" -End:$End
+    }
+}
+
 function Write-Vibecoding1cMcpClientConfig {
     param([string]$Client = "", [string[]]$Clients = @(), [string[]]$ReplaceAiRulesServerIds = @(), [string[]]$AdditionalInputPaths = @(), [switch]$PlanOnly, [switch]$IncludeClientSurfaces, [switch]$PreserveUserChanges,[object]$EndpointSet=$null,[switch]$ReturnRequests,[switch]$UsePinnedCatalog,[scriptblock]$OnPrepared=$null)
 
@@ -4114,7 +4122,11 @@ function Write-Vibecoding1cMcpClientConfig {
         $context=ConvertTo-ItlCatalogCanonicalValue (Get-ItlProductProjectOperationContext)
         if($context.Contains('configurationStage')){$context.Remove('configurationStage')}
         $selectedClients=if($Clients.Count){@($Clients)}elseif($Client){@($Client)}else{@(Get-ItlActiveClient)}
-        if(Test-ItlProductProjectPostCopyVerified -Clients $selectedClients -IncludeClientSurfaces:$IncludeClientSurfaces -OnPrepared $OnPrepared){
+        Write-ItlWorkflowMcpStepMarker 'verify-reuse'
+        try {
+            $verifiedEarlier = Test-ItlProductProjectPostCopyVerified -Clients $selectedClients -IncludeClientSurfaces:$IncludeClientSurfaces -OnPrepared $OnPrepared
+        } finally { Write-ItlWorkflowMcpStepMarker 'verify-reuse' -End }
+        if($verifiedEarlier){
             Write-Host 'Catalog MCP configuration was verified earlier in this update; catalog-owned client entries are unchanged.'
             return
         }
