@@ -342,9 +342,16 @@ function Invoke-ItlProductProjectClientApply {
     try {
         $inputs=@(foreach($settingPlan in @(Get-ItlProductProjectSettingPlans $operation)){if($settingPlan.kind -eq 'binding'){$script:ConfigPath}else{Get-Vibecoding1cMcpSelectionPath}})
         $protectForward=($Mode -eq 'apply' -or -not $operation.prepared) -and -not (Get-ItlCatalogField $operation 'restoreCompatibility' $false)
-        if (@($Requests).Count) { $null=Write-ItlClientMcpEndpointSet -Requests $Requests -AdditionalInputPaths $inputs -ExpectedInputStates $ExpectedInputStates -ExpectedOwnerState $ExpectedOwnerState -PreserveUserChanges:$protectForward -OnPrepared $prepared -OnBeforeWrite $beforeWrite -OnReceipt $receipt }
+        if (@($Requests).Count) {
+            Write-ItlWorkflowMcpStepMarker 'apply-client-files'
+            try {
+                $null=Write-ItlClientMcpEndpointSet -Requests $Requests -AdditionalInputPaths $inputs -ExpectedInputStates $ExpectedInputStates -ExpectedOwnerState $ExpectedOwnerState -PreserveUserChanges:$protectForward -OnPrepared $prepared -OnBeforeWrite $beforeWrite -OnReceipt $receipt
+            } finally { Write-ItlWorkflowMcpStepMarker 'apply-client-files' -End }
+        }
         elseif($Mode -eq 'apply') { $operation.status='applying';Write-ItlProductProjectRecord 'operation' $operation }
-        Assert-ItlProductProjectClientProof $operation.expectedProof
+        Write-ItlWorkflowMcpStepMarker 'verify-applied-entries'
+        try { Assert-ItlProductProjectClientProof $operation.expectedProof }
+        finally { Write-ItlWorkflowMcpStepMarker 'verify-applied-entries' -End }
         foreach($settingPlan in @(Get-ItlProductProjectSettingPlans $operation)){
             Assert-ItlProductProjectNotCancelled $operation.operationId
             $settingPlan.target=if($operation.direction -eq 'restore'){$settingPlan.before}else{$settingPlan.desired}

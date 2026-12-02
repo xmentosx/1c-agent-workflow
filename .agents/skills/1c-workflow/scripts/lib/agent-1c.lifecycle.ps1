@@ -705,7 +705,8 @@ function Invoke-Agent1cFreshProcess {
         [string]$ScriptPath = $script:Agent1cScriptPath,
         [string[]]$AdditionalArguments = @(),
         [switch]$ReturnExitStatus,
-        [switch]$ResumeParentAfterSuccess
+        [switch]$ResumeParentAfterSuccess,
+        [switch]$TraceTerminalWait
     )
 
     $reexecArguments = [System.Collections.Generic.List[string]]::new()
@@ -773,6 +774,9 @@ function Invoke-Agent1cFreshProcess {
         ownerPid = $(if ($continuesLifecycleOperation) { $continuationOwnerPid } else { $PID })
         operationStartedAt = $(if ($continuesLifecycleOperation) { [string]$script:LifecycleOperationRecord.startedAt } else { '' })
     }
+    $terminalWait = if ($TraceTerminalWait -and $statusPath -and $RunLogPath) {
+        @{ elapsed = $null; lastState = '' }
+    }
     $previousErrorActionPreference = $ErrorActionPreference
     try {
         $ErrorActionPreference = "Continue"
@@ -781,8 +785,22 @@ function Invoke-Agent1cFreshProcess {
             param($process)
             Stop-ItlUiToolProcessTree -Process $process
         } -OnWait {
-            param($process, $startedAtUtc, $waitDeadlineUtc)
+            param($process, $startedAtUtc, $waitDeadlineUtc, [bool]$stdoutEof, [bool]$stderrEof)
             Publish-Agent1cFreshProcessRunStatus -Process $process -Relay $freshRelay -StartedAtUtc $startedAtUtc -DeadlineUtc $waitDeadlineUtc
+            if ($terminalWait -and $freshRelay.terminalForwarded) {
+                if ($null -eq $terminalWait.elapsed) { $terminalWait.elapsed = [Diagnostics.Stopwatch]::StartNew() }
+                # Keep normal shutdown quiet. Once a wait is visible, record each
+                # transition, including exit with inherited output pipes still open.
+                if ($terminalWait.elapsed.ElapsedMilliseconds -ge 2000) {
+                    $state = "childExited=$($process.HasExited) stdoutEof=$stdoutEof stderrEof=$stderrEof"
+                    if ($state -cne $terminalWait.lastState) {
+                        $terminalWait.lastState = $state
+                        try {
+                            Write-Host "ITL workflow-update post-copy terminal wait: pid=$($process.Id) $state elapsedMs=$($terminalWait.elapsed.ElapsedMilliseconds)"
+                        } catch { } # Diagnostic output must not turn a wait into a failure.
+                    }
+                }
+            }
         } -OnStdoutLine {
             param($line)
             Write-Output $line
@@ -9953,7 +9971,7 @@ function Complete-WorkflowUpdatePostCopyFromSnapshot {
             $childArguments += @('-DependencyMode', 'locked')
         }
         try {
-            $child = Invoke-Agent1cFreshProcess -ScriptPath $childScript -AdditionalArguments (@('-LifecyclePhase', 'post-copy') + $childArguments) -ReturnExitStatus
+            $child = Invoke-Agent1cFreshProcess -ScriptPath $childScript -AdditionalArguments (@('-LifecyclePhase', 'post-copy') + $childArguments) -ReturnExitStatus -TraceTerminalWait
         } finally {
             if ($legacyDependencyWire) { [Environment]::SetEnvironmentVariable('DEPENDENCY_MODE', $previousDependencyMode, 'Process') }
         }
@@ -11150,9 +11168,13 @@ function Invoke-WorkflowDevelopmentBranchUpdateCore {
             try {
                 Assert-WorkflowUpdateRulesRootReady -SourceRoot ([string]$Source.root)
                 $rulesCheckout = Sync-AiRules1cCheckout -RepoOverride $rulesTarget.repo -RefOverride $rulesTarget.ref -CommitOverride $rulesTarget.commit
-                $rulesClients = if ($recordClientMembership) { @($TargetClients) } else { @(Get-AgentTargets) }
+                $installedClients = @(Get-AgentTargets)
+                $rulesClients = if ($recordClientMembership) { @($TargetClients) } else { $installedClients }
                 $candidateRulesPaths = @(Get-AiRulesCandidateInstallInventory -Checkout $rulesCheckout -Tools $rulesClients)
-                if (-not $recordClientMembership) {
+                # A rollout records its required client set even if no client
+                # is being added. Keep that receipt and reuse verified rules.
+                $addedClients = @($rulesClients | Where-Object { $_ -notin $installedClients })
+                if ($addedClients.Count -eq 0) {
                     $narrowRulesSnapshot = Test-WorkflowUpdateCurrentRules -Target $rulesTarget -Checkout $rulesCheckout -CandidatePaths $candidateRulesPaths -Clients $rulesClients
                 }
             } finally { Write-RunStepMarker 'workflow-update.branch-rules-inventory' -End }

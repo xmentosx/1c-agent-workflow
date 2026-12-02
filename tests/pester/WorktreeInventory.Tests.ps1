@@ -378,6 +378,51 @@ Describe 'Additive client membership through the branch rollout transaction' {
         }
     }
 
+    It 'uses the small snapshot on a master rollout when the recorded client set stays the same' {
+        $rule = '.codex/rules/rollout-fixture.mdc'
+        $fixtureRulesTarget = @{isConfigured=$true;repo='https://fixture.invalid/rules.git';ref='itl-fixture';commit=('3'*40)}
+        Mock Get-AiRulesBaselineTarget { $fixtureRulesTarget }
+        Mock Get-AiRulesMigrationPlan { [pscustomobject]@{status='current';target=$fixtureRulesTarget} }
+        Mock Sync-AiRules1cCheckout { [pscustomobject]@{root=$context.RepoRoot} }
+        Mock Assert-AiRules1cInstallation { Get-AiRules1cProjectManifest }
+        Mock Get-AiRulesCandidateInstallInventory { $rule }
+        foreach ($branch in @($branch1, $branch2)) {
+            Invoke-InProjectContext -Root $branch -ScriptBlock {
+                $rulePath = Join-Path $script:ProjectRoot $rule
+                [void][IO.Directory]::CreateDirectory((Split-Path -Parent $rulePath))
+                Write-Utf8Text -Path $rulePath -Value 'existing rules'
+                $manifest = @{
+                    version=$fixtureRulesTarget.ref;tools=@('codex');modelTiersByClient=@{codex=@{light='keep/codex'}}
+                    files=@{$rule=@{installedHash=(Get-FileHash -LiteralPath $rulePath).Hash}}
+                }
+                Write-Utf8Text -Path (Join-Path $script:ProjectRoot '.ai-rules.json') -Value ($manifest | ConvertTo-Json -Depth 8)
+                Invoke-Git @('add','--',$rule,'.ai-rules.json')
+                Invoke-Git @('commit','-qm','verified installed rules')
+            }
+        }
+        Mock Invoke-WorkflowPackageFilePostCopy {
+            if (-not $ReuseCurrentRules) { throw 'The unchanged branch fell back to the rules installer.' }
+            $pending = Get-WorkflowUpdatePendingSnapshot
+            $pending.receipt.rulesSnapshotNarrowed | Should -BeTrue
+            $pending.receipt.clientMembership.before | Should -Be @('codex')
+            $pending.receipt.clientMembership.target | Should -Be @('codex')
+            @($pending.snapshot.records.relativePath) | Should -Not -Contain $rule
+            @($pending.snapshot.records.relativePath) | Should -Contain '.codex/config.toml'
+            Write-ItlClientMcpEndpoints -Client codex -Owner rollout-fixture -Endpoints @(@{
+                name='fixture-branch';transport='stdio';command='powershell';args=@('-ProjectRoot',$script:ProjectRoot)
+            }) | Out-Null
+            Sync-ItlClientSurfaces -SourceRoot $source.root
+            [pscustomobject]@{aiRulesPathsBefore=@();clientSurfacePathsBefore=@()}
+        }
+
+        $report = Invoke-WorkflowDevelopmentBranchRollout -Source $source
+        @($report.roots.status) | Should -Be @('completed','completed') -Because ($report | ConvertTo-Json -Depth 8 -Compress)
+        Should -Invoke Invoke-WorkflowPackageFilePostCopy -Times 2 -Exactly -ParameterFilter { $ReuseCurrentRules }
+        foreach ($branch in @($branch1, $branch2)) {
+            (Read-Utf8Text -Path (Join-Path $branch $rule)) | Should -BeExactly 'existing rules'
+        }
+    }
+
     It 'invalidates legacy completed and same-package client changes, preserves dirty work and extra clients, then repeats without commits' {
         $initial = Invoke-WorkflowDevelopmentBranchRollout -Source $source
         @($initial.roots.status) | Should -Be @('completed','completed') -Because ($initial | ConvertTo-Json -Depth 8 -Compress)

@@ -135,6 +135,30 @@ Describe 'Delivery run hot index' {
         (Get-DeliveryRunHistory -IncludeDetails).lastRuns.Count | Should -Be 0
     }
 
+    It 'retains extension-smoke execution time and the cross-copy admission decision' {
+        [void](New-RunIndexStore)
+        $started = [DateTime]::UtcNow
+        $summaryRoot = Join-Path $TestDrive 'build/test-results/local'
+        [void][IO.Directory]::CreateDirectory($summaryRoot)
+        $e2ePath = Join-Path $summaryRoot 'release-e2e-summary.json'
+        $decision = 'retained extension workload differs: snapshotSha256'
+        [IO.File]::WriteAllText($e2ePath, (@{
+            durationMs=800000; executedStages=@('extension-smoke'); invalidatedStages=@()
+            retainedExtensionDecision=$decision
+            stages=@{'extension-smoke'=@{execution='executed';currentRunDurationMs=543615;proofDurationMs=543615;reuseReason=''}}
+        } | ConvertTo-Json -Depth 6), [Text.UTF8Encoding]::new($false))
+        [IO.File]::WriteAllText((Join-Path $summaryRoot 'check-summary.json'), (@{
+            startedAt=$started.ToString('o');tests=$null;stages=@();e2eReportPath=$e2ePath
+        } | ConvertTo-Json -Depth 5), [Text.UTF8Encoding]::new($false))
+
+        $rawPath = Write-DeliveryRunRecord -Mode Release -Status passed -WorkingRoot $TestDrive -StartedAt $started -FinishedAt $started.AddMinutes(15) -ExitCode 0
+        $raw = Get-Content -LiteralPath $rawPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        $raw.releaseE2E.extensionSmoke.retainedDecision | Should -BeExactly $decision
+        $history = Get-DeliveryRunHistory -IncludeDetails
+        $history.lastRuns[0].releaseE2E.extensionSmoke.durationMs | Should -Be 543615
+        $history.lastRuns[0].releaseE2E.extensionSmoke.retainedDecision | Should -BeExactly $decision
+    }
+
     It 'reads the immutable legacy Core proof on either runtime and rejects changed payload' {
         $nonAscii = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('0L/Rg9GC0Yw='))
         $script:CommonGit = "C:\proof fixture $nonAscii"

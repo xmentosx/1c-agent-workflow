@@ -305,11 +305,14 @@ function Get-ItlProductProjectEffectiveSnapshot {
 
 function New-ItlProductProjectPreview {
     param([object]$Context,[string[]]$Clients,[switch]$IncludeClientSurfaces)
-    $endpointSet=Get-Vibecoding1cMcpClientConfigEndpointSet -ProductContext $Context
-    $Context=ConvertTo-ItlCatalogCanonicalValue $Context
-    $Context['catalogIncludesClientSurfaces']=$IncludeClientSurfaces.IsPresent
-    $Context['nativeRoleOverrides']=Get-ItlCatalogField $endpointSet 'roleOverrides' @{}
-    $requests=@(Write-Vibecoding1cMcpClientConfig -Clients $Clients -EndpointSet $endpointSet -ReturnRequests -UsePinnedCatalog -IncludeClientSurfaces:$IncludeClientSurfaces)
+    Write-ItlWorkflowMcpStepMarker 'resolve-endpoints'
+    try {
+        $endpointSet=Get-Vibecoding1cMcpClientConfigEndpointSet -ProductContext $Context
+        $Context=ConvertTo-ItlCatalogCanonicalValue $Context
+        $Context['catalogIncludesClientSurfaces']=$IncludeClientSurfaces.IsPresent
+        $Context['nativeRoleOverrides']=Get-ItlCatalogField $endpointSet 'roleOverrides' @{}
+        $requests=@(Write-Vibecoding1cMcpClientConfig -Clients $Clients -EndpointSet $endpointSet -ReturnRequests -UsePinnedCatalog -IncludeClientSurfaces:$IncludeClientSurfaces)
+    } finally { Write-ItlWorkflowMcpStepMarker 'resolve-endpoints' -End }
     $preferences=ConvertTo-Vibecoding1cMcpHashtable (Read-ItlProductProjectSetting selection)
     $overrides=ConvertTo-Vibecoding1cMcpHashtable (Get-ItlCatalogField $preferences 'clientOverrides' @{})
     $applied=Read-ItlProductProjectRecord applied
@@ -322,41 +325,47 @@ function New-ItlProductProjectPreview {
         [pscustomobject]$copy
     })
     $inputs=@($script:ConfigPath,(Get-Vibecoding1cMcpSelectionPath))
-    $plan=Write-ItlClientMcpEndpointSet -Requests $whatIf -AdditionalInputPaths $inputs -PreserveUserChanges -ReturnPlan
-    $changes=@(foreach($request in $requests){
-        $key="$($request.client)/$($request.owner)";$entries=Read-ItlClientMcpEntries $request.client
-        $projection=@($plan.projections|Where-Object {$_.client -eq $request.client -and $_.owner -eq $request.owner})[0]
-        $owned=@(Get-ItlManagedMcpOwnerKeys -Client $request.client -Owner $request.owner)
-        $plannedRequest=@($plan.requests|Where-Object {$_.client -eq $request.client -and $_.owner -eq $request.owner})[0]
-        $names=@(@($owned)+@($plannedRequest.endpoints|ForEach-Object {ConvertTo-ItlClientMcpKey $_.name $request.client})|Select-Object -Unique)
-        $previousProof=Get-ItlCatalogField (Get-ItlCatalogField $applied 'proof' @{}) $key @{}
-        $baseline=Get-ItlCatalogField $lastWritten $key @{}
-        foreach($name in $names){
-            $isReference = $name -like 'itl-ref-*'
-            $current=Get-ItlMcpOwnedSemanticSignature $entries @($name) -IgnoreReferenceSwitch
-            $desired=Get-ItlMcpOwnedSemanticSignature $projection.entries @($name) -IgnoreReferenceSwitch
-            $old=Get-ItlCatalogField (Get-ItlCatalogField $previousProof 'signatures' @{}) $name
-            if ($isReference -and $old) {
-                $oldEntries = ConvertTo-Vibecoding1cMcpHashtable ($old | ConvertFrom-Json)
-                $old = Get-ItlMcpOwnedSemanticSignature $oldEntries @($name) -IgnoreReferenceSwitch
+    Write-ItlWorkflowMcpStepMarker 'build-client-plan'
+    try {
+        $plan=Write-ItlClientMcpEndpointSet -Requests $whatIf -AdditionalInputPaths $inputs -PreserveUserChanges -ReturnPlan
+    } finally { Write-ItlWorkflowMcpStepMarker 'build-client-plan' -End }
+    Write-ItlWorkflowMcpStepMarker 'compare-client-entries'
+    try {
+        $changes=@(foreach($request in $requests){
+            $key="$($request.client)/$($request.owner)";$entries=Read-ItlClientMcpEntries $request.client
+            $projection=@($plan.projections|Where-Object {$_.client -eq $request.client -and $_.owner -eq $request.owner})[0]
+            $owned=@(Get-ItlManagedMcpOwnerKeys -Client $request.client -Owner $request.owner)
+            $plannedRequest=@($plan.requests|Where-Object {$_.client -eq $request.client -and $_.owner -eq $request.owner})[0]
+            $names=@(@($owned)+@($plannedRequest.endpoints|ForEach-Object {ConvertTo-ItlClientMcpKey $_.name $request.client})|Select-Object -Unique)
+            $previousProof=Get-ItlCatalogField (Get-ItlCatalogField $applied 'proof' @{}) $key @{}
+            $baseline=Get-ItlCatalogField $lastWritten $key @{}
+            foreach($name in $names){
+                $isReference = $name -like 'itl-ref-*'
+                $current=Get-ItlMcpOwnedSemanticSignature $entries @($name) -IgnoreReferenceSwitch
+                $desired=Get-ItlMcpOwnedSemanticSignature $projection.entries @($name) -IgnoreReferenceSwitch
+                $old=Get-ItlCatalogField (Get-ItlCatalogField $previousProof 'signatures' @{}) $name
+                if ($isReference -and $old) {
+                    $oldEntries = ConvertTo-Vibecoding1cMcpHashtable ($old | ConvertFrom-Json)
+                    $old = Get-ItlMcpOwnedSemanticSignature $oldEntries @($name) -IgnoreReferenceSwitch
+                }
+                $explicit=$name -in @($overrides[$key])
+                $unownedCollision=$entries.Contains($name) -and $name -notin $owned -and $name -in @($request.endpoints|ForEach-Object {ConvertTo-ItlClientMcpKey $_.name $request.client})
+                if ($isReference -and $name -in @($plannedRequest.endpoints | ForEach-Object name)) { $unownedCollision = $false }
+                if($current -ceq $desired -and -not $explicit -and -not $unownedCollision){continue}
+                # The owner write receipt separates ITL's own writes from user edits.
+                # A managed writer outside this apply (facade or MCP refresh) can
+                # move an owned entry past the applied proof; that is not a local edit.
+                $itlWritten=$entries.Contains($name) -and $name -in $owned -and (Get-ItlCatalogField $baseline $name) -ceq (Get-StringSha256 $current)
+                $status='managed-change'
+                if($explicit){$status='local-override'}
+                elseif($old -and $current -cne $old -and -not $itlWritten){$status=if($desired -cne $old -and $current -cne $desired){'conflict'}else{'local-override'}}
+                elseif(-not $old -and $entries.Contains($name) -and -not $itlWritten){$status='local-override'}
+                elseif(-not $entries.Contains($name)){$status='addition'}
+                elseif(-not $projection.entries.Contains($name)){$status='retirement'}
+                [pscustomobject]@{client=$request.client;owner=$request.owner;name=$name;status=$status;owned=($name -in $owned)}
             }
-            $explicit=$name -in @($overrides[$key])
-            $unownedCollision=$entries.Contains($name) -and $name -notin $owned -and $name -in @($request.endpoints|ForEach-Object {ConvertTo-ItlClientMcpKey $_.name $request.client})
-            if ($isReference -and $name -in @($plannedRequest.endpoints | ForEach-Object name)) { $unownedCollision = $false }
-            if($current -ceq $desired -and -not $explicit -and -not $unownedCollision){continue}
-            # The owner write receipt separates ITL's own writes from user edits.
-            # A managed writer outside this apply (facade or MCP refresh) can
-            # move an owned entry past the applied proof; that is not a local edit.
-            $itlWritten=$entries.Contains($name) -and $name -in $owned -and (Get-ItlCatalogField $baseline $name) -ceq (Get-StringSha256 $current)
-            $status='managed-change'
-            if($explicit){$status='local-override'}
-            elseif($old -and $current -cne $old -and -not $itlWritten){$status=if($desired -cne $old -and $current -cne $desired){'conflict'}else{'local-override'}}
-            elseif(-not $old -and $entries.Contains($name) -and -not $itlWritten){$status='local-override'}
-            elseif(-not $entries.Contains($name)){$status='addition'}
-            elseif(-not $projection.entries.Contains($name)){$status='retirement'}
-            [pscustomobject]@{client=$request.client;owner=$request.owner;name=$name;status=$status;owned=($name -in $owned)}
-        }
-    })
+        })
+    } finally { Write-ItlWorkflowMcpStepMarker 'compare-client-entries' -End }
     # Private plans contain native entries; the user-facing projection below
     # intentionally contains no headers, env values or other private fields.
     $settingsIntent = @{settings=$Context.settingsHash;clients=@($Clients|Sort-Object -Unique);roleOverrides=$Context.nativeRoleOverrides;endpoints=@($endpointSet.allEndpoints|ForEach-Object {@{name=(Get-Vibecoding1cMcpEndpointClientName $_);url=$_.url;timeout=(Get-ItlCatalogField $_ 'toolTimeoutSeconds' 300)}})}
@@ -578,6 +587,7 @@ function Initialize-ItlProductProjectContext {
     $applied=Read-ItlProductProjectRecord applied
     $preferences=ConvertTo-Vibecoding1cMcpHashtable (Read-ItlProductProjectSetting selection)
     $publisherContext=$null
+    Write-ItlWorkflowMcpStepMarker 'resolve-catalog'
     try{
         $family=Get-ConfigValue -Path baseConfigurationVersion -Default ''
         $appliedFamily=Get-ItlCatalogField (Get-ItlCatalogField $applied 'context') 'baseConfigurationVersion' ''
@@ -595,7 +605,7 @@ function Initialize-ItlProductProjectContext {
     }catch{
         if($applied -and $applied.context.projectId -ceq $binding.projectId -and $applied.context.productId -ceq $binding.productId){Set-ItlProductProjectAppliedContext $applied ('Catalog refresh/validation failed; continuing with applied revision '+$applied.catalogRevision+'. Freshness and current native readiness are unverified.');return}
         throw
-    }
+    }finally { Write-ItlWorkflowMcpStepMarker 'resolve-catalog' -End }
     if($publisherContext){
         $savePrivate=(Get-ItlCatalogField $preferences 'catalogRevision') -cne $publisherContext.catalogRevision
         $preferences['catalogRevision']=$publisherContext.catalogRevision
@@ -667,7 +677,10 @@ function Get-ItlProductProjectNoOpInputs {
     foreach($leaf in @('core','dependencies','client-adapters','client-opencode','client-jsonc','vibecoding1c-mcp','ondemand-mcp','product-catalog','product-project-runtime','product-project-context','product-source-evidence')){$paths+=Join-Path $PSScriptRoot "agent-1c.$leaf.ps1"}
     foreach($schema in @('catalog','product-relations')){$paths+=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot "../../../../../templates/product-project-registry/schemas/$schema.schema.json"))}
     foreach($relative in @('../../assets/ondemand-mcp/compatibility.json','../../assets/ondemand-mcp/roctup.catalog.json','../../assets/ondemand-mcp/vanessa-ui.catalog.json')){$paths+=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot $relative))}
-    $files=[ordered]@{};foreach($path in @($paths|Where-Object {$_}|Sort-Object -Unique)){$files[$path]=Get-ItlMcpFileState $path}
+    Write-ItlWorkflowMcpStepMarker 'fingerprint-inputs'
+    try {
+        $files=[ordered]@{};foreach($path in @($paths|Where-Object {$_}|Sort-Object -Unique)){$files[$path]=Get-ItlMcpFileState $path}
+    } finally { Write-ItlWorkflowMcpStepMarker 'fingerprint-inputs' -End }
     $invocation=[ordered]@{}
     foreach($name in @('McpScope','McpServerId','McpProvider','McpConfigId','McpHostId','McpLocalScope','AgentTarget')){$variable=Get-Variable $name -ErrorAction SilentlyContinue;$invocation[$name]=if($variable){$variable.Value}else{$null}}
     foreach($entry in [Environment]::GetEnvironmentVariables('Process').GetEnumerator()){if([string]$entry.Key -like 'VIBECODING1C_MCP_*'){$invocation[[string]$entry.Key]=[string]$entry.Value}}

@@ -209,6 +209,25 @@ Describe 'Installed workflow feedback' {
         $result.url | Should -Match 'id=42$'
     }
 
+    It 'keeps a legacy handoff local and requests capabilities for a valid report only with local permission' {
+        $report = New-FeedbackHandoff $Root
+        Write-FeedbackFixture $report ('incidentKey: FAIL@runner' + [Environment]::NewLine + 'Original local report.')
+        $incomplete = Invoke-FeedbackFixture $Root Prepare $null $report
+        $incomplete.status | Should -Be 'local-only'
+        $incomplete.reason | Should -Be 'handoff-feedback-block-required'
+
+        $validReport = New-FeedbackHandoff $Root
+        $prepared = Invoke-FeedbackFixture $Root Prepare $null $validReport
+        $prepared.status | Should -Be 'read-capabilities'
+        $prepared.read.arguments.action | Should -Be 'capabilities'
+        (Invoke-FeedbackFixture $Root Pending $null).receipts.Count | Should -Be 0
+
+        Write-FeedbackFixture (Join-Path $Root '.dev.env') 'ITL_WORKFLOW_FEEDBACK=off'
+        $disabled = Invoke-FeedbackFixture $Root Prepare $null $validReport
+        $disabled.status | Should -Be 'local-only'
+        $disabled.reason | Should -Be 'local-off'
+    }
+
     It 'returns a local result before searching when an older host lacks the feedback capability' {
         $report = New-FeedbackHandoff $Root
         (Invoke-FeedbackFixture $Root Prepare $null $report).status | Should -Be 'read-capabilities'

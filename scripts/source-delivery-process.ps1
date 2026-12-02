@@ -892,7 +892,7 @@ function Invoke-SourceGate {
 }
 
 function Assert-DeliveryReleaseStandReady {
-    param([Parameter(Mandatory = $true)][string]$CandidateRoot)
+    param([Parameter(Mandatory = $true)][string]$CandidateRoot, [switch]$PassThru)
     if ($script:DeliveryCustomGateBoundary) { return }
     if (-not $E2EProjectRoot -or -not $AiRulesSource) { throw 'Release stand preflight requires the configured E2E project and exact controlled-fork checkout.' }
     $runner = Join-Path $CandidateRoot 'scripts\test-release-readiness.ps1'
@@ -906,6 +906,8 @@ function Assert-DeliveryReleaseStandReady {
     $arguments = @('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $runner,
         '-Mode', 'Release', '-RepositoryRoot', $CandidateRoot, '-E2EProjectRoot', ([IO.Path]::GetFullPath($E2EProjectRoot)),
         '-AiRulesSource', ([IO.Path]::GetFullPath($AiRulesSource)), '-ResumeMode', $ReleaseResumeMode, '-OutputPath', $output)
+    $client = Get-Variable -Name AgentTarget -ValueOnly -ErrorAction SilentlyContinue
+    if ($client) { $arguments += @('-AgentTarget', $client) }
     $quoted = @($arguments | ForEach-Object { ConvertTo-DeliveryNativeArgument -Value ([string]$_) })
     $process = $null; $job = [IntPtr]::Zero; $priorError = ''
     try {
@@ -927,6 +929,35 @@ function Assert-DeliveryReleaseStandReady {
         try { Close-DeliveryProcessJob -JobHandle $job -Process $process -PriorErrorMessage $priorError } catch { $closeError = $_ }
         Stop-DeliveryProcessTree -Process $process
         if ($closeError) { throw $closeError }
+    }
+    if ($PassThru) { return $output }
+}
+
+function Test-DeliveryPublishedDevelopQualification {
+    param([string]$CandidateRoot, [string]$ContextPath, [string[]]$RequiredJourneys)
+    $logRoot = Join-Path $CandidateRoot 'build/test-results/delivery'
+    $stdout = Join-Path $logRoot 'published-develop-reuse.stdout.log'
+    $stderr = Join-Path $logRoot 'published-develop-reuse.stderr.log'
+    $gate = Join-Path $CandidateRoot 'scripts/check.ps1'
+    $arguments = @('-NoLogo','-NoProfile','-ExecutionPolicy','Bypass','-File',$gate,'-Mode','Develop',
+        '-PublishedDevelopReuseContextPath',$ContextPath,'-OutputDirectory',(Join-Path $logRoot 'published-develop-reuse'),
+        '-E2EProjectRoot',$E2EProjectRoot,'-AiRulesSource',$AiRulesSource)
+    if (@($RequiredJourneys).Count) { $arguments += @('-PublishedDevelopRequiredJourneys', ($RequiredJourneys -join ',')) }
+    if ($FreshProjectsRoot) { $arguments += @('-FreshProjectsRoot', $FreshProjectsRoot) }
+    if ($AgentTarget) { $arguments += @('-AgentTarget', $AgentTarget) }
+    $line = ($arguments | ForEach-Object { ConvertTo-DeliveryNativeArgument -Value ([string]$_) }) -join ' '
+    $job = $null
+    try {
+        $job = Start-DeliveryProcess -ArgumentList $line -WorkingDirectory $CandidateRoot -StandardOutputPath $stdout -StandardErrorPath $stderr
+        if (-not $job.process.WaitForExit(300000)) { return $false }
+        $job.process.Refresh()
+        return ($job.process.ExitCode -eq 0 -and
+            @(Get-Content -LiteralPath $stdout -Encoding UTF8) -ccontains 'ITL_PUBLISHED_DEVELOP_REUSABLE')
+    } catch { return $false } finally {
+        if ($job) {
+            try { Close-DeliveryProcessJob -JobHandle $job.jobHandle -Process $job.process -PriorErrorMessage '' }
+            finally { Stop-DeliveryProcessTree -Process $job.process }
+        }
     }
 }
 
@@ -1403,6 +1434,14 @@ function Write-DeliveryRunRecord {
                 invalidatedStages = @($e2e.invalidatedStages)
                 invalidationDetails = $(if ($e2e.PSObject.Properties["invalidationDetails"]) { @($e2e.invalidationDetails) } else { @() })
                 slowestStages = @($e2eStages | Where-Object execution -eq "executed" | Sort-Object durationMs -Descending | Select-Object -First 5)
+            }
+            $extensionSmoke = $e2eStages | Where-Object name -ceq 'extension-smoke' | Select-Object -First 1
+            if ($extensionSmoke) {
+                $decision = $e2e.PSObject.Properties['retainedExtensionDecision']
+                $releaseE2E | Add-Member -NotePropertyName extensionSmoke -NotePropertyValue ([pscustomobject]@{
+                    execution=$extensionSmoke.execution; durationMs=$extensionSmoke.durationMs
+                    retainedDecision=[string]$(if ($decision) { $decision.Value })
+                })
             }
             if ($e2e.PSObject.Properties['retainedExtensionKey']) {
                 $releaseE2E | Add-Member -NotePropertyName retainedExtensionKey -NotePropertyValue ([string]$e2e.retainedExtensionKey)

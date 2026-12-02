@@ -829,9 +829,11 @@
         Should -Invoke Update-Vibecoding1cMcpRegistryCheckout -Times 0 -Exactly
     }
     It 'lets the post-copy MCP writer reuse the catalog verification only while every proven entry is unchanged' {
+        Mock Write-RunStepMarker {}
         $snapshot=New-StartupCatalogFixture
         $binding=@{schemaVersion=1;requiredCapability='product-project-registry-v1';projectId='fixture';productId='corp'}
         $null=Invoke-ItlProductProjectClientApply $context @() -BindProject -DesiredBinding $binding
+        Should -Invoke Write-RunStepMarker -Times 0 -Exactly
         Mock Read-ItlProductProjectSnapshot {return $snapshot}
         Mock Read-Vibecoding1cMcpRegistry {return $snapshot.registry}
         Mock Get-Vibecoding1cMcpCurrentEndpoints {return @()}
@@ -851,6 +853,12 @@
                 Write-Vibecoding1cMcpClientConfig -Clients @('codex','claude-code') *> $null
             }
             $previews.Count|Should -Be 1
+            foreach ($step in @('resolve-catalog', 'resolve-endpoints', 'build-client-plan', 'compare-client-entries',
+                    'apply-client-files', 'verify-applied-entries', 'fingerprint-inputs', 'verify-reuse')) {
+                $expectedMarker = "workflow-update.mcp.$step"
+                Should -Invoke Write-RunStepMarker -Times 1 -Exactly -ParameterFilter { $Name -ceq $expectedMarker -and -not $End }
+                Should -Invoke Write-RunStepMarker -Times 1 -Exactly -ParameterFilter { $Name -ceq $expectedMarker -and $End }
+            }
             # A writer between verification and the legacy writer changed a
             # catalog-owned entry: the full preview runs again.
             Invoke-Vibecoding1cMcpRegistryOperation {

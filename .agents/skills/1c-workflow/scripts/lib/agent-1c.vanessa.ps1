@@ -8001,11 +8001,11 @@ function Invoke-ItlNativeProcessCapture {
                             }
                         }
                     }
-                    if ($null -ne $OnWait) { & $OnWait $process $startedAtUtc $deadline | Out-Null }
+                    if ($null -ne $OnWait) { & $OnWait $process $startedAtUtc $deadline $stdoutDone $stderrDone | Out-Null }
                     if (-not $process.HasExited) { $process.WaitForExit(250) | Out-Null }
                     else { Start-Sleep -Milliseconds 50 }
                 }
-                if ($null -ne $OnWait) { & $OnWait $process $startedAtUtc $deadline | Out-Null }
+                if ($null -ne $OnWait) { & $OnWait $process $startedAtUtc $deadline $stdoutDone $stderrDone | Out-Null }
             } catch {
                 $failure = $_
                 $cleanup = if ($null -ne $OnTimeout) { & $OnTimeout $process } else { Stop-NativeProcessForSafety -Process $process }

@@ -18,7 +18,9 @@ param(
     [ValidateSet("Auto", "Restart")]
     [string]$ReleaseResumeMode = "Auto",
     [string]$ReleaseCapabilities = "",
-    [string]$PrerunReleaseCapabilities = ""
+    [string]$PrerunReleaseCapabilities = "",
+    [string]$PublishedDevelopReuseContextPath = "",
+    [string]$PublishedDevelopRequiredJourneys = ""
 )
 
 $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
@@ -1050,6 +1052,56 @@ function Get-DevelopE2EIdentitySha256 {
     return Get-DevelopE2ECanonicalJsonSha256 -Value $identity
 }
 
+function Test-PublishedDevelopQualification {
+    $commit = (Invoke-RepositoryGit -RepositoryRoot $repoRoot -Arguments @('rev-parse','HEAD')).stdout.Trim()
+    $tree = (Invoke-RepositoryGit -RepositoryRoot $repoRoot -Arguments @('rev-parse','HEAD^{tree}')).stdout.Trim()
+    $context = Get-Content -LiteralPath $PublishedDevelopReuseContextPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ([string]$context.kind -cne 'itl-release-context' -or [string]$context.status -cne 'passed' -or
+        [string]$context.mode -cne 'Release' -or [string]$context.repository.commit -cne $commit -or
+        [string]$context.repository.tree -cne $tree -or -not [bool]$context.repository.worktreeClean -or
+        [string]$context.repository.root -ine $repoRoot -or [string]$context.stand.projectRoot -ine $E2EProjectRoot -or
+        @(Get-RepositoryGitPathList -RepositoryRoot $repoRoot -Arguments @('status','--porcelain','-z')).Count) { return $false }
+
+    # The fingerprints bind the descriptors. Validate the Develop payload at
+    # admission as well, so a changed capsule cannot grant reuse.
+    $standConfig = Get-Content -LiteralPath (Join-Path $E2EProjectRoot '.agent-1c/release-e2e.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    $positiveRoot = Get-DevelopPositiveStandRoot -ProjectRoot $E2EProjectRoot -Config $standConfig
+    $developCapsule = $standConfig.qualificationFixtures.Develop
+    [void](Read-QualificationFixtureCapsule -ManifestPath ([string]$developCapsule.path) -Sha256 ([string]$developCapsule.sha256))
+    if ($positiveRoot) {
+        $positiveConfig = Get-Content -LiteralPath (Join-Path $positiveRoot '.agent-1c/release-e2e.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+        $positiveCapsule = $positiveConfig.qualificationFixtures.Develop
+        [void](Read-QualificationFixtureCapsule -ManifestPath ([string]$positiveCapsule.path) -Sha256 ([string]$positiveCapsule.sha256))
+    }
+
+    $resolvedAiRulesSource = $AiRulesSource
+    $aiRulesRelease = Get-LocalForkRelease -SourceRoot $resolvedAiRulesSource
+    $script:sourceE2EArtifactBinding = Find-SourceE2EArtifactBinding -RepositoryRoot $repoRoot
+    if (-not $script:sourceE2EArtifactBinding) { return $false }
+    New-Item -ItemType Directory -Force -Path $outputRoot | Out-Null
+    $full = Test-WorkflowQualification -Path $qualificationFullPath -Commit $commit -Tree $tree -ForkIdentity $aiRulesRelease
+    if (-not $full -or -not $full.canReusePester -or $full.reuseKind -cne 'exact-commit') { return $false }
+    $identity = Get-DevelopE2EIdentitySha256 -ReleaseContext $context -ForkIdentity $aiRulesRelease -ProjectRoot $E2EProjectRoot -AgentTarget $AgentTarget
+    $standState = Get-DevelopE2EStandStateSha256 -ProjectRoot $E2EProjectRoot
+    $develop = Test-DevelopQualification -Commit $commit -Tree $tree -FullProof $full -ExpectedIdentitySha256 $identity -ExpectedStandStateSha256 $standState
+    if (-not $develop -or $develop.reuseKind -cne 'exact-commit' -or [int]$develop.qualification.schemaVersion -ne 4) { return $false }
+    $covered = @($develop.qualification.journeys.PSObject.Properties.Name)
+    $required = @($PublishedDevelopRequiredJourneys -split ',' | Where-Object { $_ })
+    return (@($required | Where-Object { $_ -cnotin $covered }).Count -eq 0)
+}
+
+# This admission probe writes neither a gate summary nor a qualification.
+if ($PublishedDevelopReuseContextPath) {
+    if ($Mode -cne 'Develop' -or $Offline -or -not $E2EProjectRoot -or -not $AiRulesSource) {
+        throw 'Published Develop proof validation requires the current stand and controlled fork.'
+    }
+    . (Join-Path $PSScriptRoot 'source-proof-json.ps1')
+    . (Join-Path $PSScriptRoot 'lifecycle-qualification-fixture.ps1')
+    . (Join-Path $PSScriptRoot 'source-e2e-artifact-discovery.ps1')
+    if (Test-PublishedDevelopQualification) { Write-Output 'ITL_PUBLISHED_DEVELOP_REUSABLE' }
+    return
+}
+
 New-Item -ItemType Directory -Force -Path $outputRoot | Out-Null
 Push-Location $repoRoot
 try {
@@ -1112,9 +1164,10 @@ try {
         if ($effectiveMode -eq 'Release' -or @($fixturePlan.journeys).Count -gt 0) {
             Invoke-GateStage -Name 'qualification-fixture-inputs' -Reason 'capture immutable phase baselines once through the installed snapshot owner' -Body {
                 $fixtureScript = Join-Path $repoRoot 'scripts/source-e2e-fixture.ps1'
-                # Capture both main phases before Develop identity is established; Release
-                # then reuses the same descriptors without invalidating passed Develop.
-                foreach ($phase in @('Release','Develop')) {
+                # Develop captures both descriptors before establishing its identity.
+                # In Release, Prepare already validates the Release capsule and the live seed.
+                $capturePhases = if ($effectiveMode -eq 'Release') { 'Develop' } else { 'Release', 'Develop' }
+                foreach ($phase in $capturePhases) {
                     $arguments = @('-Action','Capture','-Phase',$phase,'-ProjectRoot',$E2EProjectRoot,'-AgentTarget',$AgentTarget,
                         '-OutputPath',(Join-Path $outputRoot ('fixture-'+$phase.ToLowerInvariant()+'-capsule.json')))
                     Invoke-PowerShellChild -ScriptPath $fixtureScript -Arguments $arguments -TimeoutSeconds 7800 -NoProgressSeconds 900 -LogName ('fixture-capture-'+$phase.ToLowerInvariant())

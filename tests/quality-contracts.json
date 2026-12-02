@@ -409,11 +409,11 @@
     "routes": {
       "upgrade": {
         "hardSeconds": 5400,
-      "contracts": ["immutable-download", "bootstrap-update", "openspec-runtime", "lifecycle", "branch-refresh-result", "yaxunit-verification", "vanessa-verification", "verification-reference-files", "verification-repair-session", "clients-rules", "source-qualification-fixture"]
+      "contracts": ["immutable-download", "bootstrap-update", "openspec-runtime", "lifecycle", "repository-transfer", "branch-refresh-result", "yaxunit-verification", "vanessa-verification", "verification-reference-files", "verification-repair-session", "clients-rules", "source-qualification-fixture"]
       },
       "fresh": {
         "hardSeconds": 3600,
-      "contracts": ["immutable-download", "bootstrap-update", "dependency-lock", "openspec-runtime", "lifecycle", "branch-refresh-result", "yaxunit-verification", "vanessa-verification", "verification-reference-files", "verification-repair-session", "mcp-hosts", "clients-rules", "source-qualification-fixture"]
+      "contracts": ["immutable-download", "bootstrap-update", "dependency-lock", "openspec-runtime", "lifecycle", "repository-transfer", "branch-refresh-result", "yaxunit-verification", "vanessa-verification", "verification-reference-files", "verification-repair-session", "mcp-hosts", "clients-rules", "source-qualification-fixture"]
       }
     }
   },
@@ -2065,6 +2065,18 @@
       "tests": ["tests/pester/DiagnosticArtifactRetention.Tests.ps1"]
     },
     {
+      "id": "repository-transfer",
+      "owner": "reviewed 1C configuration repository transfer",
+      "gate": "targeted",
+      "budgetSeconds": 120,
+      "primaryTest": "tests/pester/RepositoryTransfer.Tests.ps1",
+      "paths": [
+        ".agents/skills/1c-workflow/scripts/lib/agent-1c.repository-transfer.ps1",
+        "tests/pester/RepositoryTransfer.Tests.ps1"
+      ],
+      "tests": ["tests/pester/RepositoryTransfer.Tests.ps1"]
+    },
+    {
       "id": "lifecycle",
       "owner": "project and branch lifecycle",
       "gate": "targeted",
@@ -2087,7 +2099,6 @@
         ".agents/skills/1c-workflow/scripts/lib/agent-1c.artifact-retention.ps1",
         ".agents/skills/1c-workflow/scripts/lib/agent-1c.branch-deletion.ps1",
         ".agents/skills/1c-workflow/scripts/lib/agent-1c.review-scope.ps1",
-        ".agents/skills/1c-workflow/scripts/lib/agent-1c.repository-transfer.ps1",
         ".agents/skills/1c-workflow/scripts/lib/agent-1c.legacy-bridges.ps1",
         ".agents/skills/1c-workflow/scripts/lib/agent-1c.merge-preservation.ps1",
         ".agents/skills/1c-workflow/scripts/lib/agent-1c.local-patch.ps1",
@@ -2100,7 +2111,6 @@
         "tests/pester/ArtifactRetentionAndBranchDeletion.Tests.ps1",
         "tests/pester/PendingMergeWorkflowTransition.Tests.ps1",
         "tests/pester/ReviewScope.Tests.ps1",
-        "tests/pester/RepositoryTransfer.Tests.ps1",
         ".agents/skills/1c-workflow/scripts/lib/agent-1c.data-mcp.ps1"
       ],
       "tests": [

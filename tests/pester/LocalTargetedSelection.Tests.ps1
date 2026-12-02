@@ -5,6 +5,28 @@
 }
 
 Describe "Local quality gate contract" {
+    It 'routes a transfer-only edit to its behavior tests and keeps transfer coverage on shared lifecycle changes' {
+        . (Join-Path $RepoRoot 'scripts/quality-contracts.ps1')
+        $catalog = Get-QualityContractCatalog $RepoRoot
+        $transfer = '.agents/skills/1c-workflow/scripts/lib/agent-1c.repository-transfer.ps1'
+        $transferTests = 'tests/pester/RepositoryTransfer.Tests.ps1'
+        $watchdog = 'tests/pester/CompactRunnerWatchdog.Tests.ps1'
+        $selection = Resolve-QualityContractsForPaths $catalog @($transfer, $transferTests)
+
+        @($selection.contracts.id) | Should -Be @('repository-transfer')
+        @($selection.tests) | Should -Be @($transferTests)
+        @($selection.unknownPaths) | Should -BeNullOrEmpty
+
+        $shared = Resolve-QualityContractsForPaths $catalog @('.agents/skills/1c-workflow/scripts/lib/agent-1c.core.ps1')
+        @($shared.tests) | Should -Contain $transferTests
+        @($shared.tests) | Should -Contain $watchdog
+
+        foreach ($journey in @('upgrade', 'fresh')) {
+            $native = Get-DevelopE2EJourneyContractProjection $catalog $journey
+            @($native.contracts | ForEach-Object { $_.paths }) | Should -Contain $transfer
+        }
+    }
+
     It 'selects only documentation consumers for verification reference <Name>' -TestCases @(
         @{Name='verification-change';Consumer=$false},
         @{Name='verification-suite-selection';Consumer=$true},
