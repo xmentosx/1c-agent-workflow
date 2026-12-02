@@ -2,7 +2,7 @@
     [CmdletBinding()]
     param(
         [Parameter(Mandatory=$true)][string]$RepositoryRoot,
-        [Parameter(Mandatory=$true)][ValidateSet('Native','Linux','CodeChecker','BookStack','Mantis','Sppr','ChatGpt','OnDemandGo')][string]$Component
+        [Parameter(Mandatory=$true)][ValidateSet('Native','Linux','CodeChecker','BookStack','Mantis','Sppr','DocumentManagement','ChatGpt','OnDemandGo')][string]$Component
     )
     # Source verification owns these disposable, checkout-local environments.
     # Installed host runtimes and their lifecycle remain owned by the installer.
@@ -28,7 +28,7 @@
         if($probe.exitCode -ne 0){throw "Source Python bootstrap probe failed: $($probe.lines -join '; '). Configure ITL_SOURCE_TEST_PYTHON with a working absolute interpreter and repeat the same component test."}
         $base=($probe.lines -join "`n") | ConvertFrom-Json
         if([int]$base.version[0] -ne 3){throw 'Source host tests require Python 3. Configure ITL_SOURCE_TEST_PYTHON and repeat the same component test.'}
-        $requirements=if($Component -eq 'Sppr'){Join-Path $root 'vibecoding1c-mcp-host/sppr-mcp/requirements.txt'}elseif($Component -eq 'BookStack'){Join-Path $root 'vibecoding1c-mcp-host/bookstack-product-docs-mcp/requirements.txt'}else{''}
+        $requirements=if($Component -eq 'Sppr'){Join-Path $root 'vibecoding1c-mcp-host/sppr-mcp/requirements.txt'}elseif($Component -eq 'BookStack'){Join-Path $root 'vibecoding1c-mcp-host/bookstack-product-docs-mcp/requirements.txt'}elseif($Component -eq 'DocumentManagement'){Join-Path $root 'vibecoding1c-mcp-host/document-management-mcp/requirements.txt'}else{''}
         $requiredPackages=@(if($Component -eq 'BookStack'){'snowballstemmer';'httpx';'numpy';'fastmcp'})
         $dependencyHash=if($requirements){(Get-FileHash -LiteralPath $requirements -Algorithm SHA256).Hash.ToLowerInvariant()}else{'stdlib-only'}
         $identity=[ordered]@{component=$Component;bootstrap=[string]$base.executable;bootstrapSha256=(Get-FileHash -LiteralPath $base.executable -Algorithm SHA256).Hash.ToLowerInvariant();version=@($base.version);requirementsSha256=$dependencyHash;requiredPackages=@($requiredPackages)}
@@ -71,7 +71,7 @@
                 $versionsCode='import sys,importlib.metadata as m; from pip._vendor.packaging.requirements import Requirement; rows=[Requirement(s.strip()) for s in open(sys.argv[1],encoding="utf-8-sig") if s.strip() and not s.lstrip().startswith("#")]; bad=[str(r)+" installed="+m.version(r.name) for r in rows if (not r.marker or r.marker.evaluate()) and not r.specifier.contains(m.version(r.name),prereleases=True)]; assert not bad, "; ".join(bad)'
                 $versions=Invoke-ProcessWithTimeout -FilePath $python -Arguments @('-I','-X','utf8','-c',$versionsCode,$requirements) -TimeoutSec 30
                 if($versions.exitCode -ne 0){throw "Source $Component package versions differ from its requirements: $($versions.lines -join '; '). Repair this component environment and repeat its test."}
-                $importCode=if($Component -eq 'Sppr'){'import fastmcp,mcp,numpy,tzdata'}else{'import fastmcp,snowballstemmer,httpx,numpy'}
+                $importCode=if($Component -eq 'Sppr'){'import fastmcp,mcp,numpy,tzdata'}elseif($Component -eq 'DocumentManagement'){'import defusedxml,fastmcp,docx,openpyxl,pypdf,snowballstemmer,striprtf,xlrd'}else{'import fastmcp,snowballstemmer,httpx,numpy'}
                 $imports=Invoke-ProcessWithTimeout -FilePath $python -Arguments @('-I','-X','utf8','-c',$importCode) -TimeoutSec 30
                 if($imports.exitCode -ne 0){throw "Source $Component imports failed: $($imports.lines -join '; '). Repair this component environment and repeat its test."}
             }

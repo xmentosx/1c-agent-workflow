@@ -1,0 +1,385 @@
+from __future__ import annotations
+
+import asyncio
+import base64
+import io
+import json
+import os
+import tempfile
+import unittest
+import uuid
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from unittest.mock import patch
+
+import httpx
+from docx import Document
+from openpyxl import Workbook
+from pypdf import PdfWriter
+from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+from do_extract import MAX_FILE_BYTES, extract
+from do_service import EmbeddingError, Embeddings, Service
+from do_source import Attachment, Card, DMService, DOCUMENT, Folder, SourceDenied, SourceError, link_id
+from do_store import Store, pack_vector
+from server import create_mcp
+
+BASE = "http://doc.example.test/published"
+DOC_ID = "01fbf304-51f6-4e29-aa6e-002590e786ff"
+FILE_ID = "bc23266c-4c7e-460a-b7b7-389a4ef4fdce"
+TOKEN = "fixture-test-token-123456789"
+
+
+def link_for(key):
+    flat = uuid.UUID(key).hex
+    ref = flat[16:] + flat[12:16] + flat[8:12] + flat[:8]
+    return "e1cib/data/Справочник.ВнутренниеДокументы?ref=" + ref
+
+
+class FixtureSource:
+    publication = BASE
+
+    def __init__(self):
+        self.body = "Положение о командировках. Регламент PR-45.".encode()
+        self.version = "v1"
+        self.card = Card(DOC_ID, "Внутренний регламент", link_for(DOC_ID), "child")
+        self.visible = True
+        self.fail = False
+        self.folder_calls = 0
+
+    def document_ids(self):
+        if self.fail:
+            raise SourceError("source_list_truncated_limit_128")
+        return [DOC_ID] if self.visible else []
+
+    def folders(self):
+        self.folder_calls += 1
+        return {"child": Folder("Доступная папка", "invisible")}
+
+    def cards(self, keys):
+        if not self.visible:
+            raise SourceDenied("access_denied")
+        return {DOC_ID: self.card} if DOC_ID in keys else {}
+
+    def files(self, card):
+        return {FILE_ID: Attachment(FILE_ID, "Служебное положение.txt", "txt",
+                                    self.version, self.version, len(self.body))}
+
+    def download(self, expected, limit):
+        return self.body
+
+
+class FixtureEmbeddings:
+    fail = False
+    calls = 0
+
+    def vectors(self, texts):
+        self.calls += 1
+        if self.fail:
+            raise EmbeddingError("embedding_unavailable")
+        return [pack_vector([1.0, 0.0]) for _ in texts]
+
+    def query(self, text):
+        return self.vectors([text])[0]
+
+
+class ServiceTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.index = Path(temp.name) / "база с пробелами.sqlite"
+        self.source = FixtureSource()
+        self.embeddings = FixtureEmbeddings()
+        self.service = Service(self.source, Store(self.index, "fixture"), self.embeddings)
+
+    def test_exact_semantic_paths_and_source_failure(self):
+        self.assertFalse(self.service.status()["index_ready"])
+        self.assertTrue(self.service.synchronize())
+        self.assertEqual(self.source.folder_calls, 1)
+        self.assertTrue(self.service.extract_batch())
+        self.assertTrue(self.service.embed_batch())
+        result = self.service.search("как оформить служебную поездку")
+        self.assertEqual(result["mode"], "meaning")
+        hit = result["results"][0]
+        self.assertEqual(hit["folder_path"], ["Доступная папка"])
+        self.assertFalse(hit["folder_path_complete"])
+        self.assertEqual(hit["navigation_link"], self.source.card.link)
+        for query in ("командировка", "PR-45", '"регламент PR-45"', "Внутренний регламент",
+                      "Служебное положение.txt"):
+            self.assertTrue(self.service.search(query, "exact")["results"], query)
+        self.assertFalse(self.service.search("PR 45", "exact")["results"])
+        self.source.fail = True
+        self.assertFalse(self.service.synchronize())
+        self.embeddings.fail = True
+        stale = self.service.search("командировка")
+        self.assertTrue(stale["stale"])
+        self.assertEqual(stale["mode"], "exact")
+        self.assertTrue(stale["last_successful_sync"])
+        self.assertTrue(stale["results"])
+
+    def test_revision_and_revocation_cannot_restore_old_content(self):
+        self.assertTrue(self.service.synchronize())
+        self.service.extract_batch()
+        old_vectors = [(entry, "fixture-digest", pack_vector([1.0, 0.0]))
+                       for entry, _ in self.service.store.pending_vectors(16)]
+        old_file = self.source.files(self.source.card)[FILE_ID]
+        self.source.body = "Новое положение".encode()
+        self.source.version = "v2"
+        self.assertTrue(self.service.synchronize())
+        self.assertFalse(self.service.store.save_text(old_file, {"status": "ready", "segments": []}))
+        self.service.store.save_vectors(old_vectors)
+        self.assertFalse(self.service.search("командировка", "exact")["results"])
+        self.service.extract_batch()
+        self.assertTrue(self.service.search("новое", "exact")["results"])
+        self.embeddings.fail = True
+        self.source.visible = False
+        self.source.fail = True
+        self.assertFalse(self.service.synchronize())
+        self.assertTrue(self.service.search("новое", "exact")["results"])
+        self.assertEqual(self.service.read(self.source.card.link, FILE_ID)["status"], "not_available")
+        self.source.fail = False
+        self.assertTrue(self.service.synchronize())
+        restarted = Service(self.source, Store(self.index, "fixture"), self.embeddings)
+        self.assertEqual(restarted.status()["documents"], 0)
+        self.assertFalse(restarted.search("новое", "exact")["results"])
+        with restarted.store.connect() as db:
+            for table in ("files", "entries", "vectors", "lexical"):
+                self.assertEqual(db.execute(f"SELECT count(*) FROM {table}").fetchone()[0], 0)
+
+    def test_live_read_without_index_and_cursor_version(self):
+        self.source.body = ("Проверка содержимого " * 480).encode()
+        self.assertFalse(self.service.status()["index_ready"])
+        card = self.service.read(self.source.card.link)
+        self.assertEqual(card["files"][0]["file_id"], FILE_ID)
+        first = self.service.read(self.source.card.link, FILE_ID)
+        self.assertEqual(first["extraction_status"], "ready")
+        self.assertTrue(first["next_cursor"])
+        self.assertTrue(self.service.read(self.source.card.link, FILE_ID, first["next_cursor"])["segments"])
+        self.source.version = "v2"
+        self.assertEqual(self.service.read(self.source.card.link, FILE_ID, first["next_cursor"])["status"],
+                         "file_changed")
+        self.assertEqual(self.service.status()["documents"], 0)
+
+    def test_embedding_retry_and_reuse(self):
+        self.service.synchronize()
+        self.service.extract_batch()
+        self.embeddings.fail = True
+        self.assertFalse(self.service.embed_batch())
+        self.assertEqual(self.service.status()["semantic"]["complete"], False)
+        self.embeddings.fail = False
+        self.assertTrue(self.service.embed_batch())
+        self.assertTrue(self.service.status()["semantic"]["complete"])
+        count = self.embeddings.calls
+        self.service.synchronize()
+        self.assertFalse(self.service.embed_batch())
+        self.assertEqual(self.embeddings.calls, count)
+
+    def test_unexpected_partial_card_batch_retains_verified_state(self):
+        self.assertTrue(self.service.synchronize())
+        self.service.extract_batch()
+        with patch.object(self.source, "cards", return_value={}):
+            self.assertFalse(self.service.synchronize())
+        self.assertEqual(self.service.status()["source_state"], "incomplete_card_batch")
+        self.assertTrue(self.service.search("командировка", "exact")["results"])
+
+    def test_corrupt_store_reports_rebuild_and_preserves_live_read(self):
+        corrupt = self.index.with_name("corrupt.sqlite")
+        corrupt.write_bytes(b"fixture database is corrupt")
+        service = Service.from_config({
+            "publication": BASE, "username": "fixture", "password": "fixture",
+            "source_timeout_seconds": 2, "source_list_limit": 10, "openrouter_key": "fixture",
+        }, corrupt)
+        service.source = self.source
+        self.assertEqual(service.status()["source_state"], "index_rebuild_required")
+        self.assertEqual(service.search("командировка")["results"], [])
+        self.assertEqual(service.read(self.source.card.link, FILE_ID)["extraction_status"], "ready")
+        self.assertEqual(corrupt.read_bytes(), b"fixture database is corrupt")
+
+    def test_rollback_then_resume_pending_work(self):
+        self.assertTrue(self.service.synchronize())
+        self.service.extract_batch()
+        self.source.body = "Новая версия".encode()
+        self.source.version = "v2"
+        with patch.object(self.service.store, "add_entry", side_effect=RuntimeError("fixture interrupted commit")):
+            with self.assertRaises(RuntimeError):
+                self.service.synchronize()
+        restarted = Service(self.source, Store(self.index, "fixture"), self.embeddings)
+        self.assertTrue(restarted.search("командировка", "exact")["results"])
+        self.assertTrue(restarted.synchronize())
+        self.assertFalse(restarted.search("командировка", "exact")["results"])
+        restarted = Service(self.source, Store(self.index, "fixture"), self.embeddings)
+        self.assertEqual(restarted.status()["files"], {"pending": 1})
+        self.assertTrue(restarted.extract_batch())
+        self.assertTrue(restarted.search("новая", "exact")["results"])
+
+    def test_paths_reconcile_without_reextract_and_marked_card_disappears(self):
+        self.assertTrue(self.service.synchronize())
+        self.service.extract_batch()
+        with patch.object(self.source, "folders", return_value={"child": Folder("Новое имя", None)}):
+            self.assertTrue(self.service.synchronize())
+        hit, = self.service.search("командировка", "exact")["results"]
+        self.assertEqual(hit["folder_path"], ["Новое имя"])
+        self.assertTrue(hit["folder_path_complete"])
+        self.assertFalse(self.service.extract_batch())
+        self.source.card = Card(DOC_ID, "Внутренний регламент", link_for(DOC_ID), None, True)
+        self.assertTrue(self.service.synchronize())
+        self.assertEqual(self.service.status()["documents"], 0)
+        self.assertFalse(self.service.search("командировка", "exact")["results"])
+
+    def test_http_tool_admission(self):
+        async def verify():
+            app = create_mcp(self.service, TOKEN, background=False).http_app()
+            async with app.router.lifespan_context(app), httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://localhost"
+            ) as client:
+                async def rpc(method, params, token=None):
+                    headers = {"Accept": "application/json, text/event-stream"}
+                    if token:
+                        headers["Authorization"] = "Bearer " + token
+                    reply = await client.post("/mcp", headers=headers, json={
+                        "jsonrpc": "2.0", "id": 1, "method": method, "params": params,
+                    })
+                    self.assertEqual(reply.status_code, 200, reply.text)
+                    if "application/json" in reply.headers.get("content-type", ""):
+                        return reply.json()["result"]
+                    return next(json.loads(line[6:])["result"] for line in reply.text.splitlines()
+                                if line.startswith("data: ") and '"result"' in line)
+
+                health = await rpc("tools/call", {"name": "health", "arguments": {}})
+                self.assertTrue(health["structuredContent"]["ok"])
+                for key in (None, "invalid"):
+                    denied = await rpc("tools/call", {"name": "document_index_status", "arguments": {}}, key)
+                    self.assertTrue(denied["isError"])
+                    self.assertNotIn("structuredContent", denied)
+                good = await rpc("tools/call", {"name": "document_index_status", "arguments": {}}, TOKEN)
+                self.assertFalse(good["structuredContent"]["index_ready"])
+
+        asyncio.run(verify())
+
+
+class EmbeddingTests(unittest.TestCase):
+    def test_openrouter_request_and_normalization(self):
+        provider = Embeddings("fixture-token")
+        values = [3.0, 4.0] + [0.0] * 4094
+        payload = json.dumps({"data": [{"index": 0, "embedding": values}]}).encode()
+        with patch.object(provider.opener, "open", return_value=io.BytesIO(payload)) as mocked:
+            vector = provider.query("Подборка")
+        request = mocked.call_args.args[0]
+        self.assertEqual(request.full_url, "https://openrouter.ai/api/v1/embeddings")
+        content = json.loads(request.data)
+        self.assertEqual(content["model"], "qwen/qwen3-embedding-8b")
+        self.assertIn("Подборка", content["input"][0])
+        self.assertEqual(vector, pack_vector([0.6, 0.8] + [0.0] * 4094))
+
+
+class SourceTests(unittest.TestCase):
+    def test_navigation_link(self):
+        self.assertEqual(link_id(link_for(DOC_ID), BASE), DOC_ID)
+        self.assertEqual(link_id(BASE + "/ru_RU/" + link_for(DOC_ID), BASE), DOC_ID)
+        for invalid in ("http://elsewhere.test/" + link_for(DOC_ID),
+                        BASE + "/../" + link_for(DOC_ID),
+                        link_for(DOC_ID).replace("ВнутренниеДокументы", "Файлы")):
+            with self.assertRaisesRegex(ValueError, "invalid_navigation_link"):
+                link_id(invalid, BASE)
+
+    def test_soap_error_and_incomplete_list(self):
+        def response(kind, payload):
+            return io.BytesIO((
+                '<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"'
+                ' xmlns:d="http://www.1c.ru/dm" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">'
+                f'<s:Body><d:executeResponse><d:return xsi:type="d:{kind}">{payload}'
+                '</d:return></d:executeResponse></s:Body></s:Envelope>'
+            ).encode())
+        source = DMService(BASE, "Служебный", "fixture", list_limit=10)
+        with patch.object(source.opener, "open", return_value=response(
+            "DMError", "<d:description>[НарушениеПравДоступа]</d:description>"
+        )):
+            with self.assertRaises(SourceDenied):
+                source.cards([DOC_ID])
+        with patch.object(source.opener, "open", return_value=response(
+            "DMGetObjectListResponse", "<d:tooManyObjects>true</d:tooManyObjects>"
+        )):
+            with self.assertRaisesRegex(SourceError, "source_list_truncated_limit_10"):
+                source.list_objects(DOCUMENT)
+        expected = Attachment(FILE_ID, "test.txt", "txt", DOC_ID, "time", 5)
+        encoded = base64.b64encode(b"Hello").decode()
+        with patch.object(source.opener, "open", return_value=response("DMRetrieveResponse",
+            f'<d:objects xsi:type="d:DMFile"><d:objectID><d:id>{FILE_ID}</d:id></d:objectID>'
+            f'<d:binaryData>{encoded[:4]}\n{encoded[4:]}</d:binaryData>'
+            f'<d:activeVersion><d:objectID><d:id>{DOC_ID}</d:id></d:objectID></d:activeVersion>'
+            '<d:modificationDateUniversal>time</d:modificationDateUniversal></d:objects>')):
+            self.assertEqual(source.download(expected, 100), b"Hello")
+
+
+class ExtractionTests(unittest.TestCase):
+    def assert_text(self, extension, data, expected):
+        result = extract(extension, data)
+        self.assertEqual(result["status"], "ready", extension)
+        self.assertIn(expected, " ".join(segment["text"] for segment in result["segments"]))
+        return result
+
+    def test_text_formats_and_xlsx(self):
+        self.assert_text("txt", "Кириллица".encode("cp1251"), "Кириллица")
+        for ext in ("htm", "html"):
+            result = self.assert_text(ext, b"<p>visible</p><script>hidden</script>", "visible")
+            self.assertNotIn("hidden", str(result))
+        self.assert_text("rtf", br"{\rtf1\ansi\ansicpg1251 \'cf\'f0\'e8\'e2\'e5\'f2}", "Привет")
+        output = io.BytesIO()
+        document = Document()
+        document.add_paragraph("Проверка DOCX")
+        document.save(output)
+        self.assert_text("docx", output.getvalue(), "Проверка DOCX")
+        output = io.BytesIO()
+        workbook = Workbook()
+        workbook.active.title = "Открытый"
+        workbook.active["B2"] = "Видимый текст"
+        hidden = workbook.create_sheet("Скрытый")
+        hidden["A1"] = "hidden element"
+        hidden.sheet_state = "hidden"
+        workbook.save(output)
+        result = self.assert_text("xlsx", output.getvalue(), "Видимый текст")
+        self.assertEqual(result["segments"][0]["location"], {"sheet": "Открытый", "range": "B2:B2"})
+        self.assertNotIn("hidden element", str(result))
+
+    def test_pdf_status_and_location(self):
+        def pdf(with_text=False, password=False):
+            writer = PdfWriter()
+            page = writer.add_blank_page(150, 150)
+            if with_text:
+                font = DictionaryObject({NameObject("/Type"): NameObject("/Font"),
+                                         NameObject("/Subtype"): NameObject("/Type1"),
+                                         NameObject("/BaseFont"): NameObject("/Helvetica")})
+                page[NameObject("/Resources")] = DictionaryObject({
+                    NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})
+                })
+                contents = DecodedStreamObject()
+                contents.set_data(b"BT /F1 12 Tf 35 80 Td (PDF test) Tj ET")
+                page[NameObject("/Contents")] = writer._add_object(contents)
+            if password:
+                writer.encrypt("fixture")
+            output = io.BytesIO()
+            writer.write(output)
+            return output.getvalue()
+
+        result = self.assert_text("pdf", pdf(with_text=True), "PDF test")
+        self.assertEqual(result["segments"][0]["location"], {"page": 1})
+        self.assertEqual(extract("pdf", pdf())["status"], "no_text")
+        self.assertEqual(extract("pdf", pdf(password=True))["status"], "encrypted")
+        self.assertEqual(extract("docx", b"invalid")["status"], "parse_error")
+        self.assertEqual(extract("txt", b"x" * (MAX_FILE_BYTES + 1))["status"], "too_large")
+
+    def test_legacy_excel(self):
+        fixture = Path(__file__).with_name("fixtures") / "sample.xls"
+        result = self.assert_text("xls", fixture.read_bytes(), "Видимое")
+        self.assertNotIn("hidden element", str(result))
+        self.assertEqual(result["segments"][0]["location"], {"sheet": "Лист", "range": "B2:B2"})
+
+    @unittest.skipUnless(hasattr(os, "memfd_create"), "legacy DOC reader runs in the Linux component image")
+    def test_legacy_word(self):
+        fixture = Path(__file__).with_name("fixtures") / "sample.doc"
+        result = self.assert_text("doc", fixture.read_bytes(), "Проверка кириллицы")
+        self.assertIn("Реестр 42", result["segments"][0]["text"])
+
+
+if __name__ == "__main__":
+    unittest.main()
