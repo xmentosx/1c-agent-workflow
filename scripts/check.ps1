@@ -1112,9 +1112,10 @@ try {
         if ($effectiveMode -eq 'Release' -or @($fixturePlan.journeys).Count -gt 0) {
             Invoke-GateStage -Name 'qualification-fixture-inputs' -Reason 'capture immutable phase baselines once through the installed snapshot owner' -Body {
                 $fixtureScript = Join-Path $repoRoot 'scripts/source-e2e-fixture.ps1'
-                # Capture both main phases before Develop identity is established; Release
-                # then reuses the same descriptors without invalidating passed Develop.
-                foreach ($phase in @('Release','Develop')) {
+                # Develop captures both descriptors before establishing its identity.
+                # In Release, Prepare already validates the Release capsule and the live seed.
+                $capturePhases = if ($effectiveMode -eq 'Release') { 'Develop' } else { 'Release', 'Develop' }
+                foreach ($phase in $capturePhases) {
                     $arguments = @('-Action','Capture','-Phase',$phase,'-ProjectRoot',$E2EProjectRoot,'-AgentTarget',$AgentTarget,
                         '-OutputPath',(Join-Path $outputRoot ('fixture-'+$phase.ToLowerInvariant()+'-capsule.json')))
                     Invoke-PowerShellChild -ScriptPath $fixtureScript -Arguments $arguments -TimeoutSeconds 7800 -NoProgressSeconds 900 -LogName ('fixture-capture-'+$phase.ToLowerInvariant())

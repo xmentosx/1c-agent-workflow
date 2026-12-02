@@ -5,6 +5,38 @@
 }
 
 Describe "Release gate scripts" {
+    It 'validates the Release capsule once via Prepare and retains both captures in Develop' {
+        $tokens = $null; $errors = $null
+        $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $RepoRoot 'scripts/check.ps1'), [ref]$tokens, [ref]$errors)
+        @($errors) | Should -BeNullOrEmpty
+        $capture = $ast.Find({
+            param($node)
+            $node -is [Management.Automation.Language.CommandAst] -and
+            $node.GetCommandName() -eq 'Invoke-GateStage' -and
+            $node.CommandElements[2].Extent.Text -eq "'qualification-fixture-inputs'"
+        }, $true)
+        $capture | Should -Not -BeNullOrEmpty
+        $body = $capture.CommandElements[-1].ScriptBlock.GetScriptBlock()
+        $repoRoot = $RepoRoot
+        $outputRoot = $TestDrive
+        $E2EProjectRoot = Join-Path $TestDrive 'Стенд с пробелами'
+        $AgentTarget = 'kilocode'
+        $configDir = Join-Path $E2EProjectRoot '.agent-1c'
+        New-Item -ItemType Directory -Path $configDir -Force | Out-Null
+        [IO.File]::WriteAllText((Join-Path $configDir 'release-e2e.json'), '{}')
+        function Get-DevelopPositiveStandRoot {}
+        function Invoke-PowerShellChild {
+            param($ScriptPath, [string[]]$Arguments, $TimeoutSeconds, $NoProgressSeconds, $LogName)
+            $Arguments[1] | Should -Be 'Capture'
+            $Arguments[3]
+        }
+
+        $effectiveMode = 'Release'
+        @(& $body) | Should -Be @('Develop')
+        $effectiveMode = 'Develop'
+        @(& $body) | Should -Be @('Release', 'Develop')
+    }
+
     It 'preserves native Release bootstrap Unicode stdout and formatted error bytes' {
         $observation = & {
             param([string]$SourceRoot, [string]$ReleaseEntryPath, [string]$FixtureRoot)
