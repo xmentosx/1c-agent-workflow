@@ -101,7 +101,7 @@ $fixtureErrorStream=[IO.FileStream]::new((Join-Path $fixture.root 'native-stderr
 $fixtureErrorWriter=[IO.StreamWriter]::new($fixtureErrorStream,[Text.UTF8Encoding]::new($false)); $fixtureErrorWriter.AutoFlush=$true
 [Console]::SetError($fixtureErrorWriter)
 try {
-    $result=Invoke-Agent1cFreshProcess -ScriptPath (Join-Path $fixture.root 'child.ps1') -ReturnExitStatus
+    $result=Invoke-Agent1cFreshProcess -ScriptPath (Join-Path $fixture.root 'child.ps1') -ReturnExitStatus -TraceTerminalWait
     # The real post-copy parent wraps a failed child like this.
     if($fixture.mode -eq 'catalog-blocker' -and $result.exitCode -ne 0){throw "WORKFLOW_UPDATE_POST_COPY_INCOMPLETE: fixture snapshot preserved. $(Import-Agent1cFreshProcessFailure -Result $result -Operation 'Fresh workflow post-copy process')"}
     if($fixture.mode -eq 'nested-report' -and $result.exitCode -eq 0){
@@ -219,6 +219,14 @@ if ($fixture.mode -eq 'cleanup-failure') {
     exit 7
 }
 if ($fixture.mode -eq 'cleanup') { Start-Sleep -Seconds 4 }
+if ($fixture.mode -eq 'open-pipes') {
+    # The hidden descendant keeps this child's stdout/stderr handles open after exit.
+    $start = [Diagnostics.ProcessStartInfo]::new('powershell.exe', '-NoProfile -Command "Start-Sleep -Seconds 5"')
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $descendant = [Diagnostics.Process]::Start($start)
+    $descendant.Dispose()
+}
 exit 0
 '@
                 [IO.File]::WriteAllText((Join-Path $scripts 'agent-1c.ps1'),$parent,[Text.UTF8Encoding]::new($true))
@@ -435,6 +443,21 @@ exit 0
             $fixture.status.status | Should -Be 'succeeded'
             $fixture.status.stage | Should -Be 'fixture.actual-terminal'
             $fixture.result.combinedText | Should -Not -Match 'RUNNER_STATUS_STALE'
+            $log = Get-Content -LiteralPath $fixture.summary.logPath -Encoding UTF8
+            @($log -match 'terminal wait: pid=\d+ childExited=False .*elapsedMs=\d+').Count | Should -Be 1
+        } finally { Remove-FreshCompactFixture $fixture }
+    }
+
+    It 'distinguishes an exited post-copy child from its inherited output pipes' {
+        $fixture = Invoke-FreshCompactFixture -Mode open-pipes -SilentSeconds 0 -DefaultStale
+        try {
+            $fixture.result.exitCode | Should -Be 0 -Because (Get-FreshCompactFixtureDiagnostic -Fixture $fixture)
+            $fixture.status.status | Should -Be 'succeeded'
+            $log = Get-Content -LiteralPath $fixture.summary.logPath -Encoding UTF8
+            $childPid = Get-Content -LiteralPath (Join-Path $fixture.root 'child-pid.txt')
+            @($log -match "terminal wait: pid=$childPid childExited=True stdoutEof=False stderrEof=False").Count | Should -Be 1
+            @($log -match "terminal wait: pid=$childPid childExited=True stdoutEof=True stderrEof=True").Count | Should -Be 1
+            $fixture.result.combinedText | Should -Not -Match 'post-copy terminal wait'
         } finally { Remove-FreshCompactFixture $fixture }
     }
 
