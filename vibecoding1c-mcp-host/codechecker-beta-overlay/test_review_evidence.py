@@ -265,6 +265,22 @@ if "--native" in sys.argv:
 
     class NativeModelTests(unittest.IsolatedAsyncioTestCase):
         @patch.dict(os.environ, {"ONEC_AI_TOKEN": "offline-fixture"})
+        async def test_native_tools_keep_the_existing_sources_field(self):
+            from MCP_1copilot import mcp_server as server
+
+            tools = {tool.name: tool for tool in await server.mcp.list_tools()}
+            for name in ('check_1c_logic', 'search_1c_documentation', 'onec_help', 'its_help',
+                         'fetch_its', 'diff_1c_documentation_versions', 'config_help'):
+                with self.subTest(tool=name):
+                    schema = tools[name].output_schema
+                    self.assertEqual(schema['properties']['sources']['type'], 'array')
+            model = server._ItlFetchResult
+            data = model(answer='Проверка', truncation=[]).model_dump()
+            self.assertEqual(data['sources'], [])
+            if 'page' in model.model_fields:
+                self.assertIn('content_origin', data)
+
+        @patch.dict(os.environ, {"ONEC_AI_TOKEN": "offline-fixture"})
         async def test_real_review_result_serializes_evidence_without_network(self):
             from MCP_1copilot import mcp_server as server
             old = server._send_prompt

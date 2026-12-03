@@ -345,6 +345,14 @@ def patch_fetch_source(source: str) -> str:
         node = nodes[name]
         start = min([node.lineno] + [d.lineno for d in node.decorator_list]) - 1
         edits.append((start, node.end_lineno, ast.unparse(ast.fix_missing_locations(node)) + '\n'))
+    if native_document:
+        [model_import] = [node for node in tree.body
+                          if isinstance(node, ast.ImportFrom) and node.module == 'models']
+        bases = ('AnswerResult', 'DocumentationSearchResult', 'ItsDocumentResult', 'ItsSearchResult')
+        compatibility = '\nfrom .models import FileSourcesResult as _ItlFileSourcesResult\n'
+        for base in bases:
+            compatibility += f'\nclass {base}(_ItlFileSourcesResult, {base}):\n    pass\n'
+        edits.append((model_import.end_lineno, model_import.end_lineno, compatibility + '\n'))
     client_options = ''
     decoder_import = ''
     if native_document:
