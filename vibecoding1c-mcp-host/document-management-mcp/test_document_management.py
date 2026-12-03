@@ -5,6 +5,7 @@ import base64
 import io
 import json
 import os
+import sqlite3
 import tempfile
 import unittest
 import uuid
@@ -21,7 +22,7 @@ from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 from do_extract import MAX_FILE_BYTES, extract
 from do_service import EmbeddingError, Embeddings, Service, load_config
 from do_source import Attachment, Card, DMService, DOCUMENT, Folder, SourceDenied, SourceError, link_id
-from do_store import Store, pack_vector
+from do_store import VECTOR_PROFILE, Store, pack_vector
 from server import create_mcp
 
 BASE = "http://doc.example.test/published"
@@ -91,6 +92,21 @@ class ServiceTests(unittest.TestCase):
         self.source = FixtureSource()
         self.embeddings = FixtureEmbeddings()
         self.service = Service(self.source, Store(self.index, "fixture"), self.embeddings)
+
+    def test_semantic_ranking_preserves_close_scores_and_ties(self):
+        query = pack_vector([1.0, 1.0])
+        rows = [
+            (9, VECTOR_PROFILE, pack_vector([1.0, 0.0])),
+            (5, VECTOR_PROFILE, pack_vector([1.0, 0.0])),
+            (8, VECTOR_PROFILE, pack_vector([1.0, 2 ** -30])),
+            (4, VECTOR_PROFILE, pack_vector([3.0])),
+            (3, "other-profile", pack_vector([1.0, 1.0])),
+        ]
+        with sqlite3.connect(":memory:") as db:
+            db.row_factory = sqlite3.Row
+            db.execute("CREATE TABLE vectors (entry INTEGER, profile TEXT, data BLOB)")
+            db.executemany("INSERT INTO vectors VALUES (?, ?, ?)", rows)
+            self.assertEqual(Store.semantic_ids(db, query), [8, 5, 9])
 
     def test_exact_semantic_paths_and_source_failure(self):
         self.assertFalse(self.service.status()["index_ready"])

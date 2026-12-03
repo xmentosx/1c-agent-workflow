@@ -190,6 +190,9 @@ def extract(extension, data):
 
 
 if __name__ == "__main__":
+    # openpyxl optionally imports NumPy. Keep BLAS startup inside the parser's memory limit.
+    for variable in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
+        os.environ[variable] = "1"
     if sys.platform.startswith("linux"):
         import resource
 

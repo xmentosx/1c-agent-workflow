@@ -9,6 +9,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
+import numpy as np
 import snowballstemmer
 
 from do_extract import FORMATS, MAX_FILE_BYTES
@@ -238,11 +239,12 @@ class Store:
 
     @staticmethod
     def semantic_ids(db, vector):
-        query = unpack_vector(vector)
+        query = np.frombuffer(vector, dtype="<f4").astype(np.float64)
         scored = []
         for row in db.execute("SELECT entry,data FROM vectors WHERE profile=?", (VECTOR_PROFILE,)):
-            if len(row["data"]) == len(vector):
-                score = sum(a * b for a, b in zip(query, unpack_vector(row["data"])))
+            data = row["data"]
+            if len(data) == len(vector):
+                score = np.dot(query, np.frombuffer(data, dtype="<f4"))
                 scored.append((score, row["entry"]))
         scored.sort(key=lambda hit: (-hit[0], hit[1]))
         return [entry for _, entry in scored[:200]]
@@ -279,7 +281,3 @@ class Store:
 
 def pack_vector(values):
     return struct.pack(f"<{len(values)}f", *values)
-
-
-def unpack_vector(data):
-    return struct.unpack(f"<{len(data) // 4}f", data)
