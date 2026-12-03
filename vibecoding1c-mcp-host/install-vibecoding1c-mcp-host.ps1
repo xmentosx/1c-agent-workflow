@@ -2605,11 +2605,7 @@ function Start-DockerServer {
     }
     $envValues = Resolve-ServerEnv -Config $Config -Server $Server -ConfigState $ConfigState -ForceResetDatabase:$ForceResetDatabase
     $volumes = Resolve-ServerVolumes -Config $Config -Server $Server -ConfigState $ConfigState
-    $portMappings = @("-p", "$($Runtime.hostPort):$($Runtime.internalPort)")
-    if ([string](Get-ObjectValue -Object $Server -Name "id" -Default "") -eq "document-management") {
-        $portMappings = @(Get-DocumentManagementPortMappings -Config $Config -Runtime $Runtime -Volumes $volumes)
-    }
-    $args = @("run", "-d", "--restart", "unless-stopped", "--name", $containerName) + $portMappings
+    $args = @("run", "-d", "--restart", "unless-stopped", "--name", $containerName, "-p", "$($Runtime.hostPort):$($Runtime.internalPort)")
     $processSecrets = @{}
     foreach ($key in @($envValues.Keys | Sort-Object)) {
         if ($key -match '(?i)(KEY|TOKEN|SECRET|PASSWORD)$') {

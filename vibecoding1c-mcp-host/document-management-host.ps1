@@ -34,31 +34,3 @@ function Get-DocumentManagementVolumes {
         [pscustomobject]@{ host = $statePath; container = '/data'; readOnly = $false }
     )
 }
-
-function Get-DocumentManagementPortMappings {
-    param([object]$Config, [object]$Runtime, [object[]]$Volumes)
-
-    $settingsFile = ($Volumes | Where-Object container -eq '/config/settings.json').host
-    $settings = Read-JsonFile -Path $settingsFile
-    $ports = "$($Runtime.hostPort):$($Runtime.internalPort)"
-    if ((Get-ObjectValue -Object $settings -Name 'access_mode' -Default 'token') -ne 'corporate_network') {
-        return @('-p', $ports)
-    }
-
-    $hostSettings = Get-ObjectValue -Object $Config -Name 'documentManagementServer' -Default $null
-    $address = [string](Get-ObjectValue -Object $hostSettings -Name 'lanAddress' -Default '')
-    $ip = $null
-    if (-not [Net.IPAddress]::TryParse($address, [ref]$ip) -or
-        $ip.AddressFamily -ne [Net.Sockets.AddressFamily]::InterNetwork -or
-        $address -cne $ip.ToString()) {
-        throw 'Set documentManagementServer.lanAddress to the private IPv4 address of the corporate interface, then repeat setup.'
-    }
-    $bytes = $ip.GetAddressBytes()
-    $private = $bytes[0] -eq 10 -or
-        ($bytes[0] -eq 172 -and $bytes[1] -ge 16 -and $bytes[1] -le 31) -or
-        ($bytes[0] -eq 192 -and $bytes[1] -eq 168)
-    if (-not $private) {
-        throw 'Corporate network mode requires a private IPv4 listener. Set lanAddress to the corporate interface and repeat setup.'
-    }
-    return @('-p', ($address + ':' + $ports))
-}
