@@ -1641,8 +1641,10 @@ try {
         $fixedEntry=@($registry.entries)[0]
         $fixedKey=[string]$fixedEntry.incidentKey
         $fixedCode=($fixedKey -split '@')[0]
+        # The full apply incident key leaves room for a short label in an 80-character title.
+        $fixedTitle="Дефект ITL ${fixedKey}: обход"
         $organization=Get-ScopeDataset $b organization
-        $null=Add-FixtureNote $organization 'fixed-defect' 'Обход исправленного дефекта.' -Title "Дефект ITL ${fixedKey}: старый обход"
+        $null=Add-FixtureNote $organization 'fixed-defect' 'Обход исправленного дефекта.' -Title $fixedTitle
         # The same code of another owner is a different, still open defect.
         $null=Add-FixtureNote $organization 'open-defect' 'Обход открытого дефекта.' -Title "Дефект ITL ${fixedCode}@other-owner: действующий обход"
         $null=Add-FixtureNote $organization 'ordinary' 'Обычная заметка.' -Title "Платформа: $fixedCode в обычном тексте"
@@ -1650,17 +1652,17 @@ try {
         $stale=@($status.fixedDefectNotes)
         $stale.Count | Should -Be 1
         $stale[0].level | Should -BeExactly organization
-        $stale[0].title | Should -BeExactly "Дефект ITL ${fixedKey}: старый обход"
+        $stale[0].title | Should -BeExactly $fixedTitle
         $stale[0].fixedIn | Should -BeExactly ([string]$fixedEntry.fixedIn)
         $status.Contains('fixedDefectUse') | Should -BeTrue
         $status.fixedDefectUse | Should -Not -Match 'retire_note'
         $titles=@(@($status.index|Where-Object level -EQ organization)[0].notes)
         $titles.Count | Should -Be 2
-        $titles | Should -Not -Contain "Дефект ITL ${fixedKey}: старый обход"
+        $titles | Should -Not -Contain $fixedTitle
         # Without a registry, or with only legacy open entries, nothing is named.
         $temp=Join-Path ([IO.Path]::GetTempPath()) ('itl реестр '+[guid]::NewGuid().ToString('N')+'.json')
         try{
-            $index=@([ordered]@{level='organization';notes=@("Дефект ITL ${fixedKey}: старый обход");more=0})
+            $index=@([ordered]@{level='organization';notes=@($fixedTitle);more=0})
             $none=Get-ItlMemoryFixedDefectNotes $index (Join-Path ([IO.Path]::GetTempPath()) 'нет реестра.json')
             $none.Count | Should -Be 0
             [IO.File]::WriteAllText($temp,(@{schemaVersion=1;entries=@(@{incidentKey=$fixedKey;codes=@($fixedCode);status='open'})}|ConvertTo-Json -Depth 5),[Text.UTF8Encoding]::new($false))
