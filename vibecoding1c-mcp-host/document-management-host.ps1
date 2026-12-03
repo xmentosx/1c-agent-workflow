@@ -60,5 +60,5 @@ function Get-DocumentManagementPortMappings {
     if (-not $private) {
         throw 'Corporate network mode requires a private IPv4 listener. Set lanAddress to the corporate interface and repeat setup.'
     }
-    return @('-p', ($address + ':' + $ports), '-p', ('127.0.0.1:' + $ports))
+    return @('-p', ($address + ':' + $ports))
 }

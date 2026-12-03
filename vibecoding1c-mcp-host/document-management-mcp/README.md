@@ -5,7 +5,7 @@
 ## Подключение
 
 1. Создать защищённый файл вне каталога индекса по [образцу](config.example.json). Внести URL публикации с аутентификацией 1С, данные служебного пользователя и ключ OpenRouter. Для `access_mode = corporate_network` права служебной записи должны охватывать только карточки, папки и вложения, предназначенные всем внутренним пользователям. В этот режим переносится только индекс подтверждённого общего корпуса.
-2. Заполнить `documentManagementServer.configPath`, `statePath` и `lanAddress` в локальном `host.config.json`. Для `lanAddress` указать частный IPv4 корпоративного интерфейса. Запуск привязывает порт к этому адресу и локальному loopback для диагностики. Добавить `document-management` в `enabledServers.global`.
+2. Заполнить `documentManagementServer.configPath`, `statePath` и `lanAddress` в локальном `host.config.json`. Для `lanAddress` указать частный IPv4 корпоративного интерфейса. Запуск привязывает порт к этому адресу. Проверка внутри контейнера обращается к его loopback. Добавить `document-management` в `enabledServers.global`.
 3. Выполнить штатное включение компонента из каталога хоста.
 
 ```powershell

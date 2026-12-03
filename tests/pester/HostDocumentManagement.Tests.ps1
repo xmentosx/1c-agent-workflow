@@ -55,7 +55,7 @@ Describe '1C Document Management host component' {
             { Get-DocumentManagementPortMappings -Config $data -Runtime $runtime -Volumes $volumes } | Should -Throw '*private IPv4*'
             $data.documentManagementServer.lanAddress = '10.0.12.53'
             @(Get-DocumentManagementPortMappings -Config $data -Runtime $runtime -Volumes $volumes) | Should -Be @(
-                '-p','10.0.12.53:18008:8000','-p','127.0.0.1:18008:8000'
+                '-p','10.0.12.53:18008:8000'
             )
         }
     }
