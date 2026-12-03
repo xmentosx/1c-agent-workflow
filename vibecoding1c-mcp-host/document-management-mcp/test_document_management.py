@@ -389,7 +389,8 @@ class ServiceTests(unittest.TestCase):
                     })
                     instructions = initialized["instructions"]
                     for phrase in ("search_documents", "read_document", "PM4, PM5 или обеим",
-                                   "Если линейку подтвердить не удалось", "навигационную ссылку"):
+                                   "Если линейку подтвердить не удалось", "навигационную ссылку",
+                                   "Перейти по ссылке"):
                         self.assertIn(phrase, instructions)
                     listed = await rpc("tools/list", {})
                     search = next(tool for tool in listed["tools"] if tool["name"] == "search_documents")
