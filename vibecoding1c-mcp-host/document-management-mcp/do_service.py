@@ -14,7 +14,9 @@ from datetime import datetime, timedelta, timezone
 from urllib.error import URLError
 from urllib.request import Request, build_opener
 
+import do_fragment
 from do_extract import FORMATS, MAX_FILE_BYTES, extract
+from do_figures import illustration
 from do_source import DMService, NoRedirect, SourceDenied, SourceError, link_id
 from do_store import Store, now, pack_vector
 
@@ -294,8 +296,12 @@ class Service:
                 "semantic": {**status["semantic"], "provider": self.embedding_state}, "results": results,
                 "next_offset": next_offset}
 
-    def read(self, navigation_link, file_id=None, cursor=None):
+    def read(self, navigation_link, file_id=None, cursor=None, fragment=None, text_anchor=None):
         key = link_id(navigation_link, self.source.publication)
+        if ((fragment is not None and (file_id is None or cursor is not None))
+                or (text_anchor is not None and (fragment is None or len(text_anchor) > 500
+                                                 or not text_anchor.strip()))):
+            raise ValueError("invalid_fragment")
         try:
             card = self.source.cards([key]).get(key)
             if card is None or card.deleted:
@@ -325,6 +331,11 @@ class Service:
             file = attachments.get(file_id)
             if file is None:
                 return {"status": "not_available"}
+            location = checksum = None
+            if fragment is not None:
+                revision, location, checksum = do_fragment.parse(fragment, key, file_id)
+                if revision != file.revision:
+                    return {"status": "file_changed"}
             offset = 0
             if cursor is not None:
                 saved = cursor_load(cursor)
@@ -335,18 +346,60 @@ class Service:
                 if saved[2] != file.revision:
                     return {"status": "file_changed"}
                 offset = saved[3]
+            original = None
             if file.extension not in FORMATS:
                 parsed = {"status": "unsupported", "segments": []}
             elif file.size > MAX_FILE_BYTES:
                 parsed = {"status": "too_large", "segments": []}
             else:
-                parsed = self.extract_text(file.extension, self.source.download(file, MAX_FILE_BYTES))
+                original = self.source.download(file, MAX_FILE_BYTES)
+                parsed = self.extract_text(file.extension, original)
+            response.update(file_id=file_id, file=file.name, extraction_status=parsed["status"])
+            if fragment is not None:
+                return self.read_fragment(response, file, original, parsed["segments"], location,
+                                          checksum, text_anchor)
             next_offset = offset + 8
-            return {**response, "file_id": file_id, "file": file.name, "extraction_status": parsed["status"],
-                    "segments": parsed["segments"][offset:next_offset],
+            segments = parsed["segments"][offset:next_offset]
+            if file.extension in do_fragment.FORMATS:
+                segments = [{**part, "fragment": do_fragment.reference(key, file_id, file.revision, part)}
+                            for part in segments]
+            return {**response, "segments": segments,
                     "next_cursor": (cursor_dump([key, file_id, file.revision, next_offset])
                                     if next_offset < len(parsed["segments"]) else None)}
         except SourceDenied:
             return {"status": "not_available"}
         except SourceError as exc:
             return {"status": str(exc)}
+
+    @staticmethod
+    def read_fragment(response, file, original, segments, location, checksum, text_anchor):
+        response.update(location=location, segments=[], next_cursor=None)
+        if file.extension not in do_fragment.FORMATS:
+            return {**response, "illustration_status": "unsupported_format"}
+        if not segments:
+            return {**response, "illustration_status": response["extraction_status"]}
+        matches = [part for part in segments if part["location"] == location
+                   and do_fragment.digest(part["text"]) == checksum]
+        if len(matches) != 1:
+            return {**response, "illustration_status": "fragment_not_unique" if matches else "fragment_not_found"}
+        part = matches[0]
+        response["segments"] = [part]
+        anchor = text_anchor or part["text"]
+        if text_anchor is None and (file.extension == "pdf"
+                                    or sum(p["location"] == location for p in segments) > 1):
+            return {**response, "illustration_status": "anchor_required"}
+        needle = do_fragment.normalized(anchor)
+        current = do_fragment.normalized(part["text"])
+        start = current.find(needle)
+        if not needle or start < 0 or current.find(needle, start + 1) >= 0:
+            return {**response, "illustration_status": "anchor_not_unique" if start >= 0 else "anchor_not_found"}
+        status, figure = illustration(file.extension, original, location, anchor)
+        response["illustration_status"] = status
+        if figure is not None:
+            identifier = do_fragment.digest(json.dumps([file.id, file.revision, figure["data"]]))[:24]
+            response["illustration"] = {
+                **figure, "figure_id": identifier, "content_index": 1, "mime_type": "image/png",
+                "file_id": file.id, "revision": file.revision, "navigation_link": response["navigation_link"],
+                "location": location, "text_anchor": anchor,
+            }
+        return response

@@ -71,7 +71,7 @@
                 $versionsCode='import sys,importlib.metadata as m; from pip._vendor.packaging.requirements import Requirement; rows=[Requirement(s.strip()) for s in open(sys.argv[1],encoding="utf-8-sig") if s.strip() and not s.lstrip().startswith("#")]; bad=[str(r)+" installed="+m.version(r.name) for r in rows if (not r.marker or r.marker.evaluate()) and not r.specifier.contains(m.version(r.name),prereleases=True)]; assert not bad, "; ".join(bad)'
                 $versions=Invoke-ProcessWithTimeout -FilePath $python -Arguments @('-I','-X','utf8','-c',$versionsCode,$requirements) -TimeoutSec 30
                 if($versions.exitCode -ne 0){throw "Source $Component package versions differ from its requirements: $($versions.lines -join '; '). Repair this component environment and repeat its test."}
-                $importCode=if($Component -eq 'Sppr'){'import fastmcp,mcp,numpy,tzdata'}elseif($Component -eq 'DocumentManagement'){'import defusedxml,fastmcp,docx,openpyxl,pypdf,snowballstemmer,striprtf,xlrd'}else{'import fastmcp,snowballstemmer,httpx,numpy'}
+                $importCode=if($Component -eq 'Sppr'){'import fastmcp,mcp,numpy,tzdata'}elseif($Component -eq 'DocumentManagement'){'import defusedxml,fastmcp,docx,openpyxl,PIL,pypdf,pypdfium2,snowballstemmer,striprtf,xlrd'}else{'import fastmcp,snowballstemmer,httpx,numpy'}
                 $imports=Invoke-ProcessWithTimeout -FilePath $python -Arguments @('-I','-X','utf8','-c',$importCode) -TimeoutSec 30
                 if($imports.exitCode -ne 0){throw "Source $Component imports failed: $($imports.lines -join '; '). Repair this component environment and repeat its test."}
             }
