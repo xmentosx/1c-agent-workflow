@@ -121,6 +121,15 @@
       "regression": "tests/pester/CompactRunnerWatchdog.Tests.ps1"
     },
     {
+      "incidentKey": "CONFIG_REPOSITORY_NESTED_SUBSYSTEM_NAME@repository-transfer-path",
+      "generation": 1,
+      "affects": ["develop", "master"],
+      "codes": ["CONFIG_REPOSITORY_NESTED_SUBSYSTEM_NAME"],
+      "symptom": "The object list omits the Subsystem segment for a nested subsystem, so Designer cannot lock it and review places its change outside the transfer scope.",
+      "fixedIn": "develop (commit: Fix nested subsystem names in repository transfer)",
+      "regression": "tests/pester/DevBranchLifecycle.Tests.ps1"
+    },
+    {
       "incidentKey": "ITL_VANESSA_TESTCLIENT_EXITED@vanessa-form-actions",
       "codes": [
         "ITL_VANESSA_TESTCLIENT_EXITED",

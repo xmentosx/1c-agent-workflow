@@ -2124,7 +2124,8 @@ try {
                 full = ConvertTo-ConfigRepositoryTransferPath -RelativePath "CommonModules/Общий модуль.xml"
                 partial = ConvertTo-ConfigRepositoryTransferPath -RelativePath "Catalogs/Договоры/Ext/ObjectModule.bsl"
                 nestedFull = ConvertTo-ConfigRepositoryTransferPath -RelativePath "Catalogs/Договоры/Forms/Форма элемента.xml"
-                nestedPartial = ConvertTo-ConfigRepositoryTransferPath -RelativePath "Subsystems/Управление/Subsystems/Настройки/Ext/Help.xml"
+                subsystem = ConvertTo-ConfigRepositoryTransferPath -RelativePath "Subsystems/Управление/Subsystems/Настройки.xml"
+                nestedPartial = ConvertTo-ConfigRepositoryTransferPath -RelativePath "Subsystems/Управление/Subsystems/Настройки/Subsystems/Версии/Ext/Help.xml"
                 rootPartial = ConvertTo-ConfigRepositoryTransferPath -RelativePath "Ext/ManagedApplicationModule.bsl"
                 unknown = ConvertTo-ConfigRepositoryTransferPath -RelativePath "UnknownCollection/Объект.xml"
             }
@@ -2137,7 +2138,10 @@ try {
         $result.partial.part | Should -Be "модуль объекта"
         $result.nestedFull.objectName | Should -Be "Справочник.Договоры.Форма.Форма элемента"
         $result.nestedFull.scope | Should -Be "full"
-        $result.nestedPartial.objectName | Should -Be "Подсистема.Управление.Настройки"
+        $result.subsystem.objectName | Should -Be "Подсистема.Управление.Подсистема.Настройки"
+        $result.subsystem.scope | Should -Be "full"
+        $result.nestedPartial.objectName | Should -Be "Подсистема.Управление.Подсистема.Настройки.Подсистема.Версии"
+        $result.nestedPartial.scope | Should -Be "partial"
         $result.nestedPartial.part | Should -Be "справочная информация"
         $result.rootPartial.objectName | Should -Be "Конфигурация"
         $result.rootPartial.part | Should -Be "модуль управляемого приложения"
@@ -2213,12 +2217,14 @@ try {
                 $state = [pscustomobject]@{ devBranch = "itldev/lock"; devBranchKind = "configuration"; initializationStatus = "ready" }
                 $script:DesignerCalls = 0
                 $script:DesignerArgs = @()
+                $subsystem = ConvertTo-ConfigRepositoryTransferPath -RelativePath "Subsystems/Управление/Subsystems/Настройки.xml"
                 $script:LockPlan = [pscustomobject]@{
                     baseCommit = "base-sha"
                     unresolvedPaths = @()
                     items = @(
                         [pscustomobject]@{ name = 'Справочник.Товары & "услуги"'; scope = "full" },
-                        [pscustomobject]@{ name = "ОбщийМодуль.Обмен"; scope = "partial" }
+                        [pscustomobject]@{ name = "ОбщийМодуль.Обмен"; scope = "partial" },
+                        [pscustomobject]@{ name = $subsystem.objectName; scope = $subsystem.scope }
                     )
                 }
                 function Read-DevBranchState { $state }
@@ -2259,9 +2265,10 @@ try {
             $result.successCalls | Should -Be 1
             $result.afterNoOp | Should -Be 1
             $result.finalCalls | Should -Be 1
-            @($result.requested).Count | Should -Be 2
+            @($result.requested).Count | Should -Be 3
             @($result.requested | Where-Object name -eq 'Справочник.Товары & "услуги"').children | Should -Be "true"
             @($result.requested | Where-Object name -eq "ОбщийМодуль.Обмен").children | Should -Be "false"
+            @($result.requested | Where-Object name -eq "Подсистема.Управление.Подсистема.Настройки").children | Should -Be "true"
             @($result.args) | Should -Contain "/ConfigurationRepositoryLock"
             @($result.args) | Should -Contain "-Objects"
             (@($result.args) -join " ") | Should -Not -Match "ConfigurationRepositoryUpdateCfg|LoadCfg|LoadConfigFromFiles|-force|-revised"

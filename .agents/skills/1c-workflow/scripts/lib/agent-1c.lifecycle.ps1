@@ -4599,11 +4599,7 @@ function ConvertTo-ConfigRepositoryTransferPath {
         $childNameSegment = [string]$segments[$consumed + 1]
         $childDescriptor = $childNameSegment.EndsWith(".xml", [System.StringComparison]::OrdinalIgnoreCase)
         $childName = if ($childDescriptor) { [System.IO.Path]::GetFileNameWithoutExtension($childNameSegment) } else { $childNameSegment }
-        if ($childCollection -ieq "Subsystems") {
-            $objectName += ".$childName"
-        } else {
-            $objectName += ".$childLabel.$childName"
-        }
+        $objectName += ".$childLabel.$childName"
         $consumed += 2
         $isDescriptor = $childDescriptor
     }
