@@ -148,6 +148,13 @@ async def check_1c_logic(code: str) -> _ItlLogicResult:
 '''
 
 MAIN_ANCHOR = '\n\nif __name__ == "__main__":\n    main()\n'
+DOCUMENTATION_ALIAS = '''@mcp.tool(annotations={"readOnlyHint": True, "openWorldHint": True})
+async def onec_help(query: str, version: str = "") -> DocumentationSearchResult:
+    """Search 1C platform documentation. Compatibility alias for search_1c_documentation."""
+    return await _search_platform_documentation(
+        query, version, "onec_help", arguments={"query": query, "version": version},
+    )
+'''
 TELEMETRY_IMPORT = (
     "from MCP_1copilot.observability import (observe_tool as _itl_observe_tool, "
     "observe_condition as _itl_observe_condition, "
@@ -231,7 +238,10 @@ def patch_source(source: str) -> str:
         raise RuntimeError("Pinned beta CodeChecker layout changed.")
     if source.count(MAIN_ANCHOR) != 1:
         raise RuntimeError("Pinned beta CodeChecker entrypoint changed.")
-    result = source.replace(MAIN_ANCHOR, "\n\n" + LOGIC_TOOL + MAIN_ANCHOR)
+    tools = LOGIC_TOOL
+    if '_search_platform_documentation' in functions and 'onec_help' not in functions:
+        tools += DOCUMENTATION_ALIAS
+    result = source.replace(MAIN_ANCHOR, "\n\n" + tools + MAIN_ANCHOR)
     return _instrument_source(result)
 
 
@@ -268,18 +278,21 @@ def patch_fetch_source(source: str) -> str:
         raise RuntimeError('Pinned fallback boundary missing.')
     fallback = nodes['_fallback']
     native_budget = any(a.arg == 'budget' for a in fallback.args.kwonlyargs)
+    native_document = False
     if native_budget:
         # d598f990 already owns one direct/fallback budget. Keep its policy
         # unchanged; accept no unqualified partial/vendor rewrite. Source hashes
         # do not depend on the Python 3.11/3.13 AST dump schema.
         from hashlib import sha256
-        expected = {
-            '_call_capability': '4b9fb0056aacbcdc2d788c69d1acb4c2fa90c77c1e71658e1e2a9fffc74c3cc1',
-            '_fallback': '5dfb0609bfde26e8f5a6ee217746f9089fbcc1bb37dd1cd5868b4ab7cab4092f',
-        }
-        for name, digest in expected.items():
-            if sha256(ast.get_source_segment(source, nodes[name]).encode()).hexdigest() != digest:
-                raise RuntimeError('Unqualified native shared-budget owner: ' + name)
+        pair = tuple(sha256(ast.get_source_segment(source, nodes[name]).encode()).hexdigest()
+                     for name in ('_call_capability', '_fallback'))
+        legacy = ('4b9fb0056aacbcdc2d788c69d1acb4c2fa90c77c1e71658e1e2a9fffc74c3cc1',
+                  '5dfb0609bfde26e8f5a6ee217746f9089fbcc1bb37dd1cd5868b4ab7cab4092f')
+        current = ('6b68dffd017e8ebc1810518d56473ef364ca0244f573eccd872b6c02d8121019',
+                   '2fb19f15ecf9bd78e6014a0c3c55ab49e0dbfb39c0eab857a9e8c883cd678f88')
+        if pair not in (legacy, current):
+            raise RuntimeError('Unqualified native shared-budget owner: _call_capability/_fallback')
+        native_document = pair == current
     else:
         direct.body.remove(allocations[0])
         direct.body.insert(direct.body.index(clients[0]) + 1, allocations[0])
@@ -294,6 +307,8 @@ def patch_fetch_source(source: str) -> str:
     outcomes = calls(direct, 'DirectOutcome') if native_budget else [
         c for c in calls(direct, 'DirectOutcome')
         if any(k.arg == 'fallback_reason' and isinstance(k.value, ast.Constant) and k.value.value is None for k in c.keywords)]
+    if native_document:
+        outcomes = [c for c in outcomes if any(k.arg == 'tool_outputs' for k in c.keywords)]
     if len(outcomes) != 1:
         raise RuntimeError('Pinned successful direct outcome changed.')
     keyword(outcomes[0], 'completion', 'result.get("_itl_fetch_completion")')
@@ -311,16 +326,18 @@ def patch_fetch_source(source: str) -> str:
 ''').body
 
     fetch = nodes['fetch_its']
+    document_base = 'ItsDocumentResult' if native_document else 'AnswerResult'
     fetch.returns = ast.Name(id='_ItlFetchResult', ctx=ast.Load())
-    results = calls(fetch, 'AnswerResult')
+    results = calls(fetch, document_base)
     if len(results) != 2:
         raise RuntimeError('Pinned ITS result boundaries changed.')
     for result in results:
         result.func.id = '_ItlFetchResult'
     direct_results = [r for r in results if any(k.arg == 'fallback_reason' for k in r.keywords)]
-    if len(direct_results) != 1:
+    if len(direct_results) != (2 if native_document else 1):
         raise RuntimeError('Pinned ITS direct result changed.')
-    keyword(direct_results[0], 'completion', 'outcome.completion')
+    for result in direct_results:
+        keyword(result, 'completion', 'getattr(outcome, "completion", None)' if native_document else 'outcome.completion')
 
     lines = source.splitlines(keepends=True)
     edits = []
@@ -328,10 +345,15 @@ def patch_fetch_source(source: str) -> str:
         node = nodes[name]
         start = min([node.lineno] + [d.lineno for d in node.decorator_list]) - 1
         edits.append((start, node.end_lineno, ast.unparse(ast.fix_missing_locations(node)) + '\n'))
-    helpers = '''from .fetch_completion import make_fetch_client as _itl_make_fetch_client
-_ItlFetchClient = _itl_make_fetch_client(OneCApiClient)
+    client_options = ''
+    decoder_import = ''
+    if native_document:
+        decoder_import = 'from .api_client import _tool_output as _itl_tool_output\n'
+        client_options = ', ack_prefix="/public/v1", tool_output=_itl_tool_output'
+    helpers = f'''{decoder_import}from .fetch_completion import make_fetch_client as _itl_make_fetch_client
+_ItlFetchClient = _itl_make_fetch_client(OneCApiClient{client_options})
 
-class _ItlFetchResult(AnswerResult):
+class _ItlFetchResult({document_base}):
     completion: Optional[Dict[str, str]] = None
 
 
@@ -364,8 +386,11 @@ def patch_review_source(source: str) -> str:
                and n.value.func.id == 'PromptOutcome']
     prompt_calls = [n for n in ast.walk(review) if isinstance(n, ast.Call)
                     and isinstance(n.func, ast.Name) and n.func.id == '_send_prompt']
+    result_base = ast.unparse(review.returns) if review.returns is not None else 'AnswerResult'
+    if result_base not in ('AnswerResult', 'FileAnswerResult'):
+        raise RuntimeError('Pinned review result type changed.')
     answer_calls = [n for n in ast.walk(review) if isinstance(n, ast.Call)
-                    and isinstance(n.func, ast.Name) and n.func.id == 'AnswerResult']
+                    and isinstance(n.func, ast.Name) and n.func.id == result_base]
     if len(clean) != 1 or len(returns) != 1 or len(prompt_calls) != 1 or len(answer_calls) != 1:
         raise RuntimeError('Pinned review assembly/result boundary changed.')
     send.args.kwonlyargs.append(ast.arg(arg='_itl_review_parts', annotation=ast.Name(id='bool', ctx=ast.Load())))
@@ -389,9 +414,9 @@ if _itl_review_parts:
             return self.generic_visit(node)
 
     WrapAnswer().visit(review)
-    helpers = '''from .review_evidence import split_review as _itl_split_review, evidence_for_answer as _itl_review_proof
+    helpers = f'''from .review_evidence import split_review as _itl_split_review, evidence_for_answer as _itl_review_proof
 
-class _ItlReviewResult(AnswerResult):
+class _ItlReviewResult({result_base}):
     review_evidence: Optional[Dict[str, Any]] = None
 
 def _itl_review_result(value, outcome):

@@ -22,11 +22,16 @@ _RESULT_CONTRACTS = {
 
 def _has_result_contract(resolved, arguments):
     contract = _RESULT_CONTRACTS.get(resolved.capability)
-    return (contract is not None and resolved.is_available
-            and resolved.upstream_name == contract[0]
-            and isinstance(arguments, dict) and set(arguments) == contract[1]
-            and all(isinstance(value, str) and value.strip()
-                    for value in arguments.values()))
+    if (contract is None or not resolved.is_available or resolved.upstream_name != contract[0]
+            or not isinstance(arguments, dict)):
+        return False
+    keys = set(arguments)
+    if resolved.capability == 'its.fetch' and keys == {'id', 'offset', 'limit'}:
+        return (isinstance(arguments['id'], str) and bool(arguments['id'].strip())
+                and all(type(arguments[name]) is int and arguments[name] > 0
+                        for name in ('offset', 'limit')))
+    return keys == contract[1] and all(isinstance(value, str) and value.strip()
+                                       for value in arguments.values())
 
 
 class _FetchReady(BaseException):
@@ -81,19 +86,33 @@ class _FetchScope:
         if not isinstance(document, dict) or document.get('truncated') is not False:
             self.reason = 'tool_result_not_complete'
             return
+        if 'offset' in self.arguments and (
+            document.get('id') != self.arguments['id']
+            or type(document.get('offset')) is not int
+            or document['offset'] != self.arguments['offset']
+        ):
+            self.reason = 'tool_page_mismatch'
+            return
         text = document.get('content')
         if not isinstance(text, str) or not text.strip():
             self.reason = 'tool_result_empty'
             return
-        self.reason = 'validated_tool_result'
-        raise _FetchReady(self, {
+        result = {
             'assistant_uuid': None,
             'full_text': text, 'final_text': text, 'reasoning_text': '',
             'tool_calls': [], 'tool_results': [content],
             '_itl_fetch_completion': {
                 'source': 'upstream_tool', 'assistant_synthesis': 'not_completed',
             },
-        })
+        }
+        if self.client is not None and getattr(self.client, '_itl_decode_tool_output', None):
+            output = self.client._itl_decode_tool_output(content)
+            if not isinstance(output, dict):
+                self.reason = 'tool_output_not_decoded'
+                return
+            result['tool_outputs'] = [output]
+        self.reason = 'validated_tool_result'
+        raise _FetchReady(self, result)
 
     def bind_call(self, assistant, calls):
         """Bind the complete call selected and checked by the native first round."""
@@ -120,7 +139,7 @@ class _FetchScope:
             self.reason = 'matched_call_waiting_for_tool'
 
 
-def make_fetch_client(base):
+def make_fetch_client(base, *, ack_prefix='/chat_api/v1', tool_output=None):
     """Observe the ACK while the native reader retains deadlines and parsing."""
     import codecs
     import contextvars
@@ -163,6 +182,8 @@ def make_fetch_client(base):
         return ObservedStream(stream, scope)
 
     class FetchClient(base):
+        _itl_decode_tool_output = staticmethod(tool_output) if tool_output is not None else None
+
         def __init__(self, *args, **kwargs):
             super().__init__(*args, **kwargs)
             self.client.event_hooks.setdefault('response', []).append(self._observe_its_ack)
@@ -174,12 +195,12 @@ def make_fetch_client(base):
             import httpx
             if (response.request.method != 'POST' or response.status_code != 200
                     or response.headers.get('content-type', '').split(';', 1)[0].strip().lower() != 'text/event-stream'
-                    or response.request.url != httpx.URL(self.base_url.rstrip('/') + '/chat_api/v1/conversations/' + quote(scope.conversation_id, safe='') + '/messages')):
+                    or response.request.url != httpx.URL(self.base_url.rstrip('/') + ack_prefix + '/conversations/' + quote(scope.conversation_id, safe='') + '/messages')):
                 return
             response.stream = observed_stream(response.stream, scope)
 
-        async def _collect_stream_inner(self, entry, payload, read_timeout=None):
-            result = await super()._collect_stream_inner(entry, payload, read_timeout)
+        async def _collect_stream_inner(self, entry, payload, *native_args, **native_kwargs):
+            result = await super()._collect_stream_inner(entry, payload, *native_args, **native_kwargs)
             scope = current.get()
             if (scope is not None and scope.client is self
                     and scope.conversation_id == entry.conversation_id and not scope.call_id):
