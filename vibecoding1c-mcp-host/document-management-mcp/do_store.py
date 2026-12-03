@@ -17,6 +17,7 @@ from do_source import Attachment
 TOKEN = re.compile(r"[^\W_]+", re.UNICODE)
 RUSSIAN = re.compile(r"[а-яё]+")
 VECTOR_PROFILE = "openrouter:qwen/qwen3-embedding-8b"
+SEMANTIC_MMAP_BYTES = 1 << 30
 
 
 def now():
@@ -248,6 +249,10 @@ class Store:
 
     def search(self, query, vector, offset, limit):
         with self.connect() as db:
+            if vector:
+                # Map the database on this read connection to avoid repeated page reads
+                # across the Windows bind mount during the vector scan.
+                db.execute(f"PRAGMA mmap_size={SEMANTIC_MMAP_BYTES}")
             db.execute("BEGIN")
             lexical = self.lexical_ids(db, query)
             semantic = self.semantic_ids(db, vector) if vector else []
