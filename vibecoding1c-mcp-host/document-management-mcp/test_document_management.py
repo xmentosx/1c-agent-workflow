@@ -7,9 +7,11 @@ import json
 import os
 import sqlite3
 import tempfile
+import threading
 import unittest
 import uuid
 import xml.etree.ElementTree as ET
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
@@ -334,6 +336,52 @@ class EmbeddingTests(unittest.TestCase):
         self.assertEqual(content["model"], "qwen/qwen3-embedding-8b")
         self.assertIn("Подборка", content["input"][0])
         self.assertEqual(vector, pack_vector([0.6, 0.8] + [0.0] * 4094))
+
+    def test_query_cache_reuses_recent_vectors_and_evicts_old_ones(self):
+        provider = Embeddings("fixture-token")
+        vector = pack_vector([1.0, 0.0])
+        with (patch.object(provider, "vectors", return_value=[vector]) as remote,
+              patch("do_service.QUERY_CACHE_SIZE", 2),
+              patch("do_service.QUERY_CACHE_TTL_SECONDS", 10),
+              patch("do_service.time.monotonic", return_value=100) as clock):
+            provider.query("A")
+            provider.query("B")
+            self.assertEqual(provider.query("A"), vector)
+            self.assertEqual(remote.call_count, 2)
+            provider.query("C")
+            provider.query("B")
+            self.assertEqual(remote.call_count, 4)
+            clock.return_value = 110
+            provider.query("B")
+            self.assertEqual(remote.call_count, 5)
+
+    def test_parallel_query_shares_failure_and_can_retry(self):
+        provider = Embeddings("fixture-token")
+        shared = threading.Event()
+        vector = pack_vector([1.0, 0.0])
+
+        class WaitingFuture(Future):
+            def result(self, timeout=None):
+                shared.set()
+                return super().result(timeout)
+
+        def fail_once(_texts):
+            self.assertTrue(shared.wait(timeout=5))
+            raise EmbeddingError("embedding_unavailable")
+
+        with (patch("do_service.Future", WaitingFuture),
+              patch.object(provider, "vectors", side_effect=fail_once) as remote,
+              ThreadPoolExecutor(max_workers=2) as pool):
+            calls = [pool.submit(provider.query, "Один запрос") for _ in range(2)]
+            for call in calls:
+                with self.assertRaises(EmbeddingError):
+                    call.result(timeout=6)
+            self.assertEqual(remote.call_count, 1)
+
+        with patch.object(provider, "vectors", return_value=[vector]) as remote:
+            self.assertEqual(provider.query("Один запрос"), vector)
+            self.assertEqual(provider.query("Один запрос"), vector)
+            remote.assert_called_once()
 
 
 class SourceTests(unittest.TestCase):

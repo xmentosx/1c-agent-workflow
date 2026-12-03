@@ -7,6 +7,9 @@ import json
 import math
 import sqlite3
 import threading
+import time
+from collections import OrderedDict
+from concurrent.futures import Future
 from datetime import datetime, timedelta, timezone
 from urllib.error import URLError
 from urllib.request import Request, build_opener
@@ -16,6 +19,8 @@ from do_source import DMService, NoRedirect, SourceDenied, SourceError, link_id
 from do_store import Store, now, pack_vector
 
 MODEL = "qwen/qwen3-embedding-8b"
+QUERY_CACHE_SIZE = 256
+QUERY_CACHE_TTL_SECONDS = 24 * 60 * 60
 
 
 class EmbeddingError(Exception):
@@ -27,6 +32,9 @@ class Embeddings:
         self.token = token
         self.timeout = timeout
         self.opener = build_opener(NoRedirect())
+        self._query_lock = threading.Lock()
+        self._query_cache = OrderedDict()
+        self._query_pending = {}
 
     def vectors(self, texts):
         body = json.dumps({"model": MODEL, "input": texts, "encoding_format": "float"}).encode("utf-8")
@@ -54,9 +62,36 @@ class Embeddings:
         return pack_vector([x / norm for x in vector])
 
     def query(self, query):
-        return self.vectors([
-            "Instruct: Given a question, retrieve relevant passages in internal documents.\nQuery: " + query
-        ])[0]
+        text = "Instruct: Given a question, retrieve relevant passages in internal documents.\nQuery: " + query
+        key = hashlib.sha256(f"{MODEL}\0{text}".encode("utf-8")).digest()
+        with self._query_lock:
+            cached = self._query_cache.pop(key, None)
+            if cached is not None and cached[0] > time.monotonic():
+                self._query_cache[key] = cached
+                return cached[1]
+            pending = self._query_pending.get(key)
+            owner = pending is None
+            if owner:
+                pending = Future()
+                self._query_pending[key] = pending
+        if not owner:
+            return pending.result()
+
+        try:
+            vector = self.vectors([text])[0]
+        except BaseException as exc:
+            with self._query_lock:
+                self._query_pending.pop(key)
+                pending.set_exception(exc)
+            raise
+
+        with self._query_lock:
+            self._query_cache[key] = (time.monotonic() + QUERY_CACHE_TTL_SECONDS, vector)
+            if len(self._query_cache) > QUERY_CACHE_SIZE:
+                self._query_cache.popitem(last=False)
+            self._query_pending.pop(key)
+            pending.set_result(vector)
+        return vector
 
 
 class Paths:
