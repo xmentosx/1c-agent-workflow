@@ -19,7 +19,7 @@ from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
 from do_extract import MAX_FILE_BYTES, extract
-from do_service import EmbeddingError, Embeddings, Service
+from do_service import EmbeddingError, Embeddings, Service, load_config
 from do_source import Attachment, Card, DMService, DOCUMENT, Folder, SourceDenied, SourceError, link_id
 from do_store import Store, pack_vector
 from server import create_mcp
@@ -227,8 +227,11 @@ class ServiceTests(unittest.TestCase):
         self.assertFalse(self.service.search("командировка", "exact")["results"])
 
     def test_http_tool_admission(self):
-        async def verify():
-            app = create_mcp(self.service, TOKEN, background=False).http_app()
+        self.service.synchronize()
+        self.service.extract_batch()
+
+        async def verify(required_token):
+            app = create_mcp(self.service, required_token, background=False).http_app()
             async with app.router.lifespan_context(app), httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=app), base_url="http://localhost"
             ) as client:
@@ -247,14 +250,40 @@ class ServiceTests(unittest.TestCase):
 
                 health = await rpc("tools/call", {"name": "health", "arguments": {}})
                 self.assertTrue(health["structuredContent"]["ok"])
-                for key in (None, "invalid"):
-                    denied = await rpc("tools/call", {"name": "document_index_status", "arguments": {}}, key)
-                    self.assertTrue(denied["isError"])
-                    self.assertNotIn("structuredContent", denied)
-                good = await rpc("tools/call", {"name": "document_index_status", "arguments": {}}, TOKEN)
-                self.assertFalse(good["structuredContent"]["index_ready"])
+                if required_token is not None:
+                    for key in (None, "invalid"):
+                        denied = await rpc("tools/call", {"name": "document_index_status", "arguments": {}}, key)
+                        self.assertTrue(denied["isError"])
+                        self.assertNotIn("structuredContent", denied)
+                good = await rpc("tools/call", {"name": "document_index_status", "arguments": {}}, required_token)
+                self.assertTrue(good["structuredContent"]["index_ready"])
+                result = await rpc("tools/call", {"name": "search_documents", "arguments": {
+                    "query": "командировка", "mode": "exact",
+                }}, required_token)
+                self.assertTrue(result["structuredContent"]["results"])
+                card = await rpc("tools/call", {"name": "read_document", "arguments": {
+                    "navigation_link": self.source.card.link,
+                }}, required_token)
+                self.assertEqual(card["structuredContent"]["status"], "ready")
 
-        asyncio.run(verify())
+        asyncio.run(verify(TOKEN))
+        asyncio.run(verify(None))
+
+    def test_corporate_mode_is_explicit(self):
+        path = self.index.with_name("settings.json")
+        settings = {"publication": BASE, "username": "fixture", "password": "fixture",
+                    "openrouter_key": "fixture"}
+        path.write_text(json.dumps(settings), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "invalid_client_token"):
+            load_config(path)
+        path.write_text(json.dumps({**settings, "client_token": TOKEN}), encoding="utf-8")
+        self.assertEqual(load_config(path)["client_token"], TOKEN)
+        path.write_text(json.dumps({**settings, "access_mode": "corporate_network"}), encoding="utf-8")
+        self.assertIsNone(load_config(path)["client_token"])
+        path.write_text(json.dumps({**settings, "access_mode": "corporate_network", "client_token": TOKEN}),
+                        encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "remove_client_token_for_corporate_network"):
+            load_config(path)
 
 
 class EmbeddingTests(unittest.TestCase):

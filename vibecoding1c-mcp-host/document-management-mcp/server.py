@@ -1,4 +1,4 @@
-"""Read-only HTTP MCP for the trusted group and an owner-local scheduler."""
+"""Read-only HTTP MCP with configured client admission and an owner-local scheduler."""
 from __future__ import annotations
 
 import asyncio
@@ -49,9 +49,10 @@ def create_mcp(service, token, sync_interval=300, background=True):
     read_slots = asyncio.Semaphore(3)
 
     async def invoke(method, **arguments):
-        header = get_http_headers().get("authorization", "")
-        if not hmac.compare_digest(header.encode("utf-8"), f"Bearer {token}".encode("utf-8")):
-            raise ToolError("Access denied.") from None
+        if token is not None:
+            header = get_http_headers().get("authorization", "")
+            if not hmac.compare_digest(header.encode("utf-8"), f"Bearer {token}".encode("utf-8")):
+                raise ToolError("Access denied.") from None
         try:
             async with read_slots:
                 data = await asyncio.to_thread(method, **arguments)

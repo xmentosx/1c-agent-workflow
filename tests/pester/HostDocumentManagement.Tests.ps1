@@ -46,6 +46,17 @@ Describe '1C Document Management host component' {
             $volumes[1].container | Should -BeExactly '/data'
             $volumes[1].readOnly | Should -BeFalse
             Get-HostServerSafeHealthTool -ServerId 'document-management' | Should -BeExactly 'health'
+
+            $runtime = @{hostPort=18008; internalPort=8000}
+            @(Get-DocumentManagementPortMappings -Config $data -Runtime $runtime -Volumes $volumes) | Should -Be @('-p','18008:8000')
+            '{"access_mode":"corporate_network"}' | Set-Content -LiteralPath $protected -Encoding UTF8
+            { Get-DocumentManagementPortMappings -Config $data -Runtime $runtime -Volumes $volumes } | Should -Throw '*lanAddress*'
+            $data.documentManagementServer.lanAddress = '0.0.0.0'
+            { Get-DocumentManagementPortMappings -Config $data -Runtime $runtime -Volumes $volumes } | Should -Throw '*private IPv4*'
+            $data.documentManagementServer.lanAddress = '10.0.12.53'
+            @(Get-DocumentManagementPortMappings -Config $data -Runtime $runtime -Volumes $volumes) | Should -Be @(
+                '-p','10.0.12.53:18008:8000','-p','127.0.0.1:18008:8000'
+            )
         }
     }
 }

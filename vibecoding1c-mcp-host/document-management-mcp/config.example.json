@@ -3,7 +3,7 @@
   "username": "<1c-read-only-user>",
   "password": "<1c-password>",
   "openrouter_key": "<openrouter-key>",
-  "client_token": "<random-group-token-at-least-24-characters>",
+  "access_mode": "corporate_network",
   "sync_interval_seconds": 300,
   "source_timeout_seconds": 15,
   "source_list_limit": 2000

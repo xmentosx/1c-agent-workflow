@@ -73,7 +73,8 @@
   },
   "documentManagementServer": {
     "configPath": "D:/ITL/MCP/document-management/secrets/settings.json",
-    "statePath": "D:/ITL/MCP/document-management/index"
+    "statePath": "D:/ITL/MCP/document-management/index",
+    "lanAddress": "<private IPv4 address of the corporate interface>"
   },
   "helpSearchServer": {
     "platformVersion": "8.3.24.1548",

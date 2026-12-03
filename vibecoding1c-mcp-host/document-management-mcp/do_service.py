@@ -100,12 +100,21 @@ def cursor_load(cursor):
 def load_config(path):
     with open(path, encoding="utf-8-sig") as file:
         data = json.load(file)
-    for field in ("publication", "username", "password", "openrouter_key", "client_token"):
+    for field in ("publication", "username", "password", "openrouter_key"):
         if not isinstance(data.get(field), str) or not data[field].strip():
             raise ValueError("missing_" + field)
-    if len(data["client_token"]) < 24 or not data["client_token"].isascii() or any(
-            c.isspace() for c in data["client_token"]):
-        raise ValueError("invalid_client_token")
+    mode = data.get("access_mode", "token")
+    token = data.get("client_token")
+    if mode == "token":
+        if (not isinstance(token, str) or len(token) < 24 or not token.isascii()
+                or any(c.isspace() for c in token)):
+            raise ValueError("invalid_client_token")
+    elif mode == "corporate_network":
+        if token is not None:
+            raise ValueError("remove_client_token_for_corporate_network")
+    else:
+        raise ValueError("invalid_access_mode")
+    data["client_token"] = token
     for field, default, minimum, maximum in (
         ("sync_interval_seconds", 300, 10, 900), ("source_timeout_seconds", 15, 2, 60),
         ("source_list_limit", 2000, 10, 20000),
