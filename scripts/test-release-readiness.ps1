@@ -139,6 +139,7 @@ function Get-ManagedPackageInventory {
         ".agents\skills\1c-workflow",
         ".agents\skills\1c-workflow-fast",
         ".agents\skills\product-docs",
+        ".agents\skills\itl-user-guides",
         ".agents\skills\itl-roctup-1c-data",
         ".agents\skills\itl-vanessa-ui-mcp",
         ".agents\skills\itl-remote-runner",

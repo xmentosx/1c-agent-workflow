@@ -381,6 +381,7 @@
             "1c-workflow",
             "1c-workflow-fast",
             "product-docs",
+            "itl-user-guides",
             "itl-roctup-1c-data",
             "itl-vanessa-ui-mcp",
             "itl-remote-runner",

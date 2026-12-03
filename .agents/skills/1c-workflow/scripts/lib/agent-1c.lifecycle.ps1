@@ -7107,17 +7107,7 @@ function Get-WorkflowUpdateManagedPathSpecs {
         $rulesEntries = @(Get-AiRules1cManifestFileEntries)
     }
     $paths = [System.Collections.Generic.List[string]]::new()
-    foreach ($path in @(
-        ".agents/skills/1c-workflow",
-        ".agents/skills/1c-workflow-fast",
-        ".agents/skills/product-docs",
-        ".agents/skills/itl-roctup-1c-data",
-        ".agents/skills/itl-vanessa-ui-mcp",
-        ".agents/skills/itl-remote-runner",
-        ".agents/skills/itl-remote-agent",
-        ".agents/skills/itl-performance",
-        "docs/itl-workflow",
-        "templates",
+    foreach ($path in @(Get-WorkflowPackageCopyDirectoryPaths) + @(
         "tests/features/Libraries/ITL",
         "install-agent-1c-workflow.ps1",
         "AGENT-INSTALL.md",
@@ -7387,7 +7377,9 @@ function Commit-WorkflowUpdate {
 }
 
 function Get-WorkflowPackageCopyDirectoryPaths {
-    return @(
+    param([string]$SourceRoot = '')
+
+    $paths = @(
         ".agents\skills\1c-workflow",
         ".agents\skills\1c-workflow-fast",
         ".agents\skills\product-docs",
@@ -7399,6 +7391,12 @@ function Get-WorkflowPackageCopyDirectoryPaths {
         "docs\itl-workflow",
         "templates"
     )
+    $guides = ".agents\skills\itl-user-guides"
+    # Older releases lack this skill. Keep it in the write set for current packages.
+    if (-not $SourceRoot -or (Test-Path -LiteralPath (Join-Path $SourceRoot $guides) -PathType Container)) {
+        $paths += $guides
+    }
+    return $paths
 }
 
 function Get-WorkflowPackageCopyFilePaths {
@@ -7757,7 +7755,7 @@ function Copy-WorkflowPackageManagedContent {
 
     # The only package copy used by master and development worktrees. A thrown
     # error leaves the caller's copy rollback to restore the pre-copy paths.
-    foreach ($relativePath in @(Get-WorkflowPackageCopyDirectoryPaths)) {
+    foreach ($relativePath in @(Get-WorkflowPackageCopyDirectoryPaths -SourceRoot ([string]$Source.root))) {
         Copy-WorkflowManagedDirectory -SourceRoot ([string]$Source.root) -RelativePath $relativePath
     }
     foreach ($relativePath in @(Get-WorkflowPackageCopyFilePaths)) {
@@ -7805,7 +7803,7 @@ function Assert-WorkflowPackageCopyComplete {
         }
     }
     $differences = [System.Collections.Generic.List[string]]::new()
-    foreach ($relativePath in @(Get-WorkflowPackageCopyDirectoryPaths) + @(Get-WorkflowPackageCopyFilePaths)) {
+    foreach ($relativePath in @(Get-WorkflowPackageCopyDirectoryPaths -SourceRoot $root) + @(Get-WorkflowPackageCopyFilePaths)) {
         $expected = Get-WorkflowPackageContentInventory -Path (Join-Path $root $relativePath)
         $actual = Get-WorkflowPackageContentInventory -Path (Join-Path $script:ProjectRoot $relativePath)
         $prefix = $relativePath.Replace('\', '/')
