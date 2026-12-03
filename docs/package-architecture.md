@@ -953,17 +953,32 @@ the listed task objects without `-keepLocked`, and then dump that infobase into
 `master` without a repository update. `/MergeCfg` is not used. Before the load the
 latest repository version must equal the main configuration (or the previously
 verified result on a retry). After loading, the selected objects must equal the
-checked CF and all excluded objects must equal the pinned repository version.
-An actual mismatch in the source infobase stops the transfer. Differences in the
+checked CF and all excluded objects must equal the verified repository version.
+Differences in the
 full branch CF outside the selection remain available for review. The branch
 transfer owner proves the same result before database update, commit and retry.
 State is one ignored per-branch stage record; no cross-branch coordinator,
 service, queue or elevation is added, because the user does not run concurrent
-transfers or a transfer alongside a repository refresh in another branch. A
-retry whose repository advanced past the recorded base stops for a human
-decision. Rollback restores the manual CF route; repository versions and Mantis
+transfers or a transfer alongside a repository refresh in another branch.
+Rollback restores the manual CF route; repository versions and Mantis
 records stay. Evidence: the change's `evidence.md` stand on 8.3.27.2130 and
 8.5.4.1878.
+
+On 2026-12-03 the user approved receiving the current repository configuration
+for all unlocked objects while the transfer keeps its captures. The same owner
+uses the native repository update without `-revised` after a proved collateral
+load or a disjoint version advance. The review version and the verified source
+version are recorded separately. A version touching the reviewed scope, an
+unexplained source difference, or an unverified receive stops the write path.
+The helper verifies the received configuration against the approved CF in
+scope and against the repository outside it before database update. If a
+receipt raced with a further commit, the helper can retry once from an exact
+verified earlier snapshot. An interruption can adopt a fully verified result
+and preserve earlier captures. A newer basis received before a pending commit
+requires a fresh smoke when the transfer requires smoke. History remains the
+authority for recognizing an already created version. This uses the existing
+branch record, project lock and per-infobase admission. The unchanged-version
+apply path adds one history read after loading to detect a concurrent commit.
 
 ## 1C source byte-preservation policy
 

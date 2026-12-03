@@ -39,9 +39,13 @@
             function Get-RepositoryTransferScope { [ordered]@{ baseCommit = 'base'; exportPath = 'C:\src\cf'; objects = @($Native.objects); fullObjects = @(); rootRequired = $false; loadPaths = @('C:\src\cf\Form.xml') } }
             function Assert-RepositoryTransferMasterCurrent { $Native.calls.Add('master-current') | Out-Null }
             function Get-RepositoryTransferLatestVersion { $Native.latest }
-            function Get-RepositoryTransferVersions { @($Native.history) }
-            function Invoke-RepositoryTransferCompare { param([int]$FirstVersion = 0, [string]$SecondFile = '', [string]$ReportPath)
-                $key = "$FirstVersion|$([IO.Path]::GetFileNameWithoutExtension($ReportPath))"
+            function Get-RepositoryTransferVersions {
+                param([int]$From)
+                @($Native.history | Where-Object version -ge $From)
+            }
+            function Invoke-RepositoryTransferCompare { param([int]$FirstVersion = 0, [string]$SecondFile = '', [int]$SecondVersion = 0, [string]$ReportPath)
+                $version = if ($SecondVersion) { "$FirstVersion>$SecondVersion" } else { [string]$FirstVersion }
+                $key = "$version|$([IO.Path]::GetFileNameWithoutExtension($ReportPath))"
                 $Native.calls.Add("compare:$key") | Out-Null
                 $objects = @(if ($Native.compare.ContainsKey($key)) { $Native.compare[$key] })
                 $text = if ($objects.Count) { (@("`t- ***Конфигурация.Тест") + @($objects | ForEach-Object { "`t`t- ***$_`n`t`t`t- Изменено" })) -join "`n" } else { '' }
@@ -50,7 +54,19 @@
                 $parsed | Add-Member -NotePropertyName sha256 -NotePropertyValue $Native.reportSha
                 $parsed
             }
-            function Invoke-RepositoryTransferDesigner { param([string[]]$DesignerArgs, [switch]$Repository) $Native.calls.Add($DesignerArgs[0]) | Out-Null; '' }
+            function Invoke-RepositoryTransferDesigner {
+                param([string[]]$DesignerArgs, [switch]$Repository)
+                $op = $DesignerArgs[0]
+                $Native.calls.Add($op)
+                $Native.arguments[$op] = $DesignerArgs
+                if ($op -eq '/ConfigurationRepositoryUpdateCfg' -and $Native.versionAfterReceive) {
+                    $Native.latest = $Native.versionAfterReceive
+                }
+                if ($op -eq '/ConfigurationRepositoryCommit' -and $Native.versionAfterCommit) {
+                    $Native.latest = $Native.versionAfterCommit
+                }
+                ''
+            }
             function Invoke-ConfigRepositoryObjectOperation { param($Operation, $ObjectListPath) $Native.calls.Add($Operation) | Out-Null }
             function Sync-Master { param([string]$SeedPolicy, [switch]$SkipRepositoryUpdate) $Native.calls.Add("sync-master:$SkipRepositoryUpdate") | Out-Null }
             function Get-EnvValue { param([string]$Name, [object]$Default = $null) if ($Name -eq 'REPOSITORY_USER') { 'Разработчик' } else { $Default } }
@@ -70,7 +86,8 @@
             kind = 'configuration'; usesRepository = $true; cfSha = 'sha-1'; head = 'head-1'; latest = 7
             requiresAsIs = $false; verification = [pscustomobject]@{ effectiveStatus='partial'; reason='test failed'; acceptanceRemaining=@('AC-03'); isFreshPassed=$false; verificationModel='cumulative' }
             reportSha = 'report-1'; compare = @{ '7|attempt-1-total' = @($script:FormObject) }; history = @(); objects = @($script:FormObject)
-            calls = [System.Collections.Generic.List[string]]::new(); error = ''; report = ''; change = $null; runStage = ''; runDetail = ''; failureAction = ''
+            calls = [System.Collections.Generic.List[string]]::new(); arguments = @{}; versionAfterReceive = 0; versionAfterCommit = 0
+            error = ''; report = ''; change = $null; runStage = ''; runDetail = ''; failureAction = ''
         }
     }
 
@@ -562,7 +579,7 @@ Describe 'Repository transfer stages' {
         $list | Should -Not -Match 'Чужой'
     }
 
-    It 'blocks a collateral change copied from the full CF before updating the database' {
+    It 'keeps collateral under the same top-level object as the selected form untouched' {
         $native = New-TransferNative 'побочный эффект'
         $foreign = 'Обработка.Проверка.Форма.Чужая'
         $native.compare['7|attempt-1-total'] = @($script:FormObject, $foreign)
@@ -574,6 +591,7 @@ Describe 'Repository transfer stages' {
         $native.error | Should -Match ([regex]::Escape($foreign))
         Assert-TransferOptions -Report $native.failureAction -Situation 'applied-mismatch' -Actions @('retry-apply', 'exclude-object', 'defer') -RiskyAction 'exclude-object'
         @($native.calls) | Should -Not -Contain '/UpdateDBCfg'
+        @($native.calls) | Should -Not -Contain '/ConfigurationRepositoryUpdateCfg'
         $native.calls.Clear()
         $native.compare['0|resume-main-vs-cf'] = @($foreign)
         $native.compare['7|resume-main-vs-cf.basis'] = @($script:FormObject)
@@ -584,7 +602,7 @@ Describe 'Repository transfer stages' {
         @($native.calls) | Should -Contain '/UpdateDBCfg'
     }
 
-    It 'retries after a failed smoke against the applied CF and stops when the repository advanced' {
+    It 'retries after a failed smoke and stops when a newer version touches the applied scope' {
         $native = New-TransferNative 'повтор'
         foreach ($step in @(@{ RepositoryTransferStep = 'prepare'; RepositoryTransferMode = 'auto' }, @{ RepositoryTransferStep = 'approve'; RepositoryTransferDecidedBy = 'agent' }, @{ RepositoryTransferStep = 'apply' }, @{ RepositoryTransferStep = 'smoke'; RepositoryTransferSmoke = 'failed' })) {
             Invoke-TransferStep -Root $native.root -Native $native -Parameters $step
@@ -600,8 +618,170 @@ Describe 'Repository transfer stages' {
         @($native.calls) | Should -Not -Contain 'master-current'
         $native.state.repositoryTransfer.applied.baseVersion | Should -Be 7
         $native.latest = 8
+        $native.compare['7>8|repository-7-vs-8'] = @($script:FormObject)
         Invoke-TransferStep -Root $native.root -Native $native -Parameters @{ RepositoryTransferStep = 'prepare'; RepositoryTransferMode = 'auto' }
-        $native.error | Should -Match '^REPOSITORY_TRANSFER_REPOSITORY_ADVANCED'
+        $native.error | Should -Match '^REPOSITORY_TRANSFER_SCOPE_CHANGED'
+    }
+
+    It 'receives the complete newer version when it arrives during recovery and only commits the task' {
+        $native = New-TransferNative 'версия пришла при восстановлении'
+        $drift = 'Документ.Шум'
+        $colleague = @('Справочник.Зависимость', 'ОбщийМодуль.Коллега')
+        $native.compare['7|attempt-1-total'] = @($script:FormObject, $drift)
+        $native.compare['7|attempt-1-main-vs-cf.basis'] = @($script:FormObject, $drift)
+        $native.compare['7>8|repository-7-vs-8'] = $colleague
+        $native.compare['0|received-8-vs-cf'] = @($drift) + $colleague
+        $native.compare['8|received-8-vs-cf.basis'] = @($script:FormObject)
+        $native.versionAfterReceive = 8
+        foreach ($step in @(
+            @{ RepositoryTransferStep = 'prepare'; RepositoryTransferMode = 'review'; RepositoryTransferAsIs = $true },
+            @{ RepositoryTransferStep = 'approve'; RepositoryTransferDecidedBy = 'human' },
+            @{ RepositoryTransferStep = 'apply' }
+        )) {
+            Invoke-TransferStep $native.root $native $step
+            $native.error | Should -BeNullOrEmpty
+        }
+        $native.arguments['/LoadConfigFromFiles'] | Should -Contain '-partial'
+        $native.arguments['/ConfigurationRepositoryUpdateCfg'] | Should -Be @('/ConfigurationRepositoryUpdateCfg', '-force')
+        $native.calls | Should -Contain 'compare:8|received-8-vs-cf.basis'
+        $native.state.repositoryTransfer.baseVersion | Should -Be 7
+        $native.state.repositoryTransfer.sourceVersion | Should -Be 8
+        $native.state.repositoryTransfer.applied.sourceVersion | Should -Be 8
+
+        $native.compare['0|commit-probe'] = @($drift) + $colleague
+        $native.compare['8|commit-probe.basis'] = @($script:FormObject)
+        $native.history = @(
+            [pscustomobject]@{version=8;user='Коллега';comment='Зависимость';added=@();changed=$colleague;deleted=@()},
+            [pscustomobject]@{version=9;user='Разработчик';comment='Задача';added=@();changed=@($script:FormObject);deleted=@()}
+        )
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep = 'commit'; RepositoryTransferComment = 'Задача' }
+        $native.error | Should -BeNullOrEmpty
+        $native.state.repositoryTransfer.committedVersion | Should -Be 9
+        [xml]$list = Get-Content -Raw -Encoding utf8 -LiteralPath (Join-Path $native.root 'commit-objects.xml')
+        @($list.Objects.Object.fullName) | Should -Be @($script:FormObject)
+    }
+
+    It 'recovers proved collateral even when the repository has no new version' {
+        $native = New-TransferNative 'та же версия'
+        $drift = 'Документ.Шум'
+        $native.compare['7|attempt-1-total'] = @($script:FormObject, $drift)
+        $native.compare['7|attempt-1-main-vs-cf.basis'] = @($script:FormObject, $drift)
+        $native.compare['0|received-7-vs-cf'] = @($drift)
+        $native.compare['7|received-7-vs-cf.basis'] = @($script:FormObject)
+        foreach ($step in @(
+            @{ RepositoryTransferStep = 'prepare'; RepositoryTransferMode = 'review' },
+            @{ RepositoryTransferStep = 'approve'; RepositoryTransferDecidedBy = 'human' },
+            @{ RepositoryTransferStep = 'apply' }
+        )) {
+            Invoke-TransferStep $native.root $native $step
+            $native.error | Should -BeNullOrEmpty
+        }
+        @($native.calls | Select-Object -Last 4) | Should -Be @(
+            '/ConfigurationRepositoryUpdateCfg', 'compare:0|received-7-vs-cf', 'compare:7|received-7-vs-cf.basis', '/UpdateDBCfg'
+        )
+    }
+
+    It 'reports overlap before loading the reviewed CF even if the repository only changed its parent' {
+        $native = New-TransferNative 'родитель формы'
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep = 'prepare'; RepositoryTransferMode = 'review' }
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep = 'approve'; RepositoryTransferDecidedBy = 'human' }
+        $native.latest = 8
+        $native.compare['7>8|repository-7-vs-8'] = @('Обработка.Проверка')
+        $native.calls.Clear()
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep = 'apply' }
+        $native.error | Should -Match '^REPOSITORY_TRANSFER_SCOPE_CHANGED'
+        $native.calls | Should -Not -Contain '/LoadConfigFromFiles'
+        $native.calls | Should -Not -Contain '/ConfigurationRepositoryUpdateCfg'
+        $native.calls | Should -Not -Contain '/UpdateDBCfg'
+    }
+
+    It 'adopts a received version after interruption only when the entire applied result is verified' -TestCases @(
+        @{ remaining = @(); expected = 'smoke-skipped' }
+        @{ remaining = @('Документ.ЧужаяПравка'); expected = 'applying' }
+    ) {
+        param($remaining, $expected)
+        $native = New-TransferNative "прерванное получение $expected"
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep = 'prepare'; RepositoryTransferMode = 'review'; RepositoryTransferAsIs = $true }
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep = 'approve'; RepositoryTransferDecidedBy = 'human' }
+        $native.state.repositoryTransfer.stage = 'applying'
+        $native.state.repositoryTransfer | Add-Member -NotePropertyName cfCopyPath -NotePropertyValue 'C:\result\approved.cf'
+        $colleague = 'Справочник.Зависимость'
+        $native.latest = 8
+        $native.compare['0|resume-main-vs-cf'] = @($colleague)
+        $native.compare['7>8|repository-7-vs-8'] = @($colleague)
+        $native.compare['0|adopt-8-vs-cf'] = @($colleague)
+        $native.compare['8|adopt-8-vs-cf.basis'] = @($script:FormObject) + $remaining
+        $native.compare['7|resume-basis'] = @($script:FormObject, $colleague) + $remaining
+        $native.calls.Clear()
+
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep = 'apply' }
+        Get-TransferStage $native | Should -Be $expected
+        $native.calls | Should -Not -Contain '/LoadConfigFromFiles'
+        $native.calls | Should -Not -Contain '/ConfigurationRepositoryUpdateCfg'
+        if ($remaining.Count) {
+            $native.error | Should -Match '^REPOSITORY_TRANSFER_APPLY_UNKNOWN'
+            $native.calls | Should -Not -Contain '/UpdateDBCfg'
+        } else {
+            $native.error | Should -BeNullOrEmpty
+            $native.state.repositoryTransfer.sourceVersion | Should -Be 8
+            $native.calls | Should -Contain '/UpdateDBCfg'
+        }
+    }
+
+    It 'receives a disjoint version before commit and checks smoke on the refreshed database' {
+        $native = New-TransferNative 'новая основа после проверки'
+        foreach ($step in @(
+            @{ RepositoryTransferStep = 'prepare'; RepositoryTransferMode = 'review' },
+            @{ RepositoryTransferStep = 'approve'; RepositoryTransferDecidedBy = 'human' },
+            @{ RepositoryTransferStep = 'apply' },
+            @{ RepositoryTransferStep = 'smoke'; RepositoryTransferSmoke = 'passed' }
+        )) {
+            Invoke-TransferStep $native.root $native $step
+            $native.error | Should -BeNullOrEmpty
+        }
+        $native.latest = 8
+        $native.compare['7>8|repository-7-vs-8'] = @('Справочник.Зависимость')
+        $native.compare['0|received-8-vs-cf'] = @('Справочник.Зависимость')
+        $native.compare['0|resume-main-vs-cf'] = @('Справочник.Зависимость')
+        $native.calls.Clear()
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep = 'commit'; RepositoryTransferComment = 'Задача' }
+        $native.error | Should -BeNullOrEmpty
+        Get-TransferStage $native | Should -Be 'applied'
+        $native.state.repositoryTransfer.sourceVersion | Should -Be 8
+        $native.state.repositoryTransfer.smoke | Should -BeNullOrEmpty
+        $native.calls | Should -Contain '/ConfigurationRepositoryUpdateCfg'
+        $native.calls | Should -Contain '/UpdateDBCfg'
+        $native.calls | Should -Not -Contain '/ConfigurationRepositoryCommit'
+        $native.calls | Should -Not -Contain '/LoadConfigFromFiles'
+    }
+
+    It 'confirms one task commit and receives outside changes committed in the last write window' {
+        $native = New-TransferNative 'версия во время помещения'
+        foreach ($step in @(
+            @{ RepositoryTransferStep = 'prepare'; RepositoryTransferMode = 'review'; RepositoryTransferAsIs = $true },
+            @{ RepositoryTransferStep = 'approve'; RepositoryTransferDecidedBy = 'human' },
+            @{ RepositoryTransferStep = 'apply' }
+        )) {
+            Invoke-TransferStep $native.root $native $step
+            $native.error | Should -BeNullOrEmpty
+        }
+        $colleague = 'Справочник.Зависимость'
+        $native.versionAfterCommit = 9
+        $native.compare['9|committed-vs-main'] = @($colleague)
+        $native.compare['0|received-9-vs-cf'] = @($colleague)
+        $native.history = @(
+            [pscustomobject]@{version=8;user='Коллега';comment='Зависимость';added=@();changed=@($colleague);deleted=@()},
+            [pscustomobject]@{version=9;user='Разработчик';comment='Задача';added=@();changed=@($script:FormObject);deleted=@()}
+        )
+        $native.calls.Clear()
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep = 'commit'; RepositoryTransferComment = 'Задача' }
+        $native.error | Should -BeNullOrEmpty
+        $native.state.repositoryTransfer.committedVersion | Should -Be 9
+        $native.state.repositoryTransfer.sourceVersion | Should -Be 9
+        @($native.calls | Where-Object { $_ -eq '/ConfigurationRepositoryCommit' }) | Should -HaveCount 1
+        @($native.calls | Select-Object -Last 4) | Should -Be @(
+            '/ConfigurationRepositoryUpdateCfg', 'compare:0|received-9-vs-cf', 'compare:9|received-9-vs-cf.basis', '/UpdateDBCfg'
+        )
     }
 
     It 'reconciles an interrupted commit from history without committing twice' {
