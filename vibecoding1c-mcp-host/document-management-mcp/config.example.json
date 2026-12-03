@@ -1,0 +1,10 @@
+{
+  "publication": "https://1c.example.org/document-management",
+  "username": "<1c-read-only-user>",
+  "password": "<1c-password>",
+  "openrouter_key": "<openrouter-key>",
+  "access_mode": "corporate_network",
+  "sync_interval_seconds": 300,
+  "source_timeout_seconds": 15,
+  "source_list_limit": 2000
+}

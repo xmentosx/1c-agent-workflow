@@ -1009,6 +1009,11 @@ function Ensure-ServerDockerImageAvailable {
         Invoke-DockerCommandChecked -Arguments @('build', '-t', $Image, $sourceRoot) -TimeoutSec 900 -Description 'docker build SPPR MCP'
         return
     }
+    if ([string](Get-ObjectValue -Object $Server -Name 'id' -Default '') -eq 'document-management') {
+        $sourceRoot = Join-Path $PSScriptRoot 'document-management-mcp'
+        Invoke-DockerCommandChecked -Arguments @('build', '-t', $Image, $sourceRoot) -TimeoutSec 900 -Description 'docker build 1C Document Management MCP'
+        return
+    }
     if (Test-BookStackProductDocsServer -Server $Server) {
         $sourceRoot = Get-BookStackProductDocsSourceRoot
         if (-not (Test-Path -LiteralPath (Join-Path $sourceRoot "Dockerfile") -PathType Leaf)) {
@@ -1206,6 +1211,9 @@ function Add-HostVirtualServersToManifest {
     }
     if (@($servers | Where-Object { [string](Get-ObjectValue -Object $_ -Name 'id' -Default '') -eq 'sppr' }).Count -eq 0) {
         $servers += Get-SpprServerDefinition
+    }
+    if (@($servers | Where-Object { [string](Get-ObjectValue -Object $_ -Name 'id' -Default '') -eq 'document-management' }).Count -eq 0) {
+        $servers += Get-DocumentManagementServerDefinition
     }
     $manifestHash["servers"] = $servers
     return [pscustomobject]$manifestHash
@@ -2487,6 +2495,9 @@ function Resolve-ServerVolumes {
     if ([string](Get-ObjectValue -Object $Server -Name 'id' -Default '') -eq 'sppr') {
         return @(Get-SpprVolumes -Config $Config)
     }
+    if ([string](Get-ObjectValue -Object $Server -Name 'id' -Default '') -eq 'document-management') {
+        return @(Get-DocumentManagementVolumes -Config $Config)
+    }
     $volumes = @()
     $localValues = Get-HostLocalValues -Config $Config -ConfigState $ConfigState
     $volumeEntries = @(As-Array (Get-ObjectValue -Object $Server -Name "volumes" -Default @())) + @(Get-HostDefaultVolumeEntries -Server $Server)
@@ -2812,6 +2823,7 @@ function Get-AiRules1cMcpClientName {
         "bookstack" { return "BookStack-product-docs-mcp" }
         "mantis" { return "itl-mantis-ticket-mcp" }
         "sppr" { return "sppr-knowledge" }
+        "document-management" { return "itl-document-management-mcp" }
         default { return "" }
     }
 }
@@ -4632,6 +4644,7 @@ function Get-HostServerSafeHealthTool {
         "bookstack" { return "index_status" }
         "mantis" { return "health" }
         "sppr" { return "sppr_index_status" }
+        "document-management" { return "health" }
         "code" { return "stats" }
         "graph" { return "get_indexing_status" }
         default { return "" }
@@ -4963,7 +4976,7 @@ function New-ServerRuntime {
     $tracked = Get-TrackedHostServerForIdentity -Config $Config -ServerId $id -Scope $scope -ConfigId $configId
     $endpointMode = [string](Get-ObjectValue -Object $tracked -Name "endpointMode" -Default "proxy")
     $reuseNative = $endpointMode -eq "direct"
-    if ($id -in @("bookstack", "sppr")) { $endpointMode = "direct" }
+    if ($id -in @("bookstack", "sppr", "document-management")) { $endpointMode = "direct" }
     $indexGeneration = [string](Get-ObjectValue -Object $Server -Name "indexGeneration" -Default "")
     if ($reuseNative) {
         $hostPort = [int]$tracked.hostPort
@@ -5849,6 +5862,7 @@ function Show-HostStatus {
 . (Join-Path $PSScriptRoot "owner-repair.ps1")
 . (Join-Path $PSScriptRoot "beta-cutover.ps1")
 . (Join-Path $PSScriptRoot "sppr-host.ps1")
+. (Join-Path $PSScriptRoot "document-management-host.ps1")
 . (Join-Path $PSScriptRoot "storage-retention.ps1")
 $config = Read-HostConfig
 switch ($Action) {

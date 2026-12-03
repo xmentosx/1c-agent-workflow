@@ -3,6 +3,15 @@
   "description": "ITL workflow defects fixed in this version. A missing key means zero fixes. Legacy entries imply generation 1 and both channels. A new fix adds or increments generation and explicitly records affects. Installed consumers use this registry to hide obsolete workaround generations locally and report fixed handoffs. Shared memory and Mantis issue numbers are outside this registry.",
   "entries": [
     {
+      "incidentKey": "REPOSITORY_TRANSFER_APPLY_MISMATCH@repository-transfer-apply",
+      "generation": 1,
+      "affects": ["develop", "master"],
+      "codes": ["REPOSITORY_TRANSFER_APPLY_MISMATCH"],
+      "symptom": "The partial repository-transfer load changes objects outside the reviewed scope and stops before updating the database.",
+      "fixedIn": "develop (commit: Reconcile unlocked repository changes during configuration transfer)",
+      "regression": "tests/pester/RepositoryTransfer.Tests.ps1"
+    },
+    {
       "incidentKey": "ITL_ONDEMAND_START_FAILED@ondemand-guard",
       "codes": [
         "ITL_ONDEMAND_START_FAILED",
@@ -119,6 +128,15 @@
       "symptom": "check-dev-branch is killed by the runner watchdog after tests pass, while assessment and the user report run without a heartbeat.",
       "fixedIn": "develop ae1ec754",
       "regression": "tests/pester/CompactRunnerWatchdog.Tests.ps1"
+    },
+    {
+      "incidentKey": "CONFIG_REPOSITORY_NESTED_SUBSYSTEM_NAME@repository-transfer-path",
+      "generation": 1,
+      "affects": ["develop", "master"],
+      "codes": ["CONFIG_REPOSITORY_NESTED_SUBSYSTEM_NAME"],
+      "symptom": "The object list omits the Subsystem segment for a nested subsystem, so Designer cannot lock it and review places its change outside the transfer scope.",
+      "fixedIn": "develop (commit: Fix nested subsystem names in repository transfer)",
+      "regression": "tests/pester/DevBranchLifecycle.Tests.ps1"
     },
     {
       "incidentKey": "ITL_VANESSA_TESTCLIENT_EXITED@vanessa-form-actions",

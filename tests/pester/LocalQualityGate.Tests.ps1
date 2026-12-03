@@ -286,7 +286,7 @@ Describe "Local quality gate contract" {
 
     It "keeps repository-only guidance alongside the managed skills without Git hooks" {
         Test-Path -LiteralPath (Join-Path $RepoRoot ".githooks") | Should -BeFalse
-        $installedSkillIds = @("1c-workflow", "1c-workflow-fast", "itl-roctup-1c-data", "itl-vanessa-ui-mcp", "itl-performance", "itl-remote-runner", "itl-remote-agent", "product-docs")
+        $installedSkillIds = @("1c-workflow", "1c-workflow-fast", "itl-roctup-1c-data", "itl-vanessa-ui-mcp", "itl-performance", "itl-remote-runner", "itl-remote-agent", "product-docs", "itl-user-guides")
         $sourcePlanningSkillIds = @(
             'grill-me', 'grill-with-docs', 'grilling', 'domain-modeling',
             'openspec-explore', 'openspec-propose', 'openspec-apply-change',

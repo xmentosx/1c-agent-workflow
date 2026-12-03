@@ -15,6 +15,7 @@ Describe 'Independent host component source verification' {
         @{ Component='CodeChecker beta'; Path='vibecoding1c-mcp-host/codechecker-beta-overlay/patch_mcp_server.py'; Test='HostCodeChecker' }
         @{ Component='CodeChecker answer acceptance'; Path='vibecoding1c-mcp-host/answer-acceptance/assess.py'; Test='HostAnswerAcceptance' }
         @{ Component='SPPR'; Path='vibecoding1c-mcp-host/sppr-mcp/sppr_service.py'; Test='HostSppr' }
+        @{ Component='1C Document Management'; Path='vibecoding1c-mcp-host/document-management-mcp/do_service.py'; Test='HostDocumentManagement' }
         @{ Component='Node proxy'; Path='vibecoding1c-mcp-host/tools-list-proxy/tools-list-proxy.js'; Test='HostToolsProxy' }
         @{ Component='Linux host'; Path='vibecoding1c-mcp-host/linux-native-host/watchdog.py'; Test='HostLinux' }
         @{ Component='ChatGPT guide'; Path='docs/itl-workflow/CHATGPT.ru.md'; Expected=@('tests/pester/ChatGptSourcePolicy.Tests.ps1','tests/pester/ParserDocsBudgets.Tests.ps1') }
@@ -41,6 +42,7 @@ Describe 'Independent host component source verification' {
             'tests/pester/HostAnswerAcceptance.Tests.ps1',
             'tests/pester/HostBookStack.Tests.ps1',
             'tests/pester/HostCodeChecker.Tests.ps1',
+            'tests/pester/HostDocumentManagement.Tests.ps1',
             'tests/pester/HostLinux.Tests.ps1',
             'tests/pester/HostMantis.Tests.ps1',
             'tests/pester/HostNativeTransport.Tests.ps1',
@@ -70,7 +72,7 @@ Describe 'Independent host component source verification' {
             . ([scriptblock]::Create($definition.Extent.Text))
         }
         $RepositoryRoot=$RepoRoot
-        foreach($name in @('HostNativeTransport','HostLinux','HostCodeChecker','HostAnswerAcceptance','HostToolsProxy','HostBookStack','HostMantis','HostSppr','HostSourceRuntime','ChatGptBridge','ChatGptInstall','ChatGptSourcePolicy','OnDemandGo','SourceQualificationFixture')) {
+        foreach($name in @('HostNativeTransport','HostLinux','HostCodeChecker','HostAnswerAcceptance','HostToolsProxy','HostBookStack','HostMantis','HostSppr','HostDocumentManagement','HostSourceRuntime','ChatGptBridge','ChatGptInstall','ChatGptSourcePolicy','OnDemandGo','SourceQualificationFixture')) {
             $path=Join-Path $RepoRoot "tests/pester/$name.Tests.ps1"
             Get-ShardInputDigest -Paths @($path) | Should -BeNullOrEmpty
         }

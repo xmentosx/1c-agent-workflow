@@ -71,6 +71,10 @@
     "configPath": "D:/ITL/MCP/sppr/collector.json",
     "credentialPath": "D:/ITL/MCP/sppr/secrets/collector.json"
   },
+  "documentManagementServer": {
+    "configPath": "D:/ITL/MCP/document-management/secrets/settings.json",
+    "statePath": "D:/ITL/MCP/document-management/index"
+  },
   "helpSearchServer": {
     "platformVersion": "8.3.24.1548",
     "platformBinPath": "C:/Program Files/1cv8/8.3.24.1548/bin"

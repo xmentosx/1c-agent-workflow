@@ -28,6 +28,7 @@ This package supports Codex, Kilo Code, Claude Code, Cursor, OpenCode, Kimi Code
 - Common workflow skill: `.agents/skills/1c-workflow`.
 - Fast routine workflow skill: `.agents/skills/1c-workflow-fast`.
 - Product documentation skill: `.agents/skills/product-docs`.
+- User guides in 1C:DO: `.agents/skills/itl-user-guides` queries the corporate endpoint when the task needs a guide or a specific card.
 - Branch data exploration skill: `.agents/skills/itl-roctup-1c-data`.
 - Runtime form investigation skill: `.agents/skills/itl-vanessa-ui-mcp`.
 - Remote worker skill: `.agents/skills/itl-remote-runner`.
@@ -93,7 +94,7 @@ Create `<source>` with a fresh clone, for example:
 git clone --branch <workflow-ref> --single-branch https://github.com/xmentosx/1c-agent-workflow.git <new-empty-temp-path>
 ```
 
-The bootstrap command copies `.agents/skills/1c-workflow*`, `.agents/skills/product-docs`, `.agents/skills/itl-roctup-1c-data`, `.agents/skills/itl-vanessa-ui-mcp`, `.agents/skills/itl-remote-runner`, `.agents/skills/itl-remote-agent`, `.agents/skills/itl-performance`, `templates/`, the root docs/guides, and `install-agent-1c-workflow.ps1`. It does not copy `.dev.env`, `.agent-1c/dev-branches/`, `.agent-1c/mcp/`, `.codex/config.toml`, `.kilo/kilo.json*`, or generated `.kilo/commands/`.
+The bootstrap command copies `.agents/skills/1c-workflow*`, `.agents/skills/product-docs`, `.agents/skills/itl-user-guides`, `.agents/skills/itl-roctup-1c-data`, `.agents/skills/itl-vanessa-ui-mcp`, `.agents/skills/itl-remote-runner`, `.agents/skills/itl-remote-agent`, `.agents/skills/itl-performance`, `templates/`, the root docs/guides, and `install-agent-1c-workflow.ps1`. It does not copy `.dev.env`, `.agent-1c/dev-branches/`, `.agent-1c/mcp/`, `.codex/config.toml`, `.kilo/kilo.json*`, or generated `.kilo/commands/`.
 
 The bootstrap script then runs this monitored initialization command from the target project:
 
@@ -346,7 +347,9 @@ Once this generation is installed, the normal maintenance command is:
 powershell -ExecutionPolicy Bypass -File .\.agents\skills\1c-workflow\scripts\agent-1c.ps1 -Action update-workflow
 ```
 
-Ask the active agent to update the ITL workflow or run the helper action directly. The command runs only from the `master` worktree. Before copying any managed file it requires the target source lock to contain an exact `aiRules1c` ref/commit with `compatibilityStatus=passed`; `pending`, missing, or malformed compatibility therefore leaves the project unchanged and reports that the workflow release must be completed. The explicit `-SkipAiRules` recovery mode bypasses only this dependency preflight. After it passes, the command updates managed files (`.agents/skills/1c-workflow*`, `.agents/skills/product-docs`, `.agents/skills/itl-roctup-1c-data`, `.agents/skills/itl-vanessa-ui-mcp`, `.agents/skills/itl-remote-runner`, `.agents/skills/itl-remote-agent`, `.agents/skills/itl-performance`, command templates, `templates/`, and workflow docs), reconciles the native ITL surface for the active client, preserves local runtime/project state, records `workflowPackage` in `.agent-1c/dependency-lock.json`, populates immutable Vanessa Automation, ROCTUP, Vanessa UI MCP, and facade caches for the new pins, and runs pinned `update-ai-rules` unless `-SkipAiRules` is passed.
+Ask the active agent to update the ITL workflow or run the helper action directly. The command runs only from the `master` worktree. Before copying any managed file it requires the target source lock to contain an exact `aiRules1c` ref/commit with `compatibilityStatus=passed`; `pending`, missing, or malformed compatibility therefore leaves the project unchanged and reports that the workflow release must be completed. The explicit `-SkipAiRules` recovery mode bypasses only this dependency preflight. After it passes, the command updates managed files (`.agents/skills/1c-workflow*`, `.agents/skills/product-docs`, `.agents/skills/itl-user-guides`, `.agents/skills/itl-roctup-1c-data`, `.agents/skills/itl-vanessa-ui-mcp`, `.agents/skills/itl-remote-runner`, `.agents/skills/itl-remote-agent`, `.agents/skills/itl-performance`, command templates, `templates/`, and workflow docs), reconciles the native ITL surface for the active client, preserves local runtime/project state, records `workflowPackage` in `.agent-1c/dependency-lock.json`, populates immutable Vanessa Automation, ROCTUP, Vanessa UI MCP, and facade caches for the new pins, and runs pinned `update-ai-rules` unless `-SkipAiRules` is passed.
+
+For the first upgrade that adds the `itl-user-guides` directory to an installed project, use the [source-side updater](docs/itl-workflow/dependency-versions.md#первое-обновление) from the exact candidate. It includes the new directory in the same copy and rollback contract.
 
 Optional source overrides:
 

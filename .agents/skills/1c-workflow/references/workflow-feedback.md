@@ -31,11 +31,14 @@ JSON. Copy MCP replies from their exact `structuredContent`.
 1. `Prepare` checks the local setting and report fields. For `read-capabilities`,
    call `workflow_feedback` as returned and repeat `Prepare` with the result in
    `capabilities`. Return a local result when the tool is missing or disabled.
-2. For `read-target`, run the returned searches. Save the pages in
-   `searchPages` and `previousSearchPages` as objects with the input `cursor`
-   (empty for the first page) and `response`. Continue to an empty
-   `next_cursor`. Leave the receipt pending on limited coverage or read
-   failure. Read candidates with `read_ticket`, using `include_comments=true`
+2. For `read-target`, run the returned searches. In `searchPages` and
+   `previousSearchPages`, save each page as an object with the input `cursor`
+   (empty for the first page) and the complete search `structuredContent` as
+   `response`. Include `project_scope` even when `issues` is empty. Continue to
+   an empty `next_cursor`. On `search-incomplete` from missing page data, fetch
+   the full pages and repeat `Plan` with the same receipt. Leave the receipt
+   pending on limited coverage or read failure. Read candidates with
+   `read_ticket`, using `include_comments=true`
    and `include_attachments=false`. The helper checks `access_check=fresh`.
    Put results in `tickets` and `previousTickets`. For a suggestion, provide
    `issueId` and `ticket` after confirming a live semantic match. For

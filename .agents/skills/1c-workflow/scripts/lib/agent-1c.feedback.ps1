@@ -170,9 +170,13 @@ function Read-ItlFeedbackSearch {
     $ids = [Collections.Generic.List[int]]::new()
     foreach ($page in @($Pages)) {
         if (-not $page -or $page.response.ok -ne $true -or $page.response.read_view -ne 'index_snapshot' -or
-            $page.response.candidate_window_limited -eq $true -or [string]$page.cursor -cne $cursor -or
-            @($page.response.project_scope.project_ids).Count -ne 1 -or $page.response.project_scope.project_ids[0] -ne 931 -or
-            @($page.response.project_scope.unindexed_project_ids).Count -or @($page.response.project_scope.pending_project_ids).Count) {
+            $page.response.candidate_window_limited -eq $true -or [string]$page.cursor -cne $cursor) {
+            throw 'feedback:search-incomplete'
+        }
+        $scope = $page.response.project_scope
+        if ($scope.project_ids -isnot [array] -or $scope.project_ids.Count -ne 1 -or $scope.project_ids[0] -ne 931 -or
+            $scope.unindexed_project_ids -isnot [array] -or $scope.unindexed_project_ids.Count -ne 0 -or
+            $scope.pending_project_ids -isnot [array] -or $scope.pending_project_ids.Count -ne 0) {
             throw 'feedback:search-incomplete'
         }
         foreach ($issue in @($page.response.issues)) {
