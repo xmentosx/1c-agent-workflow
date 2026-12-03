@@ -2468,7 +2468,7 @@
       "gate": "targeted",
       "budgetSeconds": 300,
       "primaryTest": "tests/pester/HostDocumentManagement.Tests.ps1",
-      "paths": ["vibecoding1c-mcp-host/document-management-mcp/**", "vibecoding1c-mcp-host/document-management-host.ps1", "vibecoding1c-mcp-host/install-vibecoding1c-mcp-host.ps1"],
+      "paths": ["vibecoding1c-mcp-host/document-management-mcp/**", "vibecoding1c-mcp-host/document-management-host.ps1", "vibecoding1c-mcp-host/install-vibecoding1c-mcp-host.ps1", ".agents/skills/itl-user-guides/scripts/*"],
       "reuseInputPaths": ["scripts/host-test-runtime.ps1", "vibecoding1c-mcp-host/*.ps1"],
       "tests": ["tests/pester/HostDocumentManagement.Tests.ps1"]
     },
