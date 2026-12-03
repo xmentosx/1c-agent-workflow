@@ -12,6 +12,7 @@ from pathlib import Path
 import numpy as np
 import snowballstemmer
 
+import do_fragment
 from do_extract import FORMATS, MAX_FILE_BYTES
 from do_source import Attachment
 
@@ -274,15 +275,19 @@ class Store:
             results = []
             for key in page:
                 row = db.execute("""SELECT e.kind,e.text,e.location,d.name,d.link,d.path,d.complete,
-                                           f.id,f.name,f.status
+                                           f.id,f.name,f.status,f.extension,f.revision,d.id
                                     FROM entries e JOIN documents d ON e.doc=d.id
                                     LEFT JOIN files f ON e.file=f.id WHERE e.id=?""", (key,)).fetchone()
-                results.append({
+                result = {
                     "match": row[0], "snippet": row[1][:1000], "location": json.loads(row[2] or "null"),
                     "document": row[3], "navigation_link": row[4], "folder_path": json.loads(row[5]),
                     "folder_path_complete": bool(row[6]), "file_id": row[7], "file": row[8],
                     "extraction_status": row[9],
-                })
+                }
+                if row[0] == "text" and row[10] in do_fragment.FORMATS and result["location"]:
+                    result["fragment"] = do_fragment.reference(
+                        row[12], row[7], row[11], {"text": row[1], "location": result["location"]})
+                results.append(result)
             return results, offset + limit if offset + limit < len(ordered) else None, self.status(db)
 
 

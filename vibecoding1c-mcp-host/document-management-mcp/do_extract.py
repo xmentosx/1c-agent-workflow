@@ -189,7 +189,7 @@ def extract(extension, data):
     return {"status": "parse_error", "segments": []}
 
 
-if __name__ == "__main__":
+def limit_worker():
     # openpyxl optionally imports NumPy. Keep BLAS startup inside the parser's memory limit.
     for variable in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
         os.environ[variable] = "1"
@@ -198,6 +198,10 @@ if __name__ == "__main__":
 
         resource.setrlimit(resource.RLIMIT_AS, (400_000_000, 400_000_000))
         resource.setrlimit(resource.RLIMIT_CPU, (22, 23))
+
+
+if __name__ == "__main__":
+    limit_worker()
     if len(sys.argv) != 2 or sys.argv[1] not in FORMATS:
         sys.exit(2)
     original = sys.stdin.buffer.read(MAX_FILE_BYTES + 1)

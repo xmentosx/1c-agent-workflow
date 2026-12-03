@@ -18,10 +18,12 @@ from unittest.mock import patch
 import httpx
 from docx import Document
 from openpyxl import Workbook
+from PIL import Image
 from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
 from do_extract import MAX_FILE_BYTES, extract
+from do_figures import MAX_IMAGE_BYTES, illustration
 from do_service import EmbeddingError, Embeddings, Service, load_config
 from do_source import Attachment, Card, DMService, DOCUMENT, Folder, SourceDenied, SourceError, link_id
 from do_store import VECTOR_PROFILE, Store, pack_vector
@@ -39,12 +41,76 @@ def link_for(key):
     return "e1cib/data/Справочник.ВнутренниеДокументы?ref=" + ref
 
 
+WORD_STEP = "Откройте настройки контрольных показателей, как показано на рис. 2."
+PDF_STEP = "Set the project filter as shown in Figure 2."
+
+
+def picture(color):
+    output = io.BytesIO()
+    Image.new("RGB", (200, 80), color).save(output, "PNG")
+    output.seek(0)
+    return output
+
+
+def word_fixture(duplicate=False):
+    doc = Document()
+    doc.add_paragraph("Сначала откройте отчёт, см. рис. 1.")
+    doc.add_paragraph().add_run().add_picture(picture("blue"))
+    doc.add_paragraph("Рис. 1. Отчёт")
+    doc.add_paragraph(WORD_STEP)
+    doc.add_paragraph().add_run().add_picture(picture("red"))
+    doc.add_paragraph("Рис. 2. Настройки контрольных показателей")
+    doc.add_paragraph("Закройте окно.")
+    doc.add_paragraph("Измените правила группировки по исполнителям.")
+    doc.add_paragraph().add_run().add_picture(picture("green"))
+    doc.add_paragraph("Рис. 3. Группировка по исполнителям")
+    inline = doc.add_paragraph("Выберите профиль.")
+    inline.add_run().add_picture(picture("purple"))
+    table = doc.add_table(rows=1, cols=1)
+    table.cell(0, 0).text = "Переключите представление списка."
+    table.cell(0, 0).add_paragraph().add_run().add_picture(picture("orange"))
+    if duplicate:
+        doc.add_paragraph("Измените другой показатель.")
+        doc.add_paragraph().add_run().add_picture(picture("black"))
+        doc.add_paragraph("Рис. 2. Другой показатель")
+    output = io.BytesIO()
+    doc.save(output)
+    return output.getvalue()
+
+
+def pdf_fixture(duplicate=False, scan=False):
+    writer = PdfWriter()
+    page = writer.add_blank_page(555, 500)
+    font = DictionaryObject({NameObject("/Type"): NameObject("/Font"),
+                             NameObject("/Subtype"): NameObject("/Type1"),
+                             NameObject("/BaseFont"): NameObject("/Helvetica")})
+    page[NameObject("/Resources")] = DictionaryObject({
+        NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})
+    })
+    artwork = ("1 0 0 rg 36 340 78 46 re f 0 0 1 rg 150 340 91 46 re f "
+               "0 0 0 RG 114 361 m 150 361 l S 0 0.6 0 rg 305 340 150 46 re f")
+    text = (f"BT /F1 10 Tf 36 420 Td ({PDF_STEP}) Tj ET "
+            "BT /F1 10 Tf 305 420 Td (Update team settings.) Tj ET "
+            "BT /F1 8 Tf 155 350 Td (Callout) Tj ET "
+            "BT /F1 10 Tf 36 323 Td (Figure 2. Project filter.) Tj ET "
+            f"BT /F1 10 Tf 305 323 Td (Figure {'2' if duplicate else '3'}. Team settings.) Tj ET")
+    contents = DecodedStreamObject()
+    contents.set_data((artwork if scan else artwork + " 0 0 0 rg " + text).encode())
+    page[NameObject("/Contents")] = writer._add_object(contents)
+    output = io.BytesIO()
+    writer.write(output)
+    return output.getvalue()
+
+
 class FixtureSource:
     publication = BASE
 
     def __init__(self):
         self.body = "Положение о командировках. Регламент PR-45.".encode()
         self.version = "v1"
+        self.extension = "txt"
+        self.downloads = 0
+        self.download_denied = False
         self.card = Card(DOC_ID, "Внутренний регламент", link_for(DOC_ID), "child")
         self.visible = True
         self.fail = False
@@ -65,10 +131,13 @@ class FixtureSource:
         return {DOC_ID: self.card} if DOC_ID in keys else {}
 
     def files(self, card):
-        return {FILE_ID: Attachment(FILE_ID, "Служебное положение.txt", "txt",
+        return {FILE_ID: Attachment(FILE_ID, "Служебное положение." + self.extension, self.extension,
                                     self.version, self.version, len(self.body))}
 
     def download(self, expected, limit):
+        self.downloads += 1
+        if self.download_denied:
+            raise SourceDenied("access_denied")
         return self.body
 
 
@@ -180,6 +249,50 @@ class ServiceTests(unittest.TestCase):
                          "file_changed")
         self.assertEqual(self.service.status()["documents"], 0)
 
+    def test_fragment_provenance_and_live_access(self):
+        self.source.extension, self.source.body = "docx", word_fixture()
+        self.assertTrue(self.service.synchronize())
+        self.assertTrue(self.service.extract_batch())
+        hit = self.service.search('"настройки контрольных показателей"', "exact")["results"]
+        hit = next(result for result in hit if result["snippet"] == WORD_STEP)
+        options = {"navigation_link": hit["navigation_link"], "file_id": hit["file_id"],
+                   "fragment": hit["fragment"], "text_anchor": WORD_STEP}
+        result = self.service.read(**options)
+        self.assertEqual(result["illustration_status"], "ready")
+        self.assertEqual(result["segments"], [{"text": WORD_STEP, "location": {"paragraph": 4}}])
+        self.assertEqual(result["illustration"]["location"], hit["location"])
+        self.assertEqual(result["illustration"]["image_location"], {"paragraph": 5})
+        self.assertEqual(result["illustration"]["caption"], "Рис. 2. Настройки контрольных показателей")
+        self.source.download_denied = True
+        self.assertEqual(self.service.read(**options), {"status": "not_available"})
+        self.source.download_denied = False
+        self.source.visible = False
+        downloads = self.source.downloads
+        self.assertEqual(self.service.read(**options), {"status": "not_available"})
+        self.assertEqual(self.source.downloads, downloads)
+        self.source.visible = True
+        self.source.version = "v2"
+        self.assertEqual(self.service.read(**options), {"status": "file_changed"})
+        self.assertEqual(self.source.downloads, downloads)
+        self.assertIn("fragment", self.service.search("показатель", "exact")["results"][0])
+
+    def test_pdf_fragment_quote_and_failure_return_text(self):
+        self.source.extension, self.source.body = "pdf", pdf_fixture()
+        location = self.service.read(self.source.card.link, FILE_ID)["segments"][0]
+        options = {"navigation_link": self.source.card.link, "file_id": FILE_ID,
+                   "fragment": location["fragment"]}
+        self.assertEqual(self.service.read(**options)["illustration_status"], "anchor_required")
+        self.assertEqual(self.service.read(**options, text_anchor="wrong")["illustration_status"],
+                         "anchor_not_found")
+        ready = self.service.read(**options, text_anchor=PDF_STEP)
+        self.assertEqual(ready["illustration_status"], "ready")
+        self.assertEqual(ready["illustration"]["source_kind"], "page_crop")
+        with patch("do_service.illustration", return_value=("limit", None)):
+            partial = self.service.read(**options, text_anchor=PDF_STEP)
+            self.assertIn(PDF_STEP, partial["segments"][0]["text"])
+            self.assertEqual(partial["location"], {"page": 1})
+            self.assertEqual(partial["illustration_status"], "limit")
+
     def test_embedding_retry_and_reuse(self):
         self.service.synchronize()
         self.service.extract_batch()
@@ -284,6 +397,9 @@ class ServiceTests(unittest.TestCase):
                                    "руководства пользователей и инструкции по типовым продуктам",
                                    "При запросе продуктовой документации", "meaning", "exact", "next_offset"):
                         self.assertIn(phrase, search["description"])
+                    read = next(tool for tool in listed["tools"] if tool["name"] == "read_document")
+                    self.assertIn("сразу после связанного шага", read["description"])
+                    self.assertIn("fragment", read["inputSchema"]["properties"])
 
                 health = await rpc("tools/call", {"name": "health", "arguments": {}})
                 self.assertTrue(health["structuredContent"]["ok"])
@@ -302,6 +418,42 @@ class ServiceTests(unittest.TestCase):
                     "navigation_link": self.source.card.link,
                 }}, required_token)
                 self.assertEqual(card["structuredContent"]["status"], "ready")
+                if required_token is None:
+                    self.source.extension, self.source.body = "docx", word_fixture()
+                    self.source.version = "v2"
+                    self.service.synchronize()
+                    self.service.extract_batch()
+                    search = await rpc("tools/call", {"name": "search_documents", "arguments": {
+                        "query": '"настройки контрольных показателей"', "mode": "exact",
+                    }})
+                    self.assertEqual([block["type"] for block in search["content"]], ["text"])
+                    hit = next(hit for hit in search["structuredContent"]["results"] if hit["snippet"] == WORD_STEP)
+                    result = await rpc("tools/call", {"name": "read_document", "arguments": {
+                        "navigation_link": hit["navigation_link"], "file_id": hit["file_id"],
+                        "fragment": hit["fragment"], "text_anchor": WORD_STEP,
+                    }})
+                    figure = result["structuredContent"]["illustration"]
+                    self.assertNotIn("data", figure)
+                    block = result["content"][figure["content_index"]]
+                    self.assertEqual((block["type"], block["mimeType"]), ("image", "image/png"))
+                    self.assertTrue(base64.b64decode(block["data"]).startswith(b"\x89PNG"))
+                    self.source.extension, self.source.body = "pdf", pdf_fixture()
+                    self.source.version = "v3"
+                    self.service.synchronize()
+                    self.service.extract_batch()
+                    search = await rpc("tools/call", {"name": "search_documents", "arguments": {
+                        "query": '"set the project filter"', "mode": "exact",
+                    }})
+                    self.assertEqual([block["type"] for block in search["content"]], ["text"])
+                    hit = search["structuredContent"]["results"][0]
+                    result = await rpc("tools/call", {"name": "read_document", "arguments": {
+                        "navigation_link": hit["navigation_link"], "file_id": hit["file_id"],
+                        "fragment": hit["fragment"], "text_anchor": PDF_STEP,
+                    }})
+                    figure = result["structuredContent"]["illustration"]
+                    self.assertEqual(figure["location"], {"page": 1})
+                    self.assertEqual(figure["source_kind"], "page_crop")
+                    self.assertEqual(result["content"][figure["content_index"]]["type"], "image")
 
         asyncio.run(verify(TOKEN))
         asyncio.run(verify(None))
@@ -479,6 +631,39 @@ class ExtractionTests(unittest.TestCase):
         self.assertEqual(extract("pdf", pdf(password=True))["status"], "encrypted")
         self.assertEqual(extract("docx", b"invalid")["status"], "parse_error")
         self.assertEqual(extract("txt", b"x" * (MAX_FILE_BYTES + 1))["status"], "too_large")
+
+    def test_docx_picture_selection(self):
+        data = word_fixture()
+        cases = [
+            ({"paragraph": 4}, WORD_STEP, (255, 0, 0)),
+            ({"paragraph": 8}, "Измените правила группировки по исполнителям.", (0, 128, 0)),
+            ({"paragraph": 11}, "Выберите профиль.", (128, 0, 128)),
+            ({"table": 1, "row": 1, "column": 1}, "Переключите представление списка.", (255, 165, 0)),
+        ]
+        for location, anchor, color in cases:
+            with self.subTest(location=location):
+                status, figure = illustration("docx", data, location, anchor)
+                self.assertEqual(status, "ready")
+                with Image.open(io.BytesIO(base64.b64decode(figure["data"]))) as image:
+                    self.assertEqual(image.getpixel((1, 1)), color)
+        self.assertEqual(illustration("docx", data, {"paragraph": 7}, "Закройте окно."), ("no_match", None))
+        self.assertEqual(illustration("docx", word_fixture(duplicate=True), {"paragraph": 4}, WORD_STEP),
+                         ("ambiguous", None))
+
+    def test_pdf_compound_figure_excludes_neighbor_column(self):
+        location = {"page": 1}
+        status, figure = illustration("pdf", pdf_fixture(), location, PDF_STEP)
+        self.assertEqual(status, "ready")
+        self.assertLess(figure["bounds_pt"][2], 305)
+        pixels = base64.b64decode(figure["data"])
+        self.assertLessEqual(len(pixels), MAX_IMAGE_BYTES)
+        with Image.open(io.BytesIO(pixels)) as image:
+            colors = set(image.get_flattened_data())
+        self.assertIn((255, 0, 0), colors)
+        self.assertIn((0, 0, 255), colors)
+        self.assertNotIn((0, 153, 0), colors)
+        self.assertEqual(illustration("pdf", pdf_fixture(duplicate=True), location, PDF_STEP), ("ambiguous", None))
+        self.assertEqual(illustration("pdf", pdf_fixture(scan=True), location, PDF_STEP), ("no_text", None))
 
     def test_legacy_excel(self):
         fixture = Path(__file__).with_name("fixtures") / "sample.xls"
