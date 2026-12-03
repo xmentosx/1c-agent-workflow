@@ -237,6 +237,25 @@ Describe 'Installed workflow feedback' {
         (Invoke-FeedbackFixture $Root Pending $null).receipts.Count | Should -Be 0
     }
 
+    It 'keeps the receipt pending until the empty search page proves project coverage' {
+        $prepared = Invoke-FeedbackFixture $Root Prepare @{capabilities=$Caps} (New-FeedbackHandoff $Root)
+        $prepared.status | Should -Be 'read-target'
+        $page = New-FeedbackPage
+        $scope = $page.response.project_scope
+        $page.response.Remove('project_scope')
+        $data = @{capabilities=$Caps; searchPages=@($page)}
+        $incomplete = Invoke-FeedbackFixture $Root Plan $data -Id $prepared.receipt
+        $incomplete.reason | Should -Be 'search-incomplete'
+        $incomplete.PSObject.Properties['operation'] | Should -BeNullOrEmpty
+        (Invoke-FeedbackFixture $Root Plan @{capabilities=$Caps} -Id $prepared.receipt).status | Should -Be 'read-target'
+
+        $page.response.project_scope = $scope
+        $plan = Invoke-FeedbackFixture $Root Plan $data -Id $prepared.receipt
+        $plan.status | Should -Be 'write-plan'
+        $plan.receipt | Should -BeExactly $prepared.receipt
+        $plan.operation.arguments.action | Should -BeExactly 'create'
+    }
+
     It 'expires receipts in UTC even when sending is disabled and preserves the handoff' {
         $report = New-FeedbackHandoff $Root
         $prepared = Invoke-FeedbackFixture $Root Prepare @{capabilities=$Caps} $report
