@@ -1687,7 +1687,13 @@ def create_mcp() -> Tuple[Any, ProductDocsService]:
         cursor: int = 0,
         max_chars: int = DEFAULT_PAGE_MAX_CHARS,
     ):
-        """Read a live page by ID or BookStack URL, including unindexed pages. Narrow with query/heading; follow next_cursor. Use max_chars=0 only for explicit full reads."""
+        """Read a live page by ID or BookStack URL, including unindexed pages.
+
+        Narrow with query/heading and follow next_cursor. Use max_chars=0 only for explicit full reads.
+        For how-to answers, use format="markdown". If the returned excerpt includes an original
+        illustration that helps the user follow a step, embed it immediately after that step as
+        ![caption](image_url) using the returned image URL. Cite the source page.
+        """
         try:
             result = service.read_page(
                 page_id=page_id,
