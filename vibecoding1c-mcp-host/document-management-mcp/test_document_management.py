@@ -113,6 +113,8 @@ class ServiceTests(unittest.TestCase):
         self.assertTrue(self.service.synchronize())
         self.assertEqual(self.source.folder_calls, 1)
         self.assertTrue(self.service.extract_batch())
+        self.assertEqual(self.service.search("командировка")["mode"], "exact")
+        self.assertEqual(self.embeddings.calls, 0)
         self.assertTrue(self.service.embed_batch())
         result = self.service.search("как оформить служебную поездку")
         self.assertEqual(result["mode"], "meaning")

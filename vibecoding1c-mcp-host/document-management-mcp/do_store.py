@@ -201,6 +201,13 @@ class Store:
                               SELECT id,?,?,? FROM entries WHERE id=? AND kind='text'""",
                            [(VECTOR_PROFILE, digest, data, entry) for entry, digest, data in values])
 
+    def has_search_vectors(self):
+        with self.connect() as db:
+            return bool(db.execute("""SELECT EXISTS(
+                SELECT 1 FROM vectors v JOIN entries e ON e.id=v.entry
+                WHERE v.profile=? AND e.kind='text'
+            )""", (VECTOR_PROFILE,)).fetchone()[0])
+
     def status(self, db=None):
         if db is None:
             with self.connect() as current:

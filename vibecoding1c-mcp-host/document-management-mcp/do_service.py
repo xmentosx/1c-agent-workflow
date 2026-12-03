@@ -246,7 +246,7 @@ class Service:
             return {**self.status(), "requested_mode": mode, "mode": "exact",
                     "results": [], "next_offset": None}
         vector = None
-        if mode == "meaning" and self.store.status()["semantic"]["ready_segments"]:
+        if mode == "meaning" and self.store.has_search_vectors():
             try:
                 vector = self.embeddings.query(query)
             except EmbeddingError:
