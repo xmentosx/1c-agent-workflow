@@ -226,7 +226,7 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(self.service.status()["documents"], 0)
         self.assertFalse(self.service.search("командировка", "exact")["results"])
 
-    def test_http_tool_admission(self):
+    def test_http_metadata_and_tool_admission(self):
         self.service.synchronize()
         self.service.extract_batch()
 
@@ -247,6 +247,23 @@ class ServiceTests(unittest.TestCase):
                         return reply.json()["result"]
                     return next(json.loads(line[6:])["result"] for line in reply.text.splitlines()
                                 if line.startswith("data: ") and '"result"' in line)
+
+                if required_token is None:
+                    initialized = await rpc("initialize", {
+                        "protocolVersion": "2025-03-26",
+                        "capabilities": {},
+                        "clientInfo": {"name": "metadata-test", "version": "1"},
+                    })
+                    instructions = initialized["instructions"]
+                    for phrase in ("search_documents", "read_document", "PM4, PM5 или обеим",
+                                   "Если линейку подтвердить не удалось", "навигационную ссылку"):
+                        self.assertIn(phrase, instructions)
+                    listed = await rpc("tools/list", {})
+                    search = next(tool for tool in listed["tools"] if tool["name"] == "search_documents")
+                    for phrase in ("корпоративного 1С:Документооборота", "выдан доступ этому MCP",
+                                   "руководства пользователей и инструкции по типовым продуктам",
+                                   "При запросе продуктовой документации", "meaning", "exact", "next_offset"):
+                        self.assertIn(phrase, search["description"])
 
                 health = await rpc("tools/call", {"name": "health", "arguments": {}})
                 self.assertTrue(health["structuredContent"]["ok"])

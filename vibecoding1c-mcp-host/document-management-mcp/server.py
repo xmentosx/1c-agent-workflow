@@ -17,6 +17,15 @@ from do_service import Service, load_config
 
 ANNOTATIONS = {"readOnlyHint": True, "destructiveHint": False}
 LOG = logging.getLogger("document-management-mcp")
+INSTRUCTIONS = (
+    "Этот MCP ищет по документам и вложениям корпоративного 1С:Документооборота, "
+    "к которым ему выдан доступ. Здесь есть руководства пользователей и инструкции по типовым продуктам. "
+    "Если нужна документация по продукту или ответ о работе с продуктом по документации, "
+    "обязательно выполни поиск через search_documents. При необходимости прочитай файл через read_document. "
+    "По содержанию каждого используемого источника определи, к какой линейке он относится: PM4, PM5 или обеим. "
+    "Если линейку подтвердить не удалось, явно укажи это. "
+    "Ответь по существу вопроса и дай навигационную ссылку на карточку 1С:ДО для каждого использованного источника."
+)
 
 
 def create_mcp(service, token, sync_interval=300, background=True):
@@ -45,7 +54,9 @@ def create_mcp(service, token, sync_interval=300, background=True):
                 job.cancel()
             await asyncio.gather(*jobs, return_exceptions=True)
 
-    mcp = FastMCP("itl-document-management-mcp", stateless_http=True, lifespan=lifespan)
+    mcp = FastMCP(
+        "itl-document-management-mcp", instructions=INSTRUCTIONS, stateless_http=True, lifespan=lifespan,
+    )
     read_slots = asyncio.Semaphore(3)
 
     async def invoke(method, **arguments):
@@ -74,7 +85,13 @@ def create_mcp(service, token, sync_interval=300, background=True):
 
     @mcp.tool(annotations=ANNOTATIONS)
     async def search_documents(query: str, mode: str = "meaning", limit: int = 10, offset: int = 0):
-        """Search internal documents and attached files. Modes: meaning or exact. Quote a literal phrase. Follow next_offset for more matches."""
+        """Поиск по документам и вложениям корпоративного 1С:Документооборота, к которым выдан доступ этому MCP.
+
+        Здесь есть руководства пользователей и инструкции по типовым продуктам.
+        При запросе продуктовой документации обязательно используй этот инструмент.
+        Режим meaning ищет по смыслу и используется по умолчанию. Режим exact подходит для точных совпадений.
+        Для буквальной фразы используй кавычки. Чтобы получить следующую страницу, передай next_offset как offset.
+        """
         return await invoke(service.search, query=query, mode=mode, limit=limit, offset=offset)
 
     @mcp.tool(annotations=ANNOTATIONS)
