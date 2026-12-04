@@ -915,8 +915,12 @@ services:
             $good = '{"schema_version":"4.1","tool":"docsearch","outcome":"ok","generation":"published","total":1,"returned":1,"results":[{"doc_id":"HTTPConnection.html#0","citation":{"name":"HTTPСоединение"},"snippets":["HTTPСоединение (HTTPConnection)"]}]}'
             $script:NativeDocsResponse = @{ isError = $false; content = @(@{ type = 'text'; text = $good }) }
             { Assert-BetaDocsFunctionalCall -Url 'http://direct/mcp' -NativeResponse -ExpectedGeneration published } | Should -Not -Throw
+            $current = $good.Replace('"schema_version":"4.1"', '"schema_version":"4.2","status":"indexing"')
+            $script:NativeDocsResponse.content[0].text = $current
+            { Assert-BetaDocsFunctionalCall -Url 'http://direct/mcp' -NativeResponse -ExpectedGeneration published } | Should -Not -Throw
             { Assert-BetaDocsFunctionalCall -Url 'http://direct/mcp' -NativeResponse -ExpectedGeneration stale } | Should -Throw '*generation*'
             foreach ($invalid in @(
+                $current.Replace('"returned":1', '"returned":0'),
                 $good.Replace('"outcome":"ok"', '"outcome":"not_found"'),
                 $good.Replace('"outcome":"ok"', '"outcome":"ok","error":{"code":"timeout"}'),
                 $good.Replace('"returned":1', '"returned":0'),
