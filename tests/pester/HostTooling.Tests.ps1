@@ -4811,6 +4811,43 @@ services:
         }
     }
 
+    It "waits for a retained Templates migration before admitting the existing corpus" -Tag ForwardCutover {
+        $configPath = Join-Path $TestDrive 'templates readiness.json'
+        @{ schemaVersion = 1; stateRoot = $TestDrive } | ConvertTo-Json | Set-Content $configPath -Encoding UTF8
+        & {
+            . $McpHostPath -Action status -ConfigPath $configPath *> $null
+            $script:TemplatesReadyCalls = 0
+            function Invoke-WebRequest {
+                $script:TemplatesReadyCalls++
+                $body = @{
+                    state = 'ready'
+                    embedding = @{ model = 'qwen/qwen3-embedding-8b'; backend = 'api'; dimensions = 4096; fallback = $false }
+                    collections = @{ templates = 2373; memories = 526 }
+                    index_pending = @{ count = 0 }
+                    retrieval = @{
+                        templates_collection = @{ embedding_identity_matches = $true }
+                        memories_collection = @{ embedding_identity_matches = $true }
+                    }
+                }
+                switch ($script:TemplatesReadyCalls) {
+                    1 { return @{ StatusCode = 503; Content = '{"state":"index_recovery"}' } }
+                    2 { $body.index_pending.count = 206 }
+                    3 { $body.collections.memories = 525 }
+                    4 { $body.embedding.dimensions = 768 }
+                }
+                return @{ StatusCode = 200; Content = ($body | ConvertTo-Json -Depth 6) }
+            }
+            function Start-Sleep {}
+            $context = @{
+                serverId = 'templates'; configId = ''; retainedIndex = $true
+                runtime = @{ hostPort = 18000; embeddingModel = 'qwen/qwen3-embedding-8b' }
+                oldIndexReady = @{ collections = @{ templates = 2373; memories = 526 }; embedding = @{ dimensions = 4096 } }
+            }
+            Wait-BetaFreshIndexReady -Context $context -TimeoutSeconds 20
+            $script:TemplatesReadyCalls | Should -Be 5
+        }
+    }
+
     It "waits through Docs HTTP 200 indexing and qualifies only the completed native corpus" -Tag ForwardCutover {
         $configPath = Join-Path $TestDrive 'docs readiness.json'
         @{ schemaVersion = 1; stateRoot = $TestDrive } | ConvertTo-Json | Set-Content $configPath -Encoding UTF8
