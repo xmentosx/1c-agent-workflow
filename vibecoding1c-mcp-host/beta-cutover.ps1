@@ -1055,8 +1055,16 @@ function Invoke-BetaCutover {
         $stateChanged = $false
         try {
             if ((Get-McpStorageSettings $Config).enabled -and -not $ForwardOnly) {
-                $snapshotPeak=Get-McpStorageMountedPeak -ContainerName ([string]$context.old.containerName)
-                if ($context.serverId -eq 'graph') { $snapshotPeak+=Get-McpStorageMountedPeak -ContainerName ([string]$context.old.containerName+'-neo4j') -HelperImage ([string]$context.runtime.image) }
+                if ($retainedIndex -and $context.serverId -in @('code','graph')) {
+                    $snapshotPeak=0L
+                    foreach ($containerMounts in @(Get-RetainedIndexMounts -Config $Config -Context $context | Group-Object oldContainer)) {
+                        $helperImage=if ($containerMounts.Name -eq ([string]$context.old.containerName+'-neo4j')) { [string]$context.runtime.image } else { '' }
+                        $snapshotPeak+=Get-McpStorageMountedPeak -ContainerName $containerMounts.Name -MountDestinations @($containerMounts.Group.destination) -HelperImage $helperImage
+                    }
+                } else {
+                    $snapshotPeak=Get-McpStorageMountedPeak -ContainerName ([string]$context.old.containerName)
+                    if ($context.serverId -eq 'graph') { $snapshotPeak+=Get-McpStorageMountedPeak -ContainerName ([string]$context.old.containerName+'-neo4j') -HelperImage ([string]$context.runtime.image) }
+                }
                 Assert-McpStorageAdmission -Config $Config -PeakBytes $snapshotPeak
             }
             $oldStopped = $true
