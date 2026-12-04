@@ -5380,6 +5380,28 @@ services:
         }
     }
 
+    It "resolves each tracked Code release against its own shared package" -Tag HostOwnerRepair {
+        $configPath = Join-Path $TestDrive 'release package config.json'
+        $distribution = Join-Path $TestDrive 'поставка Code с пробелом'
+        @{schemaVersion=1;hostId='fixture';stateRoot=(Join-Path $TestDrive 'state')} | ConvertTo-Json | Set-Content -LiteralPath $configPath -Encoding UTF8
+        & {
+            . $McpHostPath -Action status -ConfigPath $configPath *> $null
+            function Get-DistributionRoot { return $distribution }
+            $legacy = Get-HostCodeRepairPackage
+            $old = @{manifestPath='releases/old-code/vibecoding1c-mcp.manifest.json'}
+            $new = @{manifestPath='releases/new-code/vibecoding1c-mcp.manifest.json'}
+            $releaseRoot = Join-Path $distribution 'releases/new-code'
+            $null = New-Item -ItemType Directory -Path $releaseRoot -Force
+            $packagePath = Join-Path $releaseRoot 'shared-package.json'
+            [IO.File]::WriteAllText($packagePath, '{"id":"next-code","qualification":"qualifications/next/xsd-v4/proof.json"}')
+            (Get-HostCodeRepairPackage -Config @{} -Server $old).qualification | Should -Be $legacy.qualification
+            (Get-HostCodeRepairPackage -Config @{} -Server $new).qualification | Should -Be 'qualifications/next/xsd-v4/proof.json'
+            [IO.File]::WriteAllText($packagePath, '{invalid')
+            { Get-HostCodeRepairPackage -Config @{} -Server $new } | Should -Throw
+            (Get-HostCodeRepairPackage -Config @{} -Server $old).qualification | Should -Be $legacy.qualification
+        }
+    }
+
     It "selects the shared package's own XSD directory and requires its declared role rights proof" -Tag HostOwnerRepair {
         $configPath=Join-Path $TestDrive 'rights repair config.json'
         $repairState=Join-Path $TestDrive 'права роли Code с пробелом'
