@@ -4906,6 +4906,43 @@ services:
         }
     }
 
+    It "waits for new Docs corpora while the existing generation answers ready" -Tag ForwardCutover {
+        $configPath = Join-Path $TestDrive 'new docs corpus.json'
+        @{ schemaVersion = 1; stateRoot = $TestDrive } | ConvertTo-Json | Set-Content $configPath -Encoding UTF8
+        & {
+            . $McpHostPath -Action status -ConfigPath $configPath *> $null
+            $script:DocsCorpusPolls = 0
+            function Invoke-WebRequest {
+                $script:DocsCorpusPolls++
+                $body = @{
+                    status = 'ready'; documents = 25536; generation = 'old'
+                    corpora = @(@{ corpus = '1c-syntax-assistant'; documents = 24578 })
+                }
+                switch ($script:DocsCorpusPolls) {
+                    2 { $body.rebuild = @{ state = 'indexing'; progress = @{ phase = 'reading' } } }
+                    3 { $body.corpora += @{ corpus = '1c-diagnostics'; documents = 0 } }
+                    4 {
+                        $body.generation = 'new'
+                        $body.documents = 25909
+                        $body.corpora += @{ corpus = '1c-diagnostics'; documents = 372 }
+                    }
+                }
+                return @{ StatusCode = 200; Content = ($body | ConvertTo-Json -Depth 6) }
+            }
+            function Start-Sleep {}
+            $context = @{
+                serverId = 'docs'; configId = ''; retainedIndex = $true
+                runtime = @{ hostPort = 18000 }
+                betaServer = @{ requiredCorpora = @('1c-diagnostics') }
+            }
+            Wait-BetaFreshIndexReady -Context $context -TimeoutSeconds 20
+            $script:DocsCorpusPolls | Should -Be 4
+            (ConvertFrom-DocsReadyState -Value @{
+                status = 'ready'; documents = 25536; generation = 'old'; rebuild = @{ state = 'indexing' }
+            }).running | Should -BeTrue
+        }
+    }
+
     It "restores retained data before restarting the accepted service on <FailureStage> failure" -Tag StableCutover -TestCases @(@{ FailureStage = 'start' }, @{ FailureStage = 'contract' }, @{ FailureStage = 'public' }) {
         param($FailureStage)
         $configPath = Join-Path $TestDrive ('retained-rollback-' + $FailureStage + '.json')

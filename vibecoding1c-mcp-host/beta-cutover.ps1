@@ -751,7 +751,11 @@ function ConvertFrom-DocsReadyState {
     $status = [string](Get-ObjectValue -Object $Value -Name "status" -Default "")
     if (-not $status -or $status -in @("error", "failed", "degraded")) { throw "Docs native index status is invalid or failed: '$status'." }
     if ($status -eq "ready" -and ([long](Get-ObjectValue -Object $Value -Name "documents" -Default 0) -le 0 -or -not [string](Get-ObjectValue -Object $Value -Name "generation" -Default ""))) { throw "Docs ready response has no published corpus." }
-    return [pscustomobject]@{ running = ($status -ne "ready"); phase = $status; ready = $Value }
+    $rebuild = Get-ObjectValue -Object $Value -Name "rebuild" -Default $null
+    $rebuildState = [string](Get-ObjectValue -Object $rebuild -Name "state" -Default "")
+    if ($rebuildState -in @("error", "failed", "degraded")) { throw "Docs native index rebuild failed: '$rebuildState'." }
+    $phase = if ($rebuildState -eq "indexing") { $rebuildState } else { $status }
+    return [pscustomobject]@{ running = ($phase -ne "ready"); phase = $phase; ready = $Value }
 }
 
 function Wait-BetaFreshIndexReady {
@@ -773,6 +777,14 @@ function Wait-BetaFreshIndexReady {
                 if ($Context.serverId -eq "docs") {
                     $docsActivity = ConvertFrom-DocsReadyState -Value $ready
                     if ($docsActivity.running) { throw "Docs is serving while its index is still being built ($($docsActivity.phase))." }
+                    $candidate = Get-ObjectValue -Object $Context -Name "betaServer" -Default $null
+                    $requiredCorpora = @(As-Array (Get-ObjectValue -Object $candidate -Name "requiredCorpora" -Default @()))
+                    if ($requiredCorpora.Count) {
+                        $publishedCorpora = @(As-Array (Get-ObjectValue -Object $ready -Name "corpora" -Default @()))
+                        $publishedNames = @($publishedCorpora | Where-Object { [long]$_.documents -gt 0 } | ForEach-Object { [string]$_.corpus })
+                        $missing = @($requiredCorpora | Where-Object { $_ -cnotin $publishedNames })
+                        if ($missing.Count) { throw "Docs has not published the required corpora: $($missing -join ', ')." }
+                    }
                 }
                 if ($freshGlobalIndex) {
                     if ($Context.serverId -eq "ssl" -and [string]$ready.state -ne "ready") { throw "SSL Qwen index is not ready." }
