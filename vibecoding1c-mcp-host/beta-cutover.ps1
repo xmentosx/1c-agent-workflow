@@ -760,7 +760,8 @@ function Wait-BetaFreshIndexReady {
     $freshGlobalIndex = [bool](Get-ObjectValue -Object $Context -Name "freshGlobalIndex" -Default $false)
     $forwardIndex = [bool](Get-ObjectValue -Object $Context -Name "forwardOnly" -Default $false) -and $Context.serverId -in @("code", "graph")
     $versionChange = [bool](Get-ObjectValue -Object $Context -Name "retainedVersionChange" -Default $false)
-    if ($Context.serverId -notin @("docs", "ssl") -and -not $freshProjectIndex -and -not $freshGlobalIndex -and -not $forwardIndex -and -not $versionChange) { return }
+    $retainedTemplates = $Context.serverId -eq "templates" -and [bool](Get-ObjectValue -Object $Context -Name "retainedIndex" -Default $false) -and -not $freshGlobalIndex
+    if ($Context.serverId -notin @("docs", "ssl") -and -not $freshProjectIndex -and -not $freshGlobalIndex -and -not $forwardIndex -and -not $versionChange -and -not $retainedTemplates) { return }
     $url = "http://localhost:$($Context.runtime.hostPort)/ready"
     $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
     $lastError = ""
@@ -779,13 +780,15 @@ function Wait-BetaFreshIndexReady {
                         if ([string]$ready.embedding.model -ne [string]$Context.runtime.embeddingModel -or [string]$ready.embedding.backend -eq "local") { throw "Docs ready index does not use the selected remote embedding model." }
                         if ([long]$ready.documents -lt [long]$Context.oldIndexReady.documents) { throw "Docs Qwen index lost documents." }
                     }
-                    if ($Context.serverId -eq "templates") {
-                        if ([string]$ready.state -ne "ready" -or [string]$ready.embedding.model -ne [string]$Context.runtime.embeddingModel -or [string]$ready.embedding.backend -eq "cpu") { throw "Templates Qwen index is not ready with the selected remote model." }
-                        foreach ($kind in @("templates", "memories")) {
-                            if ([long](Get-ObjectValue -Object $ready.collections -Name $kind -Default 0) -lt [long](Get-ObjectValue -Object $Context.oldIndexReady.collections -Name $kind -Default 0)) { throw "Templates Qwen index lost '$kind' rows." }
-                        }
-                        if ([long]$ready.index_pending.count -ne 0 -or $ready.retrieval.templates_collection.embedding_identity_matches -ne $true -or $ready.retrieval.memories_collection.embedding_identity_matches -ne $true) { throw "Templates Qwen vector collections are not fully indexed." }
+                }
+                if ($Context.serverId -eq "templates" -and ($freshGlobalIndex -or $retainedTemplates)) {
+                    if ([string]$ready.state -ne "ready" -or [string]$ready.embedding.model -ne [string]$Context.runtime.embeddingModel -or [string]$ready.embedding.backend -eq "cpu") { throw "Templates Qwen index is not ready with the selected remote model." }
+                    if ($retainedTemplates -and ([long]$ready.embedding.dimensions -ne [long]$Context.oldIndexReady.embedding.dimensions -or $ready.embedding.fallback -ne $false)) { throw "Templates retained index embedding identity changed." }
+                    foreach ($kind in @("templates", "memories")) {
+                        if ([long](Get-ObjectValue -Object $ready.collections -Name $kind -Default -1) -lt [long](Get-ObjectValue -Object $Context.oldIndexReady.collections -Name $kind -Default 0)) { throw "Templates Qwen index lost '$kind' rows." }
                     }
+                    $pending = Get-ObjectValue -Object $ready.index_pending -Name "count" -Default -1
+                    if ([long]$pending -ne 0 -or $ready.retrieval.templates_collection.embedding_identity_matches -ne $true -or $ready.retrieval.memories_collection.embedding_identity_matches -ne $true) { throw "Templates Qwen vector collections are not fully indexed." }
                 }
                 if ($freshProjectIndex -or $forwardIndex -or $versionChange) {
                     $activity = Get-BetaConfigurationIndexActivity -ServerId $Context.serverId -Url ([string]$Context.runtime.url)
@@ -814,7 +817,7 @@ function Wait-BetaCandidateReady {
     $deadline = (Get-Date).AddSeconds($budgetSeconds)
     $connection = Wait-HostMcpReadyConnection -Url ([string]$Context.runtime.url) -ServerId $Context.serverId -ConfigId $Context.configId -TimeoutSeconds $budgetSeconds -RetrySeconds 10
     Close-HostMcpConnection -Connection $connection
-    $freshIndexBudgetSeconds = if ($Context.serverId -eq "docs" -or [bool](Get-ObjectValue -Object $Context -Name "freshProjectIndex" -Default $false) -or [bool](Get-ObjectValue -Object $Context -Name "forwardOnly" -Default $false) -or [bool](Get-ObjectValue -Object $Context -Name "retainedVersionChange" -Default $false)) {
+    $freshIndexBudgetSeconds = if ($Context.serverId -in @("docs", "templates") -or [bool](Get-ObjectValue -Object $Context -Name "freshProjectIndex" -Default $false) -or [bool](Get-ObjectValue -Object $Context -Name "forwardOnly" -Default $false) -or [bool](Get-ObjectValue -Object $Context -Name "retainedVersionChange" -Default $false)) {
         [int][Math]::Max(1, [Math]::Ceiling(($deadline - (Get-Date)).TotalSeconds))
     } else { 7200 }
     Wait-BetaFreshIndexReady -Context $Context -TimeoutSeconds $freshIndexBudgetSeconds
@@ -989,10 +992,10 @@ function Invoke-BetaPreflight {
     $oldIndexActivity = Get-BetaConfigurationIndexActivity -ServerId $TargetServerId -Url $oldDirectUrl
     if ($null -ne $oldIndexActivity -and $oldIndexActivity.running) { throw "Stable '$TargetServerId' configId '$TargetConfigId' is indexing ($($oldIndexActivity.phase)); cutover would interrupt it." }
     $oldIndexReady = $null
-    if ($context.freshGlobalIndex -and $TargetServerId -in @("docs", "templates")) {
+    if (($context.freshGlobalIndex -and $TargetServerId -eq "docs") -or ($TargetServerId -eq "templates" -and ($context.freshGlobalIndex -or $context.retainedIndex))) {
         $oldIndexReady = Invoke-RestMethod -Uri ($oldDirectUrl -replace '/mcp/?$', '/ready') -TimeoutSec 20
         if ($TargetServerId -eq "docs" -and ([string]$oldIndexReady.status -ne "ready" -or [long]$oldIndexReady.documents -le 0)) { throw "Accepted Docs corpus is not ready for comparison." }
-        if ($TargetServerId -eq "templates" -and ([string]$oldIndexReady.state -ne "ready" -or [long]$oldIndexReady.collections.templates -le 0)) { throw "Accepted Templates corpus is not ready for comparison." }
+        if ($TargetServerId -eq "templates" -and ([string]$oldIndexReady.state -ne "ready" -or [long]$oldIndexReady.collections.templates -le 0 -or ($context.retainedIndex -and -not $context.freshGlobalIndex -and [long]$oldIndexReady.embedding.dimensions -le 0))) { throw "Accepted Templates corpus is not ready for comparison." }
     }
     Write-Host "Beta preflight passed: server=$TargetServerId configId=$TargetConfigId oldTools=$($oldTools.Count) publicName=$($context.old.name) publicUrl=$($context.old.url) betaImage=$($context.runtime.image)"
     return [pscustomobject]@{ context = $context; oldTools = $oldTools; oldPublicTools = $oldPublicTools; oldIndexActivity = $oldIndexActivity; oldIndexReady = $oldIndexReady }
