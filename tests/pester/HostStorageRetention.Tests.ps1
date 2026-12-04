@@ -14,6 +14,27 @@ Describe 'MCP storage owner retention' {
         {Get-McpStorageSettings @{storageRetention=@{minimumAgeDays=1}}}|Should -Throw '*fourteen days*'
     }
 
+    It 'sizes a retained snapshot without walking writable 1C source mounts' {
+        $script:MeasuredSnapshotMounts=@()
+        Mock Invoke-McpStorageDocker {
+            param($Arguments)
+            if($Arguments[0] -eq 'inspect'){
+                @{'image'='candidate';mounts=@(
+                    @{Type='bind';Destination='/app/code';Source='E:/ERP Cyrillic source';RW=$true}
+                    @{Type='bind';Destination='/app/metadata';Source='E:/ERP metadata';RW=$true}
+                    @{Type='volume';Destination='/app/chroma_db';Name='accepted-code-index';RW=$true}
+                )}|ConvertTo-Json -Depth 6 -Compress
+            }elseif($Arguments[0] -eq 'run'){
+                $script:MeasuredSnapshotMounts+=@($Arguments|Where-Object {$_ -like 'type=*'})
+                '1000'
+            }
+        }
+        Mock Get-HostContainerPublishState { 'missing' }
+        Get-McpStorageMountedPeak -ContainerName 'accepted-code' -MountDestinations '/app/chroma_db' | Should -Be 1100
+        $script:MeasuredSnapshotMounts | Should -Be 'type=volume,source=accepted-code-index,target=/index,readonly'
+        {Get-McpStorageMountedPeak -ContainerName 'accepted-code' -MountDestinations '/data'} | Should -Throw '*Cannot estimate retained snapshot mount*'
+    }
+
     It 'retains latest, recent, pinned and failed transitions, selecting only old accepted data' {
         $now=[datetime]'2026-11-02T12:00:00Z'
         $entries=@(0..6|ForEach-Object {@{service='pm5/code';acceptedAt=$now.AddDays(-30-$_).ToString('o');status='accepted';qualification='native-cutover-and-control-restart';pinned=($_ -eq 3)}})
