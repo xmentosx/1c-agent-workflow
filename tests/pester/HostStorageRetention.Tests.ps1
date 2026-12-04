@@ -359,7 +359,8 @@ Describe 'MCP storage owner retention' {
         $compose=Join-Path $cfg.stateRoot 'configs/pm5/runtime/itl-pm5-graph/docker-compose.yml'
         New-Item -ItemType Directory -Path (Split-Path $compose) -Force|Out-Null
         Write-Text $compose "services:`n  graph:`n    image: itl/compose:1`n    volumes:`n      - itl-compose-vol:/data`nvolumes:`n  itl-compose-vol: {}`n"
-        $old='2026-10-01T00:00:00Z';$recent='2026-11-20T00:00:00Z'
+        $now=[datetime]::UtcNow
+        $old=$now.AddDays(-50).ToString('o');$recent=$now.AddDays(-1).ToString('o')
         $anonymous=@('a','b','c'|ForEach-Object {$_*64})
         function Read-HostState {param($Config);return @{servers=@()}}
         function Get-McpStorageContainers {return @([pscustomobject]@{id='run-id';name='itl-run';image='sha256:used';running=$true;mounts=@(@{Type='volume';Name=$anonymous[2]})})}
@@ -367,7 +368,7 @@ Describe 'MCP storage owner retention' {
             [pscustomobject]@{name=$anonymous[0];driver='local';createdAt=$old},
             [pscustomobject]@{name=$anonymous[1];driver='local';createdAt=$recent},
             [pscustomobject]@{name=$anonymous[2];driver='local';createdAt=$old},
-            [pscustomobject]@{name='itl-exp-data';driver='local';createdAt='2026-10-21T10:00:00+03:00'},
+            [pscustomobject]@{name='itl-exp-data';driver='local';createdAt=([datetimeoffset]$now.AddDays(-30)).ToOffset([timespan]::FromHours(3)).ToString('o')},
             [pscustomobject]@{name='itl-new-data';driver='local';createdAt=$recent},
             [pscustomobject]@{name='itl-snap-vol';driver='local';createdAt=$old},
             [pscustomobject]@{name='itl-compose-vol';driver='local';createdAt=$old},
@@ -380,14 +381,14 @@ Describe 'MCP storage owner retention' {
             (New-ImageFixture 'sha256:base' @('itl/g3-base:1') @('l1','l2')),
             (New-ImageFixture 'sha256:dangling'),
             (New-ImageFixture 'sha256:old' @('itl/old:1','itl/old:2')),
-            (New-ImageFixture 'sha256:recent' @('itl/recent:1') -Created '2026-11-20T00:00:00Z'),
+            (New-ImageFixture 'sha256:recent' @('itl/recent:1') -Created $recent),
             (New-ImageFixture 'sha256:snap' @('itl/snap:1')),
             (New-ImageFixture 'sha256:proxy' @('itl/proxy:1')),
             (New-ImageFixture 'sha256:compose' @('itl/compose:1')),
             (New-ImageFixture 'sha256:node' @('node:22-alpine')),
             (New-ImageFixture 'sha256:pinned' -Digests @('comol/x@sha256:abc')))
         function Get-McpStorageImages {return $script:Images}
-        $now=[datetime]'2026-11-21T12:00:00Z';$settings=Get-McpStorageSettings @{}
+        $settings=Get-McpStorageSettings @{}
         $volumes=@{};foreach($item in Get-McpStorageVolumeRetirementPlan $cfg $settings @{} $now){$volumes[$item.name]=$item.reason}
         $volumes.Count|Should -Be 8
         $volumes[$anonymous[0]]|Should -Be 'eligible'
