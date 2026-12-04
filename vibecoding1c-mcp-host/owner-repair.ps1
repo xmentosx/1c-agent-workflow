@@ -1,7 +1,14 @@
 ﻿# Stateless validation and mounts; cutover owns admission, replacement and rollback.
 function Get-HostCodeRepairPackage {
-    # A delivery copy of the distribution's authoritative package.
-    return (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'code-package.json') -Raw -Encoding UTF8 | ConvertFrom-Json)
+    param([object]$Config, [object]$Server)
+    $path = Join-Path $PSScriptRoot 'code-package.json'
+    $manifestPath = [string](Get-ObjectValue -Object $Server -Name 'manifestPath' -Default '')
+    if ($manifestPath -cmatch '^releases/[a-z0-9][a-z0-9-]*/vibecoding1c-mcp\.manifest\.json$') {
+        $releaseRoot = Join-Path (Get-DistributionRoot -Config $Config) (Split-Path -Parent $manifestPath)
+        $releasePackage = Join-Path $releaseRoot 'shared-package.json'
+        if (Test-Path -LiteralPath $releasePackage -PathType Leaf) { $path = $releasePackage }
+    }
+    return (Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json)
 }
 
 function Get-QualifiedHostOwnerRepairMounts {
@@ -29,7 +36,7 @@ function Get-QualifiedHostOwnerRepairMounts {
     $package = $null
     if ($id -eq 'code' -and $xsdFixture) {
         # Each shared package names its own immutable qualifications/<digest>/xsd-vN directory.
-        $package = Get-HostCodeRepairPackage
+        $package = Get-HostCodeRepairPackage -Config $Config -Server $Server
         $parts = @([string](Get-ObjectValue -Object $package -Name 'qualification' -Default '') -split '/')
         if ($parts.Count -ne 4 -or $parts[0] -cne 'qualifications' -or $parts[1] -cne $digest -or $parts[2] -cnotmatch '^xsd-v[0-9]+$' -or $parts[3] -cne 'proof.json') {
             throw "Shared Code package must name its own image XSD qualification directory. $continuation"
