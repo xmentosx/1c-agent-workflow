@@ -595,14 +595,14 @@ function Assert-BetaDocsFunctionalCall {
         $response = Invoke-HostMcpTool -Connection $connection -Name "docsearch" -Arguments $arguments
         if ([bool](Get-ObjectValue -Object $response -Name "isError" -Default $false)) { throw "Docs docsearch returned an MCP error." }
         if ($NativeResponse) {
-            # Stable Docs 4.1 returns one compact JSON text envelope. The public
+            # Stable Docs 4.1 and 4.2 return one compact JSON text envelope. The public
             # legacy proxy still owns its string wrapper until native cutover.
             $texts = @(As-Array (Get-ObjectValue -Object $response -Name "content" -Default @()) | Where-Object { $_.type -eq "text" })
             if ($texts.Count -ne 1) { throw "Native Docs docsearch requires one JSON text result." }
             try { $payload = ConvertFrom-Json -InputObject ([string]$texts[0].text) -ErrorAction Stop }
             catch { throw "Native Docs docsearch returned invalid JSON." }
             $results = @(As-Array (Get-ObjectValue -Object $payload -Name "results" -Default @()))
-            if ([string](Get-ObjectValue -Object $payload -Name "schema_version" -Default "") -ne "4.1" -or
+            if ([string](Get-ObjectValue -Object $payload -Name "schema_version" -Default "") -cnotin @("4.1", "4.2") -or
                 [string](Get-ObjectValue -Object $payload -Name "tool" -Default "") -ne "docsearch" -or
                 [string](Get-ObjectValue -Object $payload -Name "outcome" -Default "") -ne "ok" -or
                 $null -ne (Get-ObjectValue -Object $payload -Name "error" -Default $null) -or
