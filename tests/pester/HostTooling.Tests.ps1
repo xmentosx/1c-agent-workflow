@@ -4848,6 +4848,54 @@ services:
         }
     }
 
+    It 'retains all Code metadata and validates each new extension identity at cutover' -Tag StableCutover {
+        $configPath = Join-Path $TestDrive 'code extensions.json'
+        @{ schemaVersion = 1; stateRoot = $TestDrive } | ConvertTo-Json | Set-Content -LiteralPath $configPath -Encoding UTF8
+        & {
+            . $McpHostPath -Action status -ConfigPath $configPath *> $null
+            $root = Join-Path $TestDrive 'Проверка с пробелом'
+            $kind = Join-Path $root 'Аналитика Ext/Catalogs'
+            New-Item -ItemType Directory -Path $kind -Force | Out-Null
+            @'
+<MetaDataObject><Configuration><Properties><Name>Analytics</Name><ConfigurationExtensionPurpose>AddOn</ConfigurationExtensionPurpose></Properties><ChildObjects><Catalog>ДопКлиенты</Catalog></ChildObjects></Configuration></MetaDataObject>
+'@ | Set-Content -LiteralPath (Join-Path $root 'Аналитика Ext/Configuration.xml') -Encoding UTF8
+            @'
+<MetaDataObject><Catalog><Properties><Name>ДопКлиенты</Name></Properties><ChildObjects><Attribute><Properties><Name>НовыйПризнак</Name></Properties></Attribute></ChildObjects></Catalog></MetaDataObject>
+'@ | Set-Content -LiteralPath (Join-Path $kind 'ДопКлиенты.xml') -Encoding UTF8
+            '<MetaDataObject><Catalog><Properties><Name>НеОбъявлен</Name></Properties></Catalog></MetaDataObject>' |
+                Set-Content -LiteralPath (Join-Path $kind 'НеОбъявлен.xml') -Encoding UTF8
+            function Invoke-DockerCommandCapture {
+                param($Arguments, $TimeoutSec, $Description)
+                $Arguments[1] | Should -Be 'candidate-code'
+                $Description | Should -Be 'enumerate the candidate Code extension roots'
+                '["Аналитика Ext"]'
+            }
+            function New-FixtureSource {
+                @{ root = $root; containerName = 'candidate-code'; files = @{}; xml = @{};
+                   types = @(@{ name = 'Справочники'; folders = @('Catalogs'); tags = @('Catalog') }) }
+            }
+            function New-FixtureActivity([string]$Generation, [string[]]$Keys) {
+                @{ metadataProjectId = 'same'; metadataGenerationId = $Generation;
+                   coverage = @{ modules = 1; forms = 1; objects = $Keys.Count };
+                   metadataInventory = @{ keys = $Keys; rejected = @(); total = $Keys.Count };
+                   formInventory = @{ rows = @('Форма') } }
+            }
+            $oldKey = 'Справочники.Клиенты'
+            $addedKey = 'Справочники.ДопКлиенты'
+            $addedMember = 'Справочники.ДопКлиенты.Реквизиты.НовыйПризнак'
+            $old = New-FixtureActivity 'old' @($oldKey)
+            $new = New-FixtureActivity 'new' @($oldKey, $addedKey, $addedMember)
+            { Assert-RetainedCodeIdentity -OldActivity $old -NewActivity $new -AllowNewGeneration -Source (New-FixtureSource) } | Should -Not -Throw
+            { Assert-RetainedCodeIdentity -OldActivity $old -NewActivity $new -AllowNewGeneration } | Should -Throw '*current extension XML proof*'
+            $lost = New-FixtureActivity 'new' @($addedKey, $addedMember)
+            { Assert-RetainedCodeIdentity -OldActivity $old -NewActivity $lost -AllowNewGeneration -Source (New-FixtureSource) } | Should -Throw '*lost existing metadata identity*'
+            $undeclared = New-FixtureActivity 'new' @($oldKey, 'Справочники.НеОбъявлен')
+            { Assert-RetainedCodeIdentity -OldActivity $old -NewActivity $undeclared -AllowNewGeneration -Source (New-FixtureSource) } | Should -Throw '*one admitted extension XML declaration*'
+            $afterRestart = New-FixtureActivity 'new' @($oldKey, $addedKey)
+            { Assert-RetainedCodeIdentity -OldActivity $new -NewActivity $afterRestart } | Should -Throw '*coverage changed (objects)*'
+        }
+    }
+
     It "allows a rebuilt Code generation only in forward mode and retains project and source identity checks" -Tag ForwardCutover {
         $configPath = Join-Path $TestDrive 'code forward.json'
         @{ schemaVersion = 1; stateRoot = $TestDrive } | ConvertTo-Json | Set-Content $configPath -Encoding UTF8
