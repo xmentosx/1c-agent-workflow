@@ -107,6 +107,17 @@ Describe 'MCP storage owner retention' {
         Test-McpStorageCompactionWindow $s @{lastCompactionDate='2026-11-08'} ([datetime]'2026-11-08T03:35:00')|Should -BeFalse
     }
 
+    It 'estimates Docker VHD reclaim with byte counts larger than Int32' {
+        function Invoke-ProcessWithTimeout {
+            return @{exitCode=0;lines=@('/dev/sdc 137438953472 68719476736 68719476736 50% /mnt/docker-desktop-disk')}
+        }
+        function Get-Item {
+            param($LiteralPath)
+            return [pscustomobject]@{Length=102GB}
+        }
+        Get-McpStorageVhdReclaimEstimate @{vhdPath='docker_data.vhdx'} | Should -Be 38GB
+    }
+
     It 'defers a new heavy operation with its original continuation and reserve' {
         $script:AdmissionCleanup=0
         function Get-McpStorageFreeBytes {param($Config);return 25GB}

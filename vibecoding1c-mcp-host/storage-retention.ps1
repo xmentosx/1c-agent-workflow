@@ -635,7 +635,8 @@ function Get-McpStorageVhdReclaimEstimate {
     if($r.exitCode -or $r.lines.Count -ne 1){throw 'Cannot estimate Docker data allocation; skip offline reclaim'}
     $fields=([string]$r.lines[0]).Trim() -split '\s+'
     if($fields.Count -lt 6 -or $fields[2] -notmatch '^\d+$'){throw 'Unrecognized Docker filesystem accounting'}
-    return [math]::Max(0,((Get-Item -LiteralPath ([string]$Settings.vhdPath)).Length-[long]$fields[2]))
+    $allocatedBytes = (Get-Item -LiteralPath ([string]$Settings.vhdPath)).Length
+    return [math]::Max([long]0, $allocatedBytes - [long]$fields[2])
 }
 
 function Invoke-McpStorageVhdCompaction {
