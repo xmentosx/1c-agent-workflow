@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Как установить Codex, подключить Omega и начать разработку в 1C Agent Workflow.">
+  <title>Быстрый старт · 1C Agent Workflow</title>
+  <link rel="stylesheet" href="guide.css">
+</head>
+<body>
+  <a class="skip" href="#main">К содержанию</a>
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="brand" href="index.html">1C Agent Workflow</a>
+      <nav class="tabs" aria-label="Руководства">
+        <a href="index.html" aria-current="page">Быстрый старт</a>
+        <a href="workflow.html">Работа с workflow</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="wrap" id="main">
+    <header class="hero">
+      <h1>От установки Codex<br class="wide-break"> до первой задачи в 1С</h1>
+      <p>Подключите корпоративные модели через Omega, подготовьте проект из исходной базы 1С и начните разработку в отдельной копии базы.</p>
+    </header>
+
+    <div class="layout">
+      <nav class="contents" aria-label="На этой странице">
+        <p>На этой странице</p>
+        <ol>
+          <li><a href="#codex">Установить Codex</a></li>
+          <li><a href="#omega">Подключить Omega</a></li>
+          <li><a href="#project">Подготовить проект</a></li>
+          <li><a href="#branch">Создать ветку</a></li>
+          <li><a href="#start">Поставить задачу</a></li>
+        </ol>
+      </nav>
+
+      <article class="sections">
+        <section id="codex">
+          <h2>1. Установите Codex</h2>
+          <p>Для подключения к Omega нужен компьютер с Windows x64 и доступом к корпоративной сети ITLand. Вне офиса подключитесь через Kerio VPN. Для работы с проектом понадобятся установленная платформа 1С с Конфигуратором, Git и доступ к исходной базе.</p>
+          <ol>
+            <li>Откройте <a href="https://disk.yandex.ru/d/8NlKQb-o8tFX9w">папку с установщиком Codex на Яндекс Диске</a> и скачайте файл <code>ChatGPT-x64.msix</code>. Откройте его и следуйте подсказкам установщика Windows.</li>
+            <li>Запустите Codex. Если откроется экран входа в ChatGPT, переходите к подключению Omega. Для работы через Omega достаточно учётной записи ITLand.</li>
+          </ol>
+        </section>
+
+        <section id="omega">
+          <h2>2. Подключите Omega</h2>
+          <ol>
+            <li>В веб-чате Omega откройте «Подключить Codex», скачайте и распакуйте Omega Codex Connect. Запустите <code>OmegaCodexConnect.exe</code>.</li>
+            <li>Нажмите «Подключить Omega» и войдите под корпоративной учётной записью. После сообщения «Готово» полностью закройте Codex и откройте его снова.</li>
+            <li>Если приложение предлагает выбор продукта, выберите <strong>Codex</strong>. Создайте новый чат и выберите корпоративную модель. В настройках подключение отображается как <strong>Omega LiteLLM</strong>. Отправьте короткое сообщение и убедитесь, что модель отвечает.</li>
+          </ol>
+          <p><a href="http://omega.itland.local:8080/omega/docs/user-guide.html#codex-omega">Подключение Codex к Omega со скриншотами</a></p>
+        </section>
+
+        <section id="project">
+          <h2>3. Подготовьте проект</h2>
+          <p>Если для этой базы у вас уже есть папка проекта с workflow, откройте её в Codex и проверьте состояние через <code>$itl-status</code>. Для новой установки выполните следующие шаги.</p>
+          <ol>
+            <li>Создайте пустую рабочую папку, например <code>D:\Git\PM5-Учебный</code>. Добавьте её в Codex как проект и запустите в ней новый чат в режиме <strong>Local</strong>.</li>
+            <li>Отправьте в чат этот запрос. Он запускает установку из стабильного канала workflow.</li>
+          </ol>
+          <pre><code>Инициализируй проект 1С по инструкции:
+https://raw.githubusercontent.com/xmentosx/1c-agent-workflow/master/AGENT-INSTALL.md</code></pre>
+          <ol start="3">
+            <li>Ответьте на вопросы мастера настройки в отдельном окне PowerShell. Проверьте путь рабочей папки, выберите проект из реестра, если мастер предложит варианты, и укажите Codex, версию платформы 1С, тип и адрес исходной базы. Если база работает с хранилищем, понадобятся параметры подключения и соответствующие права. Вводите пароли в окне мастера.</li>
+            <li>Дождитесь успешного отчёта. Workflow выгрузит конфигурацию из исходной базы и зафиксирует её в локальной ветке <code>master</code>.</li>
+            <li>Полностью перезапустите Codex, чтобы он загрузил настройки проекта и подключения к инструментам (MCP). Откройте новый чат <strong>Local</strong> в основной папке. Введите <code>$itl</code> и выберите навык в списке. Он покажет доступные действия для текущего проекта.</li>
+          </ol>
+          <p class="notice"><strong>Как устроен проект.</strong> Основная папка с веткой <code>master</code> хранит выгрузку исходной конфигурации и настройки. Доработки выполняются в <code>itldev/*</code>, где у каждой ветки есть своя рабочая папка и копия базы.</p>
+        </section>
+
+        <section id="branch">
+          <h2>4. Создайте ветку разработки</h2>
+          <p>В чате основной папки (<code>master</code>) выберите один из вариантов.</p>
+          <dl class="choices">
+            <div>
+              <dt>Меняете основную конфигурацию</dt>
+              <dd><code>$itl-new-config-branch</code> <span class="example">plan-filters</span></dd>
+            </div>
+            <div>
+              <dt>Разрабатываете отдельное расширение</dt>
+              <dd><code>$itl-new-extension-branch</code> <span class="example">plan-extension</span></dd>
+            </div>
+          </dl>
+          <p>Для расширения подготовьте его имя. Codex уточнит, создать пустое расширение или загрузить существующий <code>.cfe</code>. Обычный запрос в чате тоже подойдёт. Например, «Создай ветку разработки основной конфигурации <code>plan-filters</code>».</p>
+          <p>При создании ветки ответьте на запросы мастера, если они появятся. После успешного отчёта добавьте <strong>указанную в нём папку ветки</strong> в Codex как отдельный проект, полностью перезапустите приложение и откройте новый чат <strong>Local</strong> в проекте ветки. Папка уже создана workflow.</p>
+        </section>
+
+        <section id="start">
+          <h2>5. Поставьте первую задачу</h2>
+          <p>В проекте ветки запустите <code>$itl-status</code>. В отчёте должна быть ваша ветка, например <code>itldev/plan-filters</code>. Опишите экран или объект, текущее поведение и ожидаемый результат.</p>
+          <pre><code>В форме списка проектов добавь отбор «Только активные».
+При включении показывай проекты в работе. При выключении
+сохрани текущий список и другие выбранные отборы.
+Проверь оба состояния на копии базы этой ветки.</code></pre>
+          <p>Когда изменения готовы, запустите <code>$itl-check</code>. Workflow загрузит изменения в копию базы ветки и выполнит штатные проверки. Перед передачей результата проверьте, что в отчёте есть свежий успешный результат (<code>fresh passed</code>).</p>
+          <a class="next" href="workflow.html">Работа с workflow →</a>
+        </section>
+      </article>
+    </div>
+  </main>
+
+  <footer class="wrap site-footer">
+    <a href="https://github.com/xmentosx/1c-agent-workflow/blob/master/docs/itl-workflow/PROJECT-WORKFLOW.ru.md">Полное руководство по проекту</a>
+  </footer>
+</body>
+</html>
