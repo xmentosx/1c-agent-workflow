@@ -6374,7 +6374,7 @@ function Get-DesignerConfigurationUpdateSuccessPattern {
 }
 
 function Get-DesignerDumpArtifactState {
-    param([string]$Path)
+    param([string]$Path, [System.Collections.Generic.HashSet[string]]$FilePaths)
 
     try {
         $configurationPath = Join-Path $Path "Configuration.xml"
@@ -6390,11 +6390,14 @@ function Get-DesignerDumpArtifactState {
             }
         }
 
-        $root = [System.IO.Path]::GetFullPath($Path).TrimEnd('\')
+        $root = [System.IO.Path]::GetFullPath($Path).TrimEnd('\', '/')
         $fileCount = 0
         [int64]$totalBytes = 0
         [int64]$latestWriteTimeUtcTicks = 0
         foreach ($file in Get-ChildItem -LiteralPath $root -Recurse -File -Force -ErrorAction Stop) {
+            if ($null -ne $FilePaths) {
+                [void]$FilePaths.Add($file.FullName.Substring($root.Length + 1).Replace('\', '/'))
+            }
             $fileCount++
             $totalBytes += [int64]$file.Length
             if ($file.LastWriteTimeUtc.Ticks -gt $latestWriteTimeUtcTicks) {

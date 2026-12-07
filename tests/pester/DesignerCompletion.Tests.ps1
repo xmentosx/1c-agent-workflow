@@ -2715,8 +2715,10 @@ function Get-DesignerOwnedProcessInventory {
         $fixtureRoot = Join-Path $TestDrive "Обновление исходников с пробелом"
         $targetPath = Join-Path $fixtureRoot "src\cf"
         New-Item -ItemType Directory -Force -Path $targetPath | Out-Null
-        Set-Content -LiteralPath (Join-Path $targetPath "Configuration.xml") -Encoding UTF8 -Value "old-configuration"
-        Set-Content -LiteralPath (Join-Path $targetPath "ConfigDumpInfo.xml") -Encoding UTF8 -Value "old-cursor"
+        $configurationXml = '<MetaDataObject><Configuration><ChildObjects/></Configuration></MetaDataObject>'
+        $cursorXml = '<ConfigDumpInfo><ConfigVersions/></ConfigDumpInfo>'
+        Set-Content -LiteralPath (Join-Path $targetPath "Configuration.xml") -Encoding UTF8 -Value "<!--old-configuration-->$configurationXml"
+        Set-Content -LiteralPath (Join-Path $targetPath "ConfigDumpInfo.xml") -Encoding UTF8 -Value "<!--old-cursor-->$cursorXml"
         Set-Content -LiteralPath (Join-Path $targetPath "Unchanged.xml") -Encoding UTF8 -Value "unchanged"
         $result = & {
             . $HelperPath -ProjectRoot $fixtureRoot -Action help *> $null
@@ -2730,8 +2732,8 @@ function Get-DesignerOwnedProcessInventory {
                     cursor = (Get-Content -LiteralPath (Join-Path $stage "ConfigDumpInfo.xml") -Raw).Trim()
                     unchangedExists = Test-Path -LiteralPath (Join-Path $stage "Unchanged.xml")
                 }
-                Set-Content -LiteralPath (Join-Path $stage "Configuration.xml") -Encoding UTF8 -Value "new-configuration"
-                Set-Content -LiteralPath (Join-Path $stage "ConfigDumpInfo.xml") -Encoding UTF8 -Value "new-cursor"
+                Set-Content -LiteralPath (Join-Path $stage "Configuration.xml") -Encoding UTF8 -Value "<!--new-configuration-->$configurationXml"
+                Set-Content -LiteralPath (Join-Path $stage "ConfigDumpInfo.xml") -Encoding UTF8 -Value "<!--new-cursor-->$cursorXml"
             }
             $dump = Dump-ConfigToFilesFromInfoBase -InfoBasePath (Join-Path $fixtureRoot "копия seed") -InfoBaseKind file -IncrementalFromCurrentExport
             [pscustomobject]@{
@@ -2743,10 +2745,10 @@ function Get-DesignerOwnedProcessInventory {
         }
         $result.observed.base | Should -Be (Join-Path $fixtureRoot "копия seed")
         $result.observed.update | Should -BeTrue
-        $result.observed.cursor | Should -Be "old-cursor"
+        $result.observed.cursor | Should -Be "<!--old-cursor-->$cursorXml"
         $result.observed.unchangedExists | Should -BeTrue
         $result.dump.incremental | Should -BeTrue
-        $result.configuration | Should -Be "new-configuration"
+        $result.configuration | Should -Be "<!--new-configuration-->$configurationXml"
         $result.unchangedExists | Should -BeTrue
     }
 

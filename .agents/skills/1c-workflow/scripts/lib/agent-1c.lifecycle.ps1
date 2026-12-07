@@ -3620,13 +3620,75 @@ function Save-OneCSourceExportEvidence {
     }
 }
 
+function Assert-ConfigurationDumpContents {
+    param([string]$Path, [System.Collections.Generic.HashSet[string]]$FilePaths)
+
+    $configuration = [System.Xml.XmlDocument]::new()
+    $configuration.XmlResolver = $null
+    $configuration.Load((Join-Path $Path "Configuration.xml"))
+    $root = $configuration.SelectSingleNode('/*[local-name()="MetaDataObject"]/*[local-name()="Configuration"]')
+    if ($null -eq $root) { throw [IO.InvalidDataException]::new("Configuration.xml has no Configuration metadata object.") }
+
+    $collections = @{}
+    foreach ($object in $root.SelectNodes('*[local-name()="ChildObjects"]/*')) {
+        $type = $object.LocalName
+        if (-not $collections.ContainsKey($type)) {
+            $collections[$type] = Get-ConfigRepositoryMetadataTypeCollection -Type $type
+        }
+        $descriptor = "$($collections[$type])/$($object.InnerText).xml"
+        if (-not $FilePaths.Contains($descriptor)) {
+            throw [IO.InvalidDataException]::new("DESIGNER_OBJECT_FILE_MISSING: Configuration.xml declares '$descriptor', but the dump lacks that exact path.")
+        }
+    }
+
+    $templates = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $templateMetadata = [regex]::new('^(?<type>[^.]+)\.(?<owner>[^.]+)\.Template\.(?<name>[^.]+)$')
+    $modulePrefix = "CommonModule."
+    $moduleSuffix = ".Module"
+    $cursor = [System.Xml.XmlReader]::Create((Join-Path $Path "ConfigDumpInfo.xml"))
+    try {
+        [void]$cursor.MoveToContent()
+        if ($cursor.LocalName -cne "ConfigDumpInfo" -or -not $cursor.ReadToDescendant("ConfigVersions", $cursor.NamespaceURI) -or $cursor.Depth -ne 1) {
+            throw [IO.InvalidDataException]::new("ConfigDumpInfo.xml has no ConfigVersions inventory.")
+        }
+        while ($cursor.Read()) {
+            if ($cursor.Depth -ne 2 -or $cursor.NodeType -ne [System.Xml.XmlNodeType]::Element -or $cursor.LocalName -cne "Metadata") { continue }
+            $name = $cursor.GetAttribute("name")
+            if ($name.StartsWith($modulePrefix, [StringComparison]::Ordinal) -and $name.EndsWith($moduleSuffix, [StringComparison]::Ordinal)) {
+                $moduleName = $name.Substring($modulePrefix.Length, $name.Length - $modulePrefix.Length - $moduleSuffix.Length)
+                $modulePath = "CommonModules/$moduleName/Ext/Module.bsl"
+                if (-not $FilePaths.Contains($modulePath)) {
+                    throw [IO.InvalidDataException]::new("DESIGNER_OBJECT_FILE_MISSING: ConfigDumpInfo.xml declares '$modulePath', but the dump lacks that exact path.")
+                }
+            }
+            $match = $templateMetadata.Match($name)
+            if ($match.Success) {
+                $type = $match.Groups['type'].Value
+                if (-not $collections.ContainsKey($type)) {
+                    $collections[$type] = Get-ConfigRepositoryMetadataTypeCollection -Type $type
+                }
+                [void]$templates.Add("$($collections[$type])/$($match.Groups['owner'].Value)/Templates/$($match.Groups['name'].Value)")
+            }
+        }
+    } finally { $cursor.Dispose() }
+
+    $templateFile = [regex]::new('^(?<template>[^/]+/[^/]+/Templates/[^/]+?)(?:\.xml$|/)')
+    foreach ($file in $FilePaths) {
+        $match = $templateFile.Match($file)
+        if ($match.Success -and -not $templates.Contains($match.Groups['template'].Value)) {
+            throw [IO.InvalidDataException]::new("DESIGNER_UNREGISTERED_TEMPLATE_FILE: '$file' has no template entry in ConfigDumpInfo.xml.")
+        }
+    }
+}
+
 function Dump-ConfigToFilesFromInfoBase {
     param(
         [string]$InfoBasePath,
         [ValidateSet("file", "server")]
         [string]$InfoBaseKind,
         [switch]$IncludeRepositoryConnection,
-        [switch]$IncrementalFromCurrentExport
+        [switch]$IncrementalFromCurrentExport,
+        [switch]$ValidateContentsAfterDump
     )
 
     $exportPath = Get-ExportPath
@@ -3670,9 +3732,16 @@ function Dump-ConfigToFilesFromInfoBase {
             Set-RunStage -Stage "$dumpStagePrefix.dump-finalize" -Detail "Designer dump and stability probe completed; validating and publishing the staged dump"
         }
 
-        $dumpState = Get-DesignerDumpArtifactState -Path $stagedPath
+        # Only the final staging scan needs exact paths. Designer liveness probes keep their existing workload.
+        $filePaths = if ($useIncremental -or $ValidateContentsAfterDump) {
+            ,([System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal))
+        }
+        $dumpState = Get-DesignerDumpArtifactState -Path $stagedPath -FilePaths $filePaths
         if (-not $dumpState.ready) {
             throw "1C configuration dump did not create complete Configuration.xml and ConfigDumpInfo.xml artifacts. Check the 1C log: $script:LastLogPath"
+        }
+        if ($null -ne $filePaths) {
+            Assert-ConfigurationDumpContents -Path $stagedPath -FilePaths $filePaths
         }
         $existingSupportState = Join-Path $absoluteExportPath "Ext\ParentConfigurations.bin"
         $stagedSupportState = Join-Path $stagedPath "Ext\ParentConfigurations.bin"
@@ -3711,7 +3780,8 @@ function Dump-ConfigToFilesFromInfoBase {
             logPath = $script:LastLogPath
         }
     } catch {
-        $originalError = $_.Exception.Message
+        $originalFailure = $_.Exception
+        $originalError = $originalFailure.Message
         try {
             if ($stageInstalled -and (Test-Path -LiteralPath $absoluteExportPath -ErrorAction SilentlyContinue)) {
                 Remove-Item -LiteralPath $absoluteExportPath -Recurse -Force
@@ -3724,7 +3794,7 @@ function Dump-ConfigToFilesFromInfoBase {
         }
 
         Write-Warning "1C configuration dump failed. Diagnostic staging was preserved: $transactionRoot"
-        throw "1C configuration dump failed. $originalError Diagnostic staging: $transactionRoot"
+        throw [InvalidOperationException]::new("1C configuration dump failed. $originalError Diagnostic staging: $transactionRoot", $originalFailure)
     }
 }
 

@@ -556,12 +556,13 @@ function Invoke-NewBranchSeedCore {
                 $dumpResult = Dump-ConfigToFilesFromInfoBase @dumpArguments
             } catch {
                 $incrementalFailure = $_.Exception.Message
+                $invalidContents = $_.Exception.InnerException -is [IO.InvalidDataException]
                 if (-not $IncrementalFromCurrentExport -or
-                    $incrementalFailure -match 'TIMEOUT|STALL|cleanup|rollback') {
+                    (-not $invalidContents -and $incrementalFailure -match 'TIMEOUT|STALL|cleanup|rollback')) {
                     throw
                 }
                 Write-Warning "BRANCH_SEED_INCREMENTAL_DUMP_FALLBACK: $incrementalFailure"
-                $dumpResult = Dump-ConfigToFilesFromInfoBase -InfoBasePath $seedInfoBasePath -InfoBaseKind "file"
+                $dumpResult = Dump-ConfigToFilesFromInfoBase -InfoBasePath $seedInfoBasePath -InfoBaseKind "file" -ValidateContentsAfterDump
             }
             Set-RunStage -Stage "seed.fingerprint" -Detail "Calculating the rebuilt branch seed fingerprint"
             # The native dump and its authoritative commit need the same Git filter.
