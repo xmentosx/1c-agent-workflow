@@ -3,6 +3,15 @@
   "description": "ITL workflow defects fixed in this version. A missing key means zero fixes. Legacy entries imply generation 1 and both channels. A new fix adds or increments generation and explicitly records affects. Installed consumers use this registry to hide obsolete workaround generations locally and report fixed handoffs. Shared memory and Mantis issue numbers are outside this registry.",
   "entries": [
     {
+      "incidentKey": "DESIGNER_OBJECT_FILE_MISSING@sync-master.incremental-dump",
+      "generation": 1,
+      "affects": ["develop", "master"],
+      "codes": ["DESIGNER_OBJECT_FILE_MISSING"],
+      "symptom": "An incremental master dump drops an object or its module after a case-sensitive name change, or retains unregistered template files.",
+      "fixedIn": "develop (commit: Validate incremental master dumps before publishing)",
+      "regression": "tests/pester/BranchSeedRefreshLite.Tests.ps1"
+    },
+    {
       "incidentKey": "REPOSITORY_TRANSFER_APPLY_MISMATCH@repository-transfer-apply",
       "generation": 1,
       "affects": ["develop", "master"],
