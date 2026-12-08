@@ -3513,6 +3513,33 @@ function Format-Vibecoding1cMcpStatusList {
 function Get-Vibecoding1cMcpStatusSummary {
     $selection = Read-Vibecoding1cMcpSelection
     $context = Get-Vibecoding1cMcpScopeContext
+    $productContext = $null
+    $catalogProject = ''
+    $catalogRoles = [ordered]@{}
+    if (Get-ConfigValue -Path productProject -Default $null) {
+        . Import-ItlProductProject
+        $binding = Get-ItlProductProjectBinding
+        $applied = Read-ItlProductProjectRecord applied
+        if ($applied -and $applied.context.projectId -ceq $binding.projectId -and $applied.context.productId -ceq $binding.productId) {
+            $productContext = $applied.context
+        }
+        $catalogProject = [string]$binding.projectId
+        $profileId = Get-ItlCatalogField $productContext 'profileId' (Get-ItlCatalogField $binding 'profileId' '')
+        if ($profileId) { $catalogProject += "/$profileId" }
+
+        $rolesByServer = [ordered]@{code='code'; graph='graph'; bookstack='productDocs'}
+        foreach ($id in $rolesByServer.Keys) {
+            if (-not (Test-ItlProductProjectCatalogRole -ServerId $id -Selection $selection)) { continue }
+            $role = $rolesByServer[$id]
+            $declared = Get-ItlCatalogField (Get-ItlCatalogField $productContext 'roles') $role
+            $sourceId = Get-ItlCatalogField (Get-ItlCatalogField $declared 'source') 'sourceId' '-'
+            $resolution = Get-ItlCatalogField $declared 'resolution' 'unresolved'
+            if (-not (Test-Vibecoding1cMcpServerEnabled -Server @{id=$id} -Selection $selection)) {
+                $resolution = 'disabled'
+            }
+            $catalogRoles[$id] = "$role=$sourceId ($resolution, nativeReadiness=unverified)"
+        }
+    }
     $client = ""
     $inspectionClients = @()
     $clientSelectionError = ""
@@ -3540,7 +3567,7 @@ function Get-Vibecoding1cMcpStatusSummary {
     foreach ($inspectionClient in $inspectionClients) {
         $clientConfigKeysByClient[$inspectionClient] = @(Get-ItlClientMcpEndpointKeys -Client $inspectionClient)
     }
-    $readyEndpoints = @((Get-Vibecoding1cMcpClientConfigEndpointSet).allEndpoints)
+    $readyEndpoints = @((Get-Vibecoding1cMcpClientConfigEndpointSet -ProductContext $productContext).allEndpoints)
     $activeEndpoints = @($readyEndpoints | Where-Object {
         $clientName = Get-Vibecoding1cMcpEndpointClientName -Endpoint $_
         foreach ($inspectionClient in $inspectionClients) {
@@ -3611,7 +3638,7 @@ function Get-Vibecoding1cMcpStatusSummary {
     $skipped = @()
     foreach ($server in @(Select-Vibecoding1cMcpManifestServers)) {
         $id = [string](Get-Vibecoding1cMcpObjectValue -Object $server -Name "id" -Default "")
-        if (-not $id) {
+        if (-not $id -or $catalogRoles.Contains($id)) {
             continue
         }
         if (-not (Test-Vibecoding1cMcpServerEnabled -Server $server -Selection $selection)) {
@@ -3669,6 +3696,8 @@ function Get-Vibecoding1cMcpStatusSummary {
         skipped = @($skipped)
         staleServers = @($staleServers)
         missingConfigId = @($missingConfigId)
+        catalogProject = $catalogProject
+        catalogRoles = @($catalogRoles.Values)
         staleIndexes = @(Select-Vibecoding1cMcpAllowedStaleIndexes -Values @(ConvertTo-Vibecoding1cMcpArray (Get-Vibecoding1cMcpObjectValue -Object $state -Name "staleIndexes" -Default @())))
     }
 }
@@ -3685,6 +3714,9 @@ function Write-Vibecoding1cMcpSummaryLines {
     Write-Host "${Indent}vibecoding1c MCP configured servers: $(Format-Vibecoding1cMcpStatusList -Items $Summary.active)"
     Write-Host "${Indent}vibecoding1c MCP skipped servers: $(Format-Vibecoding1cMcpStatusList -Items $Summary.skipped)"
     Write-Host "${Indent}vibecoding1c MCP stale servers: $(Format-Vibecoding1cMcpStatusList -Items $Summary.staleServers)"
+    if ($Summary.PSObject.Properties['catalogProject'] -and $Summary.catalogProject) {
+        Write-Host "${Indent}vibecoding1c MCP catalog-managed ($($Summary.catalogProject)): $(Format-Vibecoding1cMcpStatusList -Items $Summary.catalogRoles)"
+    }
     Write-Host "${Indent}vibecoding1c MCP missing-configId servers: $(Format-Vibecoding1cMcpStatusList -Items $Summary.missingConfigId)"
     Write-Host "${Indent}vibecoding1c MCP stale indexes: $(Format-Vibecoding1cMcpStatusList -Items $Summary.staleIndexes)"
 }
@@ -4242,8 +4274,13 @@ function Show-Vibecoding1cMcpStatus {
     $selection = Read-Vibecoding1cMcpSelection
     Write-Host "vibecoding1c MCP selection: $(Get-Vibecoding1cMcpSelectionPath)"
     Write-Host "vibecoding1c MCP default provider: $(Get-Vibecoding1cMcpObjectValue -Object $selection -Name 'defaultProvider' -Default 'remote')"
-    Write-Host "vibecoding1c MCP remote configId: $(Get-Vibecoding1cMcpObjectValue -Object $selection -Name 'remoteConfigId' -Default '<not selected>')"
-    Write-Host "vibecoding1c MCP remote hostId: $(Get-Vibecoding1cMcpObjectValue -Object $selection -Name 'remoteHostId' -Default '<not selected>')"
+    $remoteLabel = if (Get-ConfigValue -Path productProject -Default $null) { 'manual remote default' } else { 'remote' }
+    $remoteDefault = if ($remoteLabel -eq 'remote') { '<not selected>' } else { '<unset>' }
+    foreach ($field in @(@('configId','remoteConfigId'), @('hostId','remoteHostId'))) {
+        $value = Get-Vibecoding1cMcpObjectValue -Object $selection -Name $field[1]
+        if (-not $value) { $value = $remoteDefault }
+        Write-Host "vibecoding1c MCP $remoteLabel $($field[0]): $value"
+    }
     Write-Host "Project scope: $($context.projectSlug)"
     Write-Host "Branch scope: $($context.branchSlug)"
 
@@ -4271,8 +4308,10 @@ function Show-Vibecoding1cMcpStatus {
 
     $endpoints = @(Get-Vibecoding1cMcpCurrentEndpoints -IncludeGlobal)
     if ($endpoints.Count -eq 0) {
-        Write-Host "Selected MCP endpoints: none"
-        Write-Host "Start with: powershell -ExecutionPolicy Bypass -File .\.agents\skills\1c-workflow\scripts\agent-1c.ps1 -Action vibecoding1c-mcp-start"
+        if (-not $summary.catalogProject) {
+            Write-Host "Selected MCP endpoints: none"
+            Write-Host "Start with: powershell -ExecutionPolicy Bypass -File .\.agents\skills\1c-workflow\scripts\agent-1c.ps1 -Action vibecoding1c-mcp-start"
+        }
         return
     }
 

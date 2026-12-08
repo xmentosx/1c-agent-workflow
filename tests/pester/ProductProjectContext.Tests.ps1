@@ -304,11 +304,12 @@
         }
         foreach($action in $actions){
             $actual=Get-ItlProductProjectStartupDisposition $action
-            $actual|Should -BeIn @('diagnostic','bootstrap','inherited-runtime','inherited-update','project-operation')
-            if($actual -eq 'project-operation'){(Test-Agent1cActionRequiresLifecycleLock $action)|Should -BeTrue}
+            $actual|Should -BeIn @('diagnostic','bootstrap','inherited-runtime','inherited-update','project-operation','mcp-selection')
+            if($actual -in @('project-operation','mcp-selection')){(Test-Agent1cActionRequiresLifecycleLock $action)|Should -BeTrue}
         }
         foreach($broker in $brokers){(Get-ItlProductProjectStartupDisposition 'status' '' $broker)|Should -Be inherited-broker}
         foreach($action in @('help','doctor','status','vibecoding1c-mcp-status','openspec-context','get-review-scope')){(Get-ItlProductProjectStartupDisposition $action)|Should -Be diagnostic}
+        (Get-ItlProductProjectStartupDisposition 'vibecoding1c-mcp-select')|Should -Be mcp-selection
         (Get-ItlProductProjectStartupDisposition 'vibecoding1c-mcp-select' 'restore')|Should -Be explicit-recovery
         (Get-ItlProductProjectStartupDisposition 'update-workflow' '' '' 'restore')|Should -Be explicit-recovery
     }
