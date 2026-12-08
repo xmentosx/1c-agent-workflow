@@ -1054,8 +1054,29 @@ function Get-ConfigLoadChangeSet {
     }
 }
 
+function New-AuthoritativeConfigSourceTree {
+    param([string]$RepoExportPath)
+
+    $indexPath = New-TimestampedFilePath -Directory ([IO.Path]::GetTempPath()) -Prefix 'agent-1c-config-source-index-' -Extension '.idx'
+    $previousIndexPath = [Environment]::GetEnvironmentVariable('GIT_INDEX_FILE', 'Process')
+    try {
+        $env:GIT_INDEX_FILE = $indexPath
+        Invoke-Git @('read-tree', '--empty')
+        # Use the same physical path enumeration and Git filters as the authoritative commit.
+        Rebuild-OneCSourceGitIndex -SourcePaths @($RepoExportPath) | Out-Null
+        return (Get-GitOutput @('write-tree')).Trim()
+    } finally {
+        [Environment]::SetEnvironmentVariable('GIT_INDEX_FILE', $previousIndexPath, 'Process')
+        foreach ($temporaryPath in @($indexPath, "$indexPath.lock")) {
+            if (Test-Path -LiteralPath $temporaryPath -ErrorAction SilentlyContinue) {
+                Remove-Item -LiteralPath $temporaryPath -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+}
+
 function Get-ConfigSourceFingerprint {
-    param([string]$ExportPath)
+    param([string]$ExportPath, [switch]$AuthoritativeExport)
 
     $absoluteExportPath = Assert-ExportPathInsideProject $ExportPath
     if (-not (Test-Path -LiteralPath $absoluteExportPath -PathType Container)) {
@@ -1066,27 +1087,31 @@ function Get-ConfigSourceFingerprint {
     if (-not $normalizedExportPath) {
         throw "Config source path must be a project subdirectory: $absoluteExportPath"
     }
-    $changedPaths = @(Get-VerificationWorkingTreeChangePaths -PathSpec @($normalizedExportPath))
-    $ignoredPaths = @(Get-GitPathList -Arguments @(
-        "ls-files",
-        "-z",
-        "--others",
-        "--ignored",
-        "--exclude-standard",
-        "--",
-        $normalizedExportPath
-    ))
+    $treeish = if ($AuthoritativeExport) {
+        New-AuthoritativeConfigSourceTree -RepoExportPath $normalizedExportPath
+    } else {
+        $changedPaths = @(Get-VerificationWorkingTreeChangePaths -PathSpec @($normalizedExportPath))
+        $ignoredPaths = @(Get-GitPathList -Arguments @(
+            "ls-files",
+            "-z",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--",
+            $normalizedExportPath
+        ))
 
-    $pathSet = New-Object "System.Collections.Generic.HashSet[string]" ([System.StringComparer]::Ordinal)
-    foreach ($repoPath in @($changedPaths) + @($ignoredPaths)) {
-        if (-not [string]::IsNullOrWhiteSpace([string]$repoPath)) {
-            [void]$pathSet.Add((([string]$repoPath -replace "\\", "/").TrimStart("/")))
+        $pathSet = New-Object "System.Collections.Generic.HashSet[string]" ([System.StringComparer]::Ordinal)
+        foreach ($repoPath in @($changedPaths) + @($ignoredPaths)) {
+            if (-not [string]::IsNullOrWhiteSpace([string]$repoPath)) {
+                [void]$pathSet.Add((([string]$repoPath -replace "\\", "/").TrimStart("/")))
+            }
         }
-    }
-    [string[]]$effectivePaths = @($pathSet)
-    [System.Array]::Sort($effectivePaths, [System.StringComparer]::Ordinal)
+        [string[]]$effectivePaths = @($pathSet)
+        [System.Array]::Sort($effectivePaths, [System.StringComparer]::Ordinal)
 
-    $treeish = New-VerificationEffectiveTree -ChangedPaths $effectivePaths
+        New-VerificationEffectiveTree -ChangedPaths $effectivePaths
+    }
     $treeObjectId = Get-GitObjectIdForTreePath -Treeish $treeish -RepoPath $normalizedExportPath
     $entries = New-Object System.Collections.Generic.List[string]
     if ($treeObjectId -ne "<missing>") {
@@ -15207,7 +15232,7 @@ function Initialize-ProjectCore {
             $dumpResult = Dump-ConfigToFiles
             Set-RunStage -Stage "init.fingerprint" -Detail "Calculating the authoritative configuration fingerprint"
             Ensure-OneCSourceGitAttributes | Out-Null
-            $configSource = Invoke-WithRunStatusHeartbeat { Get-ConfigSourceFingerprint -ExportPath $dumpResult.exportPath }
+            $configSource = Invoke-WithRunStatusHeartbeat { Get-ConfigSourceFingerprint -ExportPath $dumpResult.exportPath -AuthoritativeExport }
             Set-RunTimingCounter -Name "configurationFiles" -Value ([long]$configSource.fileCount)
             Set-RunStage -Stage "init.seed" -Detail "Rebuilding the server branch seed"
             Ensure-BranchSeed `
@@ -15234,7 +15259,7 @@ function Initialize-ProjectCore {
             } else {
                 Set-RunStage -Stage "init.fingerprint" -Detail "Calculating the authoritative configuration fingerprint"
                 Ensure-OneCSourceGitAttributes | Out-Null
-                $configSource = Invoke-WithRunStatusHeartbeat { Get-ConfigSourceFingerprint -ExportPath $dumpResult.exportPath }
+                $configSource = Invoke-WithRunStatusHeartbeat { Get-ConfigSourceFingerprint -ExportPath $dumpResult.exportPath -AuthoritativeExport }
                 Set-RunTimingCounter -Name "configurationFiles" -Value ([long]$configSource.fileCount)
                 Set-RunStage -Stage "init.seed" -Detail "Rebuilding the branch seed"
                 Ensure-BranchSeed `
@@ -15364,7 +15389,7 @@ function Sync-Master {
             $dumpResult = Dump-ConfigToFiles
             Set-RunStage -Stage "sync-master.fingerprint" -Detail "Calculating the authoritative configuration fingerprint"
             Ensure-OneCSourceGitAttributes | Out-Null
-            $configSource = Invoke-WithRunStatusHeartbeat { Get-ConfigSourceFingerprint -ExportPath $dumpResult.exportPath }
+            $configSource = Invoke-WithRunStatusHeartbeat { Get-ConfigSourceFingerprint -ExportPath $dumpResult.exportPath -AuthoritativeExport }
             Set-RunTimingCounter -Name "configurationFiles" -Value ([long]$configSource.fileCount)
             Set-RunStage -Stage "sync-master.seed" -Detail "Ensuring a compatible branch seed"
             $seed = Ensure-BranchSeed `
@@ -15379,7 +15404,7 @@ function Sync-Master {
         $dumpResult = Dump-ConfigToFiles
         Set-RunStage -Stage "sync-master.fingerprint" -Detail "Calculating the authoritative configuration fingerprint"
         Ensure-OneCSourceGitAttributes | Out-Null
-        $configSource = Invoke-WithRunStatusHeartbeat { Get-ConfigSourceFingerprint -ExportPath $dumpResult.exportPath }
+        $configSource = Invoke-WithRunStatusHeartbeat { Get-ConfigSourceFingerprint -ExportPath $dumpResult.exportPath -AuthoritativeExport }
         Set-RunTimingCounter -Name "configurationFiles" -Value ([long]$configSource.fileCount)
         Set-RunStage -Stage "sync-master.seed" -Detail "Ensuring a compatible branch seed"
         $seed = Ensure-BranchSeed `
