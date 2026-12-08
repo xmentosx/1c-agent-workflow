@@ -179,7 +179,9 @@ function Get-RepositoryTransferVersions {
     if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force }
     $range = @('-NBegin', [string]$From)
     if ($To -gt 0) { $range += @('-NEnd', [string]$To) }
-    Invoke-RepositoryTransferDesigner -Repository -DesignerArgs (@('/ConfigurationRepositoryReport', $path) + $range) | Out-Null
+    # The MXL reader expects Russian field labels and ru_RU date and time formats.
+    $reportArgs = @('/ConfigurationRepositoryReport', $path) + $range + @('/L', 'ru', '/VL', 'ru_RU')
+    Invoke-RepositoryTransferDesigner -Repository -DesignerArgs $reportArgs | Out-Null
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return @() }
     return @(ConvertFrom-RepositoryTransferHistoryReport -Bytes ([IO.File]::ReadAllBytes($path)))
 }

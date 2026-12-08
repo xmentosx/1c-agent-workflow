@@ -305,6 +305,7 @@ Describe 'Repository transfer report parsing' {
                 param([string[]]$DesignerArgs, [switch]$Repository)
                 $Repository.IsPresent | Should -BeTrue
                 $DesignerArgs[0] | Should -Be '/ConfigurationRepositoryReport'
+                ($DesignerArgs | Select-Object -Last 4) | Should -Be @('/L', 'ru', '/VL', 'ru_RU')
                 $DesignerArgs | Should -Not -Contain '-NEnd'
                 $from = [int]$DesignerArgs[3]
                 $requests.Add($from)
