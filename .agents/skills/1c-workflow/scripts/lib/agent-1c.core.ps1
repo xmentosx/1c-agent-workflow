@@ -8472,6 +8472,8 @@ function Invoke-DesignerAttempt {
     $invocationProbeState = $null
     $repositoryUpdateIndex = [Array]::IndexOf($DesignerArgs, "/ConfigurationRepositoryUpdateCfg")
     $dumpIndex = [Array]::IndexOf($DesignerArgs, "/DumpConfigToFiles")
+    $selectedDump = $dumpIndex -ge 0 -and $DesignerArgs -contains "-listFile" -and
+        $DesignerArgs -notcontains "-update" -and $DesignerArgs -notcontains "-updateConfigDumpInfo"
     $dumpCfgIndex = [Array]::IndexOf($DesignerArgs, "/DumpCfg")
     $dumpIbIndex = [Array]::IndexOf($DesignerArgs, "/DumpIB")
     $externalProcessorIndex = [Array]::IndexOf($DesignerArgs, "/LoadExternalDataProcessorOrReportFromFiles")
@@ -8516,13 +8518,15 @@ function Invoke-DesignerAttempt {
         $operationTarget = [string]$DesignerArgs[$dumpIndex + 1]
         $completionTimeoutSeconds = Get-DesignerOperationTimeoutSeconds
         $subProbeTimeoutSeconds = Get-DesignerCompletionProbeTimeoutSeconds
-        $scanTimeoutSeconds = Get-DesignerDumpArtifactScanTimeoutSeconds
-        $stabilitySeconds = Get-DesignerDumpStabilitySeconds
-        $initialDumpState = Invoke-BoundedDesignerDumpArtifactState -Path $operationTarget -TimeoutSeconds $subProbeTimeoutSeconds -ScanTimeoutSeconds $scanTimeoutSeconds
-        # An incremental dump may legitimately leave every file unchanged.
-        # The owned invocation must still finish before the copied tree counts as complete.
-        $initialSignature = if ($DesignerArgs -contains "-update") { "" } else { [string]$initialDumpState.signature }
-        $artifactProbeState = New-DesignerArtifactProbeState -SubProbeTimeoutSeconds $subProbeTimeoutSeconds -ScanTimeoutSeconds $scanTimeoutSeconds
+        if (-not $selectedDump) {
+            $scanTimeoutSeconds = Get-DesignerDumpArtifactScanTimeoutSeconds
+            $stabilitySeconds = Get-DesignerDumpStabilitySeconds
+            $initialDumpState = Invoke-BoundedDesignerDumpArtifactState -Path $operationTarget -TimeoutSeconds $subProbeTimeoutSeconds -ScanTimeoutSeconds $scanTimeoutSeconds
+            # An incremental dump may legitimately leave every file unchanged.
+            # The owned invocation must still finish before the copied tree counts as complete.
+            $initialSignature = if ($DesignerArgs -contains "-update") { "" } else { [string]$initialDumpState.signature }
+            $artifactProbeState = New-DesignerArtifactProbeState -SubProbeTimeoutSeconds $subProbeTimeoutSeconds -ScanTimeoutSeconds $scanTimeoutSeconds
+        }
         $invocationProbeState = New-DesignerInvocationProbeState -LauncherProcessId 0 -SubProbeTimeoutSeconds $subProbeTimeoutSeconds
         $completionProbe = {
             param($probeContext)
@@ -8541,6 +8545,9 @@ function Invoke-DesignerAttempt {
             }
             # A failed invocation needs release evidence, not a successful artifact.
             if ($probeContext.launcherExited -and [int](Get-StateValue -State $probeContext -Name 'launcherExitCode' -Default 0) -ne 0) { return $true }
+            # A selected dump produces only object files. Its caller verifies
+            # the requested files after the owned Designer releases them.
+            if ($selectedDump) { return $true }
             $observedAtUtc = [DateTime]::UtcNow
             if ($observedAtUtc -lt [DateTime]$artifactProbeState.nextCheckAtUtc) {
                 return $false
@@ -8838,7 +8845,7 @@ function Invoke-DesignerAttempt {
         throw $nativeFailure
     }
 
-    if ($operationKind -eq "dump-config-to-files") {
+    if ($operationKind -eq "dump-config-to-files" -and -not $selectedDump) {
         $dumpState = if ($null -ne $artifactProbeState -and $null -ne $artifactProbeState.confirmedState) {
             $artifactProbeState.confirmedState
         } else {

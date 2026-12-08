@@ -12,6 +12,24 @@
       "regression": "tests/pester/RepositoryTransfer.Tests.ps1"
     },
     {
+      "incidentKey": "REPOSITORY_TRANSFER_EMPTY_COMPARISON@repository-transfer",
+      "generation": 1,
+      "affects": ["develop", "master"],
+      "codes": ["REPOSITORY_TRANSFER_EMPTY_COMPARISON"],
+      "symptom": "The Designer comparison between a repository version and a branch CF can report only the legend and hide real task changes; Git-only candidates cannot stand in for the native comparison.",
+      "fixedIn": "develop (commit: Pin and verify reviewed configuration transfer material)",
+      "regression": "tests/pester/RepositoryTransfer.Tests.ps1"
+    },
+    {
+      "incidentKey": "REPOSITORY_TRANSFER_MATERIAL_CHANGED@repository-transfer",
+      "generation": 1,
+      "affects": ["develop", "master"],
+      "codes": ["REPOSITORY_TRANSFER_MATERIAL_CHANGED"],
+      "symptom": "A repeated comparison of the same repository version and CF can produce a different report; after a partial load an omitted Git candidate needs content verification before approval.",
+      "fixedIn": "develop (commit: Pin and verify reviewed configuration transfer material)",
+      "regression": "tests/pester/RepositoryTransfer.Tests.ps1"
+    },
+    {
       "incidentKey": "DESIGNER_OBJECT_FILE_MISSING@sync-master.incremental-dump",
       "generation": 1,
       "affects": ["develop", "master"],

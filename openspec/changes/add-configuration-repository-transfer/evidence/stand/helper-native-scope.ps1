@@ -20,6 +20,7 @@ $excluded = 'Обработка.ITLОбработкаПроверкиОбраб�
 New-Item -ItemType Directory -Force -Path $work | Out-Null
 
 function Get-SourceInfoBasePath { $script:StandDev }
+function Get-RepositoryPath { $script:StandRepo }
 function Get-InfoBaseKind { 'file' }
 function Get-PlatformPath { $script:StandPlatform }
 function New-RepositoryConnectionArgs {
@@ -39,7 +40,10 @@ function Get-RepositoryTransferCheckedResult {
     }
 }
 function Get-RepositoryTransferScope {
-    @{ objects = $objects; fullObjects = @(); rootRequired = $false; exportPath = $source; loadPaths = $paths }
+    $candidates = @(foreach ($module in $modules) {
+        [pscustomobject]@{ name = "ОбщийМодуль.$module"; full = $false; relativePaths = @("CommonModules/$module/Ext/Module.bsl") }
+    })
+    @{ objects = $objects; fullObjects = @(); rootRequired = $false; exportPath = $source; candidates = $candidates; modulePaths = @{}; baseCommit = '' }
 }
 function Assert-RepositoryTransferMasterCurrent {}
 function Save-RepositoryTransferRecord { param($State, $Record) $script:TransferRecord = $Record }
