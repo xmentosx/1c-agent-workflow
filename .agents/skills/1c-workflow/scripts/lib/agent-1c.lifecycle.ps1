@@ -6267,7 +6267,8 @@ function Invoke-AiRules1cInstaller {
         "-AssumeYes"
     )
     if ($effectiveCommand -eq "init") {
-        $installArgs += @("-Tools") + $desiredTools
+        # powershell.exe -File binds one value to -Tools; the installer splits it on commas.
+        $installArgs += @("-Tools", ($desiredTools -join ","))
     } elseif ($Force) {
         $installArgs += @("-Force")
     }

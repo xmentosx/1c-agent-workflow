@@ -419,19 +419,39 @@
         @($violations).Count | Should -Be 0 -Because ($violations -join ", ")
     }
 
-    It "adds a configured client without removing the installed client" {
+    It "<scenario>" -ForEach @(
+        @{
+            scenario = "initializes Claude Code and Codex through the native installer"
+            command = "init"
+            configuredTools = @("claude-code", "codex")
+            installedTools = @()
+            expectedCalls = @("init||claude-code,codex|delegated")
+        }
+        @{
+            scenario = "adds a configured client without removing the installed client"
+            command = "update"
+            configuredTools = @("codex", "kilocode")
+            installedTools = @("codex")
+            expectedCalls = @("add|kilocode||delegated", "update|||delegated")
+        }
+    ) {
         $tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("itl-ai-rules-add-" + [guid]::NewGuid().ToString("N"))
-        $projectRoot = Join-Path $tempRoot "project"
-        $rulesRoot = Join-Path $tempRoot "ai_rules_1c"
+        $projectRoot = Join-Path $tempRoot "проект 1С"
+        $rulesRoot = Join-Path $tempRoot "правила 1С"
 
         try {
             New-Item -ItemType Directory -Force -Path (Join-Path $projectRoot ".agent-1c"), (Join-Path $rulesRoot "adapters") | Out-Null
-            Set-Content -LiteralPath (Join-Path $projectRoot ".agent-1c\project.json") -Encoding UTF8 -Value '{"aiRules":{"tools":["codex","kilocode"]}}'
-            Set-Content -LiteralPath (Join-Path $projectRoot ".ai-rules.json") -Encoding UTF8 -Value '{"tools":["codex"],"files":{}}'
-            Set-Content -LiteralPath (Join-Path $rulesRoot "adapters\codex.yaml") -Encoding ASCII -Value "tool: codex"
-            Set-Content -LiteralPath (Join-Path $rulesRoot "adapters\kilocode.yaml") -Encoding ASCII -Value "tool: kilocode"
+            $projectConfig = @{ aiRules = @{ tools = $configuredTools } } | ConvertTo-Json -Depth 4
+            Set-Content -LiteralPath (Join-Path $projectRoot ".agent-1c\project.json") -Encoding UTF8 -Value $projectConfig
+            if ($installedTools.Count -gt 0) {
+                $manifest = @{ tools = $installedTools; files = @{} } | ConvertTo-Json
+                Set-Content -LiteralPath (Join-Path $projectRoot ".ai-rules.json") -Encoding UTF8 -Value $manifest
+            }
+            foreach ($tool in $configuredTools) {
+                Set-Content -LiteralPath (Join-Path $rulesRoot "adapters\$tool.yaml") -Encoding ASCII -Value "tool: $tool"
+            }
             foreach ($skillName in @("grill-me", "grill-with-docs")) {
-                foreach ($clientSkillRoot in @(".kilo\skills", ".agents\skills")) {
+                foreach ($clientSkillRoot in @(".claude\skills", ".kilo\skills", ".agents\skills")) {
                     $skillRoot = Join-Path $projectRoot "$clientSkillRoot\$skillName"
                     New-Item -ItemType Directory -Force -Path $skillRoot | Out-Null
                     Set-Content -LiteralPath (Join-Path $skillRoot "SKILL.md") -Encoding UTF8 -Value "# $skillName"
@@ -446,6 +466,7 @@
 param(
     [Parameter(Position = 0)]
     [string]$Command,
+    [Parameter(Position = 1)]
     [string]$Tool,
     [string[]]$Tools,
     [string]$ProjectRoot,
@@ -456,6 +477,9 @@ param(
     [switch]$Force
 )
 
+if ($Tools -and $Tools.Count -eq 1 -and $Tools[0].Contains(',')) {
+    $Tools = @($Tools[0] -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+}
 $manifestPath = Join-Path $ProjectRoot ".ai-rules.json"
 $currentTools = @()
 if (Test-Path -LiteralPath $manifestPath) {
@@ -484,15 +508,15 @@ Add-Content -LiteralPath (Join-Path $ProjectRoot "installer-calls.txt") -Encodin
                     return $script:clientInstallerPin.commit
                 }
 
-                Invoke-AiRules1cInstaller -Command "update"
+                Invoke-AiRules1cInstaller -Command $command
                 [pscustomobject]@{
                     calls = @(Get-Content -LiteralPath (Join-Path $projectRoot "installer-calls.txt"))
                     tools = @(Get-AiRules1cManifestToolNames)
                 }
             }
 
-            @($result.calls) | Should -Be @("add|kilocode||delegated", "update|||delegated")
-            @($result.tools) | Should -Be @("codex", "kilocode")
+            @($result.calls) | Should -Be $expectedCalls
+            @($result.tools) | Should -Be $configuredTools
         } finally {
             if (Test-Path -LiteralPath $tempRoot -ErrorAction SilentlyContinue) {
                 Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
