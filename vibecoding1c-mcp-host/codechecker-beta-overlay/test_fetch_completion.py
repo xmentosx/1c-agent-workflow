@@ -284,8 +284,14 @@ if '--native' in sys.argv:
     import httpx
     from datetime import datetime, timezone
     from MCP_1copilot.api_client import OneCApiClient, Config, OperationBudget
+    from MCP_1copilot import api_client
     from MCP_1copilot.capabilities import CapabilitySnapshot, SnapshotEntry
     from MCP_1copilot.session_registry import ScopeOwner
+
+    def native_fetch_client():
+        if hasattr(api_client, '_tool_output'):
+            return make_fetch_client(OneCApiClient, ack_prefix='/public/v1', tool_output=api_client._tool_output)
+        return make_fetch_client(OneCApiClient)
 
     class NativeFetchTests(unittest.IsolatedAsyncioTestCase):
         async def exercise(self, client_type, frames, *, capability='its.fetch', cancel=False, item='root', split_utf8=False, note=None, arguments=None, name=NAME):
@@ -341,7 +347,7 @@ if '--native' in sys.argv:
             with self.assertRaises(OperationTimeoutError): await self.exercise(OneCApiClient,events())
 
         async def test_adapter_completes_and_closes_actual_native_streams(self):
-            result = await self.exercise(make_fetch_client(OneCApiClient),events())
+            result = await self.exercise(native_fetch_client(),events())
             self.assertEqual(result['final_text'], TEXT)
             self.assertEqual(result['_itl_fetch_completion']['assistant_synthesis'], 'not_completed')
 
@@ -352,42 +358,60 @@ if '--native' in sys.argv:
                 options = dict(capability=capability, name=name, arguments=arguments)
                 with self.assertRaises(OperationTimeoutError):
                     await self.exercise(OneCApiClient, frames, **options)
-                result = await self.exercise(make_fetch_client(OneCApiClient), frames, split_utf8=True, **options)
+                result = await self.exercise(native_fetch_client(), frames, split_utf8=True, **options)
                 self.assertEqual(result['final_text'], TEXT)
                 self.assertEqual(result['tool_results'], [frames[1]['content']])
                 frames[1]['content']['structured_content']['result']['truncated'] = True
                 with self.assertRaises(OperationTimeoutError):
-                    await self.exercise(make_fetch_client(OneCApiClient), frames, **options)
+                    await self.exercise(native_fetch_client(), frames, **options)
                 with self.assertRaises(asyncio.CancelledError):
-                    await self.exercise(make_fetch_client(OneCApiClient), frames, cancel=True, **options)
+                    await self.exercise(native_fetch_client(), frames, cancel=True, **options)
 
         async def test_utf8_and_crlf_split_across_native_chunks_preserve_exact_document(self):
-            result = await self.exercise(make_fetch_client(OneCApiClient),events(),split_utf8=True)
+            result = await self.exercise(native_fetch_client(),events(),split_utf8=True)
             self.assertEqual(result['final_text'], TEXT)
 
         async def test_new_native_note_option_remains_compatible(self):
             if 'note' not in inspect.signature(OneCApiClient.call_capability).parameters:
                 self.skipTest('The October 1 native ABI has no note option; its original regressions still run.')
-            result = await self.exercise(make_fetch_client(OneCApiClient),events(),note='native-option-fixture')
+            result = await self.exercise(native_fetch_client(),events(),note='native-option-fixture')
             self.assertEqual(result['final_text'], TEXT)
 
         async def test_truncated_result_does_not_become_success(self):
             from MCP_1copilot.api_client import OperationTimeoutError
             frames = events(); frames[1]['content']['structured_content']['result']['truncated'] = True
-            with self.assertRaises(OperationTimeoutError): await self.exercise(make_fetch_client(OneCApiClient),frames)
+            with self.assertRaises(OperationTimeoutError): await self.exercise(native_fetch_client(),frames)
 
         async def test_cancellation_closes_both_native_responses(self):
             frames = events(); frames[1]['finished'] = False
-            with self.assertRaises(asyncio.CancelledError): await self.exercise(make_fetch_client(OneCApiClient),frames,cancel=True)
+            with self.assertRaises(asyncio.CancelledError): await self.exercise(native_fetch_client(),frames,cancel=True)
 
         async def test_concurrent_native_calls_do_not_share_fetch_proofs(self):
             first, second = events('root'), events('superior')
             first[1]['content']['structured_content']['result']['content'] = TEXT+' root'
             second[1]['content']['structured_content']['result']['content'] = TEXT+' superior'
-            client = make_fetch_client(OneCApiClient)
+            client = native_fetch_client()
             a,b = await asyncio.gather(self.exercise(client,first),self.exercise(client,second,item='superior'))
             self.assertEqual(a['final_text'], TEXT+' root')
             self.assertEqual(b['final_text'], TEXT+' superior')
+
+        if hasattr(api_client, '_tool_output'):
+            async def test_native_paged_fetch_keeps_the_typed_page_and_refuses_a_mismatch(self):
+                from MCP_1copilot.api_client import OperationTimeoutError
+                from MCP_1copilot.its_records import document_page
+
+                arguments = {'id': 'root', 'offset': 2, 'limit': 2}
+                frames = events()
+                frames[0]['content']['tool_calls'][0]['function']['arguments'] = json.dumps(arguments)
+                page = frames[1]['content']['structured_content']['result']
+                page.update(id='root', offset=2, total_lines=6, next_offset=4, has_more=True)
+                result = await self.exercise(native_fetch_client(), frames, arguments=arguments)
+                text, observed = document_page(result['tool_outputs'], NAME, 'root', 2)
+                self.assertEqual(text, TEXT)
+                self.assertEqual((observed.offset, observed.next_offset, observed.has_more), (2, 4, True))
+                page['offset'] = 1
+                with self.assertRaises(OperationTimeoutError):
+                    await self.exercise(native_fetch_client(), frames, arguments=arguments)
 
 
 if __name__ == '__main__':

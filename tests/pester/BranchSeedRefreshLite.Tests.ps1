@@ -484,6 +484,111 @@
         }
     }
 
+    It "repairs <Damage> during refresh master sync before committing the dump" -ForEach @(
+        @{ Damage = 'missing object'; ExpectedDiagnostic = 'CommonModules/КонвертацияВ.xml'; FailFullDump = $false }
+        @{ Damage = 'wrong case'; ExpectedDiagnostic = 'CommonModules/КонвертацияВ.xml'; FailFullDump = $false }
+        @{ Damage = 'missing module'; ExpectedDiagnostic = 'CommonModules/КонвертацияВ/Ext/Module.bsl'; FailFullDump = $false }
+        @{ Damage = 'orphan template'; ExpectedDiagnostic = 'DESIGNER_UNREGISTERED_TEMPLATE_FILE'; FailFullDump = $false }
+        @{ Damage = 'missing object in both dumps'; ExpectedDiagnostic = 'CommonModules/КонвертацияВ.xml'; FailFullDump = $true }
+    ) {
+        $fixtureRoot = Join-Path $TestDrive "Обновление с пробелом $Damage"
+        $sourceRoot = Join-Path $fixtureRoot '.agent-1c/source'
+        $export = Join-Path $fixtureRoot 'src/cf'
+        $oldModule = 'Конвертацияв'
+        $newModule = 'КонвертацияВ'
+        $renamedModule = 'КонвертацияВСлужебный'
+        $template = 'Catalogs/Настройки/Templates/Удаленный'
+        New-Item -ItemType Directory -Force -Path $sourceRoot, (Join-Path $export "CommonModules/$oldModule/Ext"), (Join-Path $export "$template/Ext") | Out-Null
+        [IO.File]::WriteAllBytes((Join-Path $sourceRoot '1Cv8.1CD'), [byte[]](1, 2, 3))
+        [IO.File]::WriteAllText((Join-Path $fixtureRoot '.gitignore'), ".agent-1c/`n.tx/`n")
+        [IO.File]::WriteAllText((Join-Path $export 'Configuration.xml'), "<MetaDataObject><Configuration><ChildObjects><CommonModule>$oldModule</CommonModule></ChildObjects></Configuration></MetaDataObject>")
+        [IO.File]::WriteAllText((Join-Path $export 'ConfigDumpInfo.xml'), "<ConfigDumpInfo><ConfigVersions><Metadata name='CommonModule.$oldModule'/><Metadata name='Catalog.Настройки.Template.Удаленный'/></ConfigVersions></ConfigDumpInfo>")
+        [IO.File]::WriteAllText((Join-Path $export "CommonModules/$oldModule.xml"), '<CommonModule/>')
+        [IO.File]::WriteAllText((Join-Path $export "CommonModules/$oldModule/Ext/Module.bsl"), '// old module')
+        [IO.File]::WriteAllText((Join-Path $export "$template.xml"), '<Template/>')
+        [IO.File]::WriteAllText((Join-Path $export "$template/Ext/Template.xml"), '<Payload/>')
+        & git -C $fixtureRoot init --quiet -b master
+        $LASTEXITCODE | Should -Be 0
+        & git -C $fixtureRoot config user.name 'ITL fixture'
+        & git -C $fixtureRoot config user.email itl@example.invalid
+        & git -C $fixtureRoot add --all
+        $LASTEXITCODE | Should -Be 0
+        & git -C $fixtureRoot commit --quiet -m 'previous authoritative dump'
+        $LASTEXITCODE | Should -Be 0
+
+        & {
+            . $HelperPath -ProjectRoot $fixtureRoot -Action help *> $null
+            $Action = 'sync-master'
+            $script:dumpAttempts = [System.Collections.Generic.List[bool]]::new()
+            $oldCommit = Get-CurrentCommit
+            function Checkout-Master {}
+            function Clear-DevBranchContext {}
+            function Get-SourceUsesRepository { return $false }
+            function Get-SourceRepositoryUpdateMode { return 'external' }
+            function Get-InfoBaseKind { return 'file' }
+            function Get-SourceInfoBasePath { return $sourceRoot }
+            function Get-SourceConfigurationGenerationId { return ('a' * 40) }
+            function Get-ExportPath { return 'src/cf' }
+            function Get-ExtensionsPath { return 'src/cfe' }
+            function Get-BranchSeedRoot { return (Join-Path $fixtureRoot '.agent-1c/seed') }
+            function Get-SourceEventLogSeedBaseline {
+                return [ordered]@{ signatures=@(); errorCount=0; reader='fixture'; failureEvidence='' }
+            }
+            function Sync-KiloItlCommandSurface {}
+            function Write-AndSetRunUserReport {}
+            # Keep the actual seed, staging, validation and commit code. Simulate only Designer output.
+            function Invoke-Designer {
+                param([string]$InfoBasePath, [string]$InfoBaseKind, [string[]]$DesignerArgs)
+                $DesignerArgs[0] | Should -Be '/DumpConfigToFiles'
+                $stage = $DesignerArgs[1]
+                $incremental = $DesignerArgs -contains '-update'
+                $script:dumpAttempts.Add($incremental)
+                (Get-CurrentCommit) | Should -Be $oldCommit
+                [IO.File]::ReadAllText((Join-Path $export "CommonModules/$oldModule/Ext/Module.bsl")) | Should -Be '// old module'
+                if ($incremental) {
+                    Move-Item -LiteralPath (Join-Path $stage "CommonModules/$oldModule.xml") -Destination (Join-Path $stage "CommonModules/$renamedModule.xml")
+                    Move-Item -LiteralPath (Join-Path $stage "CommonModules/$oldModule") -Destination (Join-Path $stage "CommonModules/$renamedModule")
+                    if ($Damage -ne 'orphan template') {
+                        Remove-Item -LiteralPath (Join-Path $stage "$template.xml"), (Join-Path $stage "$template/Ext/Template.xml")
+                    }
+                } else {
+                    @(Get-ChildItem -LiteralPath $stage -Force).Count | Should -Be 0
+                    New-Item -ItemType Directory -Force -Path (Join-Path $stage "CommonModules/$renamedModule/Ext") | Out-Null
+                    [IO.File]::WriteAllText((Join-Path $stage "CommonModules/$renamedModule.xml"), '<CommonModule/>')
+                }
+                [IO.File]::WriteAllText((Join-Path $stage 'Configuration.xml'), "<MetaDataObject><Configuration><ChildObjects><CommonModule>$newModule</CommonModule><CommonModule>$renamedModule</CommonModule></ChildObjects></Configuration></MetaDataObject>")
+                [IO.File]::WriteAllText((Join-Path $stage 'ConfigDumpInfo.xml'), "<ConfigDumpInfo><ConfigVersions><Metadata name='CommonModule.$newModule'/><Metadata name='CommonModule.$newModule.Module'/><Metadata name='CommonModule.$renamedModule'/></ConfigVersions></ConfigDumpInfo>")
+                if (($incremental -and $Damage -like 'missing object*') -or (-not $incremental -and $FailFullDump)) { return }
+                $fileName = if ($incremental -and $Damage -eq 'wrong case') { $oldModule } else { $newModule }
+                New-Item -ItemType Directory -Force -Path (Join-Path $stage "CommonModules/$fileName/Ext") | Out-Null
+                [IO.File]::WriteAllText((Join-Path $stage "CommonModules/$fileName.xml"), '<CommonModule/>')
+                if (-not $incremental -or $Damage -ne 'missing module') {
+                    [IO.File]::WriteAllText((Join-Path $stage "CommonModules/$fileName/Ext/Module.bsl"), '// new module')
+                }
+            }
+
+            if ($FailFullDump) {
+                { Sync-Master -NoDelegate -SeedPolicy EnsureCompatible -SkipRepositoryUpdate 3>$null 6>$null } |
+                    Should -Throw "*$ExpectedDiagnostic*"
+                (Get-CurrentCommit) | Should -Be $oldCommit
+                (Read-BranchSeedManifest).status | Should -Be 'failed'
+                [IO.File]::ReadAllText((Join-Path $export "CommonModules/$oldModule/Ext/Module.bsl")) | Should -Be '// old module'
+                Test-Path -LiteralPath (Join-Path $export "$template.xml") | Should -BeTrue
+            } else {
+                $warnings = @(Sync-Master -NoDelegate -SeedPolicy EnsureCompatible -SkipRepositoryUpdate 3>&1 6>$null)
+                ($warnings -join "`n") | Should -Match ('BRANCH_SEED_INCREMENTAL_DUMP_FALLBACK:.*' + [regex]::Escape($ExpectedDiagnostic))
+                (Get-CurrentCommit) | Should -Not -Be $oldCommit
+                (Read-BranchSeedManifest).status | Should -Be 'ready'
+                $paths = @(Get-GitPathList -Arguments @('ls-tree', '-r', '--name-only', '-z', 'HEAD', '--', 'src/cf'))
+                $paths -ccontains "src/cf/CommonModules/$newModule.xml" | Should -BeTrue
+                $paths -ccontains "src/cf/CommonModules/$newModule/Ext/Module.bsl" | Should -BeTrue
+                $paths -ccontains "src/cf/$template.xml" | Should -BeFalse
+                $paths -ccontains "src/cf/$template/Ext/Template.xml" | Should -BeFalse
+            }
+            @($script:dumpAttempts) | Should -Be @($true, $false)
+        }
+    }
+
     It "uses the source generation ID to skip both export and seed copy on an unchanged full refresh" {
         $tempRoot = Join-Path ([IO.Path]::GetTempPath()) ("itl-seed-refresh-" + [guid]::NewGuid().ToString("N"))
         try {

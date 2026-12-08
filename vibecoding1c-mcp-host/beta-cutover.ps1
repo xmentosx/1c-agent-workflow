@@ -185,7 +185,7 @@ function New-BetaCodeSourceContext {
     # independently below; the production metadata parser is not a coverage oracle.
     $probe = "import json,sys; sys.path.insert(0,'/app/src'); from config_report.settings import load_settings; print(json.dumps([dict(name=s.report_plural,folders=s.folder_names,tags=s.xml_element_names) for s in load_settings(None).object_types],ensure_ascii=True))"
     $lines = @(Invoke-DockerCommandCapture -Arguments @("exec", $ContainerName, "python", "-c", $probe) -TimeoutSec 60 -Description "read pinned Code source vocabulary")
-    return @{ root = [IO.Path]::GetFullPath($root); types = @(As-Array (ConvertFrom-Json -InputObject ($lines -join "`n"))); files = @{}; xml = @{} }
+    return @{ root = [IO.Path]::GetFullPath($root); containerName = $ContainerName; types = @(As-Array (ConvertFrom-Json -InputObject ($lines -join "`n"))); files = @{}; xml = @{} }
 }
 
 function Get-BetaCodeSourcePath {
@@ -262,12 +262,34 @@ function Get-BetaXmlName {
     return $Node.InnerText.Trim()
 }
 
+function Get-BetaCodeSourceDeclarations {
+    param([object]$Source)
+    if (-not $Source.ContainsKey('declarations')) {
+        $config = Get-BetaCodeSourceXml -Source $Source -Path (Get-BetaCodeSourcePath -Source $Source -RelativePath 'Configuration.xml')
+        $payload = @(Get-BetaXmlChildren -Node $config.DocumentElement -Tags 'Configuration')
+        if ($payload.Count -ne 1) { throw 'Invalid Configuration.xml while resolving Code source declarations.' }
+        $groups = @(Get-BetaXmlChildren -Node $payload[0] -Tags 'ChildObjects')
+        if ($groups.Count -ne 1) { throw 'Missing or ambiguous Configuration.xml declarations.' }
+        $Source.declarations = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+        foreach ($entry in $groups[0].ChildNodes) {
+            if ($entry -is [Xml.XmlElement]) { [void]$Source.declarations.Add("$($entry.LocalName)|$(Get-BetaXmlName -Node $entry)") }
+        }
+    }
+    return ,$Source.declarations
+}
+
 function Resolve-BetaCodeSourceIdentity {
-    param([object]$Source, [string]$Identity)
+    param([object]$Source, [string]$Identity, [switch]$RequireDeclaration)
     $parts = $Identity.Split('.')
     $types = @($Source.types | Where-Object { $_.name -ceq $parts[0] })
     if ($parts.Count % 2 -ne 0 -or $types.Count -ne 1) { throw "Unsupported Code source identity '$Identity'; inspect source/parser differences before retrying." }
     $type = $types[0]
+    if ($RequireDeclaration) {
+        $declarations = Get-BetaCodeSourceDeclarations -Source $Source
+        if (-not @($type.tags | Where-Object { $declarations.Contains("$_|$($parts[1])") }).Count) {
+            return [pscustomobject]@{ status = 'absent'; canonical = $null }
+        }
+    }
     $paths = @()
     foreach ($folder in $type.folders) {
         $path = Get-BetaCodeSourcePath -Source $Source -RelativePath "$folder/$($parts[1]).xml"
@@ -278,19 +300,9 @@ function Resolve-BetaCodeSourceIdentity {
     }
     if ($paths.Count -gt 1) { throw "Ambiguous XML files for '$Identity'." }
     if ($paths.Count -eq 0) {
-        if (-not $Source.ContainsKey('declarations')) {
-            $config = Get-BetaCodeSourceXml -Source $Source -Path (Get-BetaCodeSourcePath -Source $Source -RelativePath 'Configuration.xml')
-            $payload = @(Get-BetaXmlChildren -Node $config.DocumentElement -Tags 'Configuration')
-            if ($payload.Count -ne 1) { throw "Invalid Configuration.xml while resolving '$Identity'." }
-            $groups = @(Get-BetaXmlChildren -Node $payload[0] -Tags 'ChildObjects')
-            if ($groups.Count -ne 1) { throw "Missing or ambiguous Configuration.xml declarations." }
-            $Source.declarations = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
-            foreach ($entry in $groups[0].ChildNodes) {
-                if ($entry -is [Xml.XmlElement]) { [void]$Source.declarations.Add("$($entry.LocalName)|$(Get-BetaXmlName -Node $entry)") }
-            }
-        }
+        $declarations = Get-BetaCodeSourceDeclarations -Source $Source
         foreach ($tag in $type.tags) {
-            if ($Source.declarations.Contains("$tag|$($parts[1])")) { throw "Declared Code object '$Identity' has no XML file; restore a coherent export before retrying." }
+            if ($declarations.Contains("$tag|$($parts[1])")) { throw "Declared Code object '$Identity' has no XML file; restore a coherent export before retrying." }
         }
         return [pscustomobject]@{ status = 'absent'; canonical = $null }
     }
@@ -314,6 +326,75 @@ function Resolve-BetaCodeSourceIdentity {
         $canonical += ".$($parts[$i]).$(Get-BetaXmlName -Node $node)"
     }
     return [pscustomobject]@{ status = 'present'; canonical = $canonical }
+}
+
+function Get-BetaCodeExtensionSources {
+    param([object]$Source)
+    # The pinned runtime supplies admission and ownership only. The XML verifier
+    # verifies names independently of the parser that populated the candidate.
+    $probe = @'
+import json, sys
+sys.path.insert(0, '/app/src')
+import extension_provenance as provenance
+import source_registry
+walk = source_registry.SourceWalk('/app/code', extra_roots=provenance.extension_roots('/app/code'))
+for _ in walk.walk():
+    pass
+if walk.unreadable_dirs:
+    raise RuntimeError('Code extension source walk is incomplete')
+print(json.dumps([row.root for row in walk.outcomes
+                  if row.kind == provenance.KIND_EXTENSION
+                  and row.disposition == source_registry.DISPOSITION_PROCESSED], ensure_ascii=True))
+'@
+    $lines = @(Invoke-DockerCommandCapture -Arguments @('exec', [string]$Source.containerName, 'python', '-c', $probe) -TimeoutSec 120 -Description 'enumerate the candidate Code extension roots')
+    foreach ($relative in As-Array (ConvertFrom-Json -InputObject ($lines -join "`n"))) {
+        if ($relative -isnot [string] -or -not $relative -or $relative -eq '.') { throw 'Invalid Code extension source root.' }
+        if ([IO.Path]::IsPathRooted($relative) -or $relative -match '(^|[\/])\.\.([\/]|$)') { continue }
+        $path = Get-BetaCodeSourcePath -Source $Source -RelativePath $relative
+        $extension = @{ root = $path; types = $Source.types; files = $Source.files; xml = $Source.xml }
+        $xml = Get-BetaCodeSourceXml -Source $extension -Path (Get-BetaCodeSourcePath -Source $extension -RelativePath 'Configuration.xml')
+        $configuration = @(Get-BetaXmlChildren -Node $xml.DocumentElement -Tags 'Configuration')
+        if ($configuration.Count -ne 1) { throw 'Admitted Code extension root has no valid Designer extension declaration.' }
+        $properties = @(Get-BetaXmlChildren -Node $configuration[0] -Tags 'Properties')
+        if ($properties.Count -ne 1 -or
+            @(Get-BetaXmlChildren -Node $properties[0] -Tags 'ConfigurationExtensionPurpose').Count -ne 1) {
+            throw 'Admitted Code extension root has no valid Designer extension declaration.'
+        }
+        $extension
+    }
+}
+
+function Assert-BetaAddedCodeMetadataCoverage {
+    param([object]$OldActivity, [object]$NewActivity, [object]$Source)
+    if ($null -eq $Source) { throw 'Retained Code added metadata requires current extension XML proof.' }
+    $old = Get-ObjectValue -Object $OldActivity -Name 'metadataInventory' -Default $null
+    $new = Get-ObjectValue -Object $NewActivity -Name 'metadataInventory' -Default $null
+    if ($null -eq $old -or $null -eq $new -or [long]$old.total -ne [long]$OldActivity.coverage.objects -or
+        [long]$new.total -ne [long]$NewActivity.coverage.objects -or
+        (ConvertTo-Json -InputObject @($old.rejected) -Compress) -cne (ConvertTo-Json -InputObject @($new.rejected) -Compress)) {
+        throw 'Retained Code metadata inventories disagree with coverage or contain changed malformed identities.'
+    }
+    $before = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
+    $after = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
+    foreach ($key in $old.keys) { if (-not $before.Add([string]$key)) { throw 'Retained Code has duplicate existing metadata identities.' } }
+    foreach ($key in $new.keys) { if (-not $after.Add([string]$key)) { throw 'Retained Code has duplicate candidate metadata identities.' } }
+    if ($before.Count + @($old.rejected).Count -ne [long]$old.total -or $after.Count + @($new.rejected).Count -ne [long]$new.total) {
+        throw 'Retained Code metadata inventories do not account for each row.'
+    }
+    foreach ($key in $before) { if (-not $after.Contains($key)) { throw "Retained Code lost existing metadata identity '$key'." } }
+
+    $extensions = @(Get-BetaCodeExtensionSources -Source $Source)
+    foreach ($key in $after) {
+        if ($before.Contains($key)) { continue }
+        $matches = 0
+        foreach ($extension in $extensions) {
+            $resolved = Resolve-BetaCodeSourceIdentity -Source $extension -Identity $key -RequireDeclaration
+            if ($resolved.status -eq 'present' -and $resolved.canonical -ceq $key) { $matches++ }
+        }
+        if ($matches -ne 1) { throw "Retained Code added metadata identity '$key' does not have one admitted extension XML declaration." }
+    }
+    Assert-BetaCodeSourceUnchanged -Source $Source
+    Write-Host "Retained Code verified $($after.Count - $before.Count) added metadata identities against admitted extension XML."
 }
 
 function Assert-BetaCodeSourceUnchanged {
@@ -383,7 +464,7 @@ function Assert-BetaCodeIndexCoverage {
 }
 
 function Assert-RetainedCodeIdentity {
-    param([object]$OldActivity, [object]$NewActivity, [switch]$AllowNewGeneration)
+    param([object]$OldActivity, [object]$NewActivity, [switch]$AllowNewGeneration, [object]$Source)
     foreach ($field in @("metadataProjectId", "metadataGenerationId")) {
         if ($AllowNewGeneration -and $field -eq "metadataGenerationId") {
             if (-not [string](Get-ObjectValue -Object $NewActivity -Name $field -Default "")) { throw "Rebuilt Code has no published generation identity." }
@@ -392,10 +473,16 @@ function Assert-RetainedCodeIdentity {
         $before = [string](Get-ObjectValue -Object $OldActivity -Name $field -Default "")
         if (-not $before -or $before -cne [string](Get-ObjectValue -Object $NewActivity -Name $field -Default "")) { throw "Retained Code generation changed. Inspect fingerprints and restore the accepted snapshot; no rebuild is authorized." }
     }
+    $addedObjects = $AllowNewGeneration -and [long]$NewActivity.coverage.objects -gt [long]$OldActivity.coverage.objects
     foreach ($field in @("modules", "forms", "objects")) {
+        if ($field -eq 'objects' -and $addedObjects) { continue }
         if ([long]$OldActivity.coverage.$field -ne [long]$NewActivity.coverage.$field) { throw "Retained Code coverage changed ($field); inspect source drift before retrying." }
     }
     foreach ($field in @("metadataInventory", "formInventory")) {
+        if ($field -eq 'metadataInventory' -and $addedObjects) {
+            Assert-BetaAddedCodeMetadataCoverage -OldActivity $OldActivity -NewActivity $NewActivity -Source $Source
+            continue
+        }
         $before = Get-ObjectValue -Object $OldActivity -Name $field -Default $null
         $after = Get-ObjectValue -Object $NewActivity -Name $field -Default $null
         if ($null -eq $before -or $null -eq $after -or (ConvertTo-Json -InputObject $before -Depth 12 -Compress) -cne (ConvertTo-Json -InputObject $after -Depth 12 -Compress)) { throw "Retained Code source identities changed ($field); restore the snapshot and inspect source drift." }
@@ -595,14 +682,14 @@ function Assert-BetaDocsFunctionalCall {
         $response = Invoke-HostMcpTool -Connection $connection -Name "docsearch" -Arguments $arguments
         if ([bool](Get-ObjectValue -Object $response -Name "isError" -Default $false)) { throw "Docs docsearch returned an MCP error." }
         if ($NativeResponse) {
-            # Stable Docs 4.1 returns one compact JSON text envelope. The public
+            # Stable Docs 4.1 and 4.2 return one compact JSON text envelope. The public
             # legacy proxy still owns its string wrapper until native cutover.
             $texts = @(As-Array (Get-ObjectValue -Object $response -Name "content" -Default @()) | Where-Object { $_.type -eq "text" })
             if ($texts.Count -ne 1) { throw "Native Docs docsearch requires one JSON text result." }
             try { $payload = ConvertFrom-Json -InputObject ([string]$texts[0].text) -ErrorAction Stop }
             catch { throw "Native Docs docsearch returned invalid JSON." }
             $results = @(As-Array (Get-ObjectValue -Object $payload -Name "results" -Default @()))
-            if ([string](Get-ObjectValue -Object $payload -Name "schema_version" -Default "") -ne "4.1" -or
+            if ([string](Get-ObjectValue -Object $payload -Name "schema_version" -Default "") -cnotin @("4.1", "4.2") -or
                 [string](Get-ObjectValue -Object $payload -Name "tool" -Default "") -ne "docsearch" -or
                 [string](Get-ObjectValue -Object $payload -Name "outcome" -Default "") -ne "ok" -or
                 $null -ne (Get-ObjectValue -Object $payload -Name "error" -Default $null) -or
@@ -751,7 +838,11 @@ function ConvertFrom-DocsReadyState {
     $status = [string](Get-ObjectValue -Object $Value -Name "status" -Default "")
     if (-not $status -or $status -in @("error", "failed", "degraded")) { throw "Docs native index status is invalid or failed: '$status'." }
     if ($status -eq "ready" -and ([long](Get-ObjectValue -Object $Value -Name "documents" -Default 0) -le 0 -or -not [string](Get-ObjectValue -Object $Value -Name "generation" -Default ""))) { throw "Docs ready response has no published corpus." }
-    return [pscustomobject]@{ running = ($status -ne "ready"); phase = $status; ready = $Value }
+    $rebuild = Get-ObjectValue -Object $Value -Name "rebuild" -Default $null
+    $rebuildState = [string](Get-ObjectValue -Object $rebuild -Name "state" -Default "")
+    if ($rebuildState -in @("error", "failed", "degraded")) { throw "Docs native index rebuild failed: '$rebuildState'." }
+    $phase = if ($rebuildState -eq "indexing") { $rebuildState } else { $status }
+    return [pscustomobject]@{ running = ($phase -ne "ready"); phase = $phase; ready = $Value }
 }
 
 function Wait-BetaFreshIndexReady {
@@ -760,7 +851,8 @@ function Wait-BetaFreshIndexReady {
     $freshGlobalIndex = [bool](Get-ObjectValue -Object $Context -Name "freshGlobalIndex" -Default $false)
     $forwardIndex = [bool](Get-ObjectValue -Object $Context -Name "forwardOnly" -Default $false) -and $Context.serverId -in @("code", "graph")
     $versionChange = [bool](Get-ObjectValue -Object $Context -Name "retainedVersionChange" -Default $false)
-    if ($Context.serverId -notin @("docs", "ssl") -and -not $freshProjectIndex -and -not $freshGlobalIndex -and -not $forwardIndex -and -not $versionChange) { return }
+    $retainedTemplates = $Context.serverId -eq "templates" -and [bool](Get-ObjectValue -Object $Context -Name "retainedIndex" -Default $false) -and -not $freshGlobalIndex
+    if ($Context.serverId -notin @("docs", "ssl") -and -not $freshProjectIndex -and -not $freshGlobalIndex -and -not $forwardIndex -and -not $versionChange -and -not $retainedTemplates) { return }
     $url = "http://localhost:$($Context.runtime.hostPort)/ready"
     $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
     $lastError = ""
@@ -772,6 +864,14 @@ function Wait-BetaFreshIndexReady {
                 if ($Context.serverId -eq "docs") {
                     $docsActivity = ConvertFrom-DocsReadyState -Value $ready
                     if ($docsActivity.running) { throw "Docs is serving while its index is still being built ($($docsActivity.phase))." }
+                    $candidate = Get-ObjectValue -Object $Context -Name "betaServer" -Default $null
+                    $requiredCorpora = @(As-Array (Get-ObjectValue -Object $candidate -Name "requiredCorpora" -Default @()))
+                    if ($requiredCorpora.Count) {
+                        $publishedCorpora = @(As-Array (Get-ObjectValue -Object $ready -Name "corpora" -Default @()))
+                        $publishedNames = @($publishedCorpora | Where-Object { [long]$_.documents -gt 0 } | ForEach-Object { [string]$_.corpus })
+                        $missing = @($requiredCorpora | Where-Object { $_ -cnotin $publishedNames })
+                        if ($missing.Count) { throw "Docs has not published the required corpora: $($missing -join ', ')." }
+                    }
                 }
                 if ($freshGlobalIndex) {
                     if ($Context.serverId -eq "ssl" -and [string]$ready.state -ne "ready") { throw "SSL Qwen index is not ready." }
@@ -779,13 +879,15 @@ function Wait-BetaFreshIndexReady {
                         if ([string]$ready.embedding.model -ne [string]$Context.runtime.embeddingModel -or [string]$ready.embedding.backend -eq "local") { throw "Docs ready index does not use the selected remote embedding model." }
                         if ([long]$ready.documents -lt [long]$Context.oldIndexReady.documents) { throw "Docs Qwen index lost documents." }
                     }
-                    if ($Context.serverId -eq "templates") {
-                        if ([string]$ready.state -ne "ready" -or [string]$ready.embedding.model -ne [string]$Context.runtime.embeddingModel -or [string]$ready.embedding.backend -eq "cpu") { throw "Templates Qwen index is not ready with the selected remote model." }
-                        foreach ($kind in @("templates", "memories")) {
-                            if ([long](Get-ObjectValue -Object $ready.collections -Name $kind -Default 0) -lt [long](Get-ObjectValue -Object $Context.oldIndexReady.collections -Name $kind -Default 0)) { throw "Templates Qwen index lost '$kind' rows." }
-                        }
-                        if ([long]$ready.index_pending.count -ne 0 -or $ready.retrieval.templates_collection.embedding_identity_matches -ne $true -or $ready.retrieval.memories_collection.embedding_identity_matches -ne $true) { throw "Templates Qwen vector collections are not fully indexed." }
+                }
+                if ($Context.serverId -eq "templates" -and ($freshGlobalIndex -or $retainedTemplates)) {
+                    if ([string]$ready.state -ne "ready" -or [string]$ready.embedding.model -ne [string]$Context.runtime.embeddingModel -or [string]$ready.embedding.backend -eq "cpu") { throw "Templates Qwen index is not ready with the selected remote model." }
+                    if ($retainedTemplates -and ([long]$ready.embedding.dimensions -ne [long]$Context.oldIndexReady.embedding.dimensions -or $ready.embedding.fallback -ne $false)) { throw "Templates retained index embedding identity changed." }
+                    foreach ($kind in @("templates", "memories")) {
+                        if ([long](Get-ObjectValue -Object $ready.collections -Name $kind -Default -1) -lt [long](Get-ObjectValue -Object $Context.oldIndexReady.collections -Name $kind -Default 0)) { throw "Templates Qwen index lost '$kind' rows." }
                     }
+                    $pending = Get-ObjectValue -Object $ready.index_pending -Name "count" -Default -1
+                    if ([long]$pending -ne 0 -or $ready.retrieval.templates_collection.embedding_identity_matches -ne $true -or $ready.retrieval.memories_collection.embedding_identity_matches -ne $true) { throw "Templates Qwen vector collections are not fully indexed." }
                 }
                 if ($freshProjectIndex -or $forwardIndex -or $versionChange) {
                     $activity = Get-BetaConfigurationIndexActivity -ServerId $Context.serverId -Url ([string]$Context.runtime.url)
@@ -814,7 +916,7 @@ function Wait-BetaCandidateReady {
     $deadline = (Get-Date).AddSeconds($budgetSeconds)
     $connection = Wait-HostMcpReadyConnection -Url ([string]$Context.runtime.url) -ServerId $Context.serverId -ConfigId $Context.configId -TimeoutSeconds $budgetSeconds -RetrySeconds 10
     Close-HostMcpConnection -Connection $connection
-    $freshIndexBudgetSeconds = if ($Context.serverId -eq "docs" -or [bool](Get-ObjectValue -Object $Context -Name "freshProjectIndex" -Default $false) -or [bool](Get-ObjectValue -Object $Context -Name "forwardOnly" -Default $false) -or [bool](Get-ObjectValue -Object $Context -Name "retainedVersionChange" -Default $false)) {
+    $freshIndexBudgetSeconds = if ($Context.serverId -in @("docs", "templates") -or [bool](Get-ObjectValue -Object $Context -Name "freshProjectIndex" -Default $false) -or [bool](Get-ObjectValue -Object $Context -Name "forwardOnly" -Default $false) -or [bool](Get-ObjectValue -Object $Context -Name "retainedVersionChange" -Default $false)) {
         [int][Math]::Max(1, [Math]::Ceiling(($deadline - (Get-Date)).TotalSeconds))
     } else { 7200 }
     Wait-BetaFreshIndexReady -Context $Context -TimeoutSeconds $freshIndexBudgetSeconds
@@ -989,10 +1091,10 @@ function Invoke-BetaPreflight {
     $oldIndexActivity = Get-BetaConfigurationIndexActivity -ServerId $TargetServerId -Url $oldDirectUrl
     if ($null -ne $oldIndexActivity -and $oldIndexActivity.running) { throw "Stable '$TargetServerId' configId '$TargetConfigId' is indexing ($($oldIndexActivity.phase)); cutover would interrupt it." }
     $oldIndexReady = $null
-    if ($context.freshGlobalIndex -and $TargetServerId -in @("docs", "templates")) {
+    if (($context.freshGlobalIndex -and $TargetServerId -eq "docs") -or ($TargetServerId -eq "templates" -and ($context.freshGlobalIndex -or $context.retainedIndex))) {
         $oldIndexReady = Invoke-RestMethod -Uri ($oldDirectUrl -replace '/mcp/?$', '/ready') -TimeoutSec 20
         if ($TargetServerId -eq "docs" -and ([string]$oldIndexReady.status -ne "ready" -or [long]$oldIndexReady.documents -le 0)) { throw "Accepted Docs corpus is not ready for comparison." }
-        if ($TargetServerId -eq "templates" -and ([string]$oldIndexReady.state -ne "ready" -or [long]$oldIndexReady.collections.templates -le 0)) { throw "Accepted Templates corpus is not ready for comparison." }
+        if ($TargetServerId -eq "templates" -and ([string]$oldIndexReady.state -ne "ready" -or [long]$oldIndexReady.collections.templates -le 0 -or ($context.retainedIndex -and -not $context.freshGlobalIndex -and [long]$oldIndexReady.embedding.dimensions -le 0))) { throw "Accepted Templates corpus is not ready for comparison." }
     }
     Write-Host "Beta preflight passed: server=$TargetServerId configId=$TargetConfigId oldTools=$($oldTools.Count) publicName=$($context.old.name) publicUrl=$($context.old.url) betaImage=$($context.runtime.image)"
     return [pscustomobject]@{ context = $context; oldTools = $oldTools; oldPublicTools = $oldPublicTools; oldIndexActivity = $oldIndexActivity; oldIndexReady = $oldIndexReady }
@@ -1052,8 +1154,16 @@ function Invoke-BetaCutover {
         $stateChanged = $false
         try {
             if ((Get-McpStorageSettings $Config).enabled -and -not $ForwardOnly) {
-                $snapshotPeak=Get-McpStorageMountedPeak -ContainerName ([string]$context.old.containerName)
-                if ($context.serverId -eq 'graph') { $snapshotPeak+=Get-McpStorageMountedPeak -ContainerName ([string]$context.old.containerName+'-neo4j') -HelperImage ([string]$context.runtime.image) }
+                if ($retainedIndex -and $context.serverId -in @('code','graph')) {
+                    $snapshotPeak=0L
+                    foreach ($containerMounts in @(Get-RetainedIndexMounts -Config $Config -Context $context | Group-Object oldContainer)) {
+                        $helperImage=if ($containerMounts.Name -eq ([string]$context.old.containerName+'-neo4j')) { [string]$context.runtime.image } else { '' }
+                        $snapshotPeak+=Get-McpStorageMountedPeak -ContainerName $containerMounts.Name -MountDestinations @($containerMounts.Group.destination) -HelperImage $helperImage
+                    }
+                } else {
+                    $snapshotPeak=Get-McpStorageMountedPeak -ContainerName ([string]$context.old.containerName)
+                    if ($context.serverId -eq 'graph') { $snapshotPeak+=Get-McpStorageMountedPeak -ContainerName ([string]$context.old.containerName+'-neo4j') -HelperImage ([string]$context.runtime.image) }
+                }
                 Assert-McpStorageAdmission -Config $Config -PeakBytes $snapshotPeak
             }
             $oldStopped = $true
@@ -1085,7 +1195,7 @@ function Invoke-BetaCutover {
                 Assert-BetaCodeIndexCoverage -OldActivity $preflight.oldIndexActivity -NewActivity $betaIndexActivity -Fresh:$context.freshProjectIndex -Source $source
                 if ($retainedIndex) {
                     $allowNewGeneration = $ForwardOnly -or [bool](Get-ObjectValue -Object $context -Name "retainedVersionChange" -Default $false)
-                    Assert-RetainedCodeIdentity -OldActivity $preflight.oldIndexActivity -NewActivity $betaIndexActivity -AllowNewGeneration:$allowNewGeneration
+                    Assert-RetainedCodeIdentity -OldActivity $preflight.oldIndexActivity -NewActivity $betaIndexActivity -AllowNewGeneration:$allowNewGeneration -Source $source
                 }
             }
             $qualifiedCandidateUrl = Resolve-HostRuntimeMcpUrl -Config $Config -Runtime $context.runtime

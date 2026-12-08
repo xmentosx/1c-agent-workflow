@@ -110,13 +110,22 @@ function Test-McpStorageBuildsIdle {
 }
 
 function Get-McpStorageMountedPeak {
-    param([string]$ContainerName,[double]$Copies=1,[string]$HelperImage='')
+    param([string]$ContainerName,[double]$Copies=1,[string]$HelperImage='',[string[]]$MountDestinations=@())
     $json=@(Invoke-McpStorageDocker @('inspect','--format','{"image":{{json .Image}},"mounts":{{json .Mounts}}}',$ContainerName)) -join ''
     $container=$json|ConvertFrom-Json
     if(-not $HelperImage){$HelperImage=[string]$container.image}
     $bytes=0L
-    foreach($mount in $container.mounts){
-        if(-not $mount.RW -or $mount.Destination -match '(?i)(model|cache)' -or $mount.Type -notin @('bind','volume')){continue}
+    $supportedMounts=@($container.mounts|Where-Object {$_.RW -and $_.Type -in @('bind','volume')})
+    $snapshotMounts=if($MountDestinations.Count){
+        foreach($destination in $MountDestinations){
+            $match=@($supportedMounts|Where-Object Destination -CEQ $destination)
+            if($match.Count -ne 1){throw "Cannot estimate retained snapshot mount '$destination' on '$ContainerName'; reconcile the existing mount and repeat stable-preflight."}
+            $match[0]
+        }
+    }else{
+        $supportedMounts|Where-Object {$_.Destination -notmatch '(?i)(model|cache)'}
+    }
+    foreach($mount in $snapshotMounts){
         $source=if($mount.Type -eq 'volume'){$mount.Name}else{$mount.Source}
         $binding='type='+$mount.Type+',source='+$source+',target=/index,readonly'
         $code='import os; total=0; count=0
@@ -635,7 +644,8 @@ function Get-McpStorageVhdReclaimEstimate {
     if($r.exitCode -or $r.lines.Count -ne 1){throw 'Cannot estimate Docker data allocation; skip offline reclaim'}
     $fields=([string]$r.lines[0]).Trim() -split '\s+'
     if($fields.Count -lt 6 -or $fields[2] -notmatch '^\d+$'){throw 'Unrecognized Docker filesystem accounting'}
-    return [math]::Max(0,((Get-Item -LiteralPath ([string]$Settings.vhdPath)).Length-[long]$fields[2]))
+    $allocatedBytes = (Get-Item -LiteralPath ([string]$Settings.vhdPath)).Length
+    return [math]::Max([long]0, $allocatedBytes - [long]$fields[2])
 }
 
 function Invoke-McpStorageVhdCompaction {

@@ -2,9 +2,7 @@
 
 Use this route for a reproducible workflow defect or a workflow suggestion from
 chat. For a confirmed defect, save an immutable local handoff under
-[incident rules](workflow-incidents.md), then run `Prepare`. When
-`capabilities` confirms organization authorization, complete duplicate search
-and delivery through `workflow_feedback` without a separate user confirmation.
+[incident rules](workflow-incidents.md), then run `Prepare`.
 Honor a user request to keep the report local. If delivery fails, report the
 local path or receipt ID and resume the original task.
 
@@ -29,8 +27,11 @@ project root. Pass the JSON file through `-DataPath`, the handoff through
 JSON. Copy MCP replies from their exact `structuredContent`.
 
 1. `Prepare` checks the local setting and report fields. For `read-capabilities`,
-   call `workflow_feedback` as returned and repeat `Prepare` with the result in
-   `capabilities`. Return a local result when the tool is missing or disabled.
+   call `workflow_feedback` as returned without asking the user for confirmation.
+   Repeat `Prepare` with the result in `capabilities`. When it confirms
+   organization authorization, continue with duplicate search and deliver through
+   `workflow_feedback` without separate user confirmation. Return a local result
+   when the tool is missing or disabled.
 2. For `read-target`, run the returned searches. In `searchPages` and
    `previousSearchPages`, save each page as an object with the input `cursor`
    (empty for the first page) and the complete search `structuredContent` as

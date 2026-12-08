@@ -915,8 +915,12 @@ services:
             $good = '{"schema_version":"4.1","tool":"docsearch","outcome":"ok","generation":"published","total":1,"returned":1,"results":[{"doc_id":"HTTPConnection.html#0","citation":{"name":"HTTPСоединение"},"snippets":["HTTPСоединение (HTTPConnection)"]}]}'
             $script:NativeDocsResponse = @{ isError = $false; content = @(@{ type = 'text'; text = $good }) }
             { Assert-BetaDocsFunctionalCall -Url 'http://direct/mcp' -NativeResponse -ExpectedGeneration published } | Should -Not -Throw
+            $current = $good.Replace('"schema_version":"4.1"', '"schema_version":"4.2","status":"indexing"')
+            $script:NativeDocsResponse.content[0].text = $current
+            { Assert-BetaDocsFunctionalCall -Url 'http://direct/mcp' -NativeResponse -ExpectedGeneration published } | Should -Not -Throw
             { Assert-BetaDocsFunctionalCall -Url 'http://direct/mcp' -NativeResponse -ExpectedGeneration stale } | Should -Throw '*generation*'
             foreach ($invalid in @(
+                $current.Replace('"returned":1', '"returned":0'),
                 $good.Replace('"outcome":"ok"', '"outcome":"not_found"'),
                 $good.Replace('"outcome":"ok"', '"outcome":"ok","error":{"code":"timeout"}'),
                 $good.Replace('"returned":1', '"returned":0'),
@@ -4807,6 +4811,43 @@ services:
         }
     }
 
+    It "waits for a retained Templates migration before admitting the existing corpus" -Tag ForwardCutover {
+        $configPath = Join-Path $TestDrive 'templates readiness.json'
+        @{ schemaVersion = 1; stateRoot = $TestDrive } | ConvertTo-Json | Set-Content $configPath -Encoding UTF8
+        & {
+            . $McpHostPath -Action status -ConfigPath $configPath *> $null
+            $script:TemplatesReadyCalls = 0
+            function Invoke-WebRequest {
+                $script:TemplatesReadyCalls++
+                $body = @{
+                    state = 'ready'
+                    embedding = @{ model = 'qwen/qwen3-embedding-8b'; backend = 'api'; dimensions = 4096; fallback = $false }
+                    collections = @{ templates = 2373; memories = 526 }
+                    index_pending = @{ count = 0 }
+                    retrieval = @{
+                        templates_collection = @{ embedding_identity_matches = $true }
+                        memories_collection = @{ embedding_identity_matches = $true }
+                    }
+                }
+                switch ($script:TemplatesReadyCalls) {
+                    1 { return @{ StatusCode = 503; Content = '{"state":"index_recovery"}' } }
+                    2 { $body.index_pending.count = 206 }
+                    3 { $body.collections.memories = 525 }
+                    4 { $body.embedding.dimensions = 768 }
+                }
+                return @{ StatusCode = 200; Content = ($body | ConvertTo-Json -Depth 6) }
+            }
+            function Start-Sleep {}
+            $context = @{
+                serverId = 'templates'; configId = ''; retainedIndex = $true
+                runtime = @{ hostPort = 18000; embeddingModel = 'qwen/qwen3-embedding-8b' }
+                oldIndexReady = @{ collections = @{ templates = 2373; memories = 526 }; embedding = @{ dimensions = 4096 } }
+            }
+            Wait-BetaFreshIndexReady -Context $context -TimeoutSeconds 20
+            $script:TemplatesReadyCalls | Should -Be 5
+        }
+    }
+
     It "waits through Docs HTTP 200 indexing and qualifies only the completed native corpus" -Tag ForwardCutover {
         $configPath = Join-Path $TestDrive 'docs readiness.json'
         @{ schemaVersion = 1; stateRoot = $TestDrive } | ConvertTo-Json | Set-Content $configPath -Encoding UTF8
@@ -4848,6 +4889,54 @@ services:
         }
     }
 
+    It 'retains all Code metadata and validates each new extension identity at cutover' -Tag StableCutover {
+        $configPath = Join-Path $TestDrive 'code extensions.json'
+        @{ schemaVersion = 1; stateRoot = $TestDrive } | ConvertTo-Json | Set-Content -LiteralPath $configPath -Encoding UTF8
+        & {
+            . $McpHostPath -Action status -ConfigPath $configPath *> $null
+            $root = Join-Path $TestDrive 'Проверка с пробелом'
+            $kind = Join-Path $root 'Аналитика Ext/Catalogs'
+            New-Item -ItemType Directory -Path $kind -Force | Out-Null
+            @'
+<MetaDataObject><Configuration><Properties><Name>Analytics</Name><ConfigurationExtensionPurpose>AddOn</ConfigurationExtensionPurpose></Properties><ChildObjects><Catalog>ДопКлиенты</Catalog></ChildObjects></Configuration></MetaDataObject>
+'@ | Set-Content -LiteralPath (Join-Path $root 'Аналитика Ext/Configuration.xml') -Encoding UTF8
+            @'
+<MetaDataObject><Catalog><Properties><Name>ДопКлиенты</Name></Properties><ChildObjects><Attribute><Properties><Name>НовыйПризнак</Name></Properties></Attribute></ChildObjects></Catalog></MetaDataObject>
+'@ | Set-Content -LiteralPath (Join-Path $kind 'ДопКлиенты.xml') -Encoding UTF8
+            '<MetaDataObject><Catalog><Properties><Name>НеОбъявлен</Name></Properties></Catalog></MetaDataObject>' |
+                Set-Content -LiteralPath (Join-Path $kind 'НеОбъявлен.xml') -Encoding UTF8
+            function Invoke-DockerCommandCapture {
+                param($Arguments, $TimeoutSec, $Description)
+                $Arguments[1] | Should -Be 'candidate-code'
+                $Description | Should -Be 'enumerate the candidate Code extension roots'
+                '["Аналитика Ext"]'
+            }
+            function New-FixtureSource {
+                @{ root = $root; containerName = 'candidate-code'; files = @{}; xml = @{};
+                   types = @(@{ name = 'Справочники'; folders = @('Catalogs'); tags = @('Catalog') }) }
+            }
+            function New-FixtureActivity([string]$Generation, [string[]]$Keys) {
+                @{ metadataProjectId = 'same'; metadataGenerationId = $Generation;
+                   coverage = @{ modules = 1; forms = 1; objects = $Keys.Count };
+                   metadataInventory = @{ keys = $Keys; rejected = @(); total = $Keys.Count };
+                   formInventory = @{ rows = @('Форма') } }
+            }
+            $oldKey = 'Справочники.Клиенты'
+            $addedKey = 'Справочники.ДопКлиенты'
+            $addedMember = 'Справочники.ДопКлиенты.Реквизиты.НовыйПризнак'
+            $old = New-FixtureActivity 'old' @($oldKey)
+            $new = New-FixtureActivity 'new' @($oldKey, $addedKey, $addedMember)
+            { Assert-RetainedCodeIdentity -OldActivity $old -NewActivity $new -AllowNewGeneration -Source (New-FixtureSource) } | Should -Not -Throw
+            { Assert-RetainedCodeIdentity -OldActivity $old -NewActivity $new -AllowNewGeneration } | Should -Throw '*current extension XML proof*'
+            $lost = New-FixtureActivity 'new' @($addedKey, $addedMember)
+            { Assert-RetainedCodeIdentity -OldActivity $old -NewActivity $lost -AllowNewGeneration -Source (New-FixtureSource) } | Should -Throw '*lost existing metadata identity*'
+            $undeclared = New-FixtureActivity 'new' @($oldKey, 'Справочники.НеОбъявлен')
+            { Assert-RetainedCodeIdentity -OldActivity $old -NewActivity $undeclared -AllowNewGeneration -Source (New-FixtureSource) } | Should -Throw '*one admitted extension XML declaration*'
+            $afterRestart = New-FixtureActivity 'new' @($oldKey, $addedKey)
+            { Assert-RetainedCodeIdentity -OldActivity $new -NewActivity $afterRestart } | Should -Throw '*coverage changed (objects)*'
+        }
+    }
+
     It "allows a rebuilt Code generation only in forward mode and retains project and source identity checks" -Tag ForwardCutover {
         $configPath = Join-Path $TestDrive 'code forward.json'
         @{ schemaVersion = 1; stateRoot = $TestDrive } | ConvertTo-Json | Set-Content $configPath -Encoding UTF8
@@ -4862,6 +4951,43 @@ services:
             { Assert-RetainedCodeIdentity -OldActivity $old -NewActivity $new -AllowNewGeneration } | Should -Throw '*generation changed*'
             $new.metadataProjectId = 'same-project'; $new.formInventory = @{ rows = @('ПотерянаФорма') }
             { Assert-RetainedCodeIdentity -OldActivity $old -NewActivity $new -AllowNewGeneration } | Should -Throw '*source identities changed*'
+        }
+    }
+
+    It "waits for new Docs corpora while the existing generation answers ready" -Tag ForwardCutover {
+        $configPath = Join-Path $TestDrive 'new docs corpus.json'
+        @{ schemaVersion = 1; stateRoot = $TestDrive } | ConvertTo-Json | Set-Content $configPath -Encoding UTF8
+        & {
+            . $McpHostPath -Action status -ConfigPath $configPath *> $null
+            $script:DocsCorpusPolls = 0
+            function Invoke-WebRequest {
+                $script:DocsCorpusPolls++
+                $body = @{
+                    status = 'ready'; documents = 25536; generation = 'old'
+                    corpora = @(@{ corpus = '1c-syntax-assistant'; documents = 24578 })
+                }
+                switch ($script:DocsCorpusPolls) {
+                    2 { $body.rebuild = @{ state = 'indexing'; progress = @{ phase = 'reading' } } }
+                    3 { $body.corpora += @{ corpus = '1c-diagnostics'; documents = 0 } }
+                    4 {
+                        $body.generation = 'new'
+                        $body.documents = 25909
+                        $body.corpora += @{ corpus = '1c-diagnostics'; documents = 372 }
+                    }
+                }
+                return @{ StatusCode = 200; Content = ($body | ConvertTo-Json -Depth 6) }
+            }
+            function Start-Sleep {}
+            $context = @{
+                serverId = 'docs'; configId = ''; retainedIndex = $true
+                runtime = @{ hostPort = 18000 }
+                betaServer = @{ requiredCorpora = @('1c-diagnostics') }
+            }
+            Wait-BetaFreshIndexReady -Context $context -TimeoutSeconds 20
+            $script:DocsCorpusPolls | Should -Be 4
+            (ConvertFrom-DocsReadyState -Value @{
+                status = 'ready'; documents = 25536; generation = 'old'; rebuild = @{ state = 'indexing' }
+            }).running | Should -BeTrue
         }
     }
 
@@ -5299,6 +5425,28 @@ services:
             [IO.File]::AppendAllText((Join-Path $root 'driver.py'),'changed')
             {Get-QualifiedHostOwnerRepairMounts -Config $config -Server $server}|Should -Throw '*file changed: driver*'
             @(Get-QualifiedHostOwnerRepairMounts -Config @{} -Server @{id='code';image='legacy'}).Count|Should -Be 0
+        }
+    }
+
+    It "resolves each tracked Code release against its own shared package" -Tag HostOwnerRepair {
+        $configPath = Join-Path $TestDrive 'release package config.json'
+        $distribution = Join-Path $TestDrive 'поставка Code с пробелом'
+        @{schemaVersion=1;hostId='fixture';stateRoot=(Join-Path $TestDrive 'state')} | ConvertTo-Json | Set-Content -LiteralPath $configPath -Encoding UTF8
+        & {
+            . $McpHostPath -Action status -ConfigPath $configPath *> $null
+            function Get-DistributionRoot { return $distribution }
+            $legacy = Get-HostCodeRepairPackage
+            $old = @{manifestPath='releases/old-code/vibecoding1c-mcp.manifest.json'}
+            $new = @{manifestPath='releases/new-code/vibecoding1c-mcp.manifest.json'}
+            $releaseRoot = Join-Path $distribution 'releases/new-code'
+            $null = New-Item -ItemType Directory -Path $releaseRoot -Force
+            $packagePath = Join-Path $releaseRoot 'shared-package.json'
+            [IO.File]::WriteAllText($packagePath, '{"id":"next-code","qualification":"qualifications/next/xsd-v4/proof.json"}')
+            (Get-HostCodeRepairPackage -Config @{} -Server $old).qualification | Should -Be $legacy.qualification
+            (Get-HostCodeRepairPackage -Config @{} -Server $new).qualification | Should -Be 'qualifications/next/xsd-v4/proof.json'
+            [IO.File]::WriteAllText($packagePath, '{invalid')
+            { Get-HostCodeRepairPackage -Config @{} -Server $new } | Should -Throw
+            (Get-HostCodeRepairPackage -Config @{} -Server $old).qualification | Should -Be $legacy.qualification
         }
     }
 

@@ -14,6 +14,27 @@ Describe 'MCP storage owner retention' {
         {Get-McpStorageSettings @{storageRetention=@{minimumAgeDays=1}}}|Should -Throw '*fourteen days*'
     }
 
+    It 'sizes a retained snapshot without walking writable 1C source mounts' {
+        $script:MeasuredSnapshotMounts=@()
+        Mock Invoke-McpStorageDocker {
+            param($Arguments)
+            if($Arguments[0] -eq 'inspect'){
+                @{'image'='candidate';mounts=@(
+                    @{Type='bind';Destination='/app/code';Source='E:/ERP Cyrillic source';RW=$true}
+                    @{Type='bind';Destination='/app/metadata';Source='E:/ERP metadata';RW=$true}
+                    @{Type='volume';Destination='/app/chroma_db';Name='accepted-code-index';RW=$true}
+                )}|ConvertTo-Json -Depth 6 -Compress
+            }elseif($Arguments[0] -eq 'run'){
+                $script:MeasuredSnapshotMounts+=@($Arguments|Where-Object {$_ -like 'type=*'})
+                '1000'
+            }
+        }
+        Mock Get-HostContainerPublishState { 'missing' }
+        Get-McpStorageMountedPeak -ContainerName 'accepted-code' -MountDestinations '/app/chroma_db' | Should -Be 1100
+        $script:MeasuredSnapshotMounts | Should -Be 'type=volume,source=accepted-code-index,target=/index,readonly'
+        {Get-McpStorageMountedPeak -ContainerName 'accepted-code' -MountDestinations '/data'} | Should -Throw '*Cannot estimate retained snapshot mount*'
+    }
+
     It 'retains latest, recent, pinned and failed transitions, selecting only old accepted data' {
         $now=[datetime]'2026-11-02T12:00:00Z'
         $entries=@(0..6|ForEach-Object {@{service='pm5/code';acceptedAt=$now.AddDays(-30-$_).ToString('o');status='accepted';qualification='native-cutover-and-control-restart';pinned=($_ -eq 3)}})
@@ -105,6 +126,17 @@ Describe 'MCP storage owner retention' {
         Test-McpStorageCompactionWindow $s @{} ([datetime]'2026-11-08T04:00:00')|Should -BeFalse
         Test-McpStorageCompactionWindow $s @{} ([datetime]'2026-11-09T03:35:00')|Should -BeFalse
         Test-McpStorageCompactionWindow $s @{lastCompactionDate='2026-11-08'} ([datetime]'2026-11-08T03:35:00')|Should -BeFalse
+    }
+
+    It 'estimates Docker VHD reclaim with byte counts larger than Int32' {
+        function Invoke-ProcessWithTimeout {
+            return @{exitCode=0;lines=@('/dev/sdc 137438953472 68719476736 68719476736 50% /mnt/docker-desktop-disk')}
+        }
+        function Get-Item {
+            param($LiteralPath)
+            return [pscustomobject]@{Length=102GB}
+        }
+        Get-McpStorageVhdReclaimEstimate @{vhdPath='docker_data.vhdx'} | Should -Be 38GB
     }
 
     It 'defers a new heavy operation with its original continuation and reserve' {
@@ -359,7 +391,8 @@ Describe 'MCP storage owner retention' {
         $compose=Join-Path $cfg.stateRoot 'configs/pm5/runtime/itl-pm5-graph/docker-compose.yml'
         New-Item -ItemType Directory -Path (Split-Path $compose) -Force|Out-Null
         Write-Text $compose "services:`n  graph:`n    image: itl/compose:1`n    volumes:`n      - itl-compose-vol:/data`nvolumes:`n  itl-compose-vol: {}`n"
-        $old='2026-10-01T00:00:00Z';$recent='2026-11-20T00:00:00Z'
+        $now=[datetime]::UtcNow
+        $old=$now.AddDays(-50).ToString('o');$recent=$now.AddDays(-1).ToString('o')
         $anonymous=@('a','b','c'|ForEach-Object {$_*64})
         function Read-HostState {param($Config);return @{servers=@()}}
         function Get-McpStorageContainers {return @([pscustomobject]@{id='run-id';name='itl-run';image='sha256:used';running=$true;mounts=@(@{Type='volume';Name=$anonymous[2]})})}
@@ -367,7 +400,7 @@ Describe 'MCP storage owner retention' {
             [pscustomobject]@{name=$anonymous[0];driver='local';createdAt=$old},
             [pscustomobject]@{name=$anonymous[1];driver='local';createdAt=$recent},
             [pscustomobject]@{name=$anonymous[2];driver='local';createdAt=$old},
-            [pscustomobject]@{name='itl-exp-data';driver='local';createdAt='2026-10-21T10:00:00+03:00'},
+            [pscustomobject]@{name='itl-exp-data';driver='local';createdAt=([datetimeoffset]$now.AddDays(-30)).ToOffset([timespan]::FromHours(3)).ToString('o')},
             [pscustomobject]@{name='itl-new-data';driver='local';createdAt=$recent},
             [pscustomobject]@{name='itl-snap-vol';driver='local';createdAt=$old},
             [pscustomobject]@{name='itl-compose-vol';driver='local';createdAt=$old},
@@ -380,14 +413,14 @@ Describe 'MCP storage owner retention' {
             (New-ImageFixture 'sha256:base' @('itl/g3-base:1') @('l1','l2')),
             (New-ImageFixture 'sha256:dangling'),
             (New-ImageFixture 'sha256:old' @('itl/old:1','itl/old:2')),
-            (New-ImageFixture 'sha256:recent' @('itl/recent:1') -Created '2026-11-20T00:00:00Z'),
+            (New-ImageFixture 'sha256:recent' @('itl/recent:1') -Created $recent),
             (New-ImageFixture 'sha256:snap' @('itl/snap:1')),
             (New-ImageFixture 'sha256:proxy' @('itl/proxy:1')),
             (New-ImageFixture 'sha256:compose' @('itl/compose:1')),
             (New-ImageFixture 'sha256:node' @('node:22-alpine')),
             (New-ImageFixture 'sha256:pinned' -Digests @('comol/x@sha256:abc')))
         function Get-McpStorageImages {return $script:Images}
-        $now=[datetime]'2026-11-21T12:00:00Z';$settings=Get-McpStorageSettings @{}
+        $settings=Get-McpStorageSettings @{}
         $volumes=@{};foreach($item in Get-McpStorageVolumeRetirementPlan $cfg $settings @{} $now){$volumes[$item.name]=$item.reason}
         $volumes.Count|Should -Be 8
         $volumes[$anonymous[0]]|Should -Be 'eligible'
