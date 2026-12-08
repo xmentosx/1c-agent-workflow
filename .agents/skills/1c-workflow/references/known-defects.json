@@ -3,6 +3,15 @@
   "description": "ITL workflow defects fixed in this version. A missing key means zero fixes. Legacy entries imply generation 1 and both channels. A new fix adds or increments generation and explicitly records affects. Installed consumers use this registry to hide obsolete workaround generations locally and report fixed handoffs. Shared memory and Mantis issue numbers are outside this registry.",
   "entries": [
     {
+      "incidentKey": "REPOSITORY_TRANSFER_HISTORY_UNREADABLE@repository-transfer",
+      "generation": 1,
+      "affects": ["develop", "master"],
+      "codes": ["REPOSITORY_TRANSFER_HISTORY_UNREADABLE"],
+      "symptom": "Repository transfer prepare rejects a readable MXL history when the latest version's creation time has a single-digit hour.",
+      "fixedIn": "develop (commit: Accept single-digit hours in repository transfer history)",
+      "regression": "tests/pester/RepositoryTransfer.Tests.ps1"
+    },
+    {
       "incidentKey": "DESIGNER_OBJECT_FILE_MISSING@sync-master.incremental-dump",
       "generation": 1,
       "affects": ["develop", "master"],

@@ -37,11 +37,16 @@
             function Set-RunStage { param([string]$Stage, [string]$Detail) $Native.runStage = $Stage; $Native.runDetail = $Detail }
             function Set-RunFailureContext { param([string]$Category, [string]$RequiredAction) $Native.failureAction = $RequiredAction }
             function Get-RepositoryTransferScope { [ordered]@{ baseCommit = 'base'; exportPath = 'C:\src\cf'; objects = @($Native.objects); fullObjects = @(); rootRequired = $false; loadPaths = @('C:\src\cf\Form.xml') } }
-            function Assert-RepositoryTransferMasterCurrent { $Native.calls.Add('master-current') | Out-Null }
-            function Get-RepositoryTransferLatestVersion { $Native.latest }
-            function Get-RepositoryTransferVersions {
-                param([int]$From)
-                @($Native.history | Where-Object version -ge $From)
+            if ($Native.ContainsKey('historyReport')) {
+                function Get-RepositoryTransferGitLine { '2026-12-10T00:00:00+00:00' }
+                function Test-RepositoryTransferGit { $true }
+            } else {
+                function Assert-RepositoryTransferMasterCurrent { $Native.calls.Add('master-current') | Out-Null }
+                function Get-RepositoryTransferLatestVersion { $Native.latest }
+                function Get-RepositoryTransferVersions {
+                    param([int]$From)
+                    @($Native.history | Where-Object version -ge $From)
+                }
             }
             function Invoke-RepositoryTransferCompare { param([int]$FirstVersion = 0, [string]$SecondFile = '', [int]$SecondVersion = 0, [string]$ReportPath)
                 $version = if ($SecondVersion) { "$FirstVersion>$SecondVersion" } else { [string]$FirstVersion }
@@ -59,6 +64,9 @@
                 $op = $DesignerArgs[0]
                 $Native.calls.Add($op)
                 $Native.arguments[$op] = $DesignerArgs
+                if ($op -eq '/ConfigurationRepositoryReport') {
+                    [IO.File]::WriteAllBytes($DesignerArgs[1], $Native.historyReport)
+                }
                 if ($op -eq '/ConfigurationRepositoryUpdateCfg' -and $Native.versionAfterReceive) {
                     $Native.latest = $Native.versionAfterReceive
                 }
@@ -445,6 +453,32 @@ Describe 'Repository transfer stages' {
             { Assert-RepositoryTransferScopeProof $null $v $proof } | Should -Throw '*CHECKS_DUE*'
         }
     }
+    It 'prepares a review as-is from an MXL history with hour <time>' -TestCases @(
+        @{ time='9:55:38' }, @{ time='09:55:38' }, @{ time='23:18:53' }
+    ) {
+        param($time)
+        $native = New-TransferNative "отчёт $($time.Replace(':', '-'))"
+        $native.requiresAsIs = $true
+        $native.historyReport = New-TransferMxl -Cells @('Версия:', '7', 'Дата создания:', '08.12.2026', 'Время создания:', $time)
+
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep='prepare'; RepositoryTransferMode='review'; RepositoryTransferAsIs=$true }
+
+        $native.error | Should -BeNullOrEmpty
+        Get-TransferStage $native | Should -Be 'prepared'
+        $native.state.repositoryTransfer.baseVersion | Should -Be 7
+    }
+
+    It 'reports the invalid MXL creation time before preparing a review as-is' {
+        $native = New-TransferNative 'ошибка времени отчёта'
+        $native.historyReport = New-TransferMxl -Cells @('Версия:', '7', 'Дата создания:', '08.12.2026', 'Время создания:', '25:55:38')
+
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep='prepare'; RepositoryTransferMode='review'; RepositoryTransferAsIs=$true }
+
+        $native.error | Should -BeExactly "REPOSITORY_TRANSFER_HISTORY_UNREADABLE: version 7 has no creation time ('08.12.2026 25:55:38')."
+        $native.state.PSObject.Properties['repositoryTransfer'] | Should -BeNullOrEmpty
+        @($native.calls | Where-Object { $_ -like 'compare:*' }) | Should -BeNullOrEmpty
+    }
+
     It 'continues an explicitly unchecked <mode> transfer to a version and completion' -TestCases @(
         @{ mode='review'; decider='human' }, @{ mode='auto'; decider='agent' }
     ) {

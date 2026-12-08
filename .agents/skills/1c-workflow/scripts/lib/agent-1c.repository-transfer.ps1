@@ -916,7 +916,7 @@ function Get-RepositoryTransferVersionTime {
     param([object]$Version)
     $stamp = "$([string]$Version.date) $([string]$Version.time)".Trim()
     $parsed = [datetime]::MinValue
-    if (-not [datetime]::TryParseExact($stamp, 'dd.MM.yyyy HH:mm:ss', [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AssumeLocal, [ref]$parsed)) {
+    if (-not [datetime]::TryParseExact($stamp, 'dd.MM.yyyy H:mm:ss', [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AssumeLocal, [ref]$parsed)) {
         throw "REPOSITORY_TRANSFER_HISTORY_UNREADABLE: version $($Version.version) has no creation time ('$stamp')."
     }
     return $parsed
