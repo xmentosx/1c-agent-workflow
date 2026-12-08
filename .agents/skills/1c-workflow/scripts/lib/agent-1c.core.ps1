@@ -1922,6 +1922,22 @@ function Get-DesignerCompletionProbeTimeoutSeconds {
     return $parsed
 }
 
+function Get-DesignerDumpArtifactScanTimeoutSeconds {
+    $rawValue = Get-Setting `
+        -EnvName "DESIGNER_DUMP_ARTIFACT_SCAN_TIMEOUT_SECONDS" `
+        -ConfigName "designerDumpArtifactScanTimeoutSeconds" `
+        -Default 600
+    $text = ([string]$rawValue).Trim()
+    $parsed = 0
+    if ($text -notmatch '^\d+$' -or
+        -not [int]::TryParse($text, [ref]$parsed) -or
+        $parsed -lt 5 -or
+        $parsed -gt 3600) {
+        throw "DESIGNER_DUMP_ARTIFACT_SCAN_TIMEOUT_SECONDS or project.designerDumpArtifactScanTimeoutSeconds must be an integer between 5 and 3600. Actual: '$rawValue'."
+    }
+    return $parsed
+}
+
 function Get-DesignerStallWarningSeconds {
     $rawValue = Get-Setting `
         -EnvName "DESIGNER_STALL_WARNING_SECONDS" `
@@ -6374,7 +6390,11 @@ function Get-DesignerConfigurationUpdateSuccessPattern {
 }
 
 function Get-DesignerDumpArtifactState {
-    param([string]$Path, [System.Collections.Generic.HashSet[string]]$FilePaths)
+    param(
+        [string]$Path,
+        [System.Collections.Generic.HashSet[string]]$FilePaths,
+        [string]$ProgressPath
+    )
 
     try {
         $configurationPath = Join-Path $Path "Configuration.xml"
@@ -6394,14 +6414,30 @@ function Get-DesignerDumpArtifactState {
         $fileCount = 0
         [int64]$totalBytes = 0
         [int64]$latestWriteTimeUtcTicks = 0
-        foreach ($file in Get-ChildItem -LiteralPath $root -Recurse -File -Force -ErrorAction Stop) {
-            if ($null -ne $FilePaths) {
-                [void]$FilePaths.Add($file.FullName.Substring($root.Length + 1).Replace('\', '/'))
-            }
-            $fileCount++
-            $totalBytes += [int64]$file.Length
-            if ($file.LastWriteTimeUtc.Ticks -gt $latestWriteTimeUtcTicks) {
-                $latestWriteTimeUtcTicks = [int64]$file.LastWriteTimeUtc.Ticks
+        $progressClock = if ($ProgressPath) { [Diagnostics.Stopwatch]::StartNew() } else { $null }
+        $directories = [Collections.Generic.Stack[IO.DirectoryInfo]]::new()
+        $directories.Push([IO.DirectoryInfo]::new($root))
+        while ($directories.Count -gt 0) {
+            foreach ($entry in $directories.Pop().EnumerateFileSystemInfos()) {
+                if ($null -ne $progressClock -and $progressClock.ElapsedMilliseconds -ge 1000) {
+                    # The parent samples this file's write time until the worker
+                    # exits, then reads the completed JSON from the same path.
+                    [IO.File]::WriteAllText($ProgressPath, '')
+                    $progressClock.Restart()
+                }
+                if ($entry -is [IO.DirectoryInfo]) {
+                    # Match Get-ChildItem -Recurse and stay in the dump tree.
+                    if (-not ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                        $directories.Push($entry)
+                    }
+                    continue
+                }
+                if ($null -ne $FilePaths) {
+                    [void]$FilePaths.Add($entry.FullName.Substring($root.Length + 1).Replace('\', '/'))
+                }
+                $fileCount++
+                $totalBytes += [int64]$entry.Length
+                $latestWriteTimeUtcTicks = [Math]::Max($latestWriteTimeUtcTicks, $entry.LastWriteTimeUtc.Ticks)
             }
         }
         if ($fileCount -lt 2) {
@@ -6432,6 +6468,7 @@ function Get-DesignerDumpArtifactState {
             latestWriteTimeUtcTicks = $latestWriteTimeUtcTicks
         }
     } catch {
+        if ($ProgressPath) { throw }
         return [pscustomobject]@{
             ready = $false
             signature = ""
@@ -6458,38 +6495,19 @@ function Start-DesignerDumpArtifactScan {
         outputPath = $outputPath
     } | ConvertTo-Json -Compress
     $inputBase64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($inputPayload))
+    $scanBody = ${function:Get-DesignerDumpArtifactState}.ToString()
     $commandText = @"
 `$ErrorActionPreference = 'Stop'
 `$inputPayload = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('$inputBase64')) | ConvertFrom-Json
-`$scanPath = [string]`$inputPayload.path
 `$outputPath = [string]`$inputPayload.outputPath
-`$payload = `$null
+function Get-DesignerDumpArtifactState {
+$scanBody
+}
 try {
-    `$root = [System.IO.Path]::GetFullPath(`$scanPath).TrimEnd('\')
-    `$configurationPath = Join-Path `$root 'Configuration.xml'
-    `$dumpInfoPath = Join-Path `$root 'ConfigDumpInfo.xml'
-    if (-not (Test-Path -LiteralPath `$configurationPath -PathType Leaf -ErrorAction Stop) -or
-        -not (Test-Path -LiteralPath `$dumpInfoPath -PathType Leaf -ErrorAction Stop)) {
-        `$payload = [ordered]@{ status='completed'; ready=`$false; signature=''; fileCount=0; totalBytes=[int64]0; latestWriteTimeUtcTicks=[int64]0; error='' }
-    } else {
-        `$fileCount = 0
-        [int64]`$totalBytes = 0
-        [int64]`$latestWriteTimeUtcTicks = 0
-        foreach (`$file in Get-ChildItem -LiteralPath `$root -Recurse -File -Force -ErrorAction Stop) {
-            `$fileCount++
-            `$totalBytes += [int64]`$file.Length
-            if (`$file.LastWriteTimeUtc.Ticks -gt `$latestWriteTimeUtcTicks) { `$latestWriteTimeUtcTicks = [int64]`$file.LastWriteTimeUtc.Ticks }
-        }
-        `$configuration = Get-Item -LiteralPath `$configurationPath -Force -ErrorAction Stop
-        `$dumpInfo = Get-Item -LiteralPath `$dumpInfoPath -Force -ErrorAction Stop
-        `$ready = `$fileCount -ge 2
-        `$signature = if (`$ready) {
-            '{0}|{1}|{2}|{3}|{4}|{5}|{6}' -f `$fileCount, `$totalBytes, `$latestWriteTimeUtcTicks, `$configuration.Length, `$configuration.LastWriteTimeUtc.Ticks, `$dumpInfo.Length, `$dumpInfo.LastWriteTimeUtc.Ticks
-        } else { '' }
-        `$payload = [ordered]@{ status='completed'; ready=`$ready; signature=`$signature; fileCount=`$fileCount; totalBytes=`$totalBytes; latestWriteTimeUtcTicks=`$latestWriteTimeUtcTicks; error='' }
-    }
+    `$state = Get-DesignerDumpArtifactState -Path ([string]`$inputPayload.path) -ProgressPath `$outputPath
+    `$payload = @{ status='completed'; state=`$state }
 } catch {
-    `$payload = [ordered]@{ status='failed'; ready=`$false; signature=''; fileCount=0; totalBytes=[int64]0; latestWriteTimeUtcTicks=[int64]0; error=((`$_.Exception.Message -replace '[\r\n]+',' ').Trim()) }
+    `$payload = @{ status='failed'; error=((`$_.Exception.Message -replace '[\r\n]+',' ').Trim()) }
 }
 [System.IO.File]::WriteAllText(`$outputPath, ((`$payload | ConvertTo-Json -Compress) + [Environment]::NewLine), (New-Object System.Text.UTF8Encoding `$false))
 if (`$payload.status -eq 'failed') { exit 1 }
@@ -6580,10 +6598,20 @@ function Receive-DesignerDumpArtifactScan {
     }
     $ProbeState.scanProcess.Refresh()
     if (-not $ProbeState.scanProcess.HasExited) {
-        $ageSeconds = [int][Math]::Floor(($now - [DateTime]$ProbeState.scanStartedAtUtc).TotalSeconds)
-        if ($ageSeconds -ge [int]$ProbeState.subProbeTimeoutSeconds) {
+        $startedAtUtc = [DateTime]$ProbeState.scanStartedAtUtc
+        $lastProgressAtUtc = [IO.File]::GetLastWriteTimeUtc($ProbeState.scanOutputPath)
+        if ($lastProgressAtUtc -lt $startedAtUtc) { $lastProgressAtUtc = $startedAtUtc }
+        $timeoutSeconds = $ProbeState.scanTimeoutSeconds
+        $timeoutKind = if (($now - $startedAtUtc).TotalSeconds -ge $timeoutSeconds) {
+            'total'
+        } elseif (($now - $lastProgressAtUtc).TotalSeconds -ge $ProbeState.subProbeTimeoutSeconds) {
+            $timeoutSeconds = $ProbeState.subProbeTimeoutSeconds
+            'no-progress'
+        }
+        if ($timeoutKind) {
             $termination = Stop-DesignerDumpArtifactScan -ProbeState $ProbeState
-            throw "DESIGNER_COMPLETION_PROBE_TIMEOUT phase=dump-artifact-scan timeoutSeconds=$($ProbeState.subProbeTimeoutSeconds) terminationConfirmed=$($termination.confirmed) terminationError='$($termination.error)'"
+            $setting = if ($timeoutKind -eq 'total') { 'DESIGNER_DUMP_ARTIFACT_SCAN_TIMEOUT_SECONDS' } else { 'DESIGNER_COMPLETION_PROBE_TIMEOUT_SECONDS' }
+            throw "DESIGNER_COMPLETION_PROBE_TIMEOUT phase=dump-artifact-scan timeoutKind=$timeoutKind timeoutSeconds=$timeoutSeconds terminationConfirmed=$($termination.confirmed) terminationError='$($termination.error)'. For a slow filesystem, increase $setting in .dev.env and repeat the original command."
         }
         return [pscustomobject]@{ status = "pending"; value = $null }
     }
@@ -6612,27 +6640,28 @@ function Receive-DesignerDumpArtifactScan {
     $ProbeState.scanLastCompletedAtUtc = [DateTime]::UtcNow
     return [pscustomobject]@{
         status = "completed"
-        value = [pscustomobject]@{
-            ready = [bool]$payload.ready
-            signature = [string]$payload.signature
-            fileCount = [int]$payload.fileCount
-            totalBytes = [int64]$payload.totalBytes
-            latestWriteTimeUtcTicks = [int64]$payload.latestWriteTimeUtcTicks
-        }
+        value = $payload.state
     }
 }
 
 function Invoke-BoundedDesignerDumpArtifactState {
     param(
         [Parameter(Mandatory = $true)][string]$Path,
-        [ValidateRange(5, 300)][int]$TimeoutSeconds = 30
+        [ValidateRange(5, 300)][int]$TimeoutSeconds = (Get-DesignerCompletionProbeTimeoutSeconds),
+        [int]$ScanTimeoutSeconds = (Get-DesignerDumpArtifactScanTimeoutSeconds)
     )
 
-    $state = New-DesignerArtifactProbeState -SubProbeTimeoutSeconds $TimeoutSeconds
-    while ($true) {
-        $result = Receive-DesignerDumpArtifactScan -ProbeState $state -Path $Path
-        if ($result.status -eq "completed") { return $result.value }
-        [System.Threading.Thread]::Sleep(100)
+    $state = New-DesignerArtifactProbeState -SubProbeTimeoutSeconds $TimeoutSeconds -ScanTimeoutSeconds $ScanTimeoutSeconds
+    try {
+        while ($true) {
+            $result = Receive-DesignerDumpArtifactScan -ProbeState $state -Path $Path
+            if ($result.status -eq "completed") { return $result.value }
+            [System.Threading.Thread]::Sleep(100)
+        }
+    } finally {
+        if ($null -ne $state.scanProcess) {
+            [void](Stop-DesignerDumpArtifactScan -ProbeState $state)
+        }
     }
 }
 
@@ -6667,7 +6696,10 @@ function Get-DesignerFileArtifactState {
 }
 
 function New-DesignerArtifactProbeState {
-    param([ValidateRange(5, 300)][int]$SubProbeTimeoutSeconds = 30)
+    param(
+        [ValidateRange(5, 300)][int]$SubProbeTimeoutSeconds = 30,
+        [int]$ScanTimeoutSeconds
+    )
 
     return [pscustomobject]@{
         lastSignature = ""
@@ -6675,6 +6707,7 @@ function New-DesignerArtifactProbeState {
         nextCheckAtUtc = [DateTime]::MinValue
         confirmedState = $null
         subProbeTimeoutSeconds = $SubProbeTimeoutSeconds
+        scanTimeoutSeconds = $ScanTimeoutSeconds
         scanProcess = $null
         scanOutputPath = ""
         scanStartedAtUtc = $null
@@ -8483,12 +8516,13 @@ function Invoke-DesignerAttempt {
         $operationTarget = [string]$DesignerArgs[$dumpIndex + 1]
         $completionTimeoutSeconds = Get-DesignerOperationTimeoutSeconds
         $subProbeTimeoutSeconds = Get-DesignerCompletionProbeTimeoutSeconds
+        $scanTimeoutSeconds = Get-DesignerDumpArtifactScanTimeoutSeconds
         $stabilitySeconds = Get-DesignerDumpStabilitySeconds
-        $initialDumpState = Invoke-BoundedDesignerDumpArtifactState -Path $operationTarget -TimeoutSeconds $subProbeTimeoutSeconds
+        $initialDumpState = Invoke-BoundedDesignerDumpArtifactState -Path $operationTarget -TimeoutSeconds $subProbeTimeoutSeconds -ScanTimeoutSeconds $scanTimeoutSeconds
         # An incremental dump may legitimately leave every file unchanged.
         # The owned invocation must still finish before the copied tree counts as complete.
         $initialSignature = if ($DesignerArgs -contains "-update") { "" } else { [string]$initialDumpState.signature }
-        $artifactProbeState = New-DesignerArtifactProbeState -SubProbeTimeoutSeconds $subProbeTimeoutSeconds
+        $artifactProbeState = New-DesignerArtifactProbeState -SubProbeTimeoutSeconds $subProbeTimeoutSeconds -ScanTimeoutSeconds $scanTimeoutSeconds
         $invocationProbeState = New-DesignerInvocationProbeState -LauncherProcessId 0 -SubProbeTimeoutSeconds $subProbeTimeoutSeconds
         $completionProbe = {
             param($probeContext)
@@ -8808,7 +8842,7 @@ function Invoke-DesignerAttempt {
         $dumpState = if ($null -ne $artifactProbeState -and $null -ne $artifactProbeState.confirmedState) {
             $artifactProbeState.confirmedState
         } else {
-            Invoke-BoundedDesignerDumpArtifactState -Path $operationTarget -TimeoutSeconds (Get-DesignerCompletionProbeTimeoutSeconds)
+            Invoke-BoundedDesignerDumpArtifactState -Path $operationTarget -TimeoutSeconds $subProbeTimeoutSeconds -ScanTimeoutSeconds $scanTimeoutSeconds
         }
         if (-not $dumpState.ready) {
             throw "1C Designer dump ended without complete artifacts in '$operationTarget'. Log: $logPath"
