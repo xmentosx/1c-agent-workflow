@@ -61,10 +61,16 @@ def export_and_refresh(config, configuration, config_path, guard_type, canonical
     if not re.fullmatch('[a-z0-9][a-z0-9-]{0,63}', config_id):
         raise ValueError('Invalid configuration id')
     root = Path(config['rootPath']).resolve()
+    bases_root = Path(config.get('basesRoot', root / 'bases'))
+    if not bases_root.is_absolute():
+        raise ValueError('The dedicated export infobase root must be absolute')
+    bases_root = bases_root.resolve()
+    if bases_root == bases_root.parent:
+        raise ValueError('The dedicated export infobase root must be below the filesystem root')
     source = Path(configuration['sourcePath']).resolve() / configuration.get('mainConfigPath', 'src/cf')
     base = Path(configuration['dump']['sourceInfoBasePath']).resolve()
-    if not source.is_relative_to(root / 'sources') or not base.is_relative_to(root / 'bases'):
-        raise ValueError('Export paths are outside the dedicated host root')
+    if not source.is_relative_to(root / 'sources') or not base.is_relative_to(bases_root):
+        raise ValueError('Export paths are outside the dedicated sources or infobases root')
     if not (base / '1Cv8.1CD').is_file():
         raise ValueError('The dedicated export infobase must be provisioned first')
     env = dict(os.environ, PYTHONUTF8='1', PYTHONIOENCODING='utf-8')
