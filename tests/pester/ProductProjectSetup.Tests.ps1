@@ -1,6 +1,7 @@
 ﻿Describe 'Explicit catalog setup and bootstrap keep one selected context' {
     BeforeAll {
         . (Join-Path $PSScriptRoot 'TestSupport.ps1')
+        . (Join-Path $PSScriptRoot '../../scripts/git-path-list.ps1')
         $RepoRoot=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
         $HelperPath=Join-Path $RepoRoot '.agents/skills/1c-workflow/scripts/agent-1c.ps1'
         function New-SetupCatalogFixture {
@@ -461,6 +462,110 @@
         (Get-ItlProductProjectOperationContext).catalogRevision|Should -Be ('a'*40)
         Should -Invoke New-Vibecoding1cMcpRemoteRuntime -Times 0
         Should -Invoke Ensure-Vibecoding1cMcpDistribution -Times 0
+    }
+    It 'reports catalog roles and reapplies the complete selection after each explicit select in both clients' {
+        $catalogRegistry = Join-Path $TestDrive 'Реестр с пробелом'
+        [void][IO.Directory]::CreateDirectory((Join-Path $catalogRegistry 'catalog'))
+        $null = Invoke-RepositoryGit $catalogRegistry @('init','-b','main')
+        $null = Invoke-RepositoryGit $catalogRegistry @('config','user.name','Fixture')
+        $null = Invoke-RepositoryGit $catalogRegistry @('config','user.email','fixture@example.test')
+
+        $catalogRoles = @{}
+        foreach ($role in @('code','graph')) {
+            $port = if ($role -eq 'code') { 22200 } else { 22201 }
+            $hostId = "host-$role"
+            $configId = "index-$role"
+            $sourceId = "five-lts-$role"
+            $catalogRoles[$role] = @{mode='own';sourceId=$sourceId}
+            $snapshot.catalog.sources += @{sourceId=$sourceId;role=$role;endpoint=@{hostId=$hostId;serverId=$role;configId=$configId}}
+            $snapshot.registry.hosts += @{
+                hostId=$hostId
+                configurations=@(@{id=$configId},@{id="manual-$role"})
+                servers=@(
+                    @{id=$role;scope='project';family='vibecoding1c';configId=$configId;url="http://catalog.invalid:${port}/mcp"},
+                    @{id=$role;scope='project';family='vibecoding1c';configId="manual-$role";url="http://manual.invalid:${port}/mcp"})
+            }
+        }
+        $snapshot.catalog.profiles = @(@{profileId='five-lts';productId='pm5';name='LTS';roles=$catalogRoles})
+        foreach ($file in @('registry.json','catalog/catalog.json','catalog/product-relations.json')) {
+            $value = switch ($file) {
+                'registry.json' { $snapshot.registry }
+                'catalog/catalog.json' { $snapshot.catalog }
+                'catalog/product-relations.json' { $snapshot.relations }
+            }
+            Write-Utf8TextAtomic (Join-Path $catalogRegistry $file) ($value | ConvertTo-Json -Depth 20)
+        }
+        $null = Invoke-RepositoryGit $catalogRegistry @('add','.')
+        $null = Invoke-RepositoryGit $catalogRegistry @('commit','-m','Fixture catalog')
+        $snapshot.catalogRevision = (Invoke-RepositoryGit $catalogRegistry @('rev-parse','HEAD')).stdout.Trim()
+
+        $savedRegistry = $env:VIBECODING1C_MCP_REGISTRY_PATH
+        $savedLocalHome = $env:VIBECODING1C_MCP_LOCAL_HOME
+        try {
+            $env:VIBECODING1C_MCP_REGISTRY_PATH = $catalogRegistry
+            $env:VIBECODING1C_MCP_LOCAL_HOME = Join-Path $TestDrive 'Частное состояние MCP'
+            $AgentTarget = 'claude-code'
+            $script:Config.aiRules.tools = @('claude-code','codex')
+            Write-Utf8TextAtomic $script:ConfigPath ($script:Config | ConvertTo-Json -Depth 10)
+            $script:PreparedCatalogCandidate = Select-ItlProductProjectCandidate five five-lts
+            Save-ItlProductProjectInitBinding ([pscustomobject]@{catalogMode='catalog'})
+            $warnings = @(Invoke-AiRules1cManagedMcpConfigReconcile -Operation 'ai_rules_1c install' 3>&1 |
+                Where-Object { $_ -is [Management.Automation.WarningRecord] })
+            $warnings.Count | Should -Be 0
+            Start-Vibecoding1cMcp -AllowPrompt:$false
+
+            $summary = Get-Vibecoding1cMcpStatusSummary
+            $summary.missingConfigId | Should -BeNullOrEmpty
+            $summary.active | Should -Contain '1c-code-metadata-mcp/remote/remote-shared'
+            $summary.active | Should -Contain '1c-graph-metadata-mcp/remote/remote-shared'
+            $summary.catalogProject | Should -BeExactly 'five/five-lts'
+            $expectedSources = @('code=five-lts-code','graph=five-lts-graph')
+
+            Write-InitRunUserReport -VibecodingDeferred:$false 6>$null
+            $reportLines = $script:RunUserReport -split '\r?\n'
+            $clientsLine = @($reportLines | Where-Object { $_.Contains('claude-code') -and $_.Contains('codex') })
+            $clientsLine.Count | Should -Be 1
+            $clients = ($clientsLine[0] -split ': ',2)[1] -split ', '
+            $clients | Should -Be @('claude-code (текущий)','codex')
+            $reportCatalogLine = @($reportLines | Where-Object { $_.Contains($summary.catalogProject) })
+            $reportCatalogLine.Count | Should -Be 1
+            $script:RunUserReport | Should -Not -Match 'без configId|Выбор vibecoding1c MCP не завершён'
+
+            $status = Invoke-TestPowerShellFile -FilePath $HelperPath -Arguments @(
+                '-ProjectRoot',$root,'-AgentTarget','claude-code','-Action','vibecoding1c-mcp-status')
+            $status.exitCode | Should -Be 0 -Because $status.combinedText
+            $statusCatalogLine = @($status.stdout | Where-Object { $_.Contains('catalog-managed') -and $_.Contains($summary.catalogProject) })
+            $statusCatalogLine.Count | Should -Be 1
+            foreach ($binding in $expectedSources) {
+                $reportCatalogLine[0].Contains($binding) | Should -BeTrue
+                $statusCatalogLine[0].Contains($binding) | Should -BeTrue
+            }
+            $status.combinedText | Should -Not -Match 'missing-configId servers: [^\r\n]*(code|graph)/project|remote configId: <not selected>'
+
+            foreach ($role in @('code','graph')) {
+                $select = Invoke-TestPowerShellFile -FilePath $HelperPath -Arguments @(
+                    '-ProjectRoot',$root,'-AgentTarget','claude-code','-Action','vibecoding1c-mcp-select',
+                    '-McpServerId',$role,'-McpScope','project','-McpProvider','remote','-McpHostId',"host-$role",'-McpConfigId',"manual-$role")
+                $select.exitCode | Should -Be 0 -Because $select.combinedText
+                foreach ($client in @('claude-code','codex')) {
+                    $entries = Read-ItlClientMcpEntries $client
+                    $codeKey = ConvertTo-ItlClientMcpKey '1c-code-metadata-mcp' $client
+                    $graphKey = ConvertTo-ItlClientMcpKey '1c-graph-metadata-mcp' $client
+                    $entries[$codeKey].url | Should -BeExactly 'http://manual.invalid:22200/mcp'
+                    $expectedGraphHost = if ($role -eq 'code') { 'catalog' } else { 'manual' }
+                    $entries[$graphKey].url | Should -BeExactly "http://$expectedGraphHost.invalid:22201/mcp"
+                }
+            }
+            $selection = Read-Vibecoding1cMcpSelection
+            foreach ($id in @('code','graph')) {
+                $entry = Get-Vibecoding1cMcpSelectionEntry -Selection $selection -ServerId $id
+                $entry.catalogOverride | Should -BeTrue
+                $entry.configId | Should -BeExactly "manual-$id"
+            }
+        } finally {
+            $env:VIBECODING1C_MCP_REGISTRY_PATH = $savedRegistry
+            $env:VIBECODING1C_MCP_LOCAL_HOME = $savedLocalHome
+        }
     }
     It 'retains explicit local and catalog overrides while recognizing inherited roles' {
         Test-ItlProductProjectCatalogRole code @{servers=@()}|Should -BeTrue

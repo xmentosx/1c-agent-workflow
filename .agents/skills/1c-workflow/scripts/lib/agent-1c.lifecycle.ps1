@@ -6670,7 +6670,9 @@ function Invoke-AiRules1cManagedMcpConfigReconcile {
 
     $managedServerIds = @(Get-AiRules1cManagedMcpServerIds)
     if (-not (Test-Vibecoding1cMcpLegacySelectionPresent)) {
-        Write-AiRules1cMcpPreservedWarning -Operation $Operation -Reasons @("legacy vibecoding1c MCP selection is missing; catalog-only preferences do not enable legacy setup")
+        if (-not (Get-ConfigValue -Path productProject -Default $null)) {
+            Write-AiRules1cMcpPreservedWarning -Operation $Operation -Reasons @("legacy vibecoding1c MCP selection is missing; catalog-only preferences do not enable legacy setup")
+        }
         return [pscustomobject]@{
             reconciled = $false
             preserved = $true
@@ -13422,9 +13424,15 @@ function Add-Vibecoding1cRunUserReportLines {
         Add-RunUserReportLine -Lines $Lines -Label "Настроены в клиенте vibecoding1c" -Value (Format-Vibecoding1cRunUserReportList -Items $summary.active) -Default "<нет>"
         Add-RunUserReportLine -Lines $Lines -Label "Пропущенные vibecoding1c" -Value (Format-Vibecoding1cRunUserReportList -Items $summary.skipped) -Default "<нет>"
         Add-RunUserReportLine -Lines $Lines -Label "Устаревшие vibecoding1c" -Value (Format-Vibecoding1cRunUserReportList -Items $summary.staleServers) -Default "<нет>"
-        Add-RunUserReportLine -Lines $Lines -Label "vibecoding1c без configId" -Value (Format-Vibecoding1cRunUserReportList -Items $summary.missingConfigId) -Default "<нет>"
+        if ($summary.PSObject.Properties['catalogProject'] -and $summary.catalogProject) {
+            $roles = Format-Vibecoding1cRunUserReportList -Items $summary.catalogRoles
+            Add-RunUserReportLine -Lines $Lines -Label "MCP из каталога ($($summary.catalogProject))" -Value $roles
+        }
+        if (@($summary.missingConfigId).Count -gt 0 -or -not ($summary.PSObject.Properties['catalogProject'] -and $summary.catalogProject)) {
+            Add-RunUserReportLine -Lines $Lines -Label "vibecoding1c без configId" -Value (Format-Vibecoding1cRunUserReportList -Items $summary.missingConfigId) -Default "<нет>"
+        }
         if ($null -ne $AdviceLines -and @($summary.missingConfigId).Count -gt 0) {
-            $AdviceLines.Add("- Выбор vibecoding1c MCP не завершён. Попросите агента явно выбрать конфигурацию для каждого сервера.")
+            $AdviceLines.Add("- Выбор vibecoding1c MCP не завершён. Попросите агента явно выбрать конфигурацию для серверов без configId.")
         }
     } catch {
         Add-RunUserReportLine -Lines $Lines -Label "Состояние vibecoding1c" -Value "не удалось определить"
@@ -13580,7 +13588,17 @@ function Write-InitRunUserReport {
     $advice = [System.Collections.Generic.List[string]]::new()
     $lines.Add("## Инициализация проекта")
     Add-RunUserReportLine -Lines $lines -Label "Корень проекта" -Value $script:ProjectRoot
-    Add-RunUserReportLine -Lines $lines -Label "Клиент агента" -Value (Get-RunUserReportObservedValue -Read { Get-ItlActiveClient } -Default "состояние не определено")
+    $activeClient = Get-RunUserReportObservedValue -Read { Get-ItlActiveClient }
+    $agentClients = @(Get-RunUserReportObservedValue -Read { Get-AgentTargets -AllowUnconfigured } | Where-Object { $_ })
+    if ($agentClients.Count -gt 1) {
+        $displayClients = foreach ($agentClient in $agentClients) {
+            if ($agentClient -eq $activeClient) { "$agentClient (текущий)" } else { $agentClient }
+        }
+        Add-RunUserReportLine -Lines $lines -Label "Клиенты агента" -Value ($displayClients -join ", ")
+    } else {
+        $reportedClient = if ($activeClient) { $activeClient } else { $agentClients -join "" }
+        Add-RunUserReportLine -Lines $lines -Label "Клиент агента" -Value $reportedClient -Default "состояние не определено"
+    }
     Add-RunUserReportLine -Lines $lines -Label "Платформа 1С" -Value (Get-RunUserReportObservedValue -Read { Get-PlatformPath })
     Add-RunUserReportLine -Lines $lines -Label "Базовая конфигурация" -Value (Get-RunUserReportObservedValue -Read { Get-BaseConfigurationVersion })
     $infoBaseKind = Get-RunUserReportObservedValue -Read { Get-InfoBaseKind }

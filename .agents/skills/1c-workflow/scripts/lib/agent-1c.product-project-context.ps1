@@ -90,6 +90,7 @@ function Get-ItlProductProjectStartupDisposition {
     if($RequestedAction -in @('update-workflow','update-workflow-branch')){return 'inherited-update'}
     if($RequestedAction -eq 'remove-auxiliary-contour'){return 'inherited-runtime'}
     if($RequestedAction -eq 'init-project'){return 'bootstrap'}
+    if($RequestedAction -eq 'vibecoding1c-mcp-select'){return 'mcp-selection'}
     # These runtime owners intentionally do not acquire a new lifecycle guard.
     if($RequestedAction -in @('start-vanessa-profile','stop-vanessa-profile')){return 'inherited-runtime'}
     if(-not (Test-Agent1cActionRequiresLifecycleLock $RequestedAction)){return 'diagnostic'}
@@ -578,10 +579,35 @@ function Test-ItlProductProjectPostCopyVerified {
     return $true
 }
 
-function Initialize-ItlProductProjectContext {
-    param([ValidateSet('','keep-local','registry','defer')][string]$Decision='', [bool]$AllowPrompt=$false,[switch]$IncludeClientSurfaces)
+function Assert-ItlProductProjectOperationIdle {
     $operation=Read-ItlProductProjectRecord operation
     if($operation -and $operation.status -notin @('completed','restored','cancelled')){throw 'CATALOG_OPERATION_PENDING: the main phase was not started. Use -Action vibecoding1c-mcp-status -CatalogAction status, then vibecoding1c-mcp-select -CatalogAction resume or restore on the pinned operation.'}
+}
+
+function Set-ItlProductProjectMcpSelection {
+    param([ValidateSet('','keep-local','registry','defer')][string]$Decision='', [bool]$AllowPrompt=$false)
+
+    Assert-ItlProductProjectOperationIdle
+    if (-not (Get-ItlProductProjectBinding)) {
+        Set-Vibecoding1cMcpSelection -AllowPrompt:$AllowPrompt
+        return
+    }
+
+    Invoke-Vibecoding1cMcpRegistryOperation {
+        # Pin the registry and catalog together before either selection or client planning.
+        $null = Read-ItlProductProjectSnapshot
+        Set-Vibecoding1cMcpSelection -AllowPrompt:$AllowPrompt
+
+        # The selection switches are local to the edit. The client plan reads the
+        # complete saved selection, including previously selected servers.
+        $McpScope = $McpServerId = $McpProvider = $McpConfigId = $McpHostId = $McpLocalScope = ''
+        Initialize-ItlProductProjectContext -Decision $Decision -AllowPrompt:$AllowPrompt
+    }
+}
+
+function Initialize-ItlProductProjectContext {
+    param([ValidateSet('','keep-local','registry','defer')][string]$Decision='', [bool]$AllowPrompt=$false,[switch]$IncludeClientSurfaces)
+    Assert-ItlProductProjectOperationIdle
     $binding=Get-ItlProductProjectBinding
     if(-not $binding){return}
     $applied=Read-ItlProductProjectRecord applied

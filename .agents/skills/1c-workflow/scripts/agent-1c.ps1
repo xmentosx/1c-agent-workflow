@@ -600,11 +600,13 @@ try {
     # database execution is admitted only at the native phase boundary.
     Read-ProjectConfig
     Initialize-GitIndexLockTracking
+    $catalogStartupDisposition = ''
     $initializeProductProjectForAction = {
         if(-not $InternalOnDemandOperation -and -not $CatalogAction -and -not $WorkflowUpdateRecovery -and
             ((Get-ConfigValue -Path productProject -Default $null) -or (Test-Path -LiteralPath (Join-Path $script:ProjectRoot '.agent-1c/mcp/product-context-operation.json')))){
             . Import-ItlProductProject
-            if((Get-ItlProductProjectStartupDisposition $Action $CatalogAction $InternalOnDemandOperation $WorkflowUpdateRecovery $LifecyclePhase) -eq 'project-operation'){
+            $catalogStartupDisposition = Get-ItlProductProjectStartupDisposition $Action $CatalogAction $InternalOnDemandOperation $WorkflowUpdateRecovery $LifecyclePhase
+            if ($catalogStartupDisposition -eq 'project-operation') {
                 if(-not (Get-Variable ItlMcpRegistryOperation -Scope Script -ErrorAction SilentlyContinue)){$script:ItlMcpRegistryOperation=@{attempted=$false;snapshot=$null;error=$null};$script:CatalogRegistryOperationOwned=$true}
                 Initialize-ItlProductProjectContext -Decision $CatalogDecision -AllowPrompt:(Test-InteractiveInputAvailable) -IncludeClientSurfaces:($Action -eq 'sync-client-mcp')
                 Read-ProjectConfig
@@ -679,7 +681,17 @@ try {
         "context-benchmark" { Invoke-KiloContextBenchmark }
         "vibecoding1c-mcp-start" { Start-Vibecoding1cMcp }
         "vibecoding1c-mcp-stop" { Stop-Vibecoding1cMcp }
-        "vibecoding1c-mcp-select" { if($CatalogAction -in @('status','resume','restore','cancel','restore-compatible')){Invoke-ItlProductProjectRecovery $CatalogAction}elseif($CatalogAction){Invoke-ItlProductProjectCommand $CatalogAction -ProjectId $CatalogProjectId -ProfileId $CatalogProfileId -RecordPath $CatalogRecordPath -Decision $CatalogDecision -AllowPrompt:(Test-InteractiveInputAvailable) -AsJson:($CatalogAction -eq 'context')}else{Set-Vibecoding1cMcpSelection} }
+        "vibecoding1c-mcp-select" {
+            if ($CatalogAction -in @('status','resume','restore','cancel','restore-compatible')) {
+                Invoke-ItlProductProjectRecovery $CatalogAction
+            } elseif ($CatalogAction) {
+                Invoke-ItlProductProjectCommand $CatalogAction -ProjectId $CatalogProjectId -ProfileId $CatalogProfileId -RecordPath $CatalogRecordPath -Decision $CatalogDecision -AllowPrompt:(Test-InteractiveInputAvailable) -AsJson:($CatalogAction -eq 'context')
+            } elseif ($catalogStartupDisposition -eq 'mcp-selection') {
+                Set-ItlProductProjectMcpSelection -Decision $CatalogDecision -AllowPrompt:(Test-InteractiveInputAvailable)
+            } else {
+                Set-Vibecoding1cMcpSelection
+            }
+        }
         "vibecoding1c-mcp-refresh-registry" { Refresh-Vibecoding1cMcpRegistry }
         "vibecoding1c-mcp-rotate-keys" { Rotate-Vibecoding1cMcpKeys }
         "vibecoding1c-mcp-ensure-model" { Ensure-Vibecoding1cMcpModel | Out-Null }
