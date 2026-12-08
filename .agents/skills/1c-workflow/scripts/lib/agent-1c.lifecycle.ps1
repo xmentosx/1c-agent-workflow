@@ -16286,6 +16286,96 @@ function Test-RefreshDependencyLockSemanticMergeResult {
     }
 }
 
+function Get-MergeSourcePathsByWindowsName {
+    param([string]$Commit, [string]$ExportPath)
+
+    $paths = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($entry in @(Get-GitPathList -Arguments @('--literal-pathspecs', 'ls-tree', '-r', '-z', $Commit, '--', $ExportPath))) {
+        $separator = $entry.IndexOf("`t")
+        if ($separator -lt 0) { continue }
+        $path = $entry.Substring($separator + 1)
+        # An ambiguous source tree cannot authorize replacing any Windows alias of this name.
+        $paths[$path] = if ($paths.ContainsKey($path)) { '' } else { $entry }
+    }
+    return ,$paths
+}
+
+function Test-MergeTrackedWindowsPathAlias {
+    param([string]$TrackedPath, [string]$IncomingPath)
+
+    $trackedParts = $TrackedPath.Split('/')
+    $incomingParts = $IncomingPath.Split('/')
+    $directory = $script:ProjectRoot
+    for ($index = 0; $index -lt $trackedParts.Length; $index++) {
+        $name = $trackedParts[$index]
+        if ($name -cne $incomingParts[$index]) {
+            # Directory enumeration supplies the stored case and finds distinct entries in case-sensitive directories.
+            $entries = @([IO.Directory]::EnumerateFileSystemEntries($directory) | Where-Object {
+                [string]::Equals([IO.Path]::GetFileName($_), $name, [StringComparison]::OrdinalIgnoreCase)
+            })
+            if ($entries.Count -ne 1 -or [IO.Path]::GetFileName($entries[0]) -cne $name) { return $false }
+        }
+        $directory = Join-Path $directory $name
+        if (-not (Test-Path -LiteralPath $directory) -or ([IO.File]::GetAttributes($directory) -band [IO.FileAttributes]::ReparsePoint)) {
+            return $false
+        }
+    }
+    return ([IO.File]::Exists($directory) -and [IO.File]::Exists((Join-Path $script:ProjectRoot $IncomingPath)))
+}
+
+function Invoke-MergeWithTrackedWindowsPathAliases {
+    param([string]$BranchCommit, [string]$TargetCommit, [string[]]$MergeArguments)
+
+    if ($TargetCommit -cnotmatch '^[a-f0-9]{40,64}$' -or (Get-CurrentCommit) -cne $BranchCommit) { return $false }
+    $exportPath = Get-ExportPath
+    if (@(Get-GitPathList -Arguments @('diff', '--cached', '--name-only', '-z', $BranchCommit, '--')).Count -gt 0) {
+        return $false
+    }
+    $branchPaths = Get-MergeSourcePathsByWindowsName -Commit $BranchCommit -ExportPath $exportPath
+    $targetPaths = Get-MergeSourcePathsByWindowsName -Commit $TargetCommit -ExportPath $exportPath
+    $patterns = [Collections.Generic.List[string]]::new()
+    $base = ''
+    $regularBlob = '^100(?:644|755) blob (?<blob>[a-f0-9]{40,64})\t(?<path>.+)$'
+    foreach ($incoming in $targetPaths.Values) {
+        if ($incoming -cnotmatch $regularBlob) { continue }
+        $incomingPath = $Matches.path
+        if (-not $branchPaths.ContainsKey($incomingPath) -or $branchPaths[$incomingPath] -cnotmatch $regularBlob) { continue }
+        $trackedPath = $Matches.path
+        $trackedBlob = $Matches.blob
+        if ($incomingPath -ceq $trackedPath -or -not (Test-MergeTrackedWindowsPathAlias -TrackedPath $trackedPath -IncomingPath $incomingPath)) {
+            continue
+        }
+        if (-not $base) {
+            $base = (Get-GitOutput @('merge-base', '--all', $BranchCommit, $TargetCommit)).Trim()
+            if ($base -cnotmatch '^[a-f0-9]{40,64}$') { return $false }
+        }
+        $baseEntries = @(Get-GitPathList -Arguments @('--literal-pathspecs', 'ls-tree', '-r', '-z', $base, '--', $trackedPath))
+        if ($baseEntries.Count -ne 1 -or $baseEntries[0] -cne $branchPaths[$incomingPath] -or
+            (Get-GitOutput @('hash-object', '--no-filters', '--', $trackedPath)).Trim() -cne $trackedBlob) {
+            continue
+        }
+        # Rooted literal leaf pattern. Git still checks the tracked file before removing it.
+        $patterns.Add('/' + [regex]::Replace($incomingPath, '([\\*?\[\] ])', '\$1'))
+    }
+    if ($patterns.Count -eq 0) { return $false }
+
+    $defaultExcludes = if ($env:XDG_CONFIG_HOME) { Join-Path $env:XDG_CONFIG_HOME 'git/ignore' } else { '~/.config/git/ignore' }
+    $currentExcludes = (Get-GitOutput @('config', '--path', '--default', $defaultExcludes, '--get', 'core.excludesFile')).TrimEnd("`r", "`n")
+    $mergeExcludes = New-TimestampedFilePath -Directory (Get-Agent1cTempRoot) -Prefix 'itl-merge-excludes-' -Extension '.txt'
+    try {
+        if ($currentExcludes) {
+            $currentExcludes = Resolve-ProjectPath $currentExcludes
+            if ([IO.File]::Exists($currentExcludes)) { [IO.File]::WriteAllBytes($mergeExcludes, [IO.File]::ReadAllBytes($currentExcludes)) }
+        }
+        [IO.File]::AppendAllText($mergeExcludes, "`n" + ($patterns -join "`n") + "`n", (Get-Utf8Encoding))
+        Write-Host "Retrying Git merge for $($patterns.Count) verified Windows aliases of tracked source paths."
+        Invoke-Git (@('-c', "core.excludesFile=$mergeExcludes") + $MergeArguments)
+        return $true
+    } finally {
+        Remove-Item -LiteralPath $mergeExcludes -Force -ErrorAction SilentlyContinue
+    }
+}
+
 function Merge-MasterPreservingBranchConfigDumpInfo {
     param(
         [string]$MasterBranch = (Get-MasterBranch),
@@ -16309,6 +16399,16 @@ function Merge-MasterPreservingBranchConfigDumpInfo {
         Invoke-Git $mergeArgs
     } catch {
         $mergeException = $_
+    }
+
+    if ($mergeException -and [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT -and -not (Test-GitMergeInProgress)) {
+        try {
+            if (Invoke-MergeWithTrackedWindowsPathAliases -BranchCommit $BranchCommit -TargetCommit $MasterBranch -MergeArguments $mergeArgs) {
+                $mergeException = $null
+            }
+        } catch {
+            $mergeException = $_
+        }
     }
 
     if (-not (Test-GitMergeInProgress)) {
