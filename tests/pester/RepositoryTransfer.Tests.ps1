@@ -30,13 +30,27 @@
             function Get-RepositoryTransferCheckedResult {
                 param($State, [switch]$AsIs)
                 if ($Native.requiresAsIs -and -not $AsIs) { throw 'Checked transfer requires proof.' }
-                [pscustomobject]@{ cfPath = 'C:\result\ветка.cf'; sha256 = $Native.cfSha; manifestPath = 'C:\result\ветка.cf.manifest.json'; head = $Native.head; verification = $Native.verification; decision = 'fresh-passed' }
+                [pscustomobject]@{ cfPath = $Native.cfPath; sha256 = $Native.cfSha; manifestPath = 'C:\result\ветка.cf.manifest.json'; head = $Native.head; verification = $Native.verification; decision = 'fresh-passed' }
             }
             function Get-VerificationState { $Native.verification }
             function Read-VerificationChange { $Native.change }
             function Set-RunStage { param([string]$Stage, [string]$Detail) $Native.runStage = $Stage; $Native.runDetail = $Detail }
             function Set-RunFailureContext { param([string]$Category, [string]$RequiredAction) $Native.failureAction = $RequiredAction }
-            function Get-RepositoryTransferScope { [ordered]@{ baseCommit = 'base'; exportPath = 'C:\src\cf'; objects = @($Native.objects); fullObjects = @(); rootRequired = $false; loadPaths = @('C:\src\cf\Form.xml') } }
+            function Get-RepositoryTransferScope {
+                $candidates = @(foreach ($name in $Native.objects) {
+                    $relative = if ($Native.relativePaths.ContainsKey($name)) { $Native.relativePaths[$name] } else { "$name.xml" }
+                    $file = Join-Path $Root "source/$relative"
+                    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
+                        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $file) | Out-Null
+                        [IO.File]::WriteAllText($file, 'source')
+                    }
+                    [pscustomobject]@{ name = $name; full = ($name -in $Native.fullObjects); relativePaths = @($relative) }
+                })
+                [ordered]@{ baseCommit = 'base'; exportPath = (Join-Path $Root 'source'); objects = @($Native.objects)
+                    fullObjects = @($Native.fullObjects); rootRequired = $false; candidates = $candidates }
+            }
+            function Get-RepositoryPath { $Native.repositoryPath }
+            function Get-SourceInfoBasePath { Join-Path $Root 'Подключённая ИБ' }
             if ($Native.ContainsKey('historyReport')) {
                 function Get-RepositoryTransferGitLine { '2026-12-10T00:00:00+00:00' }
                 function Test-RepositoryTransferGit { $true }
@@ -48,8 +62,10 @@
                     @($Native.history | Where-Object version -ge $From)
                 }
             }
-            function Invoke-RepositoryTransferCompare { param([int]$FirstVersion = 0, [string]$SecondFile = '', [int]$SecondVersion = 0, [string]$ReportPath)
-                $version = if ($SecondVersion) { "$FirstVersion>$SecondVersion" } else { [string]$FirstVersion }
+            function Invoke-RepositoryTransferCompare { param([int]$FirstVersion = 0, [string]$SecondFile = '', [int]$SecondVersion = 0, [string]$ReportPath, [string]$FirstFile, [object]$BranchState)
+                $version = if ($FirstFile) { $Native.firstFiles.Add($FirstFile); 'file' }
+                    elseif ($BranchState) { 'branch' }
+                    elseif ($SecondVersion) { "$FirstVersion>$SecondVersion" } else { [string]$FirstVersion }
                 $key = "$version|$([IO.Path]::GetFileNameWithoutExtension($ReportPath))"
                 $Native.calls.Add("compare:$key") | Out-Null
                 $objects = @(if ($Native.compare.ContainsKey($key)) { $Native.compare[$key] })
@@ -67,6 +83,7 @@
                 if ($op -eq '/ConfigurationRepositoryReport') {
                     [IO.File]::WriteAllBytes($DesignerArgs[1], $Native.historyReport)
                 }
+                if ($op -eq '/ConfigurationRepositoryDumpCfg') { [IO.File]::WriteAllText($DesignerArgs[1], "snapshot version $($DesignerArgs[3])") }
                 if ($op -eq '/ConfigurationRepositoryUpdateCfg' -and $Native.versionAfterReceive) {
                     $Native.latest = $Native.versionAfterReceive
                 }
@@ -75,10 +92,19 @@
                 }
                 ''
             }
+            function Invoke-Designer {
+                param([string]$InfoBasePath, [string]$InfoBaseKind, [string[]]$DesignerArgs)
+                $Native.calls.Add($DesignerArgs[0])
+                $Native.arguments[$DesignerArgs[0]] = $DesignerArgs
+                foreach ($relative in $Native.diagnosticFiles.Keys) {
+                    $output = Join-Path $DesignerArgs[1] $relative
+                    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $output) | Out-Null
+                    [IO.File]::WriteAllText($output, $Native.diagnosticFiles[$relative])
+                }
+            }
             function Invoke-ConfigRepositoryObjectOperation { param($Operation, $ObjectListPath) $Native.calls.Add($Operation) | Out-Null }
             function Sync-Master { param([string]$SeedPolicy, [switch]$SkipRepositoryUpdate) $Native.calls.Add("sync-master:$SkipRepositoryUpdate") | Out-Null }
             function Get-EnvValue { param([string]$Name, [object]$Default = $null) if ($Name -eq 'REPOSITORY_USER') { 'Разработчик' } else { $Default } }
-            function Copy-Item {}
             function Write-AndSetRunUserReport { param($Lines) $Native.report = ($Lines -join "`n") }
             try { Invoke-RepositoryTransfer; $Native.error = '' } catch { $Native.error = $_.Exception.Message }
         }
@@ -88,13 +114,17 @@
         param([string]$Name)
         $root = Join-Path $TestDrive "Перенос $Name с пробелом"
         New-Item -ItemType Directory -Force -Path $root | Out-Null
+        $cfPath = Join-Path $root 'Ветка.cf'
+        [IO.File]::WriteAllText($cfPath, 'branch configuration')
         return @{
             root = $root
-            state = [pscustomobject]@{ devBranch = 'itldev/задача'; safeDevBranchName = 'задача' }
-            kind = 'configuration'; usesRepository = $true; cfSha = 'sha-1'; head = 'head-1'; latest = 7
+            state = [pscustomobject]@{ devBranch = 'itldev/задача'; safeDevBranchName = 'задача'; devBranchInfoBasePath = $root; infoBaseKind = 'file' }
+            kind = 'configuration'; usesRepository = $true; cfPath = $cfPath; cfSha = (Get-FileHash -LiteralPath $cfPath).Hash; head = 'head-1'; latest = 7
             requiresAsIs = $false; verification = [pscustomobject]@{ effectiveStatus='partial'; reason='test failed'; acceptanceRemaining=@('AC-03'); isFreshPassed=$false; verificationModel='cumulative' }
-            reportSha = 'report-1'; compare = @{ '7|attempt-1-total' = @($script:FormObject) }; history = @(); objects = @($script:FormObject)
+            reportSha = 'report-1'; compare = @{ 'file|attempt-1-total' = @($script:FormObject) }; history = @(); objects = @($script:FormObject)
             calls = [System.Collections.Generic.List[string]]::new(); arguments = @{}; versionAfterReceive = 0; versionAfterCommit = 0
+            firstFiles = [System.Collections.Generic.List[string]]::new(); repositoryPath = 'stand-repository'
+            relativePaths = @{}; diagnosticFiles = @{}; fullObjects = @()
             error = ''; report = ''; change = $null; runStage = ''; runDetail = ''; failureAction = ''
         }
     }
@@ -565,14 +595,115 @@ Describe 'Repository transfer stages' {
         Invoke-TransferStep -Root $native.root -Native $native -Parameters @{ RepositoryTransferStep = 'prepare'; RepositoryTransferMode = 'auto' }
         Invoke-TransferStep -Root $native.root -Native $native -Parameters @{ RepositoryTransferStep = 'approve'; RepositoryTransferDecidedBy = 'agent' }
         Get-TransferStage $native | Should -Be 'approved'
+        $originalSha = $native.cfSha
         $native.cfSha = 'sha-2'
         Invoke-TransferStep -Root $native.root -Native $native -Parameters @{ RepositoryTransferStep = 'apply' }
         $native.error | Should -Match '^REPOSITORY_TRANSFER_MATERIAL_CHANGED'
         @($native.calls) | Should -Not -Contain '/LoadConfigFromFiles'
-        $native.cfSha = 'sha-1'; $native.reportSha = 'report-2'
+        $native.cfSha = $originalSha; $native.reportSha = 'report-2'
         Invoke-TransferStep -Root $native.root -Native $native -Parameters @{ RepositoryTransferStep = 'apply' }
         $native.error | Should -Match '^REPOSITORY_TRANSFER_MATERIAL_CHANGED'
         @($native.calls) | Should -Not -Contain '/LoadConfigFromFiles'
+    }
+
+    It 'reuses the fixed version for recheck and commits only objects with an actual CF difference' {
+        $native = New-TransferNative 'Гит и CF расходятся'
+        $role = 'Роль.НеИзменена'
+        $chart = 'ПланВидовХарактеристик.Изменен'
+        $foreignChild = "$chart.Форма.Чужая"
+        $rolePath = 'Roles/НеИзменена/Ext/Rights.xml'
+        $common = '<object><name>Catalog.Example</name><right><name>Read</name><value>true</value></right></object>'
+        $native.objects = @($script:FormObject, $role, $chart)
+        $native.fullObjects = @($chart)
+        $native.relativePaths[$role] = $rolePath
+        $native.diagnosticFiles[$rolePath] = "<Rights>$common</Rights>"
+        $source = Join-Path $native.root "source/$rolePath"
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $source) | Out-Null
+        [IO.File]::WriteAllText($source, "<Rights>$common$common</Rights>")
+        $native.compare['file|attempt-1-total'] = @($script:FormObject, $chart, $foreignChild)
+        $native.history = @([pscustomobject]@{version=8;user='Разработчик';comment='issue';added=@();changed=@($script:FormObject, $chart);deleted=@()})
+        foreach ($step in @(
+            @{ RepositoryTransferStep='prepare'; RepositoryTransferMode='review'; RepositoryTransferAsIs=$true },
+            @{ RepositoryTransferStep='approve'; RepositoryTransferDecidedBy='human' },
+            @{ RepositoryTransferStep='apply' },
+            @{ RepositoryTransferStep='commit'; RepositoryTransferComment='issue' }
+        )) {
+            Invoke-TransferStep $native.root $native $step
+            $native.error | Should -BeNullOrEmpty
+        }
+        $native.state.repositoryTransfer.unchangedCandidates | Should -Be $role
+        $native.state.repositoryTransfer.excludedDifferences | Should -Be $foreignChild
+        $native.calls | Should -Contain 'compare:branch|branch-vs-export'
+        $native.arguments['/DumpConfigToFiles'] | Should -Contain '-listFile'
+        $native.arguments['/DumpConfigToFiles'] | Should -Not -Contain '-update'
+        @($native.calls | Where-Object { $_ -eq '/ConfigurationRepositoryDumpCfg' }).Count | Should -Be 1
+        $native.arguments['/ConfigurationRepositoryDumpCfg'][-2..-1] | Should -Be @('-v','7')
+        $native.firstFiles.Count | Should -Be 2
+        $native.firstFiles[0] | Should -Be $native.firstFiles[1]
+        Test-Path -LiteralPath $native.firstFiles[0] | Should -BeFalse
+        [xml]$commit = Get-Content -LiteralPath (Join-Path $native.root 'commit-objects.xml') -Raw -Encoding UTF8
+        @($commit.Objects.Object.fullName | Sort-Object) | Should -Be (@($script:FormObject, $chart) | Sort-Object)
+        ($commit.Objects.Object | Where-Object fullName -eq $chart).includeChildObjects | Should -Be 'false'
+        Get-Content -LiteralPath (Join-Path $native.root 'attempt-1-files.txt') -Encoding UTF8 | Should -Not -Contain $source
+        Get-TransferStage $native | Should -Be 'committed'
+    }
+
+    It 'checks duplicate characteristic types without accepting a different type' {
+        & {
+            . $script:TransferHelper -ProjectRoot $TestDrive -Action help *> $null
+            $relative = 'ChartsOfCharacteristicTypes/План.xml'
+            $source = Join-Path $TestDrive 'Кандидат Git.xml'
+            $actual = Join-Path $TestDrive 'Выгрузка ИБ.xml'
+            $prefix = '<MetaDataObject><ChartOfCharacteristicTypes><Properties><Type>'
+            $suffix = '</Type></Properties></ChartOfCharacteristicTypes></MetaDataObject>'
+            $firstType = '<Type>cfg:EnumRef.First</Type>'
+            $secondType = '<Type>cfg:EnumRef.Second</Type>'
+            [IO.File]::WriteAllText($source, "$prefix$firstType$secondType$firstType$suffix")
+            [IO.File]::WriteAllText($actual, "$prefix$secondType$firstType$suffix")
+            (Get-RepositoryTransferCandidateXml $source $relative -KeepLast) | Should -BeExactly (Get-RepositoryTransferCandidateXml $actual $relative)
+            [IO.File]::WriteAllText($actual, "$prefix$firstType$suffix")
+            (Get-RepositoryTransferCandidateXml $source $relative -KeepLast) | Should -Not -BeExactly (Get-RepositoryTransferCandidateXml $actual $relative)
+        }
+    }
+
+    It 'stops before approval if an omitted role loses a real right, then accepts a fresh export with that right' {
+        $native = New-TransferNative 'пропущенные права'
+        $role = 'Роль.СПравкой'
+        $relative = 'Roles/СПравкой/Ext/Rights.xml'
+        $native.objects += $role
+        $native.relativePaths[$role] = $relative
+        $source = Join-Path $native.root "source/$relative"
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $source) | Out-Null
+        [IO.File]::WriteAllText($source, '<Rights><object><name>Catalog.Example</name><right><name>Read</name><value>true</value></right></object></Rights>')
+        $native.diagnosticFiles[$relative] = '<Rights/>'
+        $prepare = @{ RepositoryTransferStep='prepare'; RepositoryTransferMode='auto' }
+        Invoke-TransferStep $native.root $native $prepare
+        $native.error | Should -Match '^REPOSITORY_TRANSFER_BRANCH_CONTENT_UNCONFIRMED.*Rights.xml'
+        $native.failureAction | Should -Match 'ConfigLoadMode Full'
+        $native.state.PSObject.Properties.Name | Should -Not -Contain 'repositoryTransfer'
+        $native.calls | Should -Not -Contain '/LoadConfigFromFiles'
+        $native.cfSha = 'recovered'
+        $native.compare['file|attempt-1-total'] += $role
+        Invoke-TransferStep $native.root $native $prepare
+        $native.error | Should -BeNullOrEmpty
+        $native.state.repositoryTransfer.objects | Should -Contain $role
+        Get-TransferStage $native | Should -Be 'prepared'
+    }
+
+    It 'requires a fresh review when the fixed repository file or target changes' {
+        $native = New-TransferNative 'снимок версии заменен'
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep='prepare'; RepositoryTransferMode='auto' }
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep='approve'; RepositoryTransferDecidedBy='agent' }
+        $native.error | Should -BeNullOrEmpty
+        $native.repositoryPath = 'another-repository'
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep='apply' }
+        $native.error | Should -Match '^REPOSITORY_TRANSFER_MATERIAL_CHANGED'
+        $native.repositoryPath = 'stand-repository'
+        [IO.File]::WriteAllText($native.firstFiles[0], 'another version')
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep='apply' }
+        $native.error | Should -Match '^REPOSITORY_TRANSFER_MATERIAL_CHANGED'
+        $native.calls | Should -Not -Contain '/LoadConfigFromFiles'
+        $native.calls | Should -Not -Contain '/ConfigurationRepositoryCommit'
     }
 
     It 'blocks foreign infobase changes and offers a scoped transfer for foreign CF differences' {
@@ -583,7 +714,7 @@ Describe 'Repository transfer stages' {
         Assert-TransferOptions -Report $native.failureAction -Situation 'source-changed' -Actions @('restore-source', 'reconsider', 'defer')
         $native.compare.Remove('7|probe-repository')
         $native.objects = @('ОбщийМодуль.Первый', 'ОбщийМодуль.Второй')
-        $native.compare['7|attempt-1-total'] = @($native.objects) + @('Справочник.Чужой')
+        $native.compare['file|attempt-1-total'] = @($native.objects) + @('Справочник.Чужой')
         Invoke-TransferStep $native.root $native @{ RepositoryTransferStep = 'prepare'; RepositoryTransferMode = 'review' }
         $native.error | Should -BeNullOrEmpty
         Assert-TransferOptions -Report $native.report -Situation 'excluded' -Actions @('ignore-exclusions', 'reconsider', 'defer') -RiskyAction 'ignore-exclusions'
@@ -616,7 +747,7 @@ Describe 'Repository transfer stages' {
     It 'keeps collateral under the same top-level object as the selected form untouched' {
         $native = New-TransferNative 'побочный эффект'
         $foreign = 'Обработка.Проверка.Форма.Чужая'
-        $native.compare['7|attempt-1-total'] = @($script:FormObject, $foreign)
+        $native.compare['file|attempt-1-total'] = @($script:FormObject, $foreign)
         $native.compare['7|attempt-1-main-vs-cf.basis'] = @($script:FormObject, $foreign)
         Invoke-TransferStep $native.root $native @{ RepositoryTransferStep = 'prepare'; RepositoryTransferMode = 'auto' }
         Invoke-TransferStep $native.root $native @{ RepositoryTransferStep = 'approve'; RepositoryTransferDecidedBy = 'agent' }
@@ -643,7 +774,7 @@ Describe 'Repository transfer stages' {
         }
         Get-TransferStage $native | Should -Be 'smoke-failed'
         $native.cfSha = 'sha-2'; $native.head = 'head-2'
-        $native.compare['7|attempt-2-total'] = @($script:FormObject)
+        $native.compare['file|attempt-2-total'] = @($script:FormObject)
         $native.calls.Clear()
         Invoke-TransferStep -Root $native.root -Native $native -Parameters @{ RepositoryTransferStep = 'prepare'; RepositoryTransferMode = 'auto' }
         $native.error | Should -BeNullOrEmpty
@@ -661,7 +792,7 @@ Describe 'Repository transfer stages' {
         $native = New-TransferNative 'версия пришла при восстановлении'
         $drift = 'Документ.Шум'
         $colleague = @('Справочник.Зависимость', 'ОбщийМодуль.Коллега')
-        $native.compare['7|attempt-1-total'] = @($script:FormObject, $drift)
+        $native.compare['file|attempt-1-total'] = @($script:FormObject, $drift)
         $native.compare['7|attempt-1-main-vs-cf.basis'] = @($script:FormObject, $drift)
         $native.compare['7>8|repository-7-vs-8'] = $colleague
         $native.compare['0|received-8-vs-cf'] = @($drift) + $colleague
@@ -698,7 +829,7 @@ Describe 'Repository transfer stages' {
     It 'recovers proved collateral even when the repository has no new version' {
         $native = New-TransferNative 'та же версия'
         $drift = 'Документ.Шум'
-        $native.compare['7|attempt-1-total'] = @($script:FormObject, $drift)
+        $native.compare['file|attempt-1-total'] = @($script:FormObject, $drift)
         $native.compare['7|attempt-1-main-vs-cf.basis'] = @($script:FormObject, $drift)
         $native.compare['0|received-7-vs-cf'] = @($drift)
         $native.compare['7|received-7-vs-cf.basis'] = @($script:FormObject)

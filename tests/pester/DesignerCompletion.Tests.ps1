@@ -2468,6 +2468,12 @@ function Get-DesignerOwnedProcessInventory {
                     $operation = "/LoadExternalDataProcessorOrReportFromFiles"
                     $targetPath = [string]$Arguments[$externalIndex + 2]
                 }
+                if ($operation -eq "/DumpConfigToFiles") {
+                    $beforeExit = [bool](& $CompletionProbe ([pscustomobject]@{ launcherExited = $false; launcherExitCode = 0; processId = 7002 }))
+                    $beforeExit | Should -BeFalse
+                    $dump = [string]$Arguments[[Array]::IndexOf($Arguments, "/DumpConfigToFiles") + 1]
+                    $targetPath = Join-Path $dump "Roles/Проверка/Ext/Rights.xml"
+                }
                 if ($targetPath) {
                     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $targetPath) | Out-Null
                     [System.IO.File]::WriteAllBytes($targetPath, [byte[]](1, 2, 3))
@@ -2496,6 +2502,7 @@ function Get-DesignerOwnedProcessInventory {
                 @("/UpdateDBCfg"),
                 @("/DumpCfg", (Join-Path $outputs "result.cf")),
                 @("/DumpIB", (Join-Path $outputs "result.dt")),
+                @("/DumpConfigToFiles", (Join-Path $outputs "selected"), "-Format", "Hierarchical", "-listFile", (Join-Path $fixtureRoot "список объектов.txt")),
                 @("/LoadExternalDataProcessorOrReportFromFiles", (Join-Path $fixtureRoot "epf-src.xml"), (Join-Path $outputs "tool.epf"))
             )
             foreach ($commandArgs in $commands) {
@@ -2504,7 +2511,9 @@ function Get-DesignerOwnedProcessInventory {
             return @($script:Observed)
         }
 
-        @($result).Count | Should -Be 9
+        @($result).Count | Should -Be 10
+        Test-Path -LiteralPath (Join-Path $fixtureRoot "outputs/selected/Roles/Проверка/Ext/Rights.xml") | Should -BeTrue
+        Test-Path -LiteralPath (Join-Path $fixtureRoot "outputs/selected/ConfigDumpInfo.xml") | Should -BeFalse
         @($result | Where-Object { $_.timeout -ne 30 }).Count | Should -Be 0
         @($result | Where-Object {
             $expected = 30
