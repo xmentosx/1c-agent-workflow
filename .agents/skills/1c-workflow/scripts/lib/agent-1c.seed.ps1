@@ -567,7 +567,7 @@ function Invoke-NewBranchSeedCore {
             Set-RunStage -Stage "seed.fingerprint" -Detail "Calculating the rebuilt branch seed fingerprint"
             # The native dump and its authoritative commit need the same Git filter.
             Ensure-OneCSourceGitAttributes | Out-Null
-            $configSource = Get-ConfigSourceFingerprint -ExportPath $dumpResult.exportPath
+            $configSource = Get-ConfigSourceFingerprint -ExportPath $dumpResult.exportPath -AuthoritativeExport
             if ($ConfigurationFingerprint -and $configSource.fingerprint -cne $ConfigurationFingerprint) {
                 throw "BRANCH_SEED_CONFIGURATION_MISMATCH: source fingerprint $ConfigurationFingerprint differs from the copied seed fingerprint $($configSource.fingerprint)."
             }
