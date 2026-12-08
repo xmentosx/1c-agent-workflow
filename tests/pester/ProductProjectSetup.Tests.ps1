@@ -327,6 +327,44 @@
         Get-ItlProductProjectBinding|Should -BeNullOrEmpty
         Test-Path (Get-ItlProductProjectPath applied)|Should -BeFalse
     }
+    It 'prepares complete <AnswerMode> answers after resolving the catalog project' -ForEach @(
+        @{AnswerMode='wizard'}
+        @{AnswerMode='json'}
+    ) {
+        $InitMode = $AnswerMode
+        $rawAnswers = [pscustomobject]@{
+            projectId = 'four'
+            agentTarget = 'claude-code'
+            agentTargets = @('claude-code','codex')
+            platformPath = 'C:\Program Files\1cv8\8.3.27.2342\bin\1cv8.exe'
+            infoBaseKind = 'file'
+            sourceInfoBasePath = Join-Path $root 'Исходная ИБ'
+            sourceUsesRepository = $false
+            sourceInfoBaseUnsafeActionProtectionMode = 'manual-confirm'
+        }
+        if ($AnswerMode -eq 'wizard') {
+            Mock Read-InitAnswersFromWizard {return $rawAnswers}
+        } else {
+            $InitAnswersPath = Join-Path $root 'Ответы мастера.json'
+            [IO.File]::WriteAllText($InitAnswersPath, ($rawAnswers | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
+        }
+        Mock Save-InitAnswers {}
+
+        Prepare-InitProjectSettings
+
+        Should -Invoke Save-InitAnswers -Exactly -Times 1
+        $prepared = $script:PreparedInitProjectAnswers
+        $prepared.catalogMode | Should -BeExactly 'catalog'
+        $prepared.projectId | Should -BeExactly 'four'
+        $prepared.baseConfigurationVersion | Should -BeExactly 'PM4'
+        $prepared.agentTarget | Should -BeExactly $rawAnswers.agentTarget
+        $prepared.agentTargets | Should -Be $rawAnswers.agentTargets
+        $prepared.platformPath | Should -BeExactly $rawAnswers.platformPath
+        $prepared.sourceInfoBasePath | Should -BeExactly $rawAnswers.sourceInfoBasePath
+        $prepared.sourceUsesRepository | Should -BeFalse
+        $prepared.sourceInfoBaseUnsafeActionProtectionMode | Should -BeExactly 'manual-confirm'
+    }
+
     It 'returns every published project, installed family first, as a user decision when it cannot prompt' {
         [IO.File]::WriteAllText($script:ConfigPath,'{"aiRules":{"tools":["codex"]},"baseConfigurationVersion":"PM5"}',[Text.UTF8Encoding]::new($false))
         Read-ProjectConfig

@@ -5461,7 +5461,7 @@ function Prepare-InitProjectSettings {
     $rawAnswers['projectId']=$candidate.binding.projectId
     $rawAnswers['catalogProfileId']=[string](Get-ItlCatalogField $candidate.binding 'profileId' '')
     $rawAnswers['catalogMode']='catalog'
-    $answers = Normalize-InitAnswers -Answers $rawAnswers
+    $answers = Normalize-InitAnswers -Answers ([pscustomobject]$rawAnswers)
     Assert-InitAnswers -Answers $answers
     Save-InitAnswers -Answers $answers
     $script:PreparedInitProjectAnswers = $answers
