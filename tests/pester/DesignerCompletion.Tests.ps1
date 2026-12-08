@@ -1151,6 +1151,76 @@ function Get-DesignerOwnedProcessInventory {
         $result.signature | Should -Not -BeNullOrEmpty
     }
 
+    It 'installs only freshly dumped object files (<Outcome>)' -TestCases @(
+        @{ Outcome = 'found'; ExpectedError = '' },
+        @{ Outcome = 'empty'; ExpectedError = '*no selected object files*' },
+        @{ Outcome = 'designer-error'; ExpectedError = '*native failure after writing selected files*' }
+    ) {
+        param($Outcome, $ExpectedError)
+        $root = Join-Path $TestDrive "Проект с пробелом $Outcome"
+        $target = Join-Path $root 'src/cf'
+        $selectedPath = 'CommonModules/Пример/Ext/Module.bsl'
+        $selected = Join-Path $target $selectedPath
+        $unselected = Join-Path $target 'Other.bin'
+        $cursor = Join-Path $target 'ConfigDumpInfo.xml'
+        [void][IO.Directory]::CreateDirectory((Split-Path -Parent $selected))
+        [IO.File]::WriteAllText($selected, '// old')
+        [IO.File]::WriteAllBytes($unselected, [byte[]]@(255, 0, 13, 10))
+        [IO.File]::WriteAllText($cursor, 'old cursor')
+        $oldCursor = (Get-FileHash -LiteralPath $cursor).Hash
+        $oldOther = (Get-FileHash -LiteralPath $unselected).Hash
+
+        & {
+            . $HelperPath -ProjectRoot $root -Action help *> $null
+            function Assert-CleanGit {}
+            function Get-ExportPath { 'src/cf' }
+            function Get-ConfigSourceFingerprint { [pscustomobject]@{ fingerprint = 'installed' } }
+            function Add-VerificationStaleIfNeeded {}
+            function Update-DevBranchState { param($State,$Updates) $State.updated = $true }
+            function Read-DevBranchState { return $state }
+            function Sync-DevBranchContextToDotEnv {}
+            function Invoke-Designer {
+                param($InfoBasePath,$InfoBaseKind,$DesignerArgs)
+                $DesignerArgs | Should -Not -Contain '-update'
+                $DesignerArgs | Should -Not -Contain '-force'
+                $DesignerArgs[4] | Should -Be '-listFile'
+                @(Get-ChildItem -LiteralPath $DesignerArgs[1] -Force).Count | Should -Be 0
+                $listBytes = [IO.File]::ReadAllBytes($DesignerArgs[5])
+                [Text.Encoding]::UTF8.GetString($listBytes) | Should -Be ("CommonModule.Пример" + [Environment]::NewLine)
+                [IO.File]::WriteAllText((Join-Path $DesignerArgs[1] 'ConfigDumpInfo.xml'), 'untrusted cursor')
+                if ($Outcome -eq 'empty') { return }
+                $output = Join-Path $DesignerArgs[1] $selectedPath
+                [void][IO.Directory]::CreateDirectory((Split-Path -Parent $output))
+                [IO.File]::WriteAllText($output, '// new')
+                if ($Outcome -eq 'designer-error') { throw 'native failure after writing selected files' }
+            }
+            $state = [pscustomobject]@{ devBranch = 'itldev/probe'; devBranchInfoBasePath = 'unused'; infoBaseKind = 'file'; updated = $false }
+            if ($ExpectedError) {
+                { Invoke-ItlTransactionalBranchDump -State $state -ObjectPaths ' CommonModule.Пример ' } | Should -Throw $ExpectedError
+                $state.updated | Should -BeFalse
+                [IO.File]::ReadAllText($selected) | Should -Be '// old'
+            } else {
+                Invoke-ItlTransactionalBranchDump -State $state -ObjectPaths ' CommonModule.Пример '
+                $state.updated | Should -BeTrue
+                [IO.File]::ReadAllText($selected) | Should -Be '// new'
+            }
+            (Get-FileHash -LiteralPath $cursor).Hash | Should -Be $oldCursor
+            (Get-FileHash -LiteralPath $unselected).Hash | Should -Be $oldOther
+            @(Get-ChildItem -LiteralPath $target -Recurse -File -Force).Count | Should -Be 3
+            $receiptFile = Get-ChildItem -LiteralPath (Join-Path $root '.agent-1c/branch-dumps') -Filter 'evidence.json' -Recurse -File
+            $receipt = Read-Utf8Text -Path $receiptFile.FullName | ConvertFrom-Json
+            if ($ExpectedError) {
+                $receipt.status | Should -Be 'failed-rolled-back'
+            } else {
+                $receipt.status | Should -Be 'passed'
+                @($receipt.emittedFiles).Count | Should -Be 1
+                $receipt.emittedFiles[0].path | Should -Be $selectedPath
+                $receipt.emittedFiles[0].sha256 | Should -Be (Get-FileHash -LiteralPath $selected).Hash.ToLowerInvariant()
+            }
+        }
+    }
+
+
     It "enumerates Designer processes through the bounded worker" {
         $result = & {
             . $HelperPath -ProjectRoot $RepoRoot -Action help *> $null

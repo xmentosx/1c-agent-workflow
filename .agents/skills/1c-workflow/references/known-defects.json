@@ -39,6 +39,15 @@
       "regression": "tests/pester/BranchSeedRefreshLite.Tests.ps1"
     },
     {
+      "incidentKey": "DESIGNER_LISTFILE_INCREMENTAL_CONFLICT@getconfigfiles",
+      "generation": 1,
+      "affects": ["develop", "master"],
+      "codes": ["DESIGNER_LISTFILE_INCREMENTAL_CONFLICT"],
+      "symptom": "getconfigfiles combines -listFile with incompatible incremental dump flags, so Designer cannot export the selected metadata objects.",
+      "fixedIn": "develop (commit: Fix selected object dumps in getconfigfiles)",
+      "regression": "tests/pester/DesignerCompletion.Tests.ps1"
+    },
+    {
       "incidentKey": "REPOSITORY_TRANSFER_APPLY_MISMATCH@repository-transfer-apply",
       "generation": 1,
       "affects": ["develop", "master"],
