@@ -33,7 +33,8 @@ Workflow-managed Vanessa Automation, ROCTUP, Vanessa UI MCP и YAxUnit binaries 
 | `ITL_RUNNER_OPERATION_TIMEOUT_SECONDS` | Общий предельный срок monitored lifecycle action; не заменяет проверку живости или результат helper | default `3600`; `1..86400` | user |
 | `ITL_RUNNER_INIT_PROJECT_TIMEOUT_SECONDS` | Предельный срок `init-project` в compact/windowed launcher | default `14400`; `1..86400` | user |
 | `ITL_RUNNER_SYNC_MASTER_TIMEOUT_SECONDS` | Предельный срок `sync-master` в compact launcher | default `14400`; `1..86400` | user |
-| `DESIGNER_COMPLETION_PROBE_TIMEOUT_SECONDS` | Максимальная длительность одной внутренней пробы завершения Designer; рекурсивное сканирование dump выполняется в отдельном процессе и при превышении останавливается | default `30`; `5..300` | user |
+| `DESIGNER_COMPLETION_PROBE_TIMEOUT_SECONDS` | Максимальная длительность внутренней пробы завершения Designer или ожидания прогресса при сканировании выгрузки | default `30`; `5..300` | user |
+| `DESIGNER_DUMP_ARTIFACT_SCAN_TIMEOUT_SECONDS` | Полный лимит одного рекурсивного сканирования выгрузки, включая сканирование с прогрессом | default `600`; `5..3600` | user |
 | `DESIGNER_STALL_WARNING_SECONDS` | Порог предупреждения без роста CPU/log и изменений owned-процессов; не останавливает Designer и не заменяет hard timeout | default `300`; `30..86400` | user |
 | `DESIGNER_STALL_TIMEOUT_SECONDS` | Fail-closed порог без роста CPU/log и изменений owned-процессов; helper останавливает только exact owned Designer | default `600`; `60..86400`, больше warning | user |
 | `DESIGNER_DUMP_STABILITY_SECONDS` | Интервал стабильности файлов результата или `/Out` перед приемкой операции Designer | default `5`; `0..300` | user |
