@@ -52,23 +52,46 @@ function Invoke-ItlTransactionalBranchDump {
     $stageInstalled = $false
     New-Item -ItemType Directory -Force -Path $transactionRoot | Out-Null
     try {
-        if ($ObjectPaths.Count -gt 0) {
-            if (-not (Test-Path -LiteralPath $target -PathType Container)) { throw "Partial dump requires an existing normalized source tree: $target" }
-            Copy-Item -LiteralPath $target -Destination $staged -Recurse -Force
-        } else {
-            New-Item -ItemType Directory -Force -Path $staged | Out-Null
-        }
-        $args = @("/DumpConfigToFiles", $staged, "-Format", "Hierarchical")
-        if ($extensionName) { $args += @("-Extension", $extensionName) }
-        $listPath = ""
-        if ($ObjectPaths.Count -gt 0) {
+        $partial = $ObjectPaths.Count -gt 0
+        $dumpPath = $staged
+        $normalizedObjects = @()
+        $emittedFiles = @()
+        if ($partial) {
+            if (-not (Test-Path -LiteralPath (Join-Path $target "ConfigDumpInfo.xml") -PathType Leaf)) {
+                throw "Partial dump requires an existing normalized source tree with ConfigDumpInfo.xml: $target. Run loadfrom1cbase to create it, then repeat getconfigfiles."
+            }
             $normalizedObjects = @($ObjectPaths | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ } | Sort-Object -Unique)
-            if ($normalizedObjects.Count -eq 0) { throw "getconfigfiles requires at least one explicit object path." }
+            if ($normalizedObjects.Count -eq 0) { throw "getconfigfiles requires at least one explicit metadata name." }
+            $dumpPath = Join-Path $transactionRoot "selected"
+        }
+        New-Item -ItemType Directory -Force -Path $dumpPath -ErrorAction Stop | Out-Null
+        $args = @("/DumpConfigToFiles", $dumpPath, "-Format", "Hierarchical")
+        if ($extensionName) { $args += @("-Extension", $extensionName) }
+        if ($partial) {
             $listPath = Join-Path $transactionRoot "selected-objects.txt"
             Write-Utf8Text -Path $listPath -Value (($normalizedObjects -join [Environment]::NewLine) + [Environment]::NewLine)
-            $args += @("-update", "-force", "-listFile", $listPath)
+            $args += @("-listFile", $listPath)
         }
         Invoke-Designer -InfoBasePath $State.devBranchInfoBasePath -InfoBaseKind $State.infoBaseKind -DesignerArgs $args | Out-Null
+        if ($partial) {
+            # The native dump has released its writers. The prior synchronization
+            # cursor stays in the source tree and does not count as selected output.
+            $dumpCursor = Join-Path $dumpPath "ConfigDumpInfo.xml"
+            $files = @(Get-ChildItem -LiteralPath $dumpPath -Recurse -File -Force -ErrorAction Stop |
+                Where-Object { $_.FullName -ine $dumpCursor })
+            if ($files.Count -eq 0) { throw "Branch dump produced no selected object files. Check the metadata names and repeat getconfigfiles." }
+            Copy-Item -LiteralPath $target -Destination $staged -Recurse -Force -ErrorAction Stop
+            $emittedFiles = @(foreach ($file in $files) {
+                $relative = $file.FullName.Substring($dumpPath.Length + 1).Replace('\', '/')
+                $destination = Join-Path $staged $relative
+                [void][IO.Directory]::CreateDirectory((Split-Path -Parent $destination))
+                [IO.File]::Copy($file.FullName, $destination, $true)
+                [ordered]@{
+                    path = $relative
+                    sha256 = (Get-FileHash -LiteralPath $destination -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
+                }
+            })
+        }
         if (-not (Test-Path -LiteralPath (Join-Path $staged "ConfigDumpInfo.xml") -PathType Leaf)) { throw "Branch dump did not produce ConfigDumpInfo.xml." }
         if (@(Get-ChildItem -LiteralPath $staged -Force).Count -eq 0) { throw "Branch dump produced no files." }
         if (Test-Path -LiteralPath $target) {
@@ -84,7 +107,7 @@ function Invoke-ItlTransactionalBranchDump {
             sourceFingerprint = $fingerprint.fingerprint
             lastTransactionalDumpAt = $now
             lastTransactionalDumpPath = $relativeTarget
-            lastTransactionalDumpKind = $(if ($ObjectPaths.Count -gt 0) { "partial" } else { "full" })
+            lastTransactionalDumpKind = $(if ($partial) { "partial" } else { "full" })
             lastTransactionalDumpEvidencePath = $evidencePath
             lastLogPath = $script:LastLogPath
         }
@@ -98,10 +121,11 @@ function Invoke-ItlTransactionalBranchDump {
             branch = [string]$State.devBranch
             infobase = [string]$State.devBranchInfoBasePath
             target = $relativeTarget
-            selectedObjects = @($ObjectPaths)
+            selectedObjects = $normalizedObjects
             fingerprint = $fingerprint.fingerprint
             logPath = $script:LastLogPath
         }
+        if ($partial) { $evidence.emittedFiles = $emittedFiles }
         Write-Utf8Text -Path $evidencePath -Value (($evidence | ConvertTo-Json -Depth 8) + [Environment]::NewLine)
         # The previous source tree is in Git; its copy only served the rollback above.
         if ($targetMoved) {
@@ -133,7 +157,7 @@ function Invoke-ItlLoadFrom1cBaseBridge {
 function Invoke-ItlGetConfigFilesBridge {
     $state = Get-ItlLegacyBridgeState -Operation "getconfigfiles"
     $objects = @($ConfigObjectPaths | ForEach-Object { ([string]$_).Split(',') } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
-    if ($objects.Count -eq 0) { throw "getconfigfiles requires -ConfigObjectPaths with an explicit selected-object set." }
+    if ($objects.Count -eq 0) { throw "getconfigfiles requires -ConfigObjectPaths with full metadata names, for example CommonModule.MyModule." }
     Invoke-ItlTransactionalBranchDump -State $state -ObjectPaths $objects
 }
 

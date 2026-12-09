@@ -1121,21 +1121,105 @@ function Get-DesignerOwnedProcessInventory {
     }
 
     It "scans a Designer dump in a bounded worker and returns complete evidence" {
-        $dumpPath = Join-Path $TestDrive "bounded-dump"
+        $dumpPath = Join-Path $TestDrive "Выгрузка с пробелами"
         New-Item -ItemType Directory -Force -Path $dumpPath | Out-Null
         [System.IO.File]::WriteAllText((Join-Path $dumpPath "Configuration.xml"), "configuration", [System.Text.UTF8Encoding]::new($false))
         [System.IO.File]::WriteAllText((Join-Path $dumpPath "ConfigDumpInfo.xml"), "dump-info", [System.Text.UTF8Encoding]::new($false))
+        $nested = Join-Path $dumpPath '[Модули]'
+        [void][IO.Directory]::CreateDirectory($nested)
+        $file = Join-Path $nested 'Модуль объекта.bsl'
+        [IO.File]::WriteAllText($file, '12345')
+        [IO.File]::SetAttributes($file, [IO.FileAttributes]::Hidden)
+        $target = Join-Path $TestDrive 'Соседний каталог'
+        [void][IO.Directory]::CreateDirectory($target)
+        [IO.File]::WriteAllText((Join-Path $target 'Другой файл.xml'), 'outside dump')
+        $junction = Join-Path $dumpPath 'Ссылка за пределы выгрузки'
 
-        $result = & {
-            . $HelperPath -ProjectRoot $RepoRoot -Action help *> $null
-            Invoke-BoundedDesignerDumpArtifactState -Path $dumpPath -TimeoutSeconds 5
+        try {
+            New-Item -ItemType Junction -Path $junction -Target $target | Out-Null
+            $result = & {
+                . $HelperPath -ProjectRoot $RepoRoot -Action help *> $null
+                Invoke-BoundedDesignerDumpArtifactState -Path $dumpPath -TimeoutSeconds 5
+            }
+        } finally {
+            if ([IO.Directory]::Exists($junction)) { [IO.Directory]::Delete($junction) }
         }
 
         $result.ready | Should -BeTrue
-        $result.fileCount | Should -Be 2
-        $result.totalBytes | Should -BeGreaterThan 0
+        $result.fileCount | Should -Be 3
+        $result.totalBytes | Should -Be 27
         $result.signature | Should -Not -BeNullOrEmpty
     }
+
+    It 'installs only freshly dumped object files (<Outcome>)' -TestCases @(
+        @{ Outcome = 'found'; ExpectedError = '' },
+        @{ Outcome = 'empty'; ExpectedError = '*no selected object files*' },
+        @{ Outcome = 'designer-error'; ExpectedError = '*native failure after writing selected files*' }
+    ) {
+        param($Outcome, $ExpectedError)
+        $root = Join-Path $TestDrive "Проект с пробелом $Outcome"
+        $target = Join-Path $root 'src/cf'
+        $selectedPath = 'CommonModules/Пример/Ext/Module.bsl'
+        $selected = Join-Path $target $selectedPath
+        $unselected = Join-Path $target 'Other.bin'
+        $cursor = Join-Path $target 'ConfigDumpInfo.xml'
+        [void][IO.Directory]::CreateDirectory((Split-Path -Parent $selected))
+        [IO.File]::WriteAllText($selected, '// old')
+        [IO.File]::WriteAllBytes($unselected, [byte[]]@(255, 0, 13, 10))
+        [IO.File]::WriteAllText($cursor, 'old cursor')
+        $oldCursor = (Get-FileHash -LiteralPath $cursor).Hash
+        $oldOther = (Get-FileHash -LiteralPath $unselected).Hash
+
+        & {
+            . $HelperPath -ProjectRoot $root -Action help *> $null
+            function Assert-CleanGit {}
+            function Get-ExportPath { 'src/cf' }
+            function Get-ConfigSourceFingerprint { [pscustomobject]@{ fingerprint = 'installed' } }
+            function Add-VerificationStaleIfNeeded {}
+            function Update-DevBranchState { param($State,$Updates) $State.updated = $true }
+            function Read-DevBranchState { return $state }
+            function Sync-DevBranchContextToDotEnv {}
+            function Invoke-Designer {
+                param($InfoBasePath,$InfoBaseKind,$DesignerArgs)
+                $DesignerArgs | Should -Not -Contain '-update'
+                $DesignerArgs | Should -Not -Contain '-force'
+                $DesignerArgs[4] | Should -Be '-listFile'
+                @(Get-ChildItem -LiteralPath $DesignerArgs[1] -Force).Count | Should -Be 0
+                $listBytes = [IO.File]::ReadAllBytes($DesignerArgs[5])
+                [Text.Encoding]::UTF8.GetString($listBytes) | Should -Be ("CommonModule.Пример" + [Environment]::NewLine)
+                [IO.File]::WriteAllText((Join-Path $DesignerArgs[1] 'ConfigDumpInfo.xml'), 'untrusted cursor')
+                if ($Outcome -eq 'empty') { return }
+                $output = Join-Path $DesignerArgs[1] $selectedPath
+                [void][IO.Directory]::CreateDirectory((Split-Path -Parent $output))
+                [IO.File]::WriteAllText($output, '// new')
+                if ($Outcome -eq 'designer-error') { throw 'native failure after writing selected files' }
+            }
+            $state = [pscustomobject]@{ devBranch = 'itldev/probe'; devBranchInfoBasePath = 'unused'; infoBaseKind = 'file'; updated = $false }
+            if ($ExpectedError) {
+                { Invoke-ItlTransactionalBranchDump -State $state -ObjectPaths ' CommonModule.Пример ' } | Should -Throw $ExpectedError
+                $state.updated | Should -BeFalse
+                [IO.File]::ReadAllText($selected) | Should -Be '// old'
+            } else {
+                Invoke-ItlTransactionalBranchDump -State $state -ObjectPaths ' CommonModule.Пример '
+                $state.updated | Should -BeTrue
+                [IO.File]::ReadAllText($selected) | Should -Be '// new'
+            }
+            (Get-FileHash -LiteralPath $cursor).Hash | Should -Be $oldCursor
+            (Get-FileHash -LiteralPath $unselected).Hash | Should -Be $oldOther
+            @(Get-ChildItem -LiteralPath $target -Recurse -File -Force).Count | Should -Be 3
+            $receiptFile = Get-ChildItem -LiteralPath (Join-Path $root '.agent-1c/branch-dumps') -Filter 'evidence.json' -Recurse -File
+            $receipt = Read-Utf8Text -Path $receiptFile.FullName | ConvertFrom-Json
+            if ($ExpectedError) {
+                $receipt.status | Should -Be 'failed-rolled-back'
+            } else {
+                $receipt.status | Should -Be 'passed'
+                @($receipt.emittedFiles).Count | Should -Be 1
+                $receipt.emittedFiles[0].path | Should -Be $selectedPath
+                $receipt.emittedFiles[0].sha256 | Should -Be (Get-FileHash -LiteralPath $selected).Hash.ToLowerInvariant()
+            }
+        }
+    }
+
 
     It "enumerates Designer processes through the bounded worker" {
         $result = & {
@@ -1171,7 +1255,7 @@ function Get-DesignerOwnedProcessInventory {
                 $ProbeState.scanStartedAtUtc = [DateTime]::UtcNow.AddSeconds(-2)
             }
 
-            $state = New-DesignerArtifactProbeState -SubProbeTimeoutSeconds 5
+            $state = New-DesignerArtifactProbeState -SubProbeTimeoutSeconds 5 -ScanTimeoutSeconds 600
             $pending = Receive-DesignerDumpArtifactScan -ProbeState $state -Path $TestDrive -PublishStatus
             [pscustomobject]@{
                 status = $pending.status
@@ -1189,23 +1273,47 @@ function Get-DesignerOwnedProcessInventory {
         $result.statusWrites | Should -Be 1
     }
 
-    It "terminates and reports a bounded dump scan that exceeds its sub-probe timeout" {
+    It "lets a progressing dump scan exceed the no-progress limit and accepts its completed evidence" {
+        & {
+            . $HelperPath -ProjectRoot $RepoRoot -Action help *> $null
+            $state = New-DesignerArtifactProbeState -SubProbeTimeoutSeconds 5 -ScanTimeoutSeconds 600
+            $state.scanProcess = [pscustomobject]@{ HasExited = $false; ExitCode = 0 }
+            $state.scanProcess | Add-Member -MemberType ScriptMethod -Name Refresh -Value { }
+            $state.scanProcess | Add-Member -MemberType ScriptMethod -Name WaitForExit -Value { }
+            $state.scanOutputPath = Join-Path $TestDrive 'progressing-scan.json'
+            $state.scanStartedAtUtc = [DateTime]::UtcNow.AddSeconds(-120)
+            [IO.File]::WriteAllText($state.scanOutputPath, '')
+
+            (Receive-DesignerDumpArtifactScan -ProbeState $state -Path $TestDrive).status | Should -Be 'pending'
+
+            [IO.File]::WriteAllText($state.scanOutputPath, '{"status":"completed","state":{"ready":true,"fileCount":145188}}')
+            $state.scanProcess.HasExited = $true
+            $result = Receive-DesignerDumpArtifactScan -ProbeState $state -Path $TestDrive
+            $result.status | Should -Be 'completed'
+            $result.value.ready | Should -BeTrue
+            $result.value.fileCount | Should -Be 145188
+            $state.scanProcess | Should -BeNullOrEmpty
+            Test-Path -LiteralPath (Join-Path $TestDrive 'progressing-scan.json') | Should -BeFalse
+        }
+    }
+
+    It 'terminates and reports a dump scan that exceeds its <Kind> budget' -ForEach @(
+        @{ Kind = 'no-progress'; Age = 6; Progress = $false; Setting = 'DESIGNER_COMPLETION_PROBE_TIMEOUT_SECONDS' }
+        @{ Kind = 'total'; Age = 601; Progress = $true; Setting = 'DESIGNER_DUMP_ARTIFACT_SCAN_TIMEOUT_SECONDS' }
+    ) {
         $message = & {
             . $HelperPath -ProjectRoot $RepoRoot -Action help *> $null
-            function Start-DesignerDumpArtifactScan {
-                param([object]$ProbeState, [string]$Path)
-                $fakeProcess = [pscustomobject]@{ HasExited = $false }
-                $fakeProcess | Add-Member -MemberType ScriptMethod -Name Refresh -Value { }
-                $ProbeState.scanProcess = $fakeProcess
-                $ProbeState.scanOutputPath = Join-Path $TestDrive "timed-out.json"
-                $ProbeState.scanStartedAtUtc = [DateTime]::UtcNow.AddSeconds(-6)
-            }
             function Stop-NativeProcessForSafety {
                 param([object]$Process)
                 return [pscustomobject]@{ confirmed = $true; error = "" }
             }
 
-            $state = New-DesignerArtifactProbeState -SubProbeTimeoutSeconds 5
+            $state = New-DesignerArtifactProbeState -SubProbeTimeoutSeconds 5 -ScanTimeoutSeconds 600
+            $state.scanProcess = [pscustomobject]@{ HasExited = $false }
+            $state.scanProcess | Add-Member -MemberType ScriptMethod -Name Refresh -Value { }
+            $state.scanOutputPath = Join-Path $TestDrive "timed-out.json"
+            $state.scanStartedAtUtc = [DateTime]::UtcNow.AddSeconds(-$Age)
+            if ($Progress) { [IO.File]::WriteAllText($state.scanOutputPath, '') }
             try {
                 Receive-DesignerDumpArtifactScan -ProbeState $state -Path $TestDrive | Out-Null
                 ""
@@ -1215,7 +1323,10 @@ function Get-DesignerOwnedProcessInventory {
         }
 
         $message | Should -Match '^DESIGNER_COMPLETION_PROBE_TIMEOUT phase=dump-artifact-scan\b'
+        $message | Should -Match "timeoutKind=$Kind\b"
         $message | Should -Match 'terminationConfirmed=True'
+        $message | Should -Match $Setting
+        Test-Path -LiteralPath (Join-Path $TestDrive 'timed-out.json') | Should -BeFalse
     }
 
     It "keeps a heartbeat and fails before the outer watchdog when process enumeration blocks" {
@@ -1997,6 +2108,29 @@ function Get-DesignerOwnedProcessInventory {
         $result.invalid | Should -Match "between 5 and 300"
     }
 
+    It 'keeps the dump scan hard budget independent of other Designer sub-probes' {
+        & {
+            . $HelperPath -ProjectRoot $RepoRoot -Action help *> $null
+            $saved = $env:DESIGNER_DUMP_ARTIFACT_SCAN_TIMEOUT_SECONDS
+            $savedPrefixed = $env:AGENT_1C_DESIGNER_DUMP_ARTIFACT_SCAN_TIMEOUT_SECONDS
+            try {
+                $env:DESIGNER_DUMP_ARTIFACT_SCAN_TIMEOUT_SECONDS = $null
+                $env:AGENT_1C_DESIGNER_DUMP_ARTIFACT_SCAN_TIMEOUT_SECONDS = $null
+                $script:Config = [pscustomobject]@{}
+                Get-DesignerDumpArtifactScanTimeoutSeconds | Should -Be 600
+                $script:Config = [pscustomobject]@{ designerDumpArtifactScanTimeoutSeconds = 900 }
+                Get-DesignerDumpArtifactScanTimeoutSeconds | Should -Be 900
+                $env:DESIGNER_DUMP_ARTIFACT_SCAN_TIMEOUT_SECONDS = '1200'
+                Get-DesignerDumpArtifactScanTimeoutSeconds | Should -Be 1200
+                $env:DESIGNER_DUMP_ARTIFACT_SCAN_TIMEOUT_SECONDS = '3601'
+                { Get-DesignerDumpArtifactScanTimeoutSeconds } | Should -Throw '*between 5 and 3600*'
+            } finally {
+                $env:DESIGNER_DUMP_ARTIFACT_SCAN_TIMEOUT_SECONDS = $saved
+                $env:AGENT_1C_DESIGNER_DUMP_ARTIFACT_SCAN_TIMEOUT_SECONDS = $savedPrefixed
+            }
+        }
+    }
+
     It "waits for a combined repository and database update to release the infobase without depending on localized success text" {
         $fixtureRoot = Join-Path $TestDrive "repository-evidence"
         $basePath = Join-Path $fixtureRoot "base"
@@ -2404,6 +2538,12 @@ function Get-DesignerOwnedProcessInventory {
                     $operation = "/LoadExternalDataProcessorOrReportFromFiles"
                     $targetPath = [string]$Arguments[$externalIndex + 2]
                 }
+                if ($operation -eq "/DumpConfigToFiles") {
+                    $beforeExit = [bool](& $CompletionProbe ([pscustomobject]@{ launcherExited = $false; launcherExitCode = 0; processId = 7002 }))
+                    $beforeExit | Should -BeFalse
+                    $dump = [string]$Arguments[[Array]::IndexOf($Arguments, "/DumpConfigToFiles") + 1]
+                    $targetPath = Join-Path $dump "Roles/Проверка/Ext/Rights.xml"
+                }
                 if ($targetPath) {
                     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $targetPath) | Out-Null
                     [System.IO.File]::WriteAllBytes($targetPath, [byte[]](1, 2, 3))
@@ -2432,6 +2572,7 @@ function Get-DesignerOwnedProcessInventory {
                 @("/UpdateDBCfg"),
                 @("/DumpCfg", (Join-Path $outputs "result.cf")),
                 @("/DumpIB", (Join-Path $outputs "result.dt")),
+                @("/DumpConfigToFiles", (Join-Path $outputs "selected"), "-Format", "Hierarchical", "-listFile", (Join-Path $fixtureRoot "список объектов.txt")),
                 @("/LoadExternalDataProcessorOrReportFromFiles", (Join-Path $fixtureRoot "epf-src.xml"), (Join-Path $outputs "tool.epf"))
             )
             foreach ($commandArgs in $commands) {
@@ -2440,7 +2581,9 @@ function Get-DesignerOwnedProcessInventory {
             return @($script:Observed)
         }
 
-        @($result).Count | Should -Be 9
+        @($result).Count | Should -Be 10
+        Test-Path -LiteralPath (Join-Path $fixtureRoot "outputs/selected/Roles/Проверка/Ext/Rights.xml") | Should -BeTrue
+        Test-Path -LiteralPath (Join-Path $fixtureRoot "outputs/selected/ConfigDumpInfo.xml") | Should -BeFalse
         @($result | Where-Object { $_.timeout -ne 30 }).Count | Should -Be 0
         @($result | Where-Object {
             $expected = 30

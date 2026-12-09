@@ -1,6 +1,86 @@
 ﻿Describe "1C workflow development branch lifecycle checks" {
     BeforeAll { . (Join-Path $PSScriptRoot 'DevBranchLifecycleSupport.ps1') }
 
+    It 'protects and merges Cyrillic case aliases on Windows (<Case>)' -Skip:($env:OS -ne 'Windows_NT') -ForEach @(
+        @{Case='unchanged tracked aliases'}
+        @{Case='real untracked destination'}
+        @{Case='locally edited tracked alias'}
+    ) {
+        $fixture = Join-Path $TestDrive "Слияние $Case"
+        $main = Join-Path $fixture 'main'
+        $branch = Join-Path $fixture 'branch'
+        $source = Join-Path $main 'src/cf/CommonModules'
+        $old = 'X_Pm4вPm5'
+        $new = 'X_Pm4ВPm5'
+        $service = 'X_Pm4ВPm5Служебный'
+        [void][IO.Directory]::CreateDirectory((Join-Path $source "$old/Ext"))
+        [IO.File]::WriteAllText((Join-Path $source "$old.xml"), 'old descriptor')
+        [IO.File]::WriteAllText((Join-Path $source "$old/Ext/Module.bsl"), 'old module')
+        & git -C $main init --quiet -b master
+        $LASTEXITCODE | Should -Be 0
+        & git -C $main config user.name 'ITL fixture'
+        & git -C $main config user.email itl@example.invalid
+        & git -C $main config core.ignorecase true
+        $excludes = Join-Path $fixture 'Git ignore с пробелом.txt'
+        [IO.File]::WriteAllText($excludes, '/src/cf/CommonModules/ExistingIgnore.xml')
+        (Get-Item -LiteralPath $excludes).IsReadOnly = $true
+        & git -C $main config core.excludesFile $excludes
+        & {
+            . $HelperPath -ProjectRoot $main -Action help *> $null
+            Commit-AuthoritativeExportPathIfChanged -Message 'Initial dump' -ExportPath 'src/cf' | Out-Null
+            Invoke-Git @('worktree','add','--quiet','-b','itldev/test',$branch)
+            Move-Item -LiteralPath (Join-Path $source "$old.xml") -Destination (Join-Path $source "$service.xml")
+            Move-Item -LiteralPath (Join-Path $source $old) -Destination (Join-Path $source $service)
+            [void][IO.Directory]::CreateDirectory((Join-Path $source "$new/Ext"))
+            [IO.File]::WriteAllText((Join-Path $source "$new.xml"), 'new descriptor')
+            [IO.File]::WriteAllText((Join-Path $source "$new/Ext/Module.bsl"), 'new module')
+            [IO.File]::WriteAllText((Join-Path $source 'Other.xml'), 'master file')
+            [IO.File]::WriteAllText((Join-Path $source 'ExistingIgnore.xml'), 'authoritative bytes')
+            Commit-AuthoritativeExportPathIfChanged -Message 'Rename module and add its successor' -ExportPath 'src/cf' | Out-Null
+        }
+        & {
+            . $HelperPath -ProjectRoot $branch -Action help *> $null
+            function Assert-OneCConfigurationSourceIntegrity {}
+            [IO.File]::WriteAllText((Join-Path $branch 'branch-owned.txt'), 'branch work')
+            Invoke-Git @('add','--','branch-owned.txt')
+            Invoke-Git @('commit','--quiet','-m','Independent branch work')
+            $before = Get-CurrentCommit
+            $target = (Get-GitOutput @('rev-parse','master')).Trim()
+            $relative = 'src/cf/CommonModules'
+            [IO.File]::Exists((Join-Path $branch "$relative/$new.xml")) | Should -BeTrue
+            @(Get-GitPathList -Arguments @('ls-files','-z','--',$relative)) -ccontains "$relative/$new.xml" | Should -BeFalse
+
+            $protected = switch ($Case) {
+                'real untracked destination' { Join-Path $branch "$relative/Other.xml" }
+                'locally edited tracked alias' { Join-Path $branch "$relative/$old.xml" }
+            }
+            if ($protected) {
+                [IO.File]::WriteAllText($protected, 'user-owned bytes')
+                { Merge-MasterPreservingBranchConfigDumpInfo -MasterBranch $target -BranchCommit $before } | Should -Throw
+                (Get-CurrentCommit) | Should -BeExactly $before
+                (Test-GitMergeInProgress) | Should -BeFalse
+                [IO.File]::ReadAllText($protected) | Should -BeExactly 'user-owned bytes'
+                return
+            }
+
+            [IO.File]::WriteAllText((Join-Path $branch "$relative/ExistingIgnore.xml"), 'globally ignored bytes')
+            Merge-MasterPreservingBranchConfigDumpInfo -MasterBranch $target -BranchCommit $before
+            [IO.File]::ReadAllText((Join-Path $branch "$relative/ExistingIgnore.xml")) | Should -BeExactly 'authoritative bytes'
+            (Test-GitCommitHasExactMergeParents -Commit (Get-CurrentCommit) -FirstParent $before -SecondParent $target) | Should -BeTrue
+            $paths = @(Get-GitPathList -Arguments @('ls-tree','-r','--name-only','-z','HEAD','--',$relative))
+            foreach ($path in @("$new.xml", "$new/Ext/Module.bsl", "$service.xml", "$service/Ext/Module.bsl")) {
+                $paths -ccontains "$relative/$path" | Should -BeTrue
+            }
+            $names = @(Get-ChildItem -LiteralPath (Join-Path $branch $relative) | Select-Object -ExpandProperty Name)
+            $names -ccontains "$new.xml" | Should -BeTrue
+            $names -ccontains $new | Should -BeTrue
+            $names -ccontains "$old.xml" | Should -BeFalse
+            $names -ccontains $old | Should -BeFalse
+            [IO.File]::ReadAllText((Join-Path $branch 'branch-owned.txt')) | Should -BeExactly 'branch work'
+            Assert-CleanGit
+        }
+    }
+
     Describe 'Concurrent refresh documentation' -Tag 'RefreshDocumentationContinuation' {
         It 'retries <Operation> through load, normalization and MCP while preserving concurrent documents' -TestCases @(
             @{Operation='refresh-dev-branch'}, @{Operation='refresh-dev-branch-lite'}

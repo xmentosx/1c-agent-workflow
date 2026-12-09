@@ -1054,8 +1054,29 @@ function Get-ConfigLoadChangeSet {
     }
 }
 
+function New-AuthoritativeConfigSourceTree {
+    param([string]$RepoExportPath)
+
+    $indexPath = New-TimestampedFilePath -Directory ([IO.Path]::GetTempPath()) -Prefix 'agent-1c-config-source-index-' -Extension '.idx'
+    $previousIndexPath = [Environment]::GetEnvironmentVariable('GIT_INDEX_FILE', 'Process')
+    try {
+        $env:GIT_INDEX_FILE = $indexPath
+        Invoke-Git @('read-tree', '--empty')
+        # Use the same physical path enumeration and Git filters as the authoritative commit.
+        Rebuild-OneCSourceGitIndex -SourcePaths @($RepoExportPath) | Out-Null
+        return (Get-GitOutput @('write-tree')).Trim()
+    } finally {
+        [Environment]::SetEnvironmentVariable('GIT_INDEX_FILE', $previousIndexPath, 'Process')
+        foreach ($temporaryPath in @($indexPath, "$indexPath.lock")) {
+            if (Test-Path -LiteralPath $temporaryPath -ErrorAction SilentlyContinue) {
+                Remove-Item -LiteralPath $temporaryPath -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+}
+
 function Get-ConfigSourceFingerprint {
-    param([string]$ExportPath)
+    param([string]$ExportPath, [switch]$AuthoritativeExport)
 
     $absoluteExportPath = Assert-ExportPathInsideProject $ExportPath
     if (-not (Test-Path -LiteralPath $absoluteExportPath -PathType Container)) {
@@ -1066,27 +1087,31 @@ function Get-ConfigSourceFingerprint {
     if (-not $normalizedExportPath) {
         throw "Config source path must be a project subdirectory: $absoluteExportPath"
     }
-    $changedPaths = @(Get-VerificationWorkingTreeChangePaths -PathSpec @($normalizedExportPath))
-    $ignoredPaths = @(Get-GitPathList -Arguments @(
-        "ls-files",
-        "-z",
-        "--others",
-        "--ignored",
-        "--exclude-standard",
-        "--",
-        $normalizedExportPath
-    ))
+    $treeish = if ($AuthoritativeExport) {
+        New-AuthoritativeConfigSourceTree -RepoExportPath $normalizedExportPath
+    } else {
+        $changedPaths = @(Get-VerificationWorkingTreeChangePaths -PathSpec @($normalizedExportPath))
+        $ignoredPaths = @(Get-GitPathList -Arguments @(
+            "ls-files",
+            "-z",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--",
+            $normalizedExportPath
+        ))
 
-    $pathSet = New-Object "System.Collections.Generic.HashSet[string]" ([System.StringComparer]::Ordinal)
-    foreach ($repoPath in @($changedPaths) + @($ignoredPaths)) {
-        if (-not [string]::IsNullOrWhiteSpace([string]$repoPath)) {
-            [void]$pathSet.Add((([string]$repoPath -replace "\\", "/").TrimStart("/")))
+        $pathSet = New-Object "System.Collections.Generic.HashSet[string]" ([System.StringComparer]::Ordinal)
+        foreach ($repoPath in @($changedPaths) + @($ignoredPaths)) {
+            if (-not [string]::IsNullOrWhiteSpace([string]$repoPath)) {
+                [void]$pathSet.Add((([string]$repoPath -replace "\\", "/").TrimStart("/")))
+            }
         }
-    }
-    [string[]]$effectivePaths = @($pathSet)
-    [System.Array]::Sort($effectivePaths, [System.StringComparer]::Ordinal)
+        [string[]]$effectivePaths = @($pathSet)
+        [System.Array]::Sort($effectivePaths, [System.StringComparer]::Ordinal)
 
-    $treeish = New-VerificationEffectiveTree -ChangedPaths $effectivePaths
+        New-VerificationEffectiveTree -ChangedPaths $effectivePaths
+    }
     $treeObjectId = Get-GitObjectIdForTreePath -Treeish $treeish -RepoPath $normalizedExportPath
     $entries = New-Object System.Collections.Generic.List[string]
     if ($treeObjectId -ne "<missing>") {
@@ -6267,7 +6292,8 @@ function Invoke-AiRules1cInstaller {
         "-AssumeYes"
     )
     if ($effectiveCommand -eq "init") {
-        $installArgs += @("-Tools") + $desiredTools
+        # powershell.exe -File binds one value to -Tools; the installer splits it on commas.
+        $installArgs += @("-Tools", ($desiredTools -join ","))
     } elseif ($Force) {
         $installArgs += @("-Force")
     }
@@ -6644,7 +6670,9 @@ function Invoke-AiRules1cManagedMcpConfigReconcile {
 
     $managedServerIds = @(Get-AiRules1cManagedMcpServerIds)
     if (-not (Test-Vibecoding1cMcpLegacySelectionPresent)) {
-        Write-AiRules1cMcpPreservedWarning -Operation $Operation -Reasons @("legacy vibecoding1c MCP selection is missing; catalog-only preferences do not enable legacy setup")
+        if (-not (Get-ConfigValue -Path productProject -Default $null)) {
+            Write-AiRules1cMcpPreservedWarning -Operation $Operation -Reasons @("legacy vibecoding1c MCP selection is missing; catalog-only preferences do not enable legacy setup")
+        }
         return [pscustomobject]@{
             reconciled = $false
             preserved = $true
@@ -13396,9 +13424,15 @@ function Add-Vibecoding1cRunUserReportLines {
         Add-RunUserReportLine -Lines $Lines -Label "Настроены в клиенте vibecoding1c" -Value (Format-Vibecoding1cRunUserReportList -Items $summary.active) -Default "<нет>"
         Add-RunUserReportLine -Lines $Lines -Label "Пропущенные vibecoding1c" -Value (Format-Vibecoding1cRunUserReportList -Items $summary.skipped) -Default "<нет>"
         Add-RunUserReportLine -Lines $Lines -Label "Устаревшие vibecoding1c" -Value (Format-Vibecoding1cRunUserReportList -Items $summary.staleServers) -Default "<нет>"
-        Add-RunUserReportLine -Lines $Lines -Label "vibecoding1c без configId" -Value (Format-Vibecoding1cRunUserReportList -Items $summary.missingConfigId) -Default "<нет>"
+        if ($summary.PSObject.Properties['catalogProject'] -and $summary.catalogProject) {
+            $roles = Format-Vibecoding1cRunUserReportList -Items $summary.catalogRoles
+            Add-RunUserReportLine -Lines $Lines -Label "MCP из каталога ($($summary.catalogProject))" -Value $roles
+        }
+        if (@($summary.missingConfigId).Count -gt 0 -or -not ($summary.PSObject.Properties['catalogProject'] -and $summary.catalogProject)) {
+            Add-RunUserReportLine -Lines $Lines -Label "vibecoding1c без configId" -Value (Format-Vibecoding1cRunUserReportList -Items $summary.missingConfigId) -Default "<нет>"
+        }
         if ($null -ne $AdviceLines -and @($summary.missingConfigId).Count -gt 0) {
-            $AdviceLines.Add("- Выбор vibecoding1c MCP не завершён. Попросите агента явно выбрать конфигурацию для каждого сервера.")
+            $AdviceLines.Add("- Выбор vibecoding1c MCP не завершён. Попросите агента явно выбрать конфигурацию для серверов без configId.")
         }
     } catch {
         Add-RunUserReportLine -Lines $Lines -Label "Состояние vibecoding1c" -Value "не удалось определить"
@@ -13554,7 +13588,17 @@ function Write-InitRunUserReport {
     $advice = [System.Collections.Generic.List[string]]::new()
     $lines.Add("## Инициализация проекта")
     Add-RunUserReportLine -Lines $lines -Label "Корень проекта" -Value $script:ProjectRoot
-    Add-RunUserReportLine -Lines $lines -Label "Клиент агента" -Value (Get-RunUserReportObservedValue -Read { Get-ItlActiveClient } -Default "состояние не определено")
+    $activeClient = Get-RunUserReportObservedValue -Read { Get-ItlActiveClient }
+    $agentClients = @(Get-RunUserReportObservedValue -Read { Get-AgentTargets -AllowUnconfigured } | Where-Object { $_ })
+    if ($agentClients.Count -gt 1) {
+        $displayClients = foreach ($agentClient in $agentClients) {
+            if ($agentClient -eq $activeClient) { "$agentClient (текущий)" } else { $agentClient }
+        }
+        Add-RunUserReportLine -Lines $lines -Label "Клиенты агента" -Value ($displayClients -join ", ")
+    } else {
+        $reportedClient = if ($activeClient) { $activeClient } else { $agentClients -join "" }
+        Add-RunUserReportLine -Lines $lines -Label "Клиент агента" -Value $reportedClient -Default "состояние не определено"
+    }
     Add-RunUserReportLine -Lines $lines -Label "Платформа 1С" -Value (Get-RunUserReportObservedValue -Read { Get-PlatformPath })
     Add-RunUserReportLine -Lines $lines -Label "Базовая конфигурация" -Value (Get-RunUserReportObservedValue -Read { Get-BaseConfigurationVersion })
     $infoBaseKind = Get-RunUserReportObservedValue -Read { Get-InfoBaseKind }
@@ -15207,7 +15251,7 @@ function Initialize-ProjectCore {
             $dumpResult = Dump-ConfigToFiles
             Set-RunStage -Stage "init.fingerprint" -Detail "Calculating the authoritative configuration fingerprint"
             Ensure-OneCSourceGitAttributes | Out-Null
-            $configSource = Invoke-WithRunStatusHeartbeat { Get-ConfigSourceFingerprint -ExportPath $dumpResult.exportPath }
+            $configSource = Invoke-WithRunStatusHeartbeat { Get-ConfigSourceFingerprint -ExportPath $dumpResult.exportPath -AuthoritativeExport }
             Set-RunTimingCounter -Name "configurationFiles" -Value ([long]$configSource.fileCount)
             Set-RunStage -Stage "init.seed" -Detail "Rebuilding the server branch seed"
             Ensure-BranchSeed `
@@ -15234,7 +15278,7 @@ function Initialize-ProjectCore {
             } else {
                 Set-RunStage -Stage "init.fingerprint" -Detail "Calculating the authoritative configuration fingerprint"
                 Ensure-OneCSourceGitAttributes | Out-Null
-                $configSource = Invoke-WithRunStatusHeartbeat { Get-ConfigSourceFingerprint -ExportPath $dumpResult.exportPath }
+                $configSource = Invoke-WithRunStatusHeartbeat { Get-ConfigSourceFingerprint -ExportPath $dumpResult.exportPath -AuthoritativeExport }
                 Set-RunTimingCounter -Name "configurationFiles" -Value ([long]$configSource.fileCount)
                 Set-RunStage -Stage "init.seed" -Detail "Rebuilding the branch seed"
                 Ensure-BranchSeed `
@@ -15364,7 +15408,7 @@ function Sync-Master {
             $dumpResult = Dump-ConfigToFiles
             Set-RunStage -Stage "sync-master.fingerprint" -Detail "Calculating the authoritative configuration fingerprint"
             Ensure-OneCSourceGitAttributes | Out-Null
-            $configSource = Invoke-WithRunStatusHeartbeat { Get-ConfigSourceFingerprint -ExportPath $dumpResult.exportPath }
+            $configSource = Invoke-WithRunStatusHeartbeat { Get-ConfigSourceFingerprint -ExportPath $dumpResult.exportPath -AuthoritativeExport }
             Set-RunTimingCounter -Name "configurationFiles" -Value ([long]$configSource.fileCount)
             Set-RunStage -Stage "sync-master.seed" -Detail "Ensuring a compatible branch seed"
             $seed = Ensure-BranchSeed `
@@ -15379,7 +15423,7 @@ function Sync-Master {
         $dumpResult = Dump-ConfigToFiles
         Set-RunStage -Stage "sync-master.fingerprint" -Detail "Calculating the authoritative configuration fingerprint"
         Ensure-OneCSourceGitAttributes | Out-Null
-        $configSource = Invoke-WithRunStatusHeartbeat { Get-ConfigSourceFingerprint -ExportPath $dumpResult.exportPath }
+        $configSource = Invoke-WithRunStatusHeartbeat { Get-ConfigSourceFingerprint -ExportPath $dumpResult.exportPath -AuthoritativeExport }
         Set-RunTimingCounter -Name "configurationFiles" -Value ([long]$configSource.fileCount)
         Set-RunStage -Stage "sync-master.seed" -Detail "Ensuring a compatible branch seed"
         $seed = Ensure-BranchSeed `
@@ -16261,6 +16305,96 @@ function Test-RefreshDependencyLockSemanticMergeResult {
     }
 }
 
+function Get-MergeSourcePathsByWindowsName {
+    param([string]$Commit, [string]$ExportPath)
+
+    $paths = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($entry in @(Get-GitPathList -Arguments @('--literal-pathspecs', 'ls-tree', '-r', '-z', $Commit, '--', $ExportPath))) {
+        $separator = $entry.IndexOf("`t")
+        if ($separator -lt 0) { continue }
+        $path = $entry.Substring($separator + 1)
+        # An ambiguous source tree cannot authorize replacing any Windows alias of this name.
+        $paths[$path] = if ($paths.ContainsKey($path)) { '' } else { $entry }
+    }
+    return ,$paths
+}
+
+function Test-MergeTrackedWindowsPathAlias {
+    param([string]$TrackedPath, [string]$IncomingPath)
+
+    $trackedParts = $TrackedPath.Split('/')
+    $incomingParts = $IncomingPath.Split('/')
+    $directory = $script:ProjectRoot
+    for ($index = 0; $index -lt $trackedParts.Length; $index++) {
+        $name = $trackedParts[$index]
+        if ($name -cne $incomingParts[$index]) {
+            # Directory enumeration supplies the stored case and finds distinct entries in case-sensitive directories.
+            $entries = @([IO.Directory]::EnumerateFileSystemEntries($directory) | Where-Object {
+                [string]::Equals([IO.Path]::GetFileName($_), $name, [StringComparison]::OrdinalIgnoreCase)
+            })
+            if ($entries.Count -ne 1 -or [IO.Path]::GetFileName($entries[0]) -cne $name) { return $false }
+        }
+        $directory = Join-Path $directory $name
+        if (-not (Test-Path -LiteralPath $directory) -or ([IO.File]::GetAttributes($directory) -band [IO.FileAttributes]::ReparsePoint)) {
+            return $false
+        }
+    }
+    return ([IO.File]::Exists($directory) -and [IO.File]::Exists((Join-Path $script:ProjectRoot $IncomingPath)))
+}
+
+function Invoke-MergeWithTrackedWindowsPathAliases {
+    param([string]$BranchCommit, [string]$TargetCommit, [string[]]$MergeArguments)
+
+    if ($TargetCommit -cnotmatch '^[a-f0-9]{40,64}$' -or (Get-CurrentCommit) -cne $BranchCommit) { return $false }
+    $exportPath = Get-ExportPath
+    if (@(Get-GitPathList -Arguments @('diff', '--cached', '--name-only', '-z', $BranchCommit, '--')).Count -gt 0) {
+        return $false
+    }
+    $branchPaths = Get-MergeSourcePathsByWindowsName -Commit $BranchCommit -ExportPath $exportPath
+    $targetPaths = Get-MergeSourcePathsByWindowsName -Commit $TargetCommit -ExportPath $exportPath
+    $patterns = [Collections.Generic.List[string]]::new()
+    $base = ''
+    $regularBlob = '^100(?:644|755) blob (?<blob>[a-f0-9]{40,64})\t(?<path>.+)$'
+    foreach ($incoming in $targetPaths.Values) {
+        if ($incoming -cnotmatch $regularBlob) { continue }
+        $incomingPath = $Matches.path
+        if (-not $branchPaths.ContainsKey($incomingPath) -or $branchPaths[$incomingPath] -cnotmatch $regularBlob) { continue }
+        $trackedPath = $Matches.path
+        $trackedBlob = $Matches.blob
+        if ($incomingPath -ceq $trackedPath -or -not (Test-MergeTrackedWindowsPathAlias -TrackedPath $trackedPath -IncomingPath $incomingPath)) {
+            continue
+        }
+        if (-not $base) {
+            $base = (Get-GitOutput @('merge-base', '--all', $BranchCommit, $TargetCommit)).Trim()
+            if ($base -cnotmatch '^[a-f0-9]{40,64}$') { return $false }
+        }
+        $baseEntries = @(Get-GitPathList -Arguments @('--literal-pathspecs', 'ls-tree', '-r', '-z', $base, '--', $trackedPath))
+        if ($baseEntries.Count -ne 1 -or $baseEntries[0] -cne $branchPaths[$incomingPath] -or
+            (Get-GitOutput @('hash-object', '--no-filters', '--', $trackedPath)).Trim() -cne $trackedBlob) {
+            continue
+        }
+        # Rooted literal leaf pattern. Git still checks the tracked file before removing it.
+        $patterns.Add('/' + [regex]::Replace($incomingPath, '([\\*?\[\] ])', '\$1'))
+    }
+    if ($patterns.Count -eq 0) { return $false }
+
+    $defaultExcludes = if ($env:XDG_CONFIG_HOME) { Join-Path $env:XDG_CONFIG_HOME 'git/ignore' } else { '~/.config/git/ignore' }
+    $currentExcludes = (Get-GitOutput @('config', '--path', '--default', $defaultExcludes, '--get', 'core.excludesFile')).TrimEnd("`r", "`n")
+    $mergeExcludes = New-TimestampedFilePath -Directory (Get-Agent1cTempRoot) -Prefix 'itl-merge-excludes-' -Extension '.txt'
+    try {
+        if ($currentExcludes) {
+            $currentExcludes = Resolve-ProjectPath $currentExcludes
+            if ([IO.File]::Exists($currentExcludes)) { [IO.File]::WriteAllBytes($mergeExcludes, [IO.File]::ReadAllBytes($currentExcludes)) }
+        }
+        [IO.File]::AppendAllText($mergeExcludes, "`n" + ($patterns -join "`n") + "`n", (Get-Utf8Encoding))
+        Write-Host "Retrying Git merge for $($patterns.Count) verified Windows aliases of tracked source paths."
+        Invoke-Git (@('-c', "core.excludesFile=$mergeExcludes") + $MergeArguments)
+        return $true
+    } finally {
+        Remove-Item -LiteralPath $mergeExcludes -Force -ErrorAction SilentlyContinue
+    }
+}
+
 function Merge-MasterPreservingBranchConfigDumpInfo {
     param(
         [string]$MasterBranch = (Get-MasterBranch),
@@ -16284,6 +16418,16 @@ function Merge-MasterPreservingBranchConfigDumpInfo {
         Invoke-Git $mergeArgs
     } catch {
         $mergeException = $_
+    }
+
+    if ($mergeException -and [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT -and -not (Test-GitMergeInProgress)) {
+        try {
+            if (Invoke-MergeWithTrackedWindowsPathAliases -BranchCommit $BranchCommit -TargetCommit $MasterBranch -MergeArguments $mergeArgs) {
+                $mergeException = $null
+            }
+        } catch {
+            $mergeException = $_
+        }
     }
 
     if (-not (Test-GitMergeInProgress)) {

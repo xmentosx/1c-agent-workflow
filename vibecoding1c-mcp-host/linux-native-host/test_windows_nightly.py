@@ -83,6 +83,45 @@ class WindowsNightlyExportTimeoutTests(unittest.TestCase):
                             os.kill(pid, signal.SIGTERM)
 
 
+class DedicatedExportBasesRootTests(unittest.TestCase):
+    def test_external_bases_root_preserves_guard_and_sources_boundary(self):
+        with tempfile.TemporaryDirectory(prefix='каталоги экспорта ') as directory:
+            workspace = Path(directory).resolve()
+            root = workspace / 'MCP host'
+            bases_root = workspace / 'Базы выгрузки'
+            base = bases_root / 'УНФ'
+            base.mkdir(parents=True)
+            (base / '1Cv8.1CD').touch()
+            source = root / 'sources' / 'unfpm5'
+            dump = source / 'src' / 'cf'
+            dump.mkdir(parents=True)
+            for name in ('Configuration.xml', 'ConfigDumpInfo.xml'):
+                (dump / name).touch()
+            config = {'rootPath': str(root), 'basesRoot': str(bases_root),
+                      'guardRoot': str(root / 'guard'), 'workflowPath': str(REPOSITORY_ROOT)}
+            target = {'configId': 'unfpm5', 'sourcePath': str(source),
+                      'dump': {'sourceInfoBasePath': str(base)}}
+            checked_resources = []
+
+            def canonical_resources(resources):
+                checked_resources.extend(resources)
+                return resources
+
+            with patch('windows_nightly.run_owned_export') as export, \
+                 patch('windows_nightly.refresh_linux', return_value={'state': 'succeeded'}):
+                result = windows_nightly.export_and_refresh(config, target, root / 'nightly.json', FakeGuard,
+                                                           canonical_resources, output=root / 'export.log')
+                self.assertEqual(result, {'state': 'succeeded'})
+                self.assertEqual(checked_resources, [{'kind': 'file', 'path': str(base)}])
+                export.assert_called_once()
+                for invalid in ({**target, 'sourcePath': str(workspace / 'outside')},
+                                {**target, 'dump': {'sourceInfoBasePath': str(workspace / 'outside')}}):
+                    with self.assertRaisesRegex(ValueError, 'outside the dedicated'):
+                        windows_nightly.export_and_refresh(config, invalid, root / 'nightly.json', FakeGuard,
+                                                           canonical_resources, output=root / 'export.log')
+                export.assert_called_once()
+
+
 class AiGatewayMaintenanceTests(unittest.TestCase):
     SCRIPT = r'C:\ITL\mcp-host\host\ai-gateway-maintenance.ps1'
 

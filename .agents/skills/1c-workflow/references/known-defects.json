@@ -3,6 +3,33 @@
   "description": "ITL workflow defects fixed in this version. A missing key means zero fixes. Legacy entries imply generation 1 and both channels. A new fix adds or increments generation and explicitly records affects. Installed consumers use this registry to hide obsolete workaround generations locally and report fixed handoffs. Shared memory and Mantis issue numbers are outside this registry.",
   "entries": [
     {
+      "incidentKey": "REPOSITORY_TRANSFER_HISTORY_UNREADABLE@repository-transfer",
+      "generation": 1,
+      "affects": ["develop", "master"],
+      "codes": ["REPOSITORY_TRANSFER_HISTORY_UNREADABLE"],
+      "symptom": "Repository transfer prepare rejects a readable MXL history when the latest version's creation time has a single-digit hour.",
+      "fixedIn": "develop (commit: Accept single-digit hours in repository transfer history)",
+      "regression": "tests/pester/RepositoryTransfer.Tests.ps1"
+    },
+    {
+      "incidentKey": "REPOSITORY_TRANSFER_EMPTY_COMPARISON@repository-transfer",
+      "generation": 1,
+      "affects": ["develop", "master"],
+      "codes": ["REPOSITORY_TRANSFER_EMPTY_COMPARISON"],
+      "symptom": "The Designer comparison between a repository version and a branch CF can report only the legend and hide real task changes; Git-only candidates cannot stand in for the native comparison.",
+      "fixedIn": "develop (commit: Pin and verify reviewed configuration transfer material)",
+      "regression": "tests/pester/RepositoryTransfer.Tests.ps1"
+    },
+    {
+      "incidentKey": "REPOSITORY_TRANSFER_MATERIAL_CHANGED@repository-transfer",
+      "generation": 1,
+      "affects": ["develop", "master"],
+      "codes": ["REPOSITORY_TRANSFER_MATERIAL_CHANGED"],
+      "symptom": "A repeated comparison of the same repository version and CF can produce a different report; after a partial load an omitted Git candidate needs content verification before approval.",
+      "fixedIn": "develop (commit: Pin and verify reviewed configuration transfer material)",
+      "regression": "tests/pester/RepositoryTransfer.Tests.ps1"
+    },
+    {
       "incidentKey": "DESIGNER_OBJECT_FILE_MISSING@sync-master.incremental-dump",
       "generation": 1,
       "affects": ["develop", "master"],
@@ -10,6 +37,15 @@
       "symptom": "An incremental master dump drops an object or its module after a case-sensitive name change, or retains unregistered template files.",
       "fixedIn": "develop (commit: Validate incremental master dumps before publishing)",
       "regression": "tests/pester/BranchSeedRefreshLite.Tests.ps1"
+    },
+    {
+      "incidentKey": "DESIGNER_LISTFILE_INCREMENTAL_CONFLICT@getconfigfiles",
+      "generation": 1,
+      "affects": ["develop", "master"],
+      "codes": ["DESIGNER_LISTFILE_INCREMENTAL_CONFLICT"],
+      "symptom": "getconfigfiles combines -listFile with incompatible incremental dump flags, so Designer cannot export the selected metadata objects.",
+      "fixedIn": "develop (commit: Fix selected object dumps in getconfigfiles)",
+      "regression": "tests/pester/DesignerCompletion.Tests.ps1"
     },
     {
       "incidentKey": "REPOSITORY_TRANSFER_APPLY_MISMATCH@repository-transfer-apply",

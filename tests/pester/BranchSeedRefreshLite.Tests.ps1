@@ -578,8 +578,13 @@
                 $warnings = @(Sync-Master -NoDelegate -SeedPolicy EnsureCompatible -SkipRepositoryUpdate 3>&1 6>$null)
                 ($warnings -join "`n") | Should -Match ('BRANCH_SEED_INCREMENTAL_DUMP_FALLBACK:.*' + [regex]::Escape($ExpectedDiagnostic))
                 (Get-CurrentCommit) | Should -Not -Be $oldCommit
-                (Read-BranchSeedManifest).status | Should -Be 'ready'
+                $seed = Read-BranchSeedManifest
+                $seed.status | Should -Be 'ready'
+                $committedSource = Get-ConfigSourceFingerprint -ExportPath $export
+                $seed.configurationFingerprint | Should -BeExactly $committedSource.fingerprint
+                $seed.configurationFileCount | Should -Be $committedSource.fileCount
                 $paths = @(Get-GitPathList -Arguments @('ls-tree', '-r', '--name-only', '-z', 'HEAD', '--', 'src/cf'))
+                $paths -ccontains "src/cf/CommonModules/$oldModule/Ext/Module.bsl" | Should -BeFalse
                 $paths -ccontains "src/cf/CommonModules/$newModule.xml" | Should -BeTrue
                 $paths -ccontains "src/cf/CommonModules/$newModule/Ext/Module.bsl" | Should -BeTrue
                 $paths -ccontains "src/cf/$template.xml" | Should -BeFalse

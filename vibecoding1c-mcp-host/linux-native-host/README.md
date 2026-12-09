@@ -72,7 +72,11 @@ and restarts the gateway before the first export and records `aiGateway` in its 
 blocking indexing.
 Each configuration keeps the canonical `sourcePath`, `mainConfigPath`, and
 `dump` settings, including its own platform version and repository address.
-Provision dedicated export infobases first. Use paths on the selected SSD.
+Provision dedicated export infobases first. The default infobase root is
+`<rootPath>/bases`. Set `basesRoot` to the absolute dedicated directory when the
+infobases are on another volume. The nightly task verifies the resolved infobase
+path against that root before taking the existing export guard. Use an SSD for
+the active export when refresh duration matters.
 
 Linux `refresh.config.json` contains `dataRoot`, `exportRoot`, `metadataGenerator`,
 `timeoutSeconds`, `pollSeconds`, and `configurations`. Each configuration has
