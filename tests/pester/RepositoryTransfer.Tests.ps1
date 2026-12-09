@@ -92,14 +92,28 @@
                 }
                 ''
             }
+            function Invoke-WithOneCSessionAdmissionContext {
+                param([string]$InfoBasePath)
+                New-Item -ItemType Directory -Force -Path $InfoBasePath | Out-Null
+                [IO.File]::WriteAllText((Join-Path $InfoBasePath '1Cv8.1CD'), 'temporary database')
+                [pscustomobject]@{ exitCode = 0 }
+            }
+            function Get-PlatformPath { 'designer.exe' }
+            function Get-InfoBaseKind { 'file' }
             function Invoke-Designer {
-                param([string]$InfoBasePath, [string]$InfoBaseKind, [string[]]$DesignerArgs)
+                param([string]$InfoBasePath, [string]$InfoBaseKind, [string[]]$DesignerArgs, [string]$User, [string]$Password)
                 $Native.calls.Add($DesignerArgs[0])
                 $Native.arguments[$DesignerArgs[0]] = $DesignerArgs
-                foreach ($relative in $Native.diagnosticFiles.Keys) {
+                if ($DesignerArgs[0] -ne '/DumpConfigToFiles') { return }
+                $files = switch ((Split-Path -Leaf $DesignerArgs[1])) {
+                    'before' { $Native.baselineFiles }
+                    'after' { $Native.diagnosticFiles }
+                    'source' { if ($null -ne $Native.appliedFiles) { $Native.appliedFiles } else { $Native.diagnosticFiles } }
+                }
+                foreach ($relative in $files.Keys) {
                     $output = Join-Path $DesignerArgs[1] $relative
                     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $output) | Out-Null
-                    [IO.File]::WriteAllText($output, $Native.diagnosticFiles[$relative])
+                    [IO.File]::WriteAllText($output, $files[$relative])
                 }
             }
             function Invoke-ConfigRepositoryObjectOperation { param($Operation, $ObjectListPath) $Native.calls.Add($Operation) | Out-Null }
@@ -124,7 +138,7 @@
             reportSha = 'report-1'; compare = @{ 'file|attempt-1-total' = @($script:FormObject) }; history = @(); objects = @($script:FormObject)
             calls = [System.Collections.Generic.List[string]]::new(); arguments = @{}; versionAfterReceive = 0; versionAfterCommit = 0
             firstFiles = [System.Collections.Generic.List[string]]::new(); repositoryPath = 'stand-repository'
-            relativePaths = @{}; diagnosticFiles = @{}; fullObjects = @()
+            relativePaths = @{}; baselineFiles = @{}; diagnosticFiles = @{}; appliedFiles = $null; fullObjects = @()
             error = ''; report = ''; change = $null; runStage = ''; runDetail = ''; failureAction = ''
         }
     }
@@ -618,6 +632,7 @@ Describe 'Repository transfer stages' {
         $native.fullObjects = @($chart)
         $native.relativePaths[$role] = $rolePath
         $native.diagnosticFiles[$rolePath] = "<Rights>$common</Rights>"
+        $native.baselineFiles[$rolePath] = $native.diagnosticFiles[$rolePath]
         $source = Join-Path $native.root "source/$rolePath"
         New-Item -ItemType Directory -Force -Path (Split-Path -Parent $source) | Out-Null
         [IO.File]::WriteAllText($source, "<Rights>$common$common</Rights>")
@@ -634,9 +649,11 @@ Describe 'Repository transfer stages' {
         }
         $native.state.repositoryTransfer.unchangedCandidates | Should -Be $role
         $native.state.repositoryTransfer.excludedDifferences | Should -Be $foreignChild
-        $native.calls | Should -Contain 'compare:branch|branch-vs-export'
+        @($native.calls | Where-Object { $_ -eq '/LoadCfg' }).Count | Should -Be 2
         $native.arguments['/DumpConfigToFiles'] | Should -Contain '-listFile'
         $native.arguments['/DumpConfigToFiles'] | Should -Not -Contain '-update'
+        $dumpArgs = $native.arguments['/DumpConfigToFiles']
+        [array]::IndexOf($dumpArgs, '-listFile') | Should -BeLessThan ([array]::IndexOf($dumpArgs, '/L'))
         @($native.calls | Where-Object { $_ -eq '/ConfigurationRepositoryDumpCfg' }).Count | Should -Be 1
         $native.arguments['/ConfigurationRepositoryDumpCfg'][-2..-1] | Should -Be @('-v','7')
         $native.firstFiles.Count | Should -Be 2
@@ -684,11 +701,82 @@ Describe 'Repository transfer stages' {
         $native.state.PSObject.Properties.Name | Should -Not -Contain 'repositoryTransfer'
         $native.calls | Should -Not -Contain '/LoadConfigFromFiles'
         $native.cfSha = 'recovered'
-        $native.compare['file|attempt-1-total'] += $role
+        $native.baselineFiles[$relative] = $native.diagnosticFiles[$relative]
+        $native.diagnosticFiles[$relative] = [IO.File]::ReadAllText($source)
         Invoke-TransferStep $native.root $native $prepare
         $native.error | Should -BeNullOrEmpty
         $native.state.repositoryTransfer.objects | Should -Contain $role
         Get-TransferStage $native | Should -Be 'prepared'
+    }
+
+    It 'carries verified quiet CF changes through review and commit with a <NativeReport> report' -TestCases @(
+        @{ NativeReport = 'partial'; KeepNative = $true }
+        @{ NativeReport = 'empty'; KeepNative = $false }
+    ) {
+        param([string]$NativeReport, [bool]$KeepNative)
+        $native = New-TransferNative "полнота отчёта $NativeReport"
+        $module = 'ОбщийМодуль.МодульЗадачи'
+        $relative = 'CommonModules/МодульЗадачи/Ext/Module.bsl'
+        $before = 'Возврат "Версия хранилища";'
+        $after = 'Возврат "Изменение задачи";'
+        $native.baselineFiles[$relative] = $before
+        $native.diagnosticFiles[$relative] = $after
+        $native.objects = @($module) + @(if ($KeepNative) { $script:FormObject })
+        $native.relativePaths[$module] = $relative
+        $native.compare['file|attempt-1-total'] = @(if ($KeepNative) { $script:FormObject })
+        $source = Join-Path $native.root "source/$relative"
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $source) | Out-Null
+        [IO.File]::WriteAllText($source, $after)
+        $native.history = @([pscustomobject]@{version=8;user='Разработчик';comment='issue';added=@();changed=$native.objects;deleted=@()})
+
+        $prepare = @{ RepositoryTransferStep='prepare'; RepositoryTransferMode='review'; RepositoryTransferAsIs=$true }
+        Invoke-TransferStep $native.root $native $prepare
+        $native.error | Should -BeNullOrEmpty
+        $record = $native.state.repositoryTransfer
+        @($record.objects | Sort-Object) | Should -Be (@($native.objects) | Sort-Object)
+        $record.unchangedCandidates | Should -BeNullOrEmpty
+        @($record.loadPaths) | Should -Contain $source
+        $html = [Net.WebUtility]::HtmlDecode((Get-Content -LiteralPath $record.totalReviewPath -Raw -Encoding UTF8))
+        $html | Should -Match ([regex]::Escape($module))
+        $html | Should -Match ([regex]::Escape($before))
+        $html | Should -Match ([regex]::Escape($after))
+
+        foreach ($step in @(
+            @{ RepositoryTransferStep='approve'; RepositoryTransferDecidedBy='human' },
+            @{ RepositoryTransferStep='apply' },
+            @{ RepositoryTransferStep='commit'; RepositoryTransferComment='issue' }
+        )) {
+            Invoke-TransferStep $native.root $native $step
+            $native.error | Should -BeNullOrEmpty
+        }
+        [xml]$commit = Get-Content -LiteralPath (Join-Path $native.root 'commit-objects.xml') -Raw -Encoding UTF8
+        @($commit.Objects.Object.fullName | Sort-Object) | Should -Be (@($native.objects) | Sort-Object)
+        Get-TransferStage $native | Should -Be 'committed'
+    }
+
+    It 'stops before database update if a quiet candidate still has its baseline content after partial load' {
+        $native = New-TransferNative 'Конфигуратор пропустил результат загрузки'
+        $role = 'Роль.СПравкой'
+        $relative = 'Roles/СПравкой/Ext/Rights.xml'
+        $before = '<Rights/>'
+        $after = '<Rights><object><name>Catalog.Example</name><right><name>Read</name><value>true</value></right></object></Rights>'
+        $native.objects += $role
+        $native.relativePaths[$role] = $relative
+        $native.baselineFiles[$relative] = $before
+        $native.diagnosticFiles[$relative] = $after
+        $native.appliedFiles = @{ $relative = $before }
+        $source = Join-Path $native.root "source/$relative"
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $source) | Out-Null
+        [IO.File]::WriteAllText($source, $after)
+
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep='prepare'; RepositoryTransferMode='auto' }
+        $native.error | Should -BeNullOrEmpty
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep='approve'; RepositoryTransferDecidedBy='agent' }
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep='apply' }
+        $native.error | Should -Match '^REPOSITORY_TRANSFER_APPLY_MISMATCH'
+        $native.calls | Should -Contain '/LoadConfigFromFiles'
+        $native.calls | Should -Not -Contain '/UpdateDBCfg'
+        $native.calls | Should -Not -Contain '/ConfigurationRepositoryCommit'
     }
 
     It 'requires a fresh review when the fixed repository file or target changes' {
