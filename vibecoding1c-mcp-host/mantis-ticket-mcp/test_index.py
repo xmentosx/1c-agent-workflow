@@ -69,7 +69,7 @@ class FakeApi:
     def __init__(self):
         self.settings = SimpleNamespace(base_url="https://mantis.test", timeout_seconds=1, max_attachment_bytes=100000)
         self.items = {1: ticket()}
-        self.project_list = [{"id": 1, "access_level": {"id": 70}}]
+        self.project_list = [{"id": 1, "access_level": {"id": 70}, "view_state": {"id": 50}}]
         self.down = False
         self.sent = []
         self.lost = False
@@ -1565,6 +1565,75 @@ class IndexTests(unittest.TestCase):
         item["attachments"] = [{"id": 2, "filename": "переименовано.xlsx"}]
         self.state.put_issue(item)
         self.assertNotIn(2, {item["id"] for item in self.search(query, mode="filenames")["issues"]})
+
+    def test_public_and_unclassified_projects_skip_attachment_indexing(self):
+        project = {"id": 480, "view_state": {"id": 10, "name": "public"}}
+        self.api.project_list.append(project)
+        self.index.catalogs()
+        for issue_id, project_id in ((2, 480), (3, 481)):
+            issue = ticket(issue_id, project=project_id, text="открытоеописание")
+            issue["view_state"] = {"id": 50}
+            issue["notes"] = [{"id": issue_id, "text": "обычныйкомментарий",
+                               "attachments": [{"id": issue_id, "filename": "скрытоеимя.pdf"}]}]
+            self.api.items[issue_id] = issue
+            self.index.refresh(issue_id)
+        self.index.attachment_enabled = True
+        with patch.object(self.api, "request") as request:
+            self.assertEqual(self.index.extract_pending(), 0)
+            request.assert_not_called()
+        self.assertFalse(self.search("скрытоеимя", mode="filenames")["issues"])
+        self.assertEqual({issue["id"] for issue in self.search("открытоеописание")["issues"]}, {2, 3})
+        self.assertEqual({issue["id"] for issue in self.search("обычныйкомментарий")["issues"]}, {2, 3})
+        self.assertIn("скрытоеимя.pdf", self.state.one("SELECT data FROM issues WHERE id=2")["data"])
+
+    def test_project_visibility_change_removes_attachment_index_and_pending_embeddings(self):
+        issue = self.api.items[1]
+        issue["attachments"] = [{"id": 91, "filename": "вложениепроекта.pdf", "size": 20}]
+        self.index.refresh(1)
+        info = file_descriptors(issue)[91]
+        result = {"status": "ready", "segments": [{"location": {"page": 1}, "text": "содержимоевложения"}]}
+        self.assertTrue(self.state.publish_attachment(1, 91, info["descriptor"], "sha-fixture", result))
+        filename = self.state.one("SELECT id,version FROM fragments WHERE kind='filename'")
+        content = self.state.one("SELECT id,version FROM fragments WHERE kind='attachment_content'")
+        ready_vector = digest([filename["id"], filename["version"]])
+        self.state.run("UPDATE fragments SET vector_id=?,vector_version=version WHERE id=?", (ready_vector, filename["id"]))
+        self.state.run("INSERT INTO embedding_spool VALUES(?,?,?,?)", (content["id"], content["version"], b"vector", 0))
+        self.assertTrue(self.search("содержимоевложения", mode="attachment_contents")["issues"])
+
+        self.api.project_list[0]["view_state"] = {"id": 10}
+        self.index.catalogs()
+        self.assertFalse(self.search("вложениепроекта", mode="filenames")["issues"])
+        self.assertFalse(self.search("содержимоевложения", mode="attachment_contents")["issues"])
+        self.assertFalse(self.state.all("SELECT * FROM embedding_spool"))
+        self.assertEqual({row["id"] for row in self.state.all("SELECT * FROM vector_deletes")},
+                         {ready_vector, digest([content["id"], content["version"]])})
+        self.assertIsNone(self.state.next_attachment())
+        self.assertFalse(self.state.publish_attachment(1, 91, info["descriptor"], "sha-fixture", result))
+
+        self.api.project_list[0]["view_state"] = {"id": 50}
+        self.index.catalogs()
+        self.assertTrue(self.search("вложениепроекта", mode="filenames")["issues"])
+        self.assertEqual(self.state.next_attachment()["file_id"], 91)
+        self.index.vectors = MemoryVectors()
+        self.index.vectors.docs[ready_vector] = [1, 0]
+        self.index.embeddings = SimpleNamespace(embed=lambda texts: [[1, 0] for _ in texts])
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            self.assertTrue(self.index._dispatch_embedding(pool))
+        self.assertIsNone(self.state.one("SELECT id FROM vector_deletes WHERE id=?", (ready_vector,)))
+
+    def test_legacy_volume_reconciles_public_attachment_index_before_workers_start(self):
+        self.api.items[1]["attachments"] = [{"id": 91, "filename": "староеимя.pdf"}]
+        self.index.refresh(1)
+        restarted = Index(self.state, self.api)
+        self.assertNotIn("filename", {row["kind"] for row in restarted._embedding_candidates(recent=False)})
+        public = dict(self.api.project_list[0], view_state={"id": 10})
+        self.state.run("UPDATE projects SET data=? WHERE id=1", (json.dumps(public),))
+        self.state.close()
+        self.state = State(self.root / "state", self.root / "files")
+        self.index = Index(self.state, self.api)
+        self.assertFalse(self.search("староеимя", mode="filenames")["issues"])
+        self.assertIsNone(self.state.next_attachment())
+        self.assertTrue(self.search("Описание решения")["issues"])
 
     def test_attachment_content_search_survives_issue_edit_and_obeys_revocation(self):
         self.api.items[1]["attachments"] = [{"id": 91, "filename": "sample.xlsx", "size": 120}]

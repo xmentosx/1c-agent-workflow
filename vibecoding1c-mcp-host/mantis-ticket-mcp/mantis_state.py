@@ -23,6 +23,7 @@ from mantis_extract import PARSER_VERSION, SUPPORTED, extension
 SCHEMA_VERSION = 1
 PROFILE = "qwen/qwen3-embedding-8b:4096:chars1800-overlap180-v1"
 OWNER = "itl-mantis-ticket-state-v1"
+PRIVATE_PROJECT = 50
 REHYDRATE_ATTACHMENT_QUERY = (
     "SELECT e.*,i.data FROM attachment_extracts e JOIN issues i ON i.id=e.issue_id "
     "WHERE e.status IN ('ready','partial') AND e.segments<>'[]' AND NOT EXISTS "
@@ -70,7 +71,7 @@ def clean_issue(issue):
     return result
 
 
-def sources(issue):
+def sources(issue, *, include_attachments=True):
     issue_id = int(issue["id"])
     for name in ("summary", "description", "steps_to_reproduce", "additional_information"):
         if issue.get(name):
@@ -78,6 +79,12 @@ def sources(issue):
     for note in issue.get("notes") or []:
         if note.get("text"):
             yield f"{issue_id}:note:{note['id']}", "comment", int(note["id"]), 0, str(note["text"])
+    if include_attachments:
+        yield from attachment_sources(issue)
+
+
+def attachment_sources(issue):
+    issue_id = int(issue["id"])
     seen = set()
     # Notes first: the same file can also appear in the issue attachment list.
     for owner in (issue.get("notes") or []) + [issue]:
@@ -88,6 +95,16 @@ def sources(issue):
                 seen.add(file_id)
                 parent = note_id or object_id(file.get("bugnote_id") or file.get("note_id"))
                 yield f"{issue_id}:file:{file_id}", "filename", parent, file_id, str(file.get("filename") or file.get("name") or "")
+
+
+def source_fragments(issue_id, sources):
+    for source, kind, note, file, text in sources:
+        plain = text if kind == "filename" else html.unescape(text)
+        for index, start in enumerate(range(0, len(plain), 1620)):
+            fragment = plain[start:start + 1800]
+            yield (f"{source}:{index}", issue_id, kind, note, file,
+                   text if kind == "filename" else source, fragment, fragment.casefold(),
+                   digest([PROFILE, fragment]))
 
 
 def file_descriptors(issue):
@@ -295,6 +312,11 @@ class State:
             self._lookup_trusted = (not self.one("SELECT 1 FROM sqlite_schema WHERE type='trigger' LIMIT 1") and
                                    not self.one("SELECT 1 FROM temp.mantis_search_rowids WHERE typeof(fragment_id)<>'text' LIMIT 1"))
             self._lookup_ready = True
+            # Reconcile a v1 volume before starting search or embedding workers.
+            for row in self.all("SELECT DISTINCT project_id FROM issues"):
+                if not self.indexes_attachments(row["project_id"]):
+                    with self.transaction():
+                        self._remove_project_attachments(row["project_id"])
             if self._lookup_trusted:
                 initial = self.search_lookup_snapshot()
                 if initial is not None:
@@ -545,6 +567,56 @@ class State:
     def put_catalog(self, key, data):
         self.run("INSERT OR REPLACE INTO catalog VALUES(?,?,?)", (key, encode(data), self.clock()))
 
+    @staticmethod
+    def _project_indexes_attachments(row):
+        return (row is not None and row["status"] != "access_removed" and
+                object_id(json.loads(row["data"]).get("view_state")) == PRIVATE_PROJECT)
+
+    def indexes_attachments(self, project_id):
+        return self._project_indexes_attachments(
+            self.one("SELECT data,status FROM projects WHERE id=?", (project_id,)))
+
+    def put_project(self, project):
+        project_id = int(project["id"])
+        data = encode(project)
+        with self.lock:
+            old = self.one("SELECT data,status FROM projects WHERE id=?", (project_id,))
+            if old and old["data"] == data and old["status"] != "access_removed":
+                return
+            with self.transaction():
+                if old:
+                    self.run("UPDATE projects SET data=?,status=CASE WHEN status='access_removed' THEN 'initializing' ELSE status END WHERE id=?",
+                             (data, project_id))
+                else:
+                    self.run("INSERT INTO projects(id,data) VALUES(?,?)", (project_id, data))
+                enabled = self.indexes_attachments(project_id)
+                if enabled and not self._project_indexes_attachments(old):
+                    self._restore_project_attachments(project_id)
+                elif not enabled and self._project_indexes_attachments(old):
+                    self._remove_project_attachments(project_id)
+
+    def _remove_project_attachments(self, project_id):
+        rows = self.all("SELECT f.* FROM issues i JOIN fragments f ON f.issue_id=i.id "
+                        "WHERE i.project_id=? AND f.kind IN ('filename','attachment_content')", (project_id,))
+        self._remove_fragments(rows)
+        extracts = self.run("DELETE FROM attachment_extracts WHERE issue_id IN "
+                            "(SELECT id FROM issues WHERE project_id=?)", (project_id,))
+        if rows or extracts.rowcount:
+            self.changed()
+
+    def _restore_project_attachments(self, project_id):
+        restored = False
+        for row in self.all("SELECT data FROM issues WHERE project_id=?", (project_id,)):
+            issue = json.loads(row["data"])
+            files = file_descriptors(issue)
+            if files:
+                self._insert_fragments(source_fragments(issue["id"], attachment_sources(issue)))
+                for file_id, info in files.items():
+                    self._queue_attachment(issue["id"], file_id, info["descriptor"], info["filename"])
+                restored = True
+        if restored:
+            self.changed()
+
     def put_issue(self, issue, etag="", observed_at=None):
         issue = clean_issue(issue)
         issue_id, project_id = int(issue["id"]), object_id(issue["project"])
@@ -554,65 +626,69 @@ class State:
             if revoked and observed_at is not None and revoked["created"] >= observed_at:
                 raise RuntimeError("Access changed during the read; retry a fresh issue read")
             revoked_project = self.one("SELECT created FROM project_revocations WHERE project_id=?", (project_id,))
-            project = self.one("SELECT status FROM projects WHERE id=?", (project_id,))
+            project = self.one("SELECT data,status FROM projects WHERE id=?", (project_id,))
             if (project and project["status"] == "access_removed") or (revoked_project and observed_at is not None and revoked_project["created"] >= observed_at):
                 raise RuntimeError("Project access changed during the read; retry after a fresh project catalog")
-            previous = self.one("SELECT hash FROM issues WHERE id=?", (issue_id,))
+            index_attachments = self._project_indexes_attachments(project)
+            previous = self.one("SELECT hash,CASE WHEN ? THEN NULL ELSE data END AS data FROM issues WHERE id=?",
+                                (index_attachments, issue_id))
             self.run("INSERT OR REPLACE INTO issues VALUES(?,?,?,?,?,?,?)",
                      (issue_id, project_id, timestamp(issue.get("updated_at") or issue.get("last_updated")), data, version, etag, self.clock()))
             if previous and previous["hash"] == version:
                 return False
             old = {row["id"]: row for row in self.all("SELECT * FROM fragments WHERE issue_id=?", (issue_id,))}
             visible = file_descriptors(issue)
+            indexed = visible if index_attachments else {}
             extracted = {row["file_id"]: row for row in self.all(
                 "SELECT * FROM attachment_extracts WHERE issue_id=?", (issue_id,))}
             keep = set()
             replacements = []
             removed = set()
-            for source, kind, note, file, text in sources(issue):
-                plain = text if kind == "filename" else html.unescape(text)
-                for index, start in enumerate(range(0, len(plain), 1620)):
-                    fragment = plain[start:start + 1800]
-                    key = f"{source}:{index}"
-                    keep.add(key)
-                    fragment_version = digest([PROFILE, fragment])
-                    if key in old and old[key]["version"] == fragment_version:
-                        continue
-                    if key in old:
-                        removed.add(key)
-                    replacements.append((key, issue_id, kind, note, file, text if kind == "filename" else source,
-                                         fragment, fragment.casefold(), fragment_version))
+            for row in source_fragments(issue_id, sources(issue, include_attachments=index_attachments)):
+                key = row[0]
+                keep.add(key)
+                if key in old and old[key]["version"] == row[-1]:
+                    continue
+                if key in old:
+                    removed.add(key)
+                replacements.append(row)
             for key, row in old.items():
-                if row["kind"] == "attachment_content" and row["file_id"] in visible and \
-                        row["file_id"] in extracted and extracted[row["file_id"]]["descriptor"] == visible[row["file_id"]]["descriptor"]:
+                if row["kind"] == "attachment_content" and row["file_id"] in indexed and \
+                        row["file_id"] in extracted and extracted[row["file_id"]]["descriptor"] == indexed[row["file_id"]]["descriptor"]:
                     keep.add(key)
-            for key in old.keys() - keep:
-                if old[key]["file_id"] and old[key]["file_id"] not in visible:
-                    self.run("INSERT OR IGNORE INTO cache_deletes VALUES(?,?)", (issue_id, old[key]["file_id"]))
-                removed.add(key)
+            removed.update(old.keys() - keep)
+            previous_files = (file_descriptors(json.loads(previous["data"])) if previous and previous["data"]
+                              else {row["file_id"] for row in old.values() if row["file_id"]})
+            hidden = set(previous_files) - visible.keys()
+            for file_id in hidden:
+                self.run("INSERT OR IGNORE INTO cache_deletes VALUES(?,?)", (issue_id, file_id))
             self._remove_fragments([old[key] for key in removed])
-            for row in replacements:
-                self.run("INSERT INTO fragments(id,issue_id,kind,note_id,file_id,source,text,folded,version) VALUES(?,?,?,?,?,?,?,?,?)", row)
-                self._insert_search_row(row[0], row[6])
-            for file_id, info in visible.items():
+            self._insert_fragments(replacements)
+            for file_id, info in indexed.items():
                 previous_extract = extracted.get(file_id)
                 if not previous_extract or previous_extract["descriptor"] != info["descriptor"]:
-                    status = "pending" if extension(info["filename"]) in SUPPORTED else "unsupported"
-                    self.run("INSERT OR REPLACE INTO attachment_extracts"
-                             "(issue_id,file_id,descriptor,status,content_hash,segments,error,retry_at,updated)"
-                             " VALUES(?,?,?,?,?,?,?,?,?)",
-                             (issue_id, file_id, info["descriptor"], status, "", "[]",
-                              "" if status == "pending" else "format", 0, self.clock()))
-            for file_id in extracted.keys() - visible.keys():
+                    self._queue_attachment(issue_id, file_id, info["descriptor"], info["filename"])
+            for file_id in extracted.keys() - indexed.keys():
                 self.run("DELETE FROM attachment_extracts WHERE issue_id=? AND file_id=?", (issue_id, file_id))
             visible_notes = {int(note["id"]) for note in issue.get("notes", [])}
-            visible_files = {file_id for _, _, _, file_id, _ in sources(issue) if file_id}
-            if any((row["note_id"] and row["note_id"] not in visible_notes) or
-                   (row["file_id"] and row["file_id"] not in visible_files) for row in old.values()):
+            if hidden or any(row["note_id"] and row["note_id"] not in visible_notes for row in old.values()):
                 # A removed private source must not survive inside write payloads.
                 self._redact_operations("issue_id", issue_id)
             self.changed()
         return True
+
+    def _insert_fragments(self, rows):
+        for row in rows:
+            self.run("INSERT INTO fragments(id,issue_id,kind,note_id,file_id,source,text,folded,version) VALUES(?,?,?,?,?,?,?,?,?)", row)
+            self._insert_search_row(row[0], row[6])
+
+    def _queue_attachment(self, issue_id, file_id, descriptor, filename):
+        status = "pending" if extension(filename) in SUPPORTED else "unsupported"
+        self.run("INSERT OR REPLACE INTO attachment_extracts"
+                 "(issue_id,file_id,descriptor,status,content_hash,segments,error,retry_at,updated)"
+                 " VALUES(?,?,?,?,?,?,?,?,?)",
+                 (issue_id, file_id, descriptor, status, "", "[]",
+                  "" if status == "pending" else "format", 0, self.clock()))
 
     def _insert_search_row(self, key, text):
         with self._search_projection_write():
