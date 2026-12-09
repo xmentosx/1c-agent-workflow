@@ -617,24 +617,51 @@ function Test-ItlMemoryAreaApplicable {
     return ($result.status -eq 'applicable')
 }
 
-function Test-ItlMemoryNoteApplicable {
+function Get-ItlMemoryNoteExclusionReason {
     param([object]$Binding,[object]$Note,[string]$ReferenceProjectId='')
-    if($Note.status -ne 'verified'){return $false}
+    if($Note.status -ne 'verified'){return 'note_inapplicable'}
     $project=Get-ItlCatalogField $Note.applicability 'projectId'
     if($ReferenceProjectId){
-        return ($Note.scope.kind -ceq 'project' -and $Note.scope.id -ceq $ReferenceProjectId -and
-                (-not $project -or $project -ceq $ReferenceProjectId))
+        if($Note.scope.kind -ceq 'project' -and $Note.scope.id -ceq $ReferenceProjectId -and
+            (-not $project -or $project -ceq $ReferenceProjectId)){return ''}
+        return 'note_inapplicable'
     }
-    if($project -and $project -cne $Binding.context.projectId){return $false}
-    if($Note.scope.kind -eq 'taskCycle' -and ($Note.scope.id -cne $Binding.cycleId -or (Get-ItlCatalogField $Note.origin 'projectId') -cne $Binding.context.projectId)){return $false}
-    if($Note.scope.kind -eq 'product' -and -not (Test-ItlMemoryAreaApplicable $Binding ([string](Get-ItlCatalogField $Note.applicability 'knowledgeArea' '')) ([string]$Note.scope.id))){return $false}
+    if($project -and $project -cne $Binding.context.projectId){return 'note_inapplicable'}
+    if($Note.scope.kind -eq 'taskCycle' -and ($Note.scope.id -cne $Binding.cycleId -or (Get-ItlCatalogField $Note.origin 'projectId') -cne $Binding.context.projectId)){return 'note_inapplicable'}
+    if($Note.scope.kind -eq 'product' -and -not (Test-ItlMemoryAreaApplicable $Binding ([string](Get-ItlCatalogField $Note.applicability 'knowledgeArea' '')) ([string]$Note.scope.id))){return 'note_inapplicable'}
     $requiresProducts=Get-ItlCatalogField $Note.applicability 'requiresProducts' @()
-    foreach($required in $requiresProducts){if(@($Binding.memoryProjection.composition) -cnotcontains $required){return $false}}
+    foreach($required in $requiresProducts){if(@($Binding.memoryProjection.composition) -cnotcontains $required){return 'note_inapplicable'}}
     $check=[ordered]@{availableIn=@($Binding.context.productId)}
     $available=Get-ItlCatalogField $Note.applicability 'availableIn'
     if($available){$check.availableIn=$available}
     foreach($field in @('conditions','versionRange')){$value=Get-ItlCatalogField $Note.applicability $field;if($value){$check[$field]=$value}}
-    return ((Resolve-ItlCatalogArea $Binding.memoryProjection.snapshot $Binding.context.productId $check (ConvertTo-Agent1cHashtable $Binding.context.knowledgeContext.conditionValues) ([string]$Binding.context.knowledgeContext.productVersion)).status -eq 'applicable')
+    $result=Resolve-ItlCatalogArea $Binding.memoryProjection.snapshot $Binding.context.productId $check (ConvertTo-Agent1cHashtable $Binding.context.knowledgeContext.conditionValues) ([string]$Binding.context.knowledgeContext.productVersion)
+    if($result.status -eq 'applicable'){return ''}
+    if($result.status -eq 'needs-review'){return 'note_applicability_unresolved'}
+    return 'note_inapplicable'
+}
+
+function Test-ItlMemoryNoteApplicable {
+    param([object]$Binding,[object]$Note,[string]$ReferenceProjectId='')
+    return (-not (Get-ItlMemoryNoteExclusionReason $Binding $Note $ReferenceProjectId))
+}
+
+function Assert-ItlMemoryConditionKeys {
+    param([object]$Binding,[object]$Applicability,[string]$PendingGuidance)
+    $conditions=Get-ItlCatalogField $Applicability 'conditions'
+    if($null -eq $conditions -or @($conditions).Count -eq 0){return}
+    # A recognized condition need not be true, or even set, in the writing copy.
+    # Shared notes can carry conditions declared for another catalog product.
+    $known=@(Get-ItlCatalogKeys $Binding.context.knowledgeContext.conditionValues)
+    $areas=Get-ItlCatalogField $Binding.memoryProjection.snapshot.relations 'knowledgeAreas'
+    foreach($areaId in @(Get-ItlCatalogKeys $areas)){
+        $known+=@((Get-ItlCatalogField (Get-ItlCatalogField $areas $areaId) 'conditions' @()))
+    }
+    foreach($key in @($conditions)){
+        if($key -isnot [string] -or $known -notcontains $key){
+            throw "MEMORY_CONDITION_UNKNOWN: applicability.conditions accepts only keys declared in the catalog or configured for this copy. Put prose conditions in data, or supply recognized keys. ${PendingGuidance}: repeat remember with that note_id and corrected data or applicability."
+        }
+    }
 }
 
 function Get-ItlMemoryRecordKey {
@@ -729,6 +756,7 @@ function Invoke-ItlMemoryRemember {
     # A note is reusable knowledge, not a work log: progress, runs and proofs
     # belong to the checkpoint, OpenSpec, evidence, Git or test results.
     if($Data.Length -gt 600){throw "MEMORY_NOTE_TOO_LONG: a note is one fact of at most 600 characters: rule, why, when to apply, conditions and versions. Cite proofs by reference in evidence and keep progress in the memory_status checkpoint. $kept`: repeat remember with that note_id and the shortened data."}
+    Assert-ItlMemoryConditionKeys $Binding $Applicability $kept
     $private=@(Get-ItlMemoryPrivateScopes $Binding|Where-Object label -CEQ $DatasetName)
     if($private.Count -and @($Binding.provider.datasets|Where-Object label -CEQ $DatasetName).Count -eq 0){
         Assert-ItlMemoryPrincipal $Binding $deadline
@@ -997,7 +1025,7 @@ function Invoke-ItlMemoryRecall {
         $output=Get-ItlMemoryRecallCards $Binding $selected $chunks $TopK $deadline $backendCalls $issues $Trace -ReferenceProjectId $ReferenceProjectId
         if($relevance.dropped){
             $output['belowThreshold']=$relevance.dropped
-            if(-not @($output.cards).Count){$output['continuation']='No note passed the relevance threshold. This is not proof of absence; search again only with more specific terms or for another topic.'}
+            if(-not @($output.cards).Count -and $output.coverage -eq 'bounded'){$output['continuation']='No note passed the relevance threshold. This is not proof of absence; search again only with more specific terms or for another topic.'}
         }
         $null=$Trace.Remove('failureStage')
         return $output
@@ -1046,6 +1074,7 @@ function Select-ItlMemoryRelevantChunks {
 function Get-ItlMemoryRecallCards {
     param([object]$Binding,[object[]]$Selected,[object[]]$Chunks,[int]$TopK,[DateTime]$Deadline,[int]$BackendCalls,[object[]]$Issues,[Collections.IDictionary]$Trace,[string]$ReferenceProjectId='')
     $cards=@();$seen=@{};$lookups=0;$bytes=0;$partial=$issues.Count -gt 0;$budgetLimited=$false
+    $readIssues=[ordered]@{}
     $incidentContext = $null
     # partial means incomplete coverage; reaching top_k, the candidate cap or
     # the token cap is a separate truncation of a complete search.
@@ -1089,12 +1118,19 @@ function Get-ItlMemoryRecallCards {
             catch{$partial=$true}
         }
         $item=$queue[$position];$dataset=@($item.dataset);$id=$item.id
-        if(-not $item.pending){$partial=$true;continue}
-        try{$note=Get-ItlMemoryOriginal $Binding $item.dataset $id $deadline -Response $item.pending}
-        catch{$partial=$true;$budgetLimited=$budgetLimited -or [DateTime]::UtcNow -ge $deadline;continue}
-        finally{$item.pending=$null}
+        $note=$null
+        if($item.pending){
+            try{$note=Get-ItlMemoryOriginal $Binding $item.dataset $id $deadline -Response $item.pending}
+            catch { $note=$null }
+            finally{$item.pending=$null}
+        }
         if([DateTime]::UtcNow -ge $deadline){$partial=$true;$budgetLimited=$true;break}
-        if(-not $note -or -not (Test-ItlMemoryNoteApplicable $Binding $note -ReferenceProjectId $ReferenceProjectId)){$partial=$true;continue}
+        $reason=if($note){Get-ItlMemoryNoteExclusionReason $Binding $note $ReferenceProjectId}else{'original_unavailable'}
+        if($reason){
+            $partial=$true
+            $readIssues[$reason]=1+[int]$readIssues[$reason]
+            continue
+        }
         if ($dataset[0].scopeKind -eq 'organization') {
             if ($null -eq $incidentContext) { $incidentContext = Get-ItlMemoryIncidentContext -Root ([string](Get-ItlCatalogField $Binding 'projectRoot' '')) }
             if (Get-ItlMemoryFixedIncident $incidentContext (Get-ItlMemoryNoteTitle $note) $note.applicability) { continue }
@@ -1117,7 +1153,12 @@ function Get-ItlMemoryRecallCards {
     }finally{foreach($item in $queue){if($item.pending){Close-ItlMemoryHttp $item.pending}}}
     $output=[ordered]@{cards=@($cards);coverage=$(if($partial){'partial'}else{'bounded'});rawCandidateCap=24;sourceLookups=$lookups;backendCalls=($backendCalls+$lookups);utf8Bytes=$bytes;tokenCounts=@{};context=@{projectId=$Binding.context.projectId;catalogRevision=$Binding.context.catalogRevision;cycleId=$Binding.cycleId}}
     if($truncated){$output['truncated']=$true}
-    if($budgetLimited){$issues+=@{reason='operation_deadline'};$Trace['coverageIssues']=@($Trace['coverageIssues']|Where-Object {$_})+@{reason='operation_deadline'}}
+    $readCoverage=@(foreach($reason in $readIssues.Keys){@{reason=$reason;count=$readIssues[$reason]}})
+    if($budgetLimited){$readCoverage+=@{reason='operation_deadline'}}
+    if($readCoverage.Count){
+        $issues+=$readCoverage
+        $Trace['coverageIssues']=@($Trace['coverageIssues']|Where-Object {$_})+$readCoverage
+    }
     if($issues.Count){$output['coverageIssues']=$issues}
     # Bound the final serialized response, including provenance and metrics,
     # with the same actual token limit. Bytes remain a separate metric.
