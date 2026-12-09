@@ -113,8 +113,15 @@ Describe 'Disabled product catalog native scope' {
     It 'returns before catalog validation on disabled startup while retaining pending-operation refusal' {
         $t=$null;$e=$null;$ast=[Management.Automation.Language.Parser]::ParseFile((Join-Path $RepoRoot '.agents/skills/1c-workflow/scripts/lib/agent-1c.product-project-context.ps1'),[ref]$t,[ref]$e)
         @($e)|Should -BeNullOrEmpty
-        $definitions=@($ast.EndBlock.Statements|Where-Object {$_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -in @('Initialize-ItlProductProjectContext','Get-ItlProductProjectBinding')}|ForEach-Object {$_.Extent.Text})
-        $definitions.Count|Should -Be 2
+        $startupFunctions = @(
+            'Initialize-ItlProductProjectContext'
+            'Get-ItlProductProjectBinding'
+            'Assert-ItlProductProjectOperationIdle'
+        )
+        $definitions = @($ast.EndBlock.Statements | Where-Object {
+            $_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -in $startupFunctions
+        } | ForEach-Object { $_.Extent.Text })
+        $definitions.Count | Should -Be $startupFunctions.Count
         & {
             foreach($definition in $definitions){. ([scriptblock]::Create($definition))}
             function Get-ConfigValue {return $null}
