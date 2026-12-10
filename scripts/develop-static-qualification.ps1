@@ -209,7 +209,8 @@ function Write-WorkflowQualification {
         inventory = [ordered]@{ tests = $testInventory; scripts = $scriptInventory }
         junit = [ordered]@{ path = Get-RelativeRepositoryPath -Path $qualificationJunitPath -Root $repoRoot; sha256 = (Get-FileHash -LiteralPath $qualificationJunitPath -Algorithm SHA256).Hash.ToLowerInvariant() }
         result = $Result
-        stages = @($stages | ForEach-Object { $_ })
+        # The gate summary keeps speculative Release evidence. Static proof owns its own stages.
+        stages = @($stages | Where-Object name -cne 'release-e2e-prerun')
         startedAt = $startedAt.ToString("o")
         finishedAt = [DateTime]::UtcNow.ToString("o")
         durationMs = [int64]$overallStopwatch.ElapsedMilliseconds
