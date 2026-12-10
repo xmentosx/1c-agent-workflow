@@ -127,7 +127,7 @@ if($Action -cne 'update-workflow' -or $CatalogProjectId -cne 'itl-gate-qualifica
         (Get-FileHash -LiteralPath $envPath).Hash | Should -BeExactly $before
     }
 
-    It 'retains the native failed call and completes the same Unicode root, candidate and client through <Caller>' -TestCases @(@{Caller='Develop'},@{Caller='Release'}) {
+    It 'retains the native failed call and completes the same Unicode root, candidate and client through <Caller>' -TestCases @(@{Caller='Develop'}) {
         param($Caller)
         $f=New-UpdateBoundaryFixture $Caller
         $prior=$env:ITL_WORKFLOW_SOURCE_PATH
@@ -135,8 +135,7 @@ if($Action -cne 'update-workflow' -or $CatalogProjectId -cne 'itl-gate-qualifica
         $script:steps=[Collections.Generic.List[object]]::new();$script:activeJourney='upgrade'
         try {
             $env:ITL_WORKFLOW_SOURCE_PATH=$f.source
-            if($Caller -eq 'Develop'){Invoke-DevelopWorkflowUpdate -Root $f.root -CandidateRoot $f.source -AgentTarget codex -TimeoutSeconds 60}
-            else {Invoke-SourceFixtureWorkflowUpdate -Root $f.root -CandidateRoot $f.source -AgentTarget codex -LogRoot $script:outputRoot -TimeoutSeconds 60}
+            Invoke-DevelopWorkflowUpdate -Root $f.root -CandidateRoot $f.source -AgentTarget codex -TimeoutSeconds 60
             $receipt=Get-Content -LiteralPath (Join-Path $f.root 'source-owner.json') -Raw -Encoding UTF8|ConvertFrom-Json
             $receipt.project|Should -BeExactly $f.root
             $receipt.source|Should -BeExactly $f.source
@@ -181,12 +180,40 @@ if($Action -cne 'update-workflow' -or $CatalogProjectId -cne 'itl-gate-qualifica
         } finally {$env:ITL_WORKFLOW_SOURCE_PATH=$prior}
     }
 
+    It 'installs the new managed skill through the exact candidate before the legacy runner can omit it' {
+        $f = New-UpdateBoundaryFixture 'release package'
+        $relative = '.agents/skills/itl-user-guides'
+        $payload = Join-Path $f.source $relative
+        [void][IO.Directory]::CreateDirectory((Join-Path $payload 'scripts'))
+        Set-Content -LiteralPath (Join-Path $payload 'SKILL.md') -Value '# User guides'
+        Set-Content -LiteralPath (Join-Path $payload 'scripts/find-user-guide.ps1') -Value 'Write-Output guide'
+        $stub = @'
+param($ProjectRoot,$Action,$AgentTarget,$CatalogProjectId,$CatalogDecision)
+if($Action -cne 'update-workflow' -or $AgentTarget -cne 'codex' -or $CatalogProjectId -cne 'itl-gate-qualification' -or $CatalogDecision -cne 'keep-local'){throw 'candidate updater arguments differ'}
+$relative = '.agents/skills/itl-user-guides'
+$target = Join-Path $ProjectRoot $relative
+[void][IO.Directory]::CreateDirectory((Split-Path -Parent $target))
+Copy-Item -LiteralPath (Join-Path $env:ITL_WORKFLOW_SOURCE_PATH $relative) -Destination $target -Recurse
+'@
+        [IO.File]::WriteAllText((Join-Path $f.source '.agents/skills/1c-workflow/scripts/agent-1c.ps1'),$stub,[Text.UTF8Encoding]::new($true))
+        & git -C $f.source add -A
+        & git -C $f.source -c user.name=fixture -c user.email=fixture@example.invalid commit -qm 'new managed skill'
+        $descriptor = @(Get-ManagedPackageInventory -Root $f.source | Where-Object path -like "$relative/*")
+        $descriptor.Count | Should -Be 2
+        {Assert-SourceReleaseFixtureManagedPackage -ExpectedInventory $descriptor -Root $f.root} | Should -Throw '*FIXTURE_RELEASE_PACKAGE_DRIFT*itl-user-guides*'
+        Invoke-SourceFixtureWorkflowUpdate -Root $f.root -CandidateRoot $f.source -AgentTarget codex -LogRoot (Join-Path $f.root 'logs') -TimeoutSeconds 60
+        Test-Path -LiteralPath (Join-Path $f.root 'initial-client.txt') | Should -BeFalse
+        @(Get-ManagedPackageInventory -Root $f.root | Where-Object path -like "$relative/*" | ForEach-Object sha256) | Should -Be @($descriptor.sha256)
+    }
+
     It 'preserves failure if the source owner fails and never starts a second continuation' {
         $f=New-UpdateBoundaryFixture 'failed continuation'
         $prior=$env:ITL_WORKFLOW_SOURCE_PATH;$priorFail=$env:ITL_TEST_UPDATE_CONTINUATION_FAIL
         try {
             $env:ITL_WORKFLOW_SOURCE_PATH=$f.source;$env:ITL_TEST_UPDATE_CONTINUATION_FAIL='true'
-            {Invoke-SourceFixtureWorkflowUpdate -Root $f.root -CandidateRoot $f.source -AgentTarget codex -LogRoot (Join-Path $f.root 'logs') -TimeoutSeconds 60}|Should -Throw '*SOURCE_E2E_UPDATE_CONTINUATION_FAILED*original logs=*continuation logs=*'
+            $script:outputRoot=Join-Path $f.root 'logs';[void][IO.Directory]::CreateDirectory($script:outputRoot)
+            $script:steps=[Collections.Generic.List[object]]::new();$script:activeJourney='upgrade'
+            {Invoke-DevelopWorkflowUpdate -Root $f.root -CandidateRoot $f.source -AgentTarget codex -TimeoutSeconds 60}|Should -Throw '*SOURCE_E2E_UPDATE_CONTINUATION_FAILED*original logs=*continuation logs=*'
             @(Get-ChildItem -LiteralPath (Join-Path $f.root 'logs') -Filter '*.stdout.log').Count|Should -Be 2
         } finally {$env:ITL_WORKFLOW_SOURCE_PATH=$prior;$env:ITL_TEST_UPDATE_CONTINUATION_FAIL=$priorFail}
     }

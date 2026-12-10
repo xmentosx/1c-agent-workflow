@@ -30,7 +30,7 @@ $RepositoryRoot = [System.IO.Path]::GetFullPath($RepositoryRoot)
 . (Join-Path $PSScriptRoot 'release-e2e/workflow-transition.ps1')
 . (Join-Path $PSScriptRoot 'release-e2e/admission.ps1')
 . (Join-Path (Split-Path -Parent $PSScriptRoot) ".agents\skills\1c-workflow\scripts\lib\agent-1c.immutable-download.ps1")
-. (Join-Path (Split-Path -Parent $PSScriptRoot) ".agents\skills\1c-workflow\scripts\lib\agent-1c.package-content.ps1")
+. (Join-Path $PSScriptRoot 'release-e2e/managed-package.ps1')
 . (Join-Path $PSScriptRoot "vanessa-source-build-archive.ps1")
 if (-not $OutputPath) { $OutputPath = Join-Path $RepositoryRoot "build\test-results\local\release-context.json" }
 $OutputPath = [System.IO.Path]::GetFullPath($OutputPath)
@@ -95,28 +95,6 @@ function Test-PathInsideRoot {
     } catch { return $false }
 }
 
-function Get-ManagedTextOrBinarySha256 {
-    param([string]$Path)
-    $bytes = [System.IO.File]::ReadAllBytes($Path)
-    $normalizedBytes = $bytes
-    if (-not ($bytes -contains [byte]0)) {
-        try {
-            $strictUtf8 = New-Object System.Text.UTF8Encoding($false, $true)
-            $text = $strictUtf8.GetString($bytes)
-            $normalizedText = $text.Replace("`r`n", "`n").Replace("`r", "`n")
-            $normalizedBytes = [System.Text.Encoding]::UTF8.GetBytes($normalizedText)
-        } catch {
-            $normalizedBytes = $bytes
-        }
-    }
-    $sha = [System.Security.Cryptography.SHA256]::Create()
-    try {
-        return ([System.BitConverter]::ToString($sha.ComputeHash($normalizedBytes))).Replace("-", "").ToLowerInvariant()
-    } finally {
-        $sha.Dispose()
-    }
-}
-
 function Test-LockAgreement {
     param([object]$Expected, [object]$Actual, [string]$Label)
     if ($null -eq $Expected -or $null -eq $Actual) { return }
@@ -133,58 +111,13 @@ function Test-LockAgreement {
     }
 }
 
-function Get-ManagedPackageInventory {
-    param([string]$Root)
-    $relativeRoots = @(
-        ".agents\skills\1c-workflow",
-        ".agents\skills\1c-workflow-fast",
-        ".agents\skills\product-docs",
-        ".agents\skills\itl-user-guides",
-        ".agents\skills\itl-roctup-1c-data",
-        ".agents\skills\itl-vanessa-ui-mcp",
-        ".agents\skills\itl-remote-runner",
-        ".agents\skills\itl-remote-agent",
-        ".agents\skills\itl-performance",
-        "docs\itl-workflow",
-        "templates"
-    )
-    $entries = New-Object System.Collections.Generic.List[object]
-    foreach ($relativeRoot in $relativeRoots) {
-        $fullRoot = Join-Path $Root $relativeRoot
-        if (-not (Test-Path -LiteralPath $fullRoot -PathType Container)) { continue }
-        foreach ($file in @(Get-ChildItem -LiteralPath $fullRoot -Recurse -File | Sort-Object FullName)) {
-            $relative = $file.FullName.Substring($Root.TrimEnd('\', '/').Length).TrimStart('\', '/').Replace('\', '/')
-            if (-not (Test-WorkflowPackageContentPath -RelativePath $relative)) { continue }
-            $entries.Add([ordered]@{ path = $relative; sha256 = Get-ManagedTextOrBinarySha256 -Path $file.FullName }) | Out-Null
-        }
-    }
-    foreach ($relativeFile in @("AGENT-INSTALL.md", "install-agent-1c-workflow.ps1")) {
-        $fullPath = Join-Path $Root $relativeFile
-        if (Test-Path -LiteralPath $fullPath -PathType Leaf) {
-            $entries.Add([ordered]@{ path = $relativeFile.Replace('\', '/'); sha256 = Get-ManagedTextOrBinarySha256 -Path $fullPath }) | Out-Null
-        }
-    }
-    return @($entries | Sort-Object path)
-}
-
 function Test-ManagedPackageAgreement {
     param([object[]]$ExpectedInventory, [string]$TargetRoot, [string]$Label)
     if (-not (Test-Path -LiteralPath $TargetRoot -PathType Container)) {
         Add-ReadinessIssue -Code "RELEASE_STAND_PATH_MISSING" -Category "STAND_STALE" -Message "$Label root is missing: $TargetRoot" -Recovery "Provision a disposable Release stand from the exact candidate."
         return
     }
-    $actualInventory = @(Get-ManagedPackageInventory -Root $TargetRoot)
-    $expectedByPath = @{}
-    foreach ($entry in $ExpectedInventory) { $expectedByPath[[string]$entry.path] = [string]$entry.sha256 }
-    $actualByPath = @{}
-    foreach ($entry in $actualInventory) { $actualByPath[[string]$entry.path] = [string]$entry.sha256 }
-    $mismatches = New-Object System.Collections.Generic.List[string]
-    foreach ($path in @($expectedByPath.Keys | Sort-Object)) {
-        if (-not $actualByPath.ContainsKey($path) -or $actualByPath[$path] -cne $expectedByPath[$path]) { $mismatches.Add($path) | Out-Null }
-    }
-    foreach ($path in @($actualByPath.Keys | Sort-Object)) {
-        if (-not $expectedByPath.ContainsKey($path)) { $mismatches.Add($path) | Out-Null }
-    }
+    $mismatches = @(Get-ManagedPackageMismatches -ExpectedInventory $ExpectedInventory -ActualInventory @(Get-ManagedPackageInventory -Root $TargetRoot))
     if ($mismatches.Count -gt 0) {
         $preview = @($mismatches | Select-Object -First 8) -join ", "
         Add-ReadinessIssue -Code "RELEASE_STAND_MANAGED_PACKAGE_DRIFT" -Category "STAND_STALE" `

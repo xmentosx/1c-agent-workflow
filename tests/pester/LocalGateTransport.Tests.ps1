@@ -72,26 +72,34 @@ Describe "Local quality gate contract" {
         $tokens=$null;$errors=$null
         $ast=[Management.Automation.Language.Parser]::ParseFile((Join-Path $RepoRoot scripts/check.ps1),[ref]$tokens,[ref]$errors)
         @($errors)|Should -BeNullOrEmpty
-        . ([scriptblock]::Create($ast.Find({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq 'Complete-StagePreruns'},$true).Extent.Text))
+        foreach ($name in @('Complete-StagePreruns', 'Request-ReleaseStagePrerunStop')) {
+            . ([scriptblock]::Create($ast.Find({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name},$true).Extent.Text))
+        }
         $script:stages=[Collections.Generic.List[object]]::new();$script:completed=@()
+        $stopPath = Join-Path $TestDrive 'release-e2e-prerun-stop-test'
+        $script:stopObserved = $null
         function Complete-ParallelGateStage {param($Name,$Reason,$Detail,$Child,$TimeoutSeconds,$NoProgressSeconds,$ProgressPaths)
+            if ($Name -eq 'release-e2e-prerun') { $script:stopObserved = Test-Path -LiteralPath $stopPath -PathType Leaf }
             $script:completed+=,$Name;$script:stages.Add([ordered]@{name=$Name;status=$(if($Child.fails){'failed'}else{'passed'});execution='executed'})
             if($Child.fails){throw "$Name failed"}}
         $now=[DateTime]::UtcNow
         $script:stagePreruns=[ordered]@{
             'develop-e2e-upgrade-prerun'=[pscustomobject]@{child=[pscustomobject]@{startedAt=$now;fails=$true};blocking=$true;timeoutSeconds=60;progressPaths=@();reason='r';detail='d'}
-            'release-e2e-prerun'=[pscustomobject]@{child=[pscustomobject]@{startedAt=$now;fails=$true};blocking=$false;timeoutSeconds=60;progressPaths=@();reason='r';detail='d'}
+            'release-e2e-prerun'=[pscustomobject]@{child=[pscustomobject]@{startedAt=$now;fails=$true;process=[pscustomobject]@{HasExited=$false}};blocking=$false;timeoutSeconds=60;progressPaths=@();reason='r';detail='d';stopPath=$stopPath}
             'develop-e2e-fresh-prerun'=[pscustomobject]@{child=[pscustomobject]@{startedAt=$now;fails=$false};blocking=$true;timeoutSeconds=60;progressPaths=@();reason='r';detail='d'}
         }
         { Complete-StagePreruns } | Should -Throw 'develop-e2e-upgrade-prerun failed'
         @($script:completed) | Should -Be @('develop-e2e-upgrade-prerun','release-e2e-prerun','develop-e2e-fresh-prerun')
         $script:stagePreruns.Count | Should -Be 0
+        $script:stopObserved | Should -BeTrue
+        Test-Path -LiteralPath $stopPath | Should -BeFalse
         @($script:stages | Where-Object { $_['name'] -eq 'release-e2e-prerun' })[0]['execution'] | Should -BeExactly 'speculative'
 
         $script:completed=@();$script:stagePreruns=[ordered]@{
-            'release-e2e-prerun'=[pscustomobject]@{child=[pscustomobject]@{startedAt=$now;fails=$true};blocking=$false;timeoutSeconds=60;progressPaths=@();reason='r';detail='d'}
+            'release-e2e-prerun'=[pscustomobject]@{child=[pscustomobject]@{startedAt=$now;fails=$true;process=[pscustomobject]@{HasExited=$false}};blocking=$false;timeoutSeconds=60;progressPaths=@();reason='r';detail='d';stopPath=$stopPath}
         }
         { Complete-StagePreruns } | Should -Not -Throw
+        $script:stopObserved | Should -BeFalse
     }
 
 

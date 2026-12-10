@@ -9,6 +9,7 @@ param(
     [string]$ResumeMode = "Auto",
     [string]$Capabilities = "",
     [string]$QualificationContextPath = "",
+    [string]$PrerunStopPath = "",
     # Internal mutating publication subphase; never used by Plan/readiness.
     [switch]$RecoverInterruptedExtensionOnly
 )
@@ -142,6 +143,14 @@ if (-not $OutputPath) {
 }
 $OutputPath = [System.IO.Path]::GetFullPath($OutputPath)
 $outputRoot = Split-Path -Parent $OutputPath
+if ($PrerunStopPath) {
+    $PrerunStopPath = [IO.Path]::GetFullPath($PrerunStopPath)
+    if ($ResumeMode -ne 'Auto' -or $RecoverInterruptedExtensionOnly -or
+        (Split-Path -Parent $PrerunStopPath) -ine $outputRoot -or
+        (Split-Path -Leaf $PrerunStopPath) -cnotmatch '^release-e2e-prerun-stop-[0-9a-f]{32}$') {
+        throw 'RELEASE_E2E_PRERUN_STOP_PATH_INVALID'
+    }
+}
 New-Item -ItemType Directory -Force -Path $outputRoot | Out-Null
 $startedAt = [DateTime]::UtcNow
 $failure = $null
@@ -1735,6 +1744,11 @@ function Test-ReleaseE2ECapabilitySelected {
     param([Parameter(Mandatory = $true)][string]$Name)
     return $selectedCapabilitySet.Contains($Name)
 }
+function Assert-ReleasePrerunMayContinue {
+    if ($PrerunStopPath -and (Test-Path -LiteralPath $PrerunStopPath -PathType Leaf)) {
+        throw 'RELEASE_E2E_PRERUN_STOPPED: Develop failed. Passed stages remain available for Auto resume.'
+    }
+}
 # Seed synchronization observes the live source database. The branch-only
 # capabilities use the restored branch DB and frozen master tree instead.
 # Empty scope still resolves to ALL and therefore retains this prerequisite.
@@ -2197,6 +2211,7 @@ if ($checkpoint) {
         }
     }
 
+    Assert-ReleasePrerunMayContinue
     if (-not $checkpoint["snapshots"].Contains("baseline")) {
         if ($checkpoint["stages"].Count -gt 0) { throw "RELEASE_E2E_RESUME_STATE_MISMATCH: baseline snapshot was not checkpointed before stage execution." }
         Remove-Item -LiteralPath $baselineSnapshotPath -Force -ErrorAction SilentlyContinue
@@ -2310,6 +2325,7 @@ try {
             -ServerWorktreePath (Get-E2EReleaseConfigValue -Name "serverWorktreePath") `
             -ServerDevBranchName (Get-E2EReleaseConfigValue -Name "serverDevBranchName")
     }
+    Assert-ReleasePrerunMayContinue
     if (Test-ReleaseE2ECapabilitySelected -Name "seed-parallel") {
     if (-not (Test-E2EStagePassed -Name "seed-parallel")) {
         Set-E2EStageStatus -Name "seed-parallel" -Status "running"
@@ -2389,6 +2405,7 @@ try {
     }
     }
 
+    Assert-ReleasePrerunMayContinue
     if (Test-ReleaseE2ECapabilitySelected -Name "server-reset") {
     if ([string]$serverResetDisposition.status -eq "unverified") {
         $serverResetEvidence = [ordered]@{
@@ -2454,6 +2471,7 @@ try {
     }
     }
 
+    Assert-ReleasePrerunMayContinue
     if (Test-ReleaseE2ECapabilitySelected -Name "config-cadence") {
     if (-not (Test-E2EStagePassed -Name "config-cadence")) {
         if ($checkpoint["stages"].Contains("config-cadence")) {
@@ -2571,6 +2589,7 @@ try {
     }
     }
 
+    Assert-ReleasePrerunMayContinue
     if (Test-ReleaseE2ECapabilitySelected -Name "config-roundtrip") {
     $roundtripEvidencePath = Join-Path $worktreePath "build\test-results\release-e2e\config-roundtrip.json"
     if (-not (Test-E2EStagePassed -Name "config-roundtrip")) {
@@ -2602,6 +2621,7 @@ try {
     }
     }
 
+    Assert-ReleasePrerunMayContinue
     if (Test-ReleaseE2ECapabilitySelected -Name "extension-smoke") {
     $extensionSmokeEvidencePath = Join-Path $worktreePath "build\test-results\release-e2e\extension-smoke.json"
     $existingExtension = $checkpoint.stages['extension-smoke']
@@ -2725,6 +2745,7 @@ try {
     }
     }
 
+    Assert-ReleasePrerunMayContinue
     if (Test-ReleaseE2ECapabilitySelected -Name "ondemand-mcp") {
     if (-not (Test-E2EStagePassed -Name "ondemand-mcp")) {
         Set-E2EStageStatus -Name "ondemand-mcp" -Status "running"
@@ -2905,6 +2926,7 @@ try {
     ) | Measure-Object -Maximum).Maximum)
     }
 
+    Assert-ReleasePrerunMayContinue
     if (Test-ReleaseE2ECapabilitySelected -Name "verification-refresh") {
     $verificationRefreshPassed = Test-E2EStagePassed -Name "verification-refresh"
     if (($executedStages -contains "config-cadence") -or $crossReleaseReuse -or -not $verificationRefreshPassed) {
@@ -2940,6 +2962,7 @@ try {
     }
     }
 
+    Assert-ReleasePrerunMayContinue
     if (Test-ReleaseE2ECapabilitySelected -Name "result-cleanup") {
     $resultPassed = Test-E2EStagePassed -Name "result-cleanup"
     if ($checkpointWasResumed) {

@@ -633,7 +633,8 @@ function Invoke-ReleaseFixtureCandidatePreparation {
     Invoke-PowerShellChild -ScriptPath (Join-Path $repoRoot 'scripts/source-e2e-fixture.ps1') `
         -Arguments @('-Action','Prepare','-Phase','Release','-ProjectRoot',$E2EProjectRoot,'-CandidateRoot',$repoRoot,
             '-AiRulesSource',$fixtureRules,'-AgentTarget',$AgentTarget,'-FreshProjectsRoot',$FreshProjectsRoot,'-OutputPath',$fixturePath) -TimeoutSeconds 16800 -NoProgressSeconds 900 -LogName 'fixture-prepare-release'
-    $script:releaseFixtureRoot = [string](Get-Content -LiteralPath $fixturePath -Raw -Encoding UTF8 | ConvertFrom-Json).projectRoot
+    $script:releaseFixturePreparation = Get-Content -LiteralPath $fixturePath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $script:releaseFixtureRoot = [string]$script:releaseFixturePreparation.projectRoot
 }
 
 function Get-ReleaseE2EProgressPaths {
@@ -661,17 +662,33 @@ function Start-ReleaseStagePrerun {
         $budget = Get-ReleaseE2EBudgetProjection -StageCatalog (Get-QualityReleaseStageCatalog -RepositoryRoot $repoRoot) -QualityCatalog $qualityCatalog -ReleaseCapability $Capabilities
         $rulesSource = if ($forkSourceRoot) { $forkSourceRoot } elseif ($aiRulesRelease) { [string]$aiRulesRelease.sourceRoot } else { $resolvedAiRulesSource }
         $reportPath = Join-Path $outputRoot 'release-e2e-prerun-summary.json'
+        $stopPath = Join-Path $outputRoot ("release-e2e-prerun-stop-$([guid]::NewGuid().ToString('N'))")
         $arguments = @('-ProjectRoot', ([IO.Path]::GetFullPath($releaseFixtureRoot)), '-AiRulesSource', $rulesSource,
             '-HelperPath', (Join-Path $repoRoot '.agents\skills\1c-workflow\scripts\agent-1c.ps1'), '-OutputPath', $reportPath,
-            '-ResumeMode', 'Auto', '-Capabilities', ($Capabilities -join ','), '-QualificationContextPath', $releaseContextPath)
+            '-ResumeMode', 'Auto', '-Capabilities', ($Capabilities -join ','), '-QualificationContextPath', $releaseContextPath,
+            '-PrerunStopPath', $stopPath)
         if ($AgentTarget) { $arguments += @('-AgentTarget', $AgentTarget) }
         $child = Start-PowerShellChildProcess -ScriptPath (Join-Path $repoRoot 'scripts\invoke-release-e2e.ps1') -Arguments $arguments -LogName 'release-e2e-prerun'
         $script:stagePreruns['release-e2e-prerun'] = [pscustomobject]@{ child = $child; blocking = $false; timeoutSeconds = [int]$budget.e2eHardSeconds
             progressPaths = @(Get-ReleaseE2EProgressPaths -ProjectRoot $releaseFixtureRoot)
-            reason = "speculative Release stages for the Release gate checkpoint: $($Capabilities -join ', ')"; detail = $reportPath }
+            reason = "speculative Release stages for the Release gate checkpoint: $($Capabilities -join ', ')"; detail = $reportPath; stopPath = $stopPath }
     } catch {
         # Speculation never decides Develop; the Release gate prepares again.
         Add-StageResult -Name 'release-e2e-prerun' -Status 'failed' -Execution 'speculative' -Reason 'Release gate executes these stages itself' -Detail $_.Exception.Message -StartedAt $startedAt -DurationMs ([int64]([DateTime]::UtcNow - $startedAt).TotalMilliseconds)
+    }
+}
+
+function Request-ReleaseStagePrerunStop {
+    param([string]$Failure)
+    if (-not $script:stagePreruns.Contains('release-e2e-prerun')) { return }
+    $prerun = $script:stagePreruns['release-e2e-prerun']
+    if ($prerun.child.process.HasExited -or [IO.File]::Exists($prerun.stopPath)) { return }
+    Write-Host ('ITL_GATE_PRERUN_STOP: ' + ($Failure -replace '[\r\n]+', ' '))
+    try {
+        [IO.File]::WriteAllBytes($prerun.stopPath, [byte[]]@())
+        Write-Host 'Speculative Release will stop at its next stage boundary and retain passed checkpoints.'
+    } catch {
+        Write-Warning "Could not signal the speculative Release stage: $($_.Exception.Message)"
     }
 }
 
@@ -684,9 +701,17 @@ function Complete-StagePreruns {
         try {
             Complete-ParallelGateStage -Name $name -Reason $prerun.reason -Detail $prerun.detail -Child $prerun.child -TimeoutSeconds $remaining -NoProgressSeconds 900 -ProgressPaths $prerun.progressPaths
         } catch {
-            # Every sibling still finishes and saves its own proof for repair.
-            if ($prerun.blocking) { if (-not $blockingFailure) { $blockingFailure = $_ } }
+            if ($prerun.blocking) {
+                if (-not $blockingFailure) {
+                    $blockingFailure = $_
+                    Request-ReleaseStagePrerunStop -Failure $_.Exception.Message
+                }
+            }
             else { $stage = @($script:stages | Where-Object { [string]$_['name'] -eq $name } | Select-Object -Last 1); if ($stage.Count) { $stage[0]['execution'] = 'speculative' } }
+        } finally {
+            if ($name -eq 'release-e2e-prerun') {
+                Remove-Item -LiteralPath $prerun.stopPath -Force -ErrorAction SilentlyContinue
+            }
         }
     }
     if ($blockingFailure) { throw $blockingFailure }
@@ -1245,6 +1270,9 @@ try {
             Invoke-GateStage -Name 'qualification-fixture-candidate' -Reason 'prepare the exact installed candidate before Release readiness' -Body {
                 Invoke-ReleaseFixtureCandidatePreparation
             } | Out-Null
+            Set-StageMetrics -Name 'qualification-fixture-candidate' -Metrics ([ordered]@{
+                fixtureExecution = [string]$script:releaseFixturePreparation.execution
+            })
         }
     }
 
@@ -1411,6 +1439,7 @@ try {
             if ([string]$script:pesterResult.Result -ne "Passed") { throw "Pester did not pass: result=$($script:pesterResult.Result), failed=$($script:pesterResult.FailedCount)." }
           } catch {
             # The shard runner exits non-zero on failed tests; diagnose either way.
+            Request-ReleaseStagePrerunStop -Failure $_.Exception.Message
             throw "$($_.Exception.Message)$(Invoke-PesterIsolatedRerun)"
           }
         } | Out-Null
@@ -1709,8 +1738,8 @@ try {
         Stop-GateChildProcessTree -Process $parallelCompatibility.process
     }
     $failure = $_.Exception.Message
-    # Running stand stages finish within the remaining budget and keep their
-    # own scenario/stage proof for repair; their outcome cannot mask $failure.
+    Request-ReleaseStagePrerunStop -Failure $failure
+    # Develop siblings still finish and keep their proof for repair.
     if ($script:stagePreruns.Count -gt 0) { try { Complete-StagePreruns } catch { Write-Warning "Concurrent stage also failed: $($_.Exception.Message)" } }
 } finally {
     $overallStopwatch.Stop()
