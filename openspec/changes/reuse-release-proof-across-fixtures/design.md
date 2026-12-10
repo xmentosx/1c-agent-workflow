@@ -21,6 +21,14 @@ For `extension-smoke`, the implemented comparison requires the exact post-config
 3. Qualify extension-smoke first. Review the actual reads of ondemand-mcp before narrowing its source dependencies. Admit its evidence only with matching executable and proofs for both backend families.
 4. Use the same decision in plan and runner. Report certificate provenance or rejection. The runner rechecks current inputs and newer applicable failures before using any proof. Keeping a shared mutable fixture would avoid root changes, and would also add state and recovery coupling between candidates. Retain the current disposable lifecycle.
 
+## On-demand MCP admission review
+
+The immutable stage reports for `26e2ff38` and `f385a10b` match their recorded SHA-256 values. Both are native reports with matching facade, relay and client CFE SHA-256 values, passing cleanup for both backend families, and passing Vanessa missing-state recovery. The audited Release runs spent 803,424 ms and 893,033 ms in the stage. The later candidate also changed `agent-1c.repository-transfer.ps1`, which is covered by the current source path set.
+
+The stage prepares the active primary infobase before probing. Preparation applies YAxUnit and proves its runtime properties. ROCTUP reads the primary infobase. Vanessa also opens a separately planned service infobase with `client_mcp`, while its TestClient uses the primary infobase with `VAExtension`. The two reports record different live `client_mcp` content hashes despite identical CFE SHA-256 values. The observed pair therefore fails the exact runtime check. The reports contain outcomes and executable hashes, while the actual primary and service workload inputs needed for a new comparison are unavailable. The baseline and post-configuration snapshots describe different boundaries from the prepared live probes.
+
+A transfer must establish the two current database roles and their actual relevant state where the native probes consume them. It must preserve the preparation and runtime-property proof and bind the actual probe executable chain, feature bytes and both backend reports. Evaluate the potential saving after that preparation cost. Exact component qualification still runs the live capability. Until the Release owner can establish these inputs and validate a positive cross-copy case and changed-input fallback, the disposable-copy route executes the native stage.
+
 ## Risks / Trade-offs
 
 Path equivalence can hide a change of stand or configuration. Bind the immutable capsule, compare actual workload state, verify the role mapping and fail closed. Proof recovery may cost more than the stage saves. Measure the existing and proposed wall times as well as executed work, including retention and admission overhead. Proofs from legacy copies with missing witnesses fall back to live execution.
