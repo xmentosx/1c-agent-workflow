@@ -458,6 +458,15 @@
   },
   "contracts": [
     {
+      "id": "pm5-gitlab-workspace",
+      "owner": "PM5 pilot workspace entrypoint and existing 1C operation owners",
+      "gate": "targeted",
+      "budgetSeconds": 90,
+      "primaryTest": "tests/pester/Pm5GitLabWorkspace.Tests.ps1",
+      "paths": ["scripts/pm5-workspace.ps1", "scripts/pm5-workspace/*", "tests/pester/Pm5GitLabWorkspace.Tests.ps1"],
+      "tests": ["tests/pester/Pm5GitLabWorkspace.Tests.ps1"]
+    },
+    {
       "id": "product-project-setup",
       "owner": "existing registry setup and lifecycle owners",
       "gate": "targeted",
