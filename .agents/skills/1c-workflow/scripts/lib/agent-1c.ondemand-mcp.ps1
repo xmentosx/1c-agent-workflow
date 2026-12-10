@@ -2399,8 +2399,14 @@ function Invoke-ItlOnDemandBackendBroker {
     } elseif ($Operation -eq "execution-plan") {
         $previousServicePlan = $(if ($null -ne $invocation) { $invocation.plan.servicePlan } else { $null })
         $executionPlan = Get-ItlOnDemandExecutionPlan -Family $Family -InstanceId $InstanceId -AuxiliaryContour $AuxiliaryContour -PreviousServicePlan $previousServicePlan
-        . (Join-Path $PSScriptRoot '../../../itl-remote-runner/scripts/PythonRuntime.ps1')
-        $executionPlan.python = Resolve-ItlPythonExecutable -Python $executionPlan.python
+        if ($null -eq $invocation) {
+            . (Join-Path $PSScriptRoot '../../../itl-remote-runner/scripts/PythonRuntime.ps1')
+            $executionPlan.python = Resolve-ItlPythonExecutable -Python $executionPlan.python
+        } else {
+            # The caller already started the guard with this interpreter.
+            # Re-read database resources without resolving a new launcher.
+            $executionPlan.python = [string]$invocation.plan.python
+        }
         $result = [pscustomobject]@{ schemaVersion = 1; status = 'planned'; family = $Family; instanceId = $InstanceId
             executionGuard = $executionPlan }
     } elseif ($Operation -eq "ensure") {

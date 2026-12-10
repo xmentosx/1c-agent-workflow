@@ -2403,6 +2403,33 @@ Describe 'On-demand execution guard plan' {
         Should -Invoke Start-ItlOnDemandBackendInstance -Times 0
     }
 
+    It 're-reads guard resources without resolving another interpreter for the admitted call' {
+        $reserved = Get-ItlOnDemandExecutionPlan -Family roctup -InstanceId $instanceId
+        $reserved.python = Join-Path $root 'started guard/python.exe'
+        $primary.devBranchInfoBasePath = Join-Path $root 'новая база'
+        Mock Get-Setting {
+            param($EnvName, $ConfigName, $Default)
+            switch ($EnvName) {
+                'ITL_EXECUTION_GUARD_ROOT' { $guardRoot }
+                'ITL_EXECUTION_GUARD_PYTHON' { Join-Path $root 'missing interpreter.exe' }
+                default { $Default }
+            }
+        }
+        $savedInvocation = $env:ITL_EXECUTION_INVOCATION
+        try {
+            $env:ITL_EXECUTION_INVOCATION = ''
+            { Invoke-ItlOnDemandBackendBroker -Operation execution-plan -Family roctup -InstanceId $instanceId } | Should -Throw
+
+            $env:ITL_EXECUTION_INVOCATION = @{ schemaVersion=2; context=@{ id='test' }; plan=$reserved } | ConvertTo-Json -Depth 10 -Compress
+            $line = Invoke-ItlOnDemandBackendBroker -Operation execution-plan -Family roctup -InstanceId $instanceId
+            $plan = ($line.Substring('ITL_ONDEMAND_RESULT='.Length) | ConvertFrom-Json).executionGuard
+            $plan.python | Should -Be $reserved.python
+            $plan.targetBase.path | Should -Be $primary.devBranchInfoBasePath
+            $plan.bases[0].path | Should -Be $primary.devBranchInfoBasePath
+            Should -Invoke Start-ItlOnDemandBackendInstance -Times 0
+        } finally { $env:ITL_EXECUTION_INVOCATION = $savedInvocation }
+    }
+
     It 'emits the primary CFE failure and Unicode log on the existing broker channel' {
         $log = Join-Path $root 'Журнал применения клиентского расширения.log'
         Mock Read-ItlOnDemandExecutionInvocation { $null }
