@@ -719,7 +719,10 @@ them read-only from the existing run records. A change to registration,
 publication, gates, selection or reuse states which target it moves and quotes
 that report before and after; a new barrier or stage is accepted only with such
 evidence. Safety, verification and evidence contracts above are not traded for
-these targets.
+these targets. The report also shows the recorded gate time for trees without
+a passed Release, first-pass qualifications and the age and last failed stage
+of the current checkpoint. These are local observations. Verified remote branch
+completion times are outside the gate run records.
 
 Test classification is an executable-verification prerequisite, not a runtime
 diagnostic. A normal check stops before launching 1C when Vanessa or YAxUnit

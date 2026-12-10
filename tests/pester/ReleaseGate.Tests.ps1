@@ -73,6 +73,35 @@ Describe "Release gate scripts" {
         Test-PublishedDevelopQualification | Should -BeFalse
     }
 
+    It 'rejects missing Develop evidence on the Release entry path before any fixture operation' {
+        $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $RepoRoot 'scripts/check.ps1'), [ref]$null, [ref]$null)
+        $owner = $ast.Find({
+            param($node)
+            $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Test-DevelopQualification'
+        }, $true)
+        . ([scriptblock]::Create($owner.Extent.Text))
+        $firstFixture = $ast.Find({
+            param($node)
+            $node -is [Management.Automation.Language.CommandAst] -and $node.GetCommandName() -eq 'Invoke-GateStage' -and
+            $node.CommandElements[2].Extent.Text -eq "'qualification-fixture-inputs'"
+        }, $true)
+        $precheck = $ast.Find({
+            param($node)
+            $node -is [Management.Automation.Language.CommandAst] -and $node.GetCommandName() -eq 'Invoke-GateStage' -and
+            $node.CommandElements[2].Extent.Text -eq "'release-stored-qualification'"
+        }, $true)
+        $precheck | Should -Not -BeNullOrEmpty
+        $precheck.Extent.EndOffset | Should -BeLessThan $firstFixture.Extent.StartOffset
+        $effectiveMode = 'Release'
+        $commit = 'a' * 40
+        $tree = 'b' * 40
+        $developQualificationFullPath = Join-Path $TestDrive 'missing develop.json'
+        $qualificationFullPath = Join-Path $TestDrive 'full.json'
+        New-Item -ItemType File -Path $qualificationFullPath | Out-Null
+        function Invoke-GateStage { param($Name,$Reason,$Body) & $Body }
+        { & ([scriptblock]::Create($precheck.Extent.Text)) } | Should -Throw '*DEVELOP_PROOF_MISSING*'
+    }
+
     It 'validates the Release capsule once via Prepare and retains both captures in Develop' {
         $tokens = $null; $errors = $null
         $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $RepoRoot 'scripts/check.ps1'), [ref]$tokens, [ref]$errors)
