@@ -13,7 +13,7 @@ function New-Pm5Button {
 function Show-Pm5SetupDialog {
     param([Windows.Forms.Form]$Owner,[string]$Origin,[string]$RuntimeRoot,[string]$Platform,[string]$DefaultCatalog,[switch]$Smoke)
     $dialog = [Windows.Forms.Form]::new()
-    $dialog.Text = 'Развернуть рабочее место PM5'
+    $dialog.Text = 'Развернуть локальный проект 1С'
     $dialog.StartPosition = 'CenterParent'
     $dialog.ClientSize = [Drawing.Size]::new(720,455)
     $dialog.MinimizeBox = $false
@@ -29,10 +29,13 @@ function Show-Pm5SetupDialog {
     $user = [Environment]::UserName -replace '[^a-zA-Z0-9._-]','-'
     $pin = ''
     try { $pin = Invoke-Pm5Git $RuntimeRoot @('rev-parse','HEAD') } catch { }
+    if (-not $Origin -and $DefaultCatalog) {
+        $Origin = (Get-Content -Raw -Encoding UTF8 -LiteralPath $DefaultCatalog | ConvertFrom-Json).origin
+    }
     $fields = @(
-        @{key='Name';label='Рабочее место';value='PM5 КОРП'},
+        @{key='Name';label='Название проекта';value=''},
         @{key='Origin';label='Репозиторий GitLab';value=$Origin},
-        @{key='Branch';label='Рабочая ветка';value=('codex/pm5-' + $user.ToLowerInvariant())},
+        @{key='Branch';label='Рабочая ветка';value=('dev/' + $user.ToLowerInvariant())},
         @{key='SourceKind';label='Источник данных';options=@('Демобаза проекта','Тестовый снимок','Файловая ИБ','Файл DT')},
         @{key='SourcePath';label='Папка ИБ или DT';value='';browse='seed'},
         @{key='CatalogPath';label='Каталог снимков JSON';value=$DefaultCatalog;browse='file'},
@@ -54,7 +57,7 @@ function Show-Pm5SetupDialog {
             $input = [Windows.Forms.ComboBox]::new()
             $input.DropDownStyle = 'DropDownList'
             $input.Items.AddRange($field.options)
-            $input.SelectedIndex = 0
+            $input.SelectedIndex = if ($DefaultCatalog) { 0 } else { 2 }
         } else {
             $input = [Windows.Forms.TextBox]::new()
             $input.Text = $field.value
@@ -100,7 +103,10 @@ function Show-Pm5SetupDialog {
     try {
         if ($Smoke) {
             $dialog.CreateControl()
-            return [pscustomobject]@{title=$dialog.Text;fields=[string[]]$controls.Keys;sourceTypes=@($controls.SourceKind.Items)}
+            return [pscustomobject]@{
+                title=$dialog.Text; fields=[string[]]$controls.Keys; sourceTypes=@($controls.SourceKind.Items)
+                projectName=$controls.Name.Text; origin=$controls.Origin.Text; branch=$controls.Branch.Text
+            }
         }
         if ($dialog.ShowDialog($Owner) -ne 'OK') { return }
         $result = @{
@@ -118,11 +124,21 @@ function Start-Pm5WorkspaceChild {
         $parts += '-' + $key
         $parts += "'" + ([string]$Parameters[$key]).Replace("'","''") + "'"
     }
-    $command = '[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); try {' +
-        ($parts -join ' ') + '; exit 0 } catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }'
+    # Write text directly so Windows PowerShell does not serialize host and warning records.
+    $command = @(
+        '[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)'
+        '$ProgressPreference = "SilentlyContinue"'
+        'try {'
+        (($parts -join ' ') + ' *>&1 | ForEach-Object {')
+        '    if ($_ -is [Management.Automation.WarningRecord]) { [Console]::WriteLine("Предупреждение — " + $_.Message) }'
+        '    else { [Console]::WriteLine([string]$_) }'
+        '}'
+        'exit 0'
+        '} catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }'
+    ) -join [Environment]::NewLine
     $info = [Diagnostics.ProcessStartInfo]::new()
     $info.FileName = Join-Path $PSHOME $(if ($PSVersionTable.PSEdition -eq 'Desktop') { 'powershell.exe' } else { 'pwsh.exe' })
-    $info.Arguments = '-NoProfile -EncodedCommand ' + [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+    $info.Arguments = '-NoProfile -OutputFormat Text -EncodedCommand ' + [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
     $info.UseShellExecute = $false
     $info.CreateNoWindow = $true
     $info.RedirectStandardOutput = $true
@@ -138,55 +154,93 @@ function Show-Pm5WorkspaceWindow {
     Add-Type -AssemblyName System.Windows.Forms,System.Drawing
     [Windows.Forms.Application]::EnableVisualStyles()
     $form = [Windows.Forms.Form]::new()
-    $form.Text = 'Рабочие места PM5'
+    $form.Text = 'Локальные проекты 1С'
     $form.StartPosition = 'CenterScreen'
-    $form.ClientSize = [Drawing.Size]::new(980,650)
-    $form.MinimumSize = [Drawing.Size]::new(860,610)
+    $form.ClientSize = [Drawing.Size]::new(980,690)
+    $form.MinimumSize = [Drawing.Size]::new(860,640)
     $form.Font = [Drawing.Font]::new('Segoe UI',10)
     $grid = [Windows.Forms.TableLayoutPanel]::new()
     $grid.Dock = 'Fill'
     $grid.Padding = [Windows.Forms.Padding]::new(18)
     $grid.ColumnCount = 1
-    $grid.RowCount = 5
-    foreach ($height in @(44,46,99,93)) { $null = $grid.RowStyles.Add([Windows.Forms.RowStyle]::new('Absolute',$height)) }
+    $grid.RowCount = 4
+    foreach ($height in @(44,238,105)) { $null = $grid.RowStyles.Add([Windows.Forms.RowStyle]::new('Absolute',$height)) }
     $null = $grid.RowStyles.Add([Windows.Forms.RowStyle]::new('Percent',100))
     $form.Controls.Add($grid)
-    $title = [Windows.Forms.Label]::new()
-    $title.Text = 'Рабочие места PM5'
-    $title.Font = [Drawing.Font]::new('Segoe UI Semibold',18)
-    $title.AutoSize = $true
-    $grid.Controls.Add($title,0,0)
     $selector = [Windows.Forms.TableLayoutPanel]::new()
     $selector.Dock = 'Fill'
-    $selector.ColumnCount = 3
+    $selector.ColumnCount = 4
+    $null = $selector.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Absolute',84))
     $null = $selector.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Percent',100))
     $null = $selector.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Absolute',115))
     $null = $selector.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Absolute',140))
     $list = [Windows.Forms.ComboBox]::new()
     $list.Dock = 'Top'
     $list.DropDownStyle = 'DropDownList'
-    $list.AccessibleName = 'Зарегистрированные рабочие места'
-    $selector.Controls.Add($list,0,0)
-    $refresh = New-Pm5Button 'Обновить список' 'List'
+    $list.AccessibleName = 'Локальные проекты 1С'
+    $selectorLabel = [Windows.Forms.Label]::new()
+    $selectorLabel.Text = 'Проект'
+    $selectorLabel.Dock = 'Fill'
+    $selectorLabel.TextAlign = 'MiddleLeft'
+    $selector.Controls.Add($selectorLabel,0,0)
+    $selector.Controls.Add($list,1,0)
+    $refresh = New-Pm5Button 'Обновить' 'List'
     $create = New-Pm5Button 'Развернуть…' 'Setup'
-    $selector.Controls.Add($refresh,1,0)
-    $selector.Controls.Add($create,2,0)
-    $grid.Controls.Add($selector,0,1)
-    $summary = [Windows.Forms.Label]::new()
-    $summary.Dock = 'Fill'
-    $summary.AutoEllipsis = $true
-    $summary.AccessibleName = 'Состояние и версии рабочего места'
-    $grid.Controls.Add($summary,0,2)
+    $selector.Controls.Add($refresh,2,0)
+    $selector.Controls.Add($create,3,0)
+    $grid.Controls.Add($selector,0,0)
+
+    $details = [Windows.Forms.TableLayoutPanel]::new()
+    $details.Dock = 'Fill'
+    $details.Padding = [Windows.Forms.Padding]::new(8,4,8,2)
+    $details.BackColor = [Drawing.SystemColors]::Window
+    $details.ColumnCount = 2
+    $null = $details.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Absolute',200))
+    $null = $details.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Percent',100))
+    $fieldLabels = [ordered]@{
+        state='Состояние'; branch='Ветка Git'; infobase='Папка ИБ'; git='Коммит Git'; database='Коммит ИБ'
+        workflow='Установленный ITL'; pinned='Закреплённый ITL'; source='Исходные данные'
+    }
+    $values = [ordered]@{}
+    $row = 0
+    foreach ($key in $fieldLabels.Keys) {
+        $null = $details.RowStyles.Add([Windows.Forms.RowStyle]::new('Absolute',28))
+        $label = [Windows.Forms.Label]::new()
+        $label.Text = $fieldLabels[$key]
+        $label.TextAlign = 'MiddleLeft'
+        $label.Dock = 'Fill'
+        $details.Controls.Add($label,0,$row)
+        $value = [Windows.Forms.TextBox]::new()
+        $value.Dock = 'Fill'
+        $value.Margin = [Windows.Forms.Padding]::new(3,4,3,0)
+        $value.ReadOnly = $true
+        $value.BorderStyle = 'None'
+        $value.BackColor = $details.BackColor
+        $value.AccessibleName = $label.Text
+        $details.Controls.Add($value,1,$row)
+        $values[$key] = $value
+        $row++
+    }
+    $grid.Controls.Add($details,0,1)
     $operations = [Windows.Forms.FlowLayoutPanel]::new()
     $operations.Dock = 'Fill'
-    $grid.Controls.Add($operations,0,3)
+    $grid.Controls.Add($operations,0,2)
     $buttons = @($refresh,$create)
+    $tips = [Windows.Forms.ToolTip]::new()
+    $diffDescription = 'Файлы конфигурации в src/cf сравниваются с последним локальным коммитом (HEAD). Правки в ИБ появятся здесь после выгрузки XML.'
+    $actionDescriptions = @{
+        Diff=$diffDescription
+        Push='Отправляет локальные коммиты в выбранную рабочую ветку GitLab.'
+        GitLab='Открывает страницу проекта GitLab.'
+        MergeRequest='Открывает в GitLab форму запроса на слияние выбранной ветки. Слияние выполняется в GitLab.'
+    }
     foreach ($item in @(
         @('Получить из GitLab','Receive'),@('Загрузить в ИБ','Load'),@('Конфигуратор','Designer'),
-        @('Выгрузить XML','Export'),@('Посмотреть diff','Diff'),@('Коммит…','Commit'),@('Отправить ветку','Push'),
-        @('Открыть GitLab','GitLab'),@('Открыть папку','Folder'),@('Восстановить','Recover')
+        @('Выгрузить XML','Export'),@('Сравнить XML с коммитом','Diff'),@('Коммит…','Commit'),@('Отправить ветку','Push'),
+        @('Проект в GitLab','GitLab'),@('Новый merge request…','MergeRequest'),@('Открыть папку','Folder'),@('Восстановить','Recover')
     )) {
         $button = New-Pm5Button $item[0] $item[1]
+        if ($actionDescriptions[$item[1]]) { $tips.SetToolTip($button,$actionDescriptions[$item[1]]) }
         $operations.Controls.Add($button)
         $buttons += $button
     }
@@ -198,13 +252,13 @@ function Show-Pm5WorkspaceWindow {
     $log.WordWrap = $false
     $log.Font = [Drawing.Font]::new('Consolas',10)
     $log.AccessibleName = 'Журнал операций'
-    $grid.Controls.Add($log,0,4)
+    $grid.Controls.Add($log,0,3)
     $timer = [Windows.Forms.Timer]::new()
     $timer.Interval = 250
     $state = @{ child=$null; installed=@(); timer=$timer; started=[datetime]::MinValue; operation='' }
     $operationNames = @{
         Setup='Развёртывание';Receive='Получение обновлений';Load='Загрузка в ИБ';Designer='Конфигуратор'
-        Export='Выгрузка XML';Diff='Разница XML';Commit='Коммит';Push='Отправка ветки';Recover='Восстановление'
+        Export='Выгрузка XML';Diff='Сравнение XML с последним локальным коммитом';Commit='Коммит';Push='Отправка ветки';Recover='Восстановление'
     }
 
     function Update-Pm5WindowState {
@@ -212,19 +266,25 @@ function Show-Pm5WorkspaceWindow {
         $installed = $state.installed
         $item = if ($selectedIndex -ge 0 -and $selectedIndex -lt $installed.Count) { $installed[$selectedIndex] }
         $status = if ($item) { Get-Pm5WorkspaceStatus $item }
-        $summary.Text = if ($status) {
-            $phase = if ($status.busy) { 'Выполняется операция' } else {
+        foreach ($value in $values.Values) { $value.Text = '' }
+        if ($status) {
+            $values.state.Text = if ($status.busy) { 'Выполняется операция' } else {
                 @{ready='Готово';preparing='Развёртывание прервано';loading='Незавершённая загрузка';exporting='Незавершённая выгрузка'}[$status.phase]
             }
-            @('Ветка ' + $status.branch + '   |   ' + $phase + $(if($status.dirty){'   |   Есть изменения Git'}),
-              'Git ' + $status.head + '   |   ИБ ' + $status.loadedSha,
-              'ITL ' + $status.installedWorkflow + '   |   Закрепление ' + $status.pinnedWorkflow,
-              'ИБ ' + $status.infobase + $(if($item.seedVersion){'   |   Снимок ' + $item.seedVersion + ', ' + $item.seedDate})) -join [Environment]::NewLine
-        } else { 'Разверните проект из демобазы, тестового снимка, файловой ИБ или DT.' }
+            if ($status.dirty) { $values.state.Text += ' · Есть незакоммиченные правки' }
+            $values.branch.Text = $status.branch
+            $values.infobase.Text = $status.infobase
+            $values.git.Text = $status.head
+            $values.database.Text = $status.loadedSha
+            $values.workflow.Text = $status.installedWorkflow
+            $values.pinned.Text = $status.pinnedWorkflow
+            $values.source.Text = @{File='Файловая ИБ';Dt='Файл DT';Demo='Демобаза';Test='Тестовый снимок'}[[string]$item.sourceKind]
+            if ($item.seedVersion) { $values.source.Text += ' · ' + $item.seedVersion + ', ' + $item.seedDate }
+        } else { $values.state.Text = 'Нет развёрнутых проектов' }
         foreach ($button in $buttons) {
             $button.Enabled = -not $state.child -and (
                 $button.Tag -in @('List','Setup') -or
-                ($item -and (($button.Tag -in @('Folder','GitLab')) -or
+                ($item -and (($button.Tag -in @('Folder','GitLab','MergeRequest')) -or
                 ($button.Tag -eq 'Recover' -and $item.pending) -or
                 ($button.Tag -ne 'Recover' -and $item.phase -eq 'ready')))
             )
@@ -266,10 +326,8 @@ function Show-Pm5WorkspaceWindow {
                     if ($list.SelectedIndex -lt 0) { return }
                     $selected = $state.installed[$list.SelectedIndex]
                     if ($operation -eq 'Folder') { [Diagnostics.Process]::Start('explorer.exe',('"' + (Join-Path $selected.path 'src') + '"')) | Out-Null; return }
-                    if ($operation -eq 'GitLab') {
-                        $project = (Get-Pm5RepositoryUrl $selected.origin) -replace '\.git$',''
-                        $url = $project + '/-/merge_requests/new?merge_request%5Bsource_branch%5D=' + [Uri]::EscapeDataString($selected.branch)
-                        Start-Process $url
+                    if ($operation -in @('GitLab','MergeRequest')) {
+                        Start-Process (Get-Pm5GitLabPage -Workspace $selected -NewMergeRequest:($operation -eq 'MergeRequest'))
                         return
                     }
                     $input.WorkspaceId=$selected.id
@@ -300,7 +358,14 @@ function Show-Pm5WorkspaceWindow {
         $state.child = $null
         try {
             $status = if ($child.process.ExitCode) { 'Ошибка операции' } else { 'Операция завершена' }
-            $log.Text = @($status,$child.output.GetAwaiter().GetResult(),$child.errors.GetAwaiter().GetResult()) -join [Environment]::NewLine
+            $output = $child.output.GetAwaiter().GetResult()
+            $errors = $child.errors.GetAwaiter().GetResult()
+            if ($state.operation -eq 'Diff') {
+                $status = $diffDescription
+                if ($child.process.ExitCode) { $status += [Environment]::NewLine + 'Ошибка сравнения' }
+                elseif (-not $output.Trim()) { $output = 'Незакоммиченных изменений в src/cf нет.' }
+            }
+            $log.Text = @($status,$output,$errors) -join [Environment]::NewLine
         } finally { $child.process.Dispose() }
         Update-Pm5WorkspaceList
     })
@@ -323,11 +388,18 @@ function Show-Pm5WorkspaceWindow {
                 try {
                     if (-not $probe.process.WaitForExit(15000) -or $probe.process.ExitCode) { throw 'Проверка запуска команды панели не завершилась успешно.' }
                     $reply = $probe.output.GetAwaiter().GetResult() | ConvertFrom-Json
-                    if ($reply.id -cne $selected.id -or $reply.directory -cne $selected.path) { throw 'Команда панели изменила путь рабочего места.' }
+                    if ($reply.id -cne $selected.id -or $reply.directory -cne $selected.path) { throw 'Команда панели изменила путь проекта.' }
                     $childTransport = $true
                 } finally { $probe.process.Dispose() }
             }
-            [pscustomobject]@{form=$form.Text;workspaces=$list.Items.Count;selection=$summary.Text;setup=$setup;childTransport=$childTransport;buttons=@($buttons | ForEach-Object Tag)} | ConvertTo-Json -Depth 5
+            $fields = [ordered]@{}
+            foreach ($key in $fieldLabels.Keys) { $fields[$fieldLabels[$key]] = $values[$key].Text }
+            [pscustomobject]@{
+                form=$form.Text; workspaces=$list.Items.Count
+                selection=($fields.GetEnumerator() | ForEach-Object { $_.Key + ' ' + $_.Value }) -join [Environment]::NewLine
+                details=$fields; setup=$setup; childTransport=$childTransport; buttons=@($buttons | ForEach-Object Tag)
+                labels=@($buttons | ForEach-Object Text); diffDescription=$diffDescription
+            } | ConvertTo-Json -Depth 5
         } else { $null = $form.ShowDialog() }
-    } finally { $timer.Dispose(); $form.Dispose() }
+    } finally { $timer.Dispose(); $tips.Dispose(); $form.Dispose() }
 }
