@@ -148,7 +148,7 @@ function Add-StageResult {
     param(
         [string]$Name,
         [string]$Status,
-        [ValidateSet("executed", "reused", "skipped", "infrastructure-retried-once")][string]$Execution,
+        [ValidateSet("executed", "reused", "skipped", "infrastructure-retried-once", "speculative")][string]$Execution,
         [string]$Reason,
         [string]$Detail,
         [datetime]$StartedAt,
@@ -902,73 +902,125 @@ function Test-WorkflowQualification {
 
 
 function Test-DevelopQualification {
-    param([string]$Commit, [string]$Tree, [object]$FullProof = $null, [string]$ExpectedIdentitySha256 = "", [string]$ExpectedStandStateSha256 = "")
-    if (-not (Test-Path -LiteralPath $developQualificationFullPath -PathType Leaf) -or -not (Test-Path -LiteralPath $qualificationFullPath -PathType Leaf)) { return $null }
+    param([string]$Commit, [string]$Tree, [object]$FullProof = $null, [string]$ExpectedIdentitySha256 = "",
+        [string]$ExpectedStandStateSha256 = "", [switch]$StoredProofOnly, [ref]$RejectionReason)
+    if ($RejectionReason) { $RejectionReason.Value = '' }
     try {
+        if (-not (Test-Path -LiteralPath $developQualificationFullPath -PathType Leaf)) {
+            throw "DEVELOP_PROOF_MISSING: '$developQualificationFullPath'."
+        }
+        if (-not (Test-Path -LiteralPath $qualificationFullPath -PathType Leaf)) {
+            throw "DEVELOP_PROOF_STATIC_MISSING: '$qualificationFullPath'."
+        }
         $qualification = Get-Content -LiteralPath $developQualificationFullPath -Raw -Encoding UTF8 | ConvertFrom-Json
-        if ([int]$qualification.schemaVersion -notin @(1, 2, 3, 4) -or [string]$qualification.kind -ne "itl-workflow-develop-qualification" -or [string]$qualification.status -ne "passed") { return $null }
-        if ([int]$qualification.schemaVersion -ge 2 -and $qualification.PSObject.Properties["continuation"] -and -not (Test-RecordedWorkflowContinuation -Record $qualification.continuation -Commit ([string]$qualification.repository.commit) -Tree ([string]$qualification.repository.tree))) { return $null }
+        if ([int]$qualification.schemaVersion -notin @(1, 2, 3, 4) -or [string]$qualification.kind -ne "itl-workflow-develop-qualification" -or [string]$qualification.status -ne "passed") {
+            throw 'DEVELOP_PROOF_INVALID: unsupported or failed Develop record.'
+        }
+        if ([int]$qualification.schemaVersion -ge 2 -and $qualification.PSObject.Properties["continuation"] -and -not (Test-RecordedWorkflowContinuation -Record $qualification.continuation -Commit ([string]$qualification.repository.commit) -Tree ([string]$qualification.repository.tree))) {
+            throw 'DEVELOP_PROOF_CONTINUATION_INVALID: the saved Targeted continuation does not validate.'
+        }
         $reuseKind = Get-WorkflowQualificationReuseKind -RepositoryRoot $repoRoot -SchemaVersion 2 -QualifiedCommit ([string]$qualification.repository.commit) -EvidenceCommit ([string]$qualification.repository.evidenceCommit) -QualifiedTree ([string]$qualification.repository.tree) -CurrentCommit $Commit -CurrentTree $Tree
         $continuation = $null
         if (-not $reuseKind) {
             $continuation = Get-WorkflowContinuationProof -RepositoryRoot $repoRoot -QualifiedCommit ([string]$qualification.repository.commit) -CurrentCommit $Commit -CurrentTree $Tree
-            if (-not $continuation -or @($continuation.scopes) -contains "develop") { return $null }
+            if (-not $continuation -or @($continuation.scopes) -contains "develop") {
+                throw "DEVELOP_PROOF_CANDIDATE_CHANGED: saved commit '$($qualification.repository.commit)' is not qualified for '$Commit'."
+            }
             $journeyPlan = Resolve-DevelopE2EJourneyPlan -RepositoryRoot $repoRoot -ChangedPath @($continuation.paths) -Catalog $qualityCatalog
-            if (@($journeyPlan.journeys).Count -gt 0) { return $null }
+            if (@($journeyPlan.journeys).Count -gt 0) {
+                throw 'DEVELOP_PROOF_CANDIDATE_CHANGED: the continuation requires Develop journeys.'
+            }
             $reuseKind = "targeted-continuation"
         }
-        $currentFullHash = (Get-FileHash -LiteralPath $qualificationFullPath -Algorithm SHA256).Hash.ToLowerInvariant()
-        if ($currentFullHash -ne ([string]$qualification.fullQualificationSha256).ToLowerInvariant()) {
-            if (-not $FullProof -or [string]$FullProof.qualification.repository.commit -ne [string]$qualification.repository.commit -or [string]$FullProof.qualification.repository.tree -ne [string]$qualification.repository.tree) { return $null }
+        if (-not $StoredProofOnly) {
+            $currentFullHash = (Get-FileHash -LiteralPath $qualificationFullPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($currentFullHash -ne ([string]$qualification.fullQualificationSha256).ToLowerInvariant() -and
+                (-not $FullProof -or [string]$FullProof.qualification.repository.commit -ne [string]$qualification.repository.commit -or
+                [string]$FullProof.qualification.repository.tree -ne [string]$qualification.repository.tree)) {
+                throw "DEVELOP_PROOF_STATIC_BINDING_CHANGED: '$qualificationFullPath' differs from the saved Develop binding."
+            }
         }
         $reportPath = if ([IO.Path]::IsPathRooted([string]$qualification.e2e.path)) { [string]$qualification.e2e.path } else { Join-Path $repoRoot ([string]$qualification.e2e.path).Replace('/', '\') }
-        if (-not (Test-Path -LiteralPath $reportPath -PathType Leaf)) { return $null }
-        if ((Get-FileHash -LiteralPath $reportPath -Algorithm SHA256).Hash.ToLowerInvariant() -ne ([string]$qualification.e2e.sha256).ToLowerInvariant()) { return $null }
+        if (-not (Test-Path -LiteralPath $reportPath -PathType Leaf) -or
+            (Get-FileHash -LiteralPath $reportPath -Algorithm SHA256).Hash.ToLowerInvariant() -ne ([string]$qualification.e2e.sha256).ToLowerInvariant()) {
+            throw "DEVELOP_PROOF_REPORT_INVALID: missing report or mismatched SHA-256 at '$reportPath'."
+        }
         if ([int]$qualification.schemaVersion -ge 3) {
-            if ([string]$qualification.identitySha256 -notmatch '^[a-f0-9]{64}$' -or -not $qualification.PSObject.Properties["journeys"] -or
-                ($ExpectedIdentitySha256 -and [string]$qualification.identitySha256 -ne $ExpectedIdentitySha256)) { return $null }
+            if ([string]$qualification.identitySha256 -notmatch '^[a-f0-9]{64}$' -or -not $qualification.PSObject.Properties["journeys"]) {
+                throw 'DEVELOP_PROOF_INVALID: the runtime fingerprint or journey inventory is missing.'
+            }
+            if ($ExpectedIdentitySha256 -and [string]$qualification.identitySha256 -ne $ExpectedIdentitySha256) {
+                throw "DEVELOP_PROOF_RUNTIME_CHANGED: saved fingerprint '$($qualification.identitySha256)', current '$ExpectedIdentitySha256'."
+            }
             $requiredJourneys = @("upgrade", "fresh")
             if ([int]$qualification.schemaVersion -eq 4) {
-                if (-not $qualification.PSObject.Properties["plan"] -or [string]$qualification.plan.kind -ne "itl-develop-e2e-journey-plan") { return $null }
+                if (-not $qualification.PSObject.Properties["plan"] -or [string]$qualification.plan.kind -ne "itl-develop-e2e-journey-plan") { throw 'DEVELOP_PROOF_PLAN_INVALID: missing journey plan.' }
                 $report = Get-Content -LiteralPath $reportPath -Raw -Encoding UTF8 | ConvertFrom-Json
                 if ([string]$report.kind -ne "itl-develop-e2e-combined" -or [string]$report.status -ne "passed" -or
                     [string]$report.candidate.tree -ne $Tree -or
-                    (Get-DevelopE2ECanonicalJsonSha256 -Value $report.plan) -ne (Get-DevelopE2ECanonicalJsonSha256 -Value $qualification.plan)) { return $null }
+                    (Get-DevelopE2ECanonicalJsonSha256 -Value $report.plan) -ne (Get-DevelopE2ECanonicalJsonSha256 -Value $qualification.plan)) { throw "DEVELOP_PROOF_PLAN_INVALID: report '$reportPath' does not match the candidate and saved plan." }
                 $requiredJourneys = @($qualification.journeys.PSObject.Properties | ForEach-Object { [string]$_.Name })
                 $plannedJourneys = @($qualification.plan.journeys)
-                if (@($plannedJourneys | Select-Object -Unique).Count -ne $plannedJourneys.Count) { return $null }
+                if (@($plannedJourneys | Select-Object -Unique).Count -ne $plannedJourneys.Count) { throw 'DEVELOP_PROOF_PLAN_INVALID: duplicate journey in the plan.' }
                 foreach ($plannedJourney in $plannedJourneys) {
-                    if ($plannedJourney -notin @("upgrade", "fresh") -or $plannedJourney -notin $requiredJourneys) { return $null }
+                    if ($plannedJourney -notin @("upgrade", "fresh") -or $plannedJourney -notin $requiredJourneys) {
+                        throw "DEVELOP_PROOF_PLAN_INVALID: unknown or missing planned journey '$plannedJourney'."
+                    }
                 }
             }
             foreach ($journey in $requiredJourneys) {
-                if ($journey -notin @("upgrade", "fresh")) { return $null }
+                if ($journey -notin @("upgrade", "fresh")) { throw "DEVELOP_PROOF_PLAN_INVALID: unknown recorded journey '$journey'." }
                 $property = $qualification.journeys.PSObject.Properties[$journey]
                 $record = if ($property) { $property.Value } else { $null }
-                if (-not $record -or [string]$record.evidenceCommit -notmatch '^[a-f0-9]{40}$' -or [string]$record.evidenceTree -notmatch '^[a-f0-9]{40}$') { return $null }
+                if (-not $record -or [string]$record.evidenceCommit -notmatch '^[a-f0-9]{40}$' -or [string]$record.evidenceTree -notmatch '^[a-f0-9]{40}$') {
+                    throw "DEVELOP_PROOF_ROUTE_INVALID: missing evidence identity for '$journey'."
+                }
                 $journeyPath = if ([IO.Path]::IsPathRooted([string]$record.path)) { [string]$record.path } else { Join-Path $repoRoot ([string]$record.path).Replace('/', '\') }
                 $continued = [string]$record.execution -eq "continued"
+                if (-not (Test-Path -LiteralPath $journeyPath -PathType Leaf) -or
+                    (Get-FileHash -LiteralPath $journeyPath -Algorithm SHA256).Hash.ToLowerInvariant() -ne ([string]$record.sha256).ToLowerInvariant()) {
+                    throw "DEVELOP_PROOF_ROUTE_INVALID: '$journey' report is missing or its SHA-256 changed at '$journeyPath'."
+                }
+                if ([int]$qualification.schemaVersion -eq 4 -and $journey -notin $plannedJourneys -and -not $continued) {
+                    throw "DEVELOP_PROOF_PLAN_INVALID: '$journey' is outside the plan and has no continuation."
+                }
+                $routeIdentitySha256 = if ($continued) { [string]$record.identitySha256 } else { [string]$qualification.identitySha256 }
+                if ($continued -and ($routeIdentitySha256 -notmatch '^[a-f0-9]{64}$' -or [string]$record.standStateSha256 -notmatch '^[a-f0-9]{64}$')) {
+                    throw "DEVELOP_PROOF_ROUTE_INVALID: continuation fingerprints are missing for '$journey'."
+                }
+                $routeReport = Get-Content -LiteralPath $journeyPath -Raw -Encoding UTF8 | ConvertFrom-Json
+                if ([string]$routeReport.identitySha256 -cne $routeIdentitySha256) {
+                    throw "DEVELOP_PROOF_ROUTE_INVALID: '$journey' report fingerprint does not match '$journeyPath'."
+                }
+                if ($StoredProofOnly) { continue }
+
                 if ($record.PSObject.Properties['inputIdentity'] -and $record.inputIdentity) {
                     $rulesRoot = if ($aiRulesRelease -and $aiRulesRelease.PSObject.Properties['sourceRoot']) { [string]$aiRulesRelease.sourceRoot } else { $resolvedAiRulesSource }
                     $currentInputs = Get-DevelopE2EInputIdentity -RepositoryRoot $repoRoot -Journey $journey -Catalog $qualityCatalog -ProjectRoot $E2EProjectRoot -AiRulesSource $rulesRoot -AgentTarget $AgentTarget -ArtifactBinding $script:sourceE2EArtifactBinding -FreshProjectsRoot ([string](Get-Variable -Name FreshProjectsRoot -ValueOnly -ErrorAction SilentlyContinue))
                     if (-not $currentInputs -or [string]$currentInputs.fingerprint -cne [string]$record.inputIdentity.fingerprint -or
                         (Get-DevelopE2ECanonicalJsonSha256 -Value $record.inputIdentity.inventory) -cne [string]$record.inputIdentity.fingerprint -or
-                        ($continued -and -not (Test-RecordedWorkflowContinuation -Record $record.continuation -Commit $Commit -Tree $Tree))) { return $null }
+                        ($continued -and -not (Test-RecordedWorkflowContinuation -Record $record.continuation -Commit $Commit -Tree $Tree))) {
+                        throw "DEVELOP_PROOF_ROUTE_INPUTS_CHANGED: '$journey' inputs or continuation no longer validate."
+                    }
                 }
-                # The writer carries valid baseline routes even when this change requires no new journeys.
-                if ([int]$qualification.schemaVersion -eq 4 -and $journey -notin $plannedJourneys -and -not $continued) { return $null }
-                $routeIdentitySha256 = if ($continued) { [string]$record.identitySha256 } else { [string]$qualification.identitySha256 }
-                if ($continued -and ($routeIdentitySha256 -notmatch '^[a-f0-9]{64}$' -or [string]$record.standStateSha256 -notmatch '^[a-f0-9]{64}$')) { return $null }
                 $routeValid = Test-DevelopE2ERouteReport -Path $journeyPath -Journey $journey -Tree ([string]$record.evidenceTree) -IdentitySha256 $routeIdentitySha256 -StandStateSha256 $ExpectedStandStateSha256
-                if (-not $routeValid) { return $null }
-                if ((Get-FileHash -LiteralPath $journeyPath -Algorithm SHA256).Hash.ToLowerInvariant() -ne ([string]$record.sha256).ToLowerInvariant()) { return $null }
-                $routeReport = Get-Content -LiteralPath $journeyPath -Raw -Encoding UTF8 | ConvertFrom-Json
+                if (-not $routeValid) {
+                    throw "DEVELOP_PROOF_ROUTE_INVALID: '$journey' report '$journeyPath' does not confirm the journey and current stand state '$ExpectedStandStateSha256' (saved '$([string]$routeReport.standStateSha256)')."
+                }
                 $routeInputs = if ($record.PSObject.Properties['inputIdentity']) { $record.inputIdentity } else { $null }
-                if (Test-DevelopE2ENewerJourneyFailure -RepositoryRoot $repoRoot -Report $routeReport -CurrentCommit $Commit -CurrentTree $Tree -InputIdentity $routeInputs) { return $null }
+                if (Test-DevelopE2ENewerJourneyFailure -RepositoryRoot $repoRoot -Report $routeReport -CurrentCommit $Commit -CurrentTree $Tree -InputIdentity $routeInputs) { throw "DEVELOP_PROOF_ROUTE_FAILED_LATER: '$journey' has a newer applicable failure." }
             }
-        } elseif ($ExpectedIdentitySha256) { return $null }
+        } elseif ($ExpectedIdentitySha256 -or $StoredProofOnly) { throw 'DEVELOP_PROOF_INVALID: the record lacks route-aware runtime proof.' }
         return [pscustomobject]@{ qualification = $qualification; reuseKind = $reuseKind; continuation = $continuation }
-    } catch { return $null }
+    } catch {
+        if ($RejectionReason) {
+            $message = $_.Exception.Message
+            $RejectionReason.Value = if ($message -cmatch '^DEVELOP_PROOF_[A-Z_]+:') { $message } else {
+                "DEVELOP_PROOF_INVALID: could not read or validate '$developQualificationFullPath' ($($_.Exception.GetType().Name))."
+            }
+        }
+        return $null
+    }
 }
 
 function Update-DevelopQualificationFullBinding {
@@ -1158,6 +1210,15 @@ try {
         } | Out-Null
     }
 
+    if ($effectiveMode -eq 'Release') {
+        Invoke-GateStage -Name 'release-stored-qualification' -Reason 'reject unusable stored Develop proof before fixture preparation' -Body {
+            $reason = ''
+            if (-not (Test-DevelopQualification -Commit $commit -Tree $tree -StoredProofOnly -RejectionReason ([ref]$reason))) {
+                throw "$reason Restore the exact candidate's evidence or run Develop before retrying Release."
+            }
+        } | Out-Null
+    }
+
     $releaseFixtureRoot = $E2EProjectRoot
     if ($effectiveMode -in @('Develop','Release')) {
         $fixturePlan = if ($effectiveMode -eq 'Develop') { $developPlan } else { $null }
@@ -1253,8 +1314,9 @@ try {
     if ($effectiveMode -eq "Release") {
         $releaseDevelopIdentitySha256 = Get-DevelopE2EIdentitySha256 -ReleaseContext $releaseContext -ForkIdentity $aiRulesRelease -ProjectRoot $E2EProjectRoot -AgentTarget $AgentTarget
         $releaseDevelopStandStateSha256 = Get-DevelopE2EStandStateSha256 -ProjectRoot $E2EProjectRoot
-        $releaseDevelopProof = Test-DevelopQualification -Commit $commit -Tree $tree -FullProof $releaseFullProof -ExpectedIdentitySha256 $releaseDevelopIdentitySha256 -ExpectedStandStateSha256 $releaseDevelopStandStateSha256
-        if (-not $releaseDevelopProof) { throw "Release requires a reusable route-aware Develop qualification with the current runtime identity. Run Develop once before Release." }
+        $developProofRejection = ''
+        $releaseDevelopProof = Test-DevelopQualification -Commit $commit -Tree $tree -FullProof $releaseFullProof -ExpectedIdentitySha256 $releaseDevelopIdentitySha256 -ExpectedStandStateSha256 $releaseDevelopStandStateSha256 -RejectionReason ([ref]$developProofRejection)
+        if (-not $releaseDevelopProof) { throw "$developProofRejection Run Develop for the current stand before retrying Release." }
     }
 
     $reuseQualification = $false

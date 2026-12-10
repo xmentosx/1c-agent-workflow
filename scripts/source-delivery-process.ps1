@@ -1631,8 +1631,7 @@ function Archive-StaleDeliveryOperation {
         }
     }
     $Operation | Add-Member -NotePropertyName recoveredAt -NotePropertyValue ([DateTime]::UtcNow.ToString("o")) -Force
-    $archiveRoot = Join-Path (Get-DeliveryCommonGitDirectory) "itl\operations"; New-Item -ItemType Directory -Force -Path $archiveRoot | Out-Null
-    [IO.File]::WriteAllText((Join-Path $archiveRoot ("$([string]$Operation.id).json")), (($Operation | ConvertTo-Json -Depth 10) + [Environment]::NewLine), [Text.UTF8Encoding]::new($false))
+    Save-DeliveryOperationArchive -Operation $Operation
     Remove-Item -LiteralPath (Get-DeliveryOperationLockPath) -Recurse -Force
 }
 
@@ -1660,6 +1659,50 @@ function Get-DeliveryOperationBlocker {
     if ($lockAge -lt 2) { return "Another delivery operation is acquiring the shared lock." }
     Remove-Item -LiteralPath $lockPath -Recurse -Force
     return ''
+}
+
+function Save-DeliveryOperationArchive {
+    param([Parameter(Mandatory = $true)][object]$Operation)
+    $id = [string]$Operation.id
+    if ($id -cnotmatch '^[a-f0-9]{32}$') { throw 'DELIVERY_OPERATION_ARCHIVE_ID_INVALID' }
+    $archiveRoot = Join-Path (Get-DeliveryCommonGitDirectory) 'itl/operations'
+    New-Item -ItemType Directory -Force -Path $archiveRoot | Out-Null
+    $path = Join-Path $archiveRoot "$id.json"
+    $temporary = "$path.$([guid]::NewGuid().ToString('N')).tmp"
+    [IO.File]::WriteAllText($temporary, (($Operation | ConvertTo-Json -Depth 10) + [Environment]::NewLine), [Text.UTF8Encoding]::new($false))
+    Move-Item -LiteralPath $temporary -Destination $path -Force
+}
+
+function Use-DeliveryPublicationTrace {
+    param([object]$Attempt)
+    $operation = Get-Variable -Name ActiveOperation -Scope Script -ValueOnly -ErrorAction SilentlyContinue
+    if (-not $operation -or -not $operation.PSObject.Properties['publication'] -or -not $Attempt) { return }
+    $publication = $operation.publication
+    $trace = if ($Attempt.PSObject.Properties['publicationTrace']) { $Attempt.publicationTrace }
+    if ($trace -and [string]$trace.id -ceq [string]$publication.trace.id) { return }
+    try {
+        # Old checkpoints have no measured first invocation. Keep new
+        # observations without presenting the recovered start as end-to-end.
+        $publication.trace = if ($trace -and [string]$trace.id -cmatch '^[a-f0-9]{32}$') { $trace } else {
+            [pscustomobject]@{ id = [string]$operation.id; startedAt = $null; action = [string]$operation.action }
+        }
+        Update-DeliveryOperation -Values @{ publication = $publication }
+    } catch { Write-Warning "Publication timing could not bind to the saved attempt: $($_.Exception.Message)" }
+}
+
+function Add-DeliveryPublicationObservation {
+    param([ValidateSet('develop', 'master')][string]$Channel, [string]$Commit, [switch]$Recovered)
+    $operation = Get-Variable -Name ActiveOperation -Scope Script -ValueOnly -ErrorAction SilentlyContinue
+    if (-not $operation -or -not $operation.PSObject.Properties['publication'] -or $Commit -cnotmatch '^[a-f0-9]{40}$') { return }
+    $publication = $operation.publication
+    $previous = $publication.channels.PSObject.Properties[$Channel]
+    if ($previous -and ($Recovered -or -not $previous.Value.recovered)) { return }
+    try {
+        $publication.channels | Add-Member -NotePropertyName $Channel -NotePropertyValue ([pscustomobject]@{
+            commit = $Commit; at = [DateTime]::UtcNow.ToString('o'); recovered = [bool]$Recovered
+        }) -Force
+        Update-DeliveryOperation -Values @{ publication = $publication }
+    } catch { Write-Warning "Publication timing could not record '$Channel': $($_.Exception.Message)" }
 }
 
 function Enter-DeliveryOperation {
@@ -1696,6 +1739,12 @@ function Enter-DeliveryOperation {
         ownerPid = $PID; ownerProcessStartedAt = $owner.StartTime.ToUniversalTime().ToString("o")
         mode = ""; workingRoot = ""; gatePid = 0; gateProcessStartedAt = ""; gateStatus = "pending"; runRecordPath = ""
     }
+    if ($Action -in @('PublishDevelop', 'PromoteRelease', 'ReleaseMaster')) {
+        $operation | Add-Member -NotePropertyName publication -NotePropertyValue ([pscustomobject]@{
+            trace = [pscustomobject]@{ id = [string]$operation.id; startedAt = $waitStarted.ToString('o'); action = $Action }
+            channels = [pscustomobject]@{}
+        })
+    }
     Write-DeliveryOperation -Operation $operation
     $script:ActiveOperation = $operation
     return $operation
@@ -1711,6 +1760,14 @@ function Update-DeliveryOperation {
 function Exit-DeliveryOperation {
     if (-not $script:ActiveOperation) { return }
     $current = Read-DeliveryOperation
-    if ($current -and [string]$current.id -eq [string]$script:ActiveOperation.id) { Remove-Item -LiteralPath (Get-DeliveryOperationLockPath) -Recurse -Force }
+    if ($current -and [string]$current.id -eq [string]$script:ActiveOperation.id) {
+        if ($script:ActiveOperation.PSObject.Properties['publication']) {
+            try {
+                $script:ActiveOperation | Add-Member -NotePropertyName finishedAt -NotePropertyValue ([DateTime]::UtcNow.ToString('o')) -Force
+                Save-DeliveryOperationArchive -Operation $script:ActiveOperation
+            } catch { Write-Warning "Publication timing could not be archived: $($_.Exception.Message)" }
+        }
+        Remove-Item -LiteralPath (Get-DeliveryOperationLockPath) -Recurse -Force
+    }
     $script:ActiveOperation = $null
 }

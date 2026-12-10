@@ -76,6 +76,37 @@ Describe "Local quality gate contract" {
         $developJourney | Should -Match 'tests\\features\\ITLDevelopJourney\.feature.*stale verification boundary'
     }
 
+    It "records an unsuccessful speculative Release preparation without failing Develop" {
+        $tokens = $null
+        $errors = $null
+        $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $RepoRoot 'scripts/check.ps1'), [ref]$tokens, [ref]$errors)
+        $definitions = foreach ($name in @('Add-StageResult', 'Start-ReleaseStagePrerun')) {
+            $ast.Find({
+                param($node)
+                $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq $name
+            }, $false).Extent.Text
+        }
+        $gate = New-Module -ArgumentList (, $definitions) -ScriptBlock {
+            param($Definitions)
+            foreach ($definition in $Definitions) { . ([scriptblock]::Create($definition)) }
+            $script:stagePreruns = @{}
+            $script:stages = [Collections.Generic.List[object]]::new()
+            function Update-GateMemoryTelemetry {}
+            function Get-GateMemorySnapshot { return @{} }
+            function Test-GateParallelStageAdmission { param($Running, $Snapshot) return $true }
+            function Invoke-ReleaseFixtureCandidatePreparation { throw 'Fixture preparation failed' }
+        }
+        $record = & $gate {
+            $ErrorActionPreference = 'Stop'
+            Start-ReleaseStagePrerun -Capabilities @('extension-smoke')
+            $script:stages[0]
+        }
+        $record.name | Should -BeExactly 'release-e2e-prerun'
+        $record.status | Should -BeExactly 'failed'
+        $record.execution | Should -BeExactly 'speculative'
+        $record.detail | Should -BeExactly 'Fixture preparation failed'
+    }
+
     It "starts quick and untimed Pester files before the longest-first lane" {
         # The first failed file stops admission; a cheap failure must not wait behind the heavy tail.
         $tokens = $null; $errors = $null

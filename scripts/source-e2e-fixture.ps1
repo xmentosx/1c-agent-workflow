@@ -396,6 +396,17 @@ function Get-SourceFixtureWorkflowUpdateProof {
                 [pscustomobject]@{id=$directory.Name.Substring('itl-workflow-update-completed-'.Length);receipt=$projection}
             })
         }
+        # Commit parents are immutable. Read the bounded first-parent range in
+        # one Git process, then verify every hop against its terminal receipt.
+        $parentsByCommit=@{}
+        if($head -cne $OriginalCommit -and $saved.Count){
+            $limit='--max-count='+$saved.Count
+            $history=Invoke-RepositoryGit -RepositoryRoot $Root -Arguments @('log','--first-parent','--no-notes','--no-show-signature','--format=%H %P',$limit,$head,'--')
+            foreach($line in ($history.stdout.Trim() -split '\r?\n')){
+                if($line -cnotmatch '^[a-f0-9]{40}( [a-f0-9]{40})*$'){throw 'FIXTURE_WORKFLOW_UPDATE_CHAIN_INVALID: unreadable Git parent inventory'}
+                $parentsByCommit[$line.Substring(0,40)]=$line
+            }
+        }
         $cursor=$head;$seen=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
         $expected=@{};$proof=New-Object Collections.Generic.List[object];$originalEnv=Join-Path $Root '.dev.env'
         # Every retained hop is re-proven, so a long-lived stand takes minutes
@@ -416,7 +427,7 @@ function Get-SourceFixtureWorkflowUpdateProof {
             $receipt=$completed.receipt;$before=ConvertTo-Agent1cHashtable -Object $receipt.beforePathState
             $after=ConvertTo-Agent1cHashtable -Object $receipt.pathState
             $old=[string]$receipt.preUpdateHead
-            $parents=(Invoke-RepositoryGit -RepositoryRoot $Root -Arguments @('rev-list','--parents','-n','1',$cursor)).stdout.Trim()
+            $parents=$parentsByCommit[$cursor]
             if($old -cnotmatch '^[a-f0-9]{40}$' -or [string]$receipt.branchRef -cne $branchRef -or $parents -cne ($cursor+' '+$old)){
                 throw 'FIXTURE_WORKFLOW_UPDATE_CHAIN_INVALID: branch or exact single-parent transition mismatch'
             }
@@ -580,6 +591,33 @@ function Invoke-SourceFixtureInitialRestore {
     }
 }
 
+function Find-SourceReleaseFixtureSuccessor {
+    param([string]$CanonicalParent, [string]$ProjectsRoot, [string]$WorkflowCommonGit, [string]$Commit, [object]$Capsule)
+
+    $directory = Split-Path -Parent $CanonicalParent
+    $leaf = Split-Path -Leaf $CanonicalParent
+    $pattern = '^' + [regex]::Escape($leaf) + '(?:-[a-f0-9]{8})+$'
+    $match = $null
+    foreach ($sibling in Get-ChildItem -LiteralPath $directory -Directory -Filter "$leaf-*") {
+        if ($sibling.Name -cnotmatch $pattern -or ($sibling.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
+        try {
+            $project = Resolve-QualificationFixtureChild -Root $sibling.FullName -RelativePath 'project'
+            $branch = Resolve-QualificationFixtureChild -Root $sibling.FullName -RelativePath 'branch'
+            if (-not (Test-Path -LiteralPath $project -PathType Container) -or -not (Test-Path -LiteralPath $branch -PathType Container)) { continue }
+            $claim = Read-QualificationFixtureJson -Path (Get-QualificationFixtureClaimPath -ProjectRoot $project)
+            if ([int]$claim.schemaVersion -ne 2 -or [string]$claim.kind -cne 'itl-qualification-fixture-target' -or
+                [string]$claim.phase -cne 'Release' -or [string]$claim.status -cne 'ready' -or
+                [string]$claim.candidateCommit -cne $Commit -or [string]$claim.capsuleSha256 -cne [string]$Capsule.sha256 -or
+                [string]$claim.capsulePath -ine [string]$Capsule.path -or [string]$claim.workflowCommonGit -ine $WorkflowCommonGit -or
+                [string]$claim.projectsRoot -ine $ProjectsRoot -or [string]$claim.copyRoot -ine $sibling.FullName -or
+                [string]$claim.projectRoot -ine $project -or [string]$claim.branchRoot -ine $branch) { continue }
+        } catch { continue }
+        if ($match) { return $null }
+        $match = [pscustomobject]@{projectRoot=$project; branchRoot=$branch; capsule=$Capsule; claim=$claim; execution='continued'}
+    }
+    return $match
+}
+
 function New-SourceE2EFixtureProject {
     param([string]$ProjectRoot, [ValidateSet('Develop','Release')][string]$Phase, [string]$CandidateRoot, [string]$ProjectsRoot='C:\itlj', [string]$AgentTarget='', [string]$AiRulesSource='', [string]$ReceiptPath='', [string]$CapsulePath='', [string]$CapsuleSha256='', [long]$DatabaseBudgetBytes=0)
     $sealedAdmission=[bool]($CapsulePath -or $CapsuleSha256 -or $DatabaseBudgetBytes)
@@ -619,6 +657,7 @@ function New-SourceE2EFixtureProject {
     $segment='q '+([string][char]0x041F)+([string][char]0x0440)+([string][char]0x043E)+([string][char]0x0435)+([string][char]0x043A)+([string][char]0x0442)
     $attempt=if($Phase -eq 'Develop'){'-'+[guid]::NewGuid().ToString('N').Substring(0,8)}else{''}
     $parent=Resolve-QualificationFixtureChild -Root $ProjectsRoot -RelativePath ($segment+'/'+$Phase.ToLowerInvariant()+'-'+([string]$descriptor.sha256).Substring(0,12)+'-'+$commit.Substring(0,12)+$attempt)
+    $canonicalParent=$parent
     if($Phase -eq 'Release' -and $ReceiptPath -and (Test-Path -LiteralPath $ReceiptPath -PathType Leaf)){
         $previous=Read-QualificationFixtureJson -Path $ReceiptPath
         if([string]$previous.capsule.sha256 -ceq [string]$descriptor.sha256 -and [string]$previous.claim.candidateCommit -ceq $commit){
@@ -636,12 +675,15 @@ function New-SourceE2EFixtureProject {
         if([string]$claim.capsuleSha256 -cne [string]$descriptor.sha256 -or [string]$claim.candidateCommit -cne $commit -or
             [string]$claim.projectRoot -ine $target -or [string]$claim.branchRoot -ine $branch){throw 'FIXTURE_TARGET_IDENTITY_MISMATCH'}
         if([string]$claim.status -ceq 'ready'){return [pscustomobject]@{projectRoot=$target;branchRoot=$branch;capsule=$descriptor;claim=$claim;execution='continued'}}
-        Write-Host "Retaining incomplete fixture for diagnosis: $parent; preparing another owned target from the same capsule."
-        $parent=$parent+'-'+[guid]::NewGuid().ToString('N').Substring(0,8)
-        $target=Resolve-QualificationFixtureChild -Root $parent -RelativePath 'project';$branch=Resolve-QualificationFixtureChild -Root $parent -RelativePath 'branch'
-        $claimPath=Get-QualificationFixtureClaimPath -ProjectRoot $target
     }
     if(Test-Path -LiteralPath $parent){
+        # A retry normally gets a new source worktree and loses the earlier
+        # Prepare output. Prefer its unique ready successor over another restore.
+        if($Phase -ceq 'Release' -and $parent -ieq $canonicalParent){
+            $successor=Find-SourceReleaseFixtureSuccessor -CanonicalParent $canonicalParent -Commit $commit -Capsule $descriptor `
+                -ProjectsRoot ([IO.Path]::GetFullPath($ProjectsRoot).TrimEnd('\','/')) -WorkflowCommonGit (Get-RepositoryCommonGitDirectory -RepositoryRoot $CandidateRoot)
+            if($successor){return $successor}
+        }
         Write-Host "Retaining unfinished factory files: $parent"
         $parent=$parent+'-'+[guid]::NewGuid().ToString('N').Substring(0,8)
         $target=Resolve-QualificationFixtureChild -Root $parent -RelativePath 'project';$branch=Resolve-QualificationFixtureChild -Root $parent -RelativePath 'branch'

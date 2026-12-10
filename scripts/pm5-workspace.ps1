@@ -1,0 +1,99 @@
+﻿[CmdletBinding()]
+param(
+    [ValidateSet('Gui','List','Status','Setup','Receive','Load','Export','Commit','Push','Diff','Recover','Designer','UiSmoke')]
+    [string]$WorkspaceAction='Gui',
+    [string]$WorkspaceRoot=(Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile)) 'PM5'),
+    [string]$WorkspaceId,
+    [string]$Name,
+    [string]$Origin='http://gitlabserv01.itland.local/spb_developers/pm5corp-pilot.git',
+    [string]$Branch,
+    [ValidateSet('Demo','Test','File','Dt')][string]$SourceKind='Demo',
+    [string]$SourcePath,
+    [string]$CatalogPath,
+    [string]$WorkflowRoot,
+    [string]$WorkflowPin,
+    [string]$PlatformPath='C:\Program Files\1cv8\8.3.27.2342\bin\1cv8.exe',
+    [string]$InfoBaseUser='Администратор',
+    [string]$Message
+)
+$ErrorActionPreference='Stop'
+if (-not $WorkflowRoot) { $WorkflowRoot = Split-Path -Parent $PSScriptRoot }
+[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
+$OutputEncoding=[Text.UTF8Encoding]::new($false)
+. (Join-Path $PSScriptRoot 'pm5-workspace/commands.ps1')
+
+if ($WorkspaceAction -in @('Gui','UiSmoke')) {
+    . (Join-Path $PSScriptRoot 'pm5-workspace/window.ps1')
+    $defaultOrigin = if ($PSBoundParameters.ContainsKey('Origin')) { $Origin }
+    Show-Pm5WorkspaceWindow -Root $WorkspaceRoot -EntryPoint $PSCommandPath -DefaultOrigin $defaultOrigin -RuntimeRoot $WorkflowRoot -DefaultPlatform $PlatformPath -DefaultCatalog $CatalogPath -Smoke:($WorkspaceAction -eq 'UiSmoke')
+    return
+}
+
+if ($WorkspaceAction -eq 'List') {
+    ConvertTo-Json -InputObject @(Get-Pm5Workspaces $WorkspaceRoot | ForEach-Object { Get-Pm5WorkspaceStatus $_ }) -Depth 7
+    return
+}
+if ($WorkspaceAction -eq 'Setup') {
+    $request = [pscustomobject]@{
+        root=$WorkspaceRoot; name=$Name; origin=$Origin; branch=$Branch; sourceKind=$SourceKind; source=$SourcePath
+        catalog=$CatalogPath; workflow=$WorkflowRoot; pin=$WorkflowPin; platform=$PlatformPath; userName=$InfoBaseUser
+    }
+    $workspace = New-Pm5WorkspaceRecord $request
+    Save-Pm5Workspace $workspace
+    Write-Host ('Локальный проект ' + $workspace.id + ' — ' + $workspace.path)
+} else {
+    $workspace = Get-Pm5Workspaces $WorkspaceRoot | Where-Object id -CEQ $WorkspaceId | Select-Object -First 1
+    if ($null -eq $workspace) { throw 'Выберите зарегистрированный локальный проект.' }
+}
+if ($WorkspaceAction -eq 'Status') { Get-Pm5WorkspaceStatus $workspace | ConvertTo-Json -Depth 7; return }
+if ($WorkspaceAction -notin @('Setup','Recover') -and $workspace.phase -cne 'ready') {
+    throw 'Локальный проект не готов. Посмотрите причину в статусе и воспользуйтесь восстановлением или разверните проект заново.'
+}
+
+$exclusive = $null
+try {
+    try { $exclusive = [IO.File]::Open((Join-Path $workspace.path 'operation.lock'),[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::Write,[IO.FileShare]::None) }
+    catch [IO.IOException] { throw 'На этом локальном проекте уже выполняется операция. Дождитесь её завершения и обновите список.' }
+    if ($WorkspaceAction -ne 'Setup') {
+        $workspace = Get-Pm5Workspaces $WorkspaceRoot | Where-Object id -CEQ $WorkspaceId | Select-Object -First 1
+        if ($WorkspaceAction -ne 'Recover' -and $workspace.phase -cne 'ready') {
+            throw 'Локальный проект не готов. Обновите список и восстановите незавершённую операцию.'
+        }
+    }
+    if ($WorkspaceAction -in @('Setup','Load','Export','Designer')) {
+        $revision = Invoke-Pm5Git $workspace.workflowRoot @('rev-parse','HEAD')
+        if ($revision -cne $workspace.workflowPin) { throw 'Текущая версия ITL отличается от закрепления проекта.' }
+        $env:PLATFORM_PATH=$workspace.platform
+        . (Join-Path $workspace.workflowRoot '.agents/skills/1c-workflow/scripts/agent-1c.ps1') -ProjectRoot $workspace.path -Action help *> $null
+        . (Join-Path $workspace.workflowRoot 'scripts/vanessa-build-runtime.ps1')
+        $script:OneCNativeOperationJournal = New-OneCNativeOperationJournal -Resources @([pscustomobject]@{kind='file';path=(Join-Path $workspace.path 'ib')})
+    }
+    switch ($WorkspaceAction) {
+        'Setup'   { Initialize-Pm5Workspace $workspace }
+        'Receive' { Receive-Pm5Workspace $workspace }
+        'Load'    { Invoke-Pm5ConfigurationLoad $workspace }
+        'Export'  { Publish-Pm5NativeChanges $workspace }
+        'Recover' { Restore-Pm5Workspace $workspace }
+        'Designer' {
+            Invoke-DesignerInteractive -InfoBasePath (Join-Path $workspace.path 'ib') -InfoBaseKind file -User $workspace.userName -Password ''
+        }
+        'Commit'  { Commit-Pm5Workspace $workspace $Message }
+        'Diff'    { Show-Pm5ConfigurationDiff $workspace }
+        'Push'    {
+            $repo=Assert-Pm5Repository $workspace -Clean
+            Invoke-Pm5Git $repo @('push','--set-upstream','origin',('HEAD:refs/heads/' + $workspace.branch))
+        }
+    }
+    if ($WorkspaceAction -ne 'Diff' -and $workspace.phase -ceq 'ready' -and $workspace.lastError) {
+        $workspace.lastError=''
+        Save-Pm5Workspace $workspace
+    }
+} catch {
+    if ($exclusive -and $workspace) {
+        $workspace.lastError=$_.Exception.Message
+        try { Save-Pm5Workspace $workspace } catch { Write-Warning $_.Exception.Message }
+    }
+    throw
+} finally {
+    if ($exclusive) { $exclusive.Dispose() }
+}

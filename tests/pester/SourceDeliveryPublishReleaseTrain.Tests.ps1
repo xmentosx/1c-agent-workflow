@@ -41,6 +41,24 @@ Describe "Source develop queue and delivery" {
                 Invoke-DeliveryTestPowerShell -Arguments @("-Action", "RegisterChange", "-RepositoryRoot", ('"' + $fixture.root + '"'), "-GateScript", ('"' + $fixture.gate + '"')) | Out-Null
                 Remove-Item -LiteralPath $fixture.modeLog -Force -ErrorAction SilentlyContinue
 
+                & git -C $fixture.root switch --quiet -c late-release-change
+                Set-Content -LiteralPath (Join-Path $fixture.root 'late.ps1') -Encoding UTF8 -Value "'late'"
+                & git -C $fixture.root add late.ps1
+                & git -C $fixture.root commit --quiet -m 'late release change'
+                $lateHead = (& git -C $fixture.root rev-parse HEAD).Trim()
+                & git -C $fixture.root switch --quiet develop
+                $localGit = (Join-Path $fixture.root '.git').Replace('\', '/').Replace("'", "'\''")
+                $hook = @"
+#!/bin/sh
+while read old new ref; do
+    if test "`$ref" = refs/heads/develop && test "`$new" = '$candidate'; then
+        printf '%s\n' 'create refs/itl/develop-queue/late/base $candidate' 'create refs/itl/develop-queue/late/head $lateHead' |
+            git --git-dir='$localGit' update-ref --stdin || exit 1
+    fi
+done
+"@
+                [IO.File]::WriteAllText((Join-Path $fixture.remote 'hooks/post-receive'), ($hook -replace "`r`n", "`n") + "`n", [Text.UTF8Encoding]::new($false))
+
                 $result = Invoke-DeliveryTestPowerShell -Arguments @("-Action", "PromoteRelease", "-RepositoryRoot", ('"' + $fixture.root + '"'), "-GateScript", ('"' + $fixture.gate + '"'), "-ComponentFinalizerScript", ('"' + $fixture.finalizer + '"'))
                 $payload = $result.stdout | ConvertFrom-Json
 
@@ -53,7 +71,9 @@ Describe "Source develop queue and delivery" {
                 @((Get-Content -LiteralPath $fixture.modeLog -Encoding UTF8)) | Should -Be @("Develop", "Release")
                 (& git --git-dir=$($fixture.remote) rev-parse refs/heads/develop).Trim() | Should -Be $candidate
                 (& git --git-dir=$($fixture.remote) rev-parse refs/heads/master).Trim() | Should -Be $candidate
-                @(& git -C $fixture.root for-each-ref refs/itl/develop-queue) | Should -BeNullOrEmpty
+                (& git -C $fixture.root rev-parse refs/itl/develop-queue/late/base).Trim() | Should -Be $candidate
+                (& git -C $fixture.root rev-parse refs/itl/develop-queue/late/head).Trim() | Should -Be $lateHead
+                @(& git -C $fixture.root for-each-ref refs/itl/develop-queue).Count | Should -Be 2
             } finally { Remove-DeliveryFixture -Fixture $fixture }
         }
 
@@ -111,28 +131,132 @@ Describe "Source develop queue and delivery" {
             } finally { Remove-DeliveryFixture -Fixture $fixture }
         }
 
-    It "resumes a durable release train after develop was published by an earlier process" {
-            $fixture = $null
-            try {
-                $fixture = New-DeliveryFixture
-                & git -C $fixture.root push --quiet origin "HEAD:refs/heads/master" *> $null
-                New-Item -ItemType Directory -Force -Path (Join-Path $fixture.root "tests\pester") | Out-Null
-                Set-Content -LiteralPath (Join-Path $fixture.root "tests\pester\ResumeTrain.Tests.ps1") -Encoding UTF8 -Value "Describe 'resume train' { It 'works' { `$true | Should -BeTrue } }"
-                Set-Content -LiteralPath (Join-Path $fixture.root "behavior.ps1") -Encoding UTF8 -Value "'resume-train'"
-                & git -C $fixture.root add --all; & git -C $fixture.root commit -m "feat: resume release train" *> $null
-                Invoke-DeliveryTestPowerShell -Arguments @("-Action", "RegisterChange", "-RepositoryRoot", ('"' + $fixture.root + '"'), "-GateScript", ('"' + $fixture.gate + '"')) | Out-Null
-                Remove-Item -LiteralPath $fixture.modeLog -Force -ErrorAction SilentlyContinue
-                $published = (Invoke-DeliveryTestPowerShell -Arguments @("-Action", "PublishDevelop", "-RequireRelease", "-RepositoryRoot", ('"' + $fixture.root + '"'), "-GateScript", ('"' + $fixture.gate + '"'), "-ComponentFinalizerScript", ('"' + $fixture.finalizer + '"'))).stdout | ConvertFrom-Json
-                $attemptPath = Join-Path $fixture.root ".git\itl\publication-attempts\develop.json"; New-Item -ItemType Directory -Force -Path (Split-Path -Parent $attemptPath) | Out-Null
-                $attempt = [ordered]@{ schemaVersion=1; phase='remote-pushed'; candidate=$published.commit; tree=$published.tree; requireRelease=$true; startedAt=$published.qualificationStartedAt }
-                [IO.File]::WriteAllText($attemptPath, (($attempt | ConvertTo-Json -Depth 4) + [Environment]::NewLine), [Text.UTF8Encoding]::new($false))
+    It 'handles an interrupted release train with a newer queue and <Case>' -ForEach @(
+        @{ Case = 'valid proof'; Expected = '' }
+        @{ Case = 'push not yet recorded'; Expected = '' }
+        @{ Case = 'protected reconciliation already landed'; Expected = '' }
+        @{ Case = 'develop moved'; Expected = 'DELIVERY_FROZEN_PROMOTION_REMOTE_CHANGED' }
+        @{ Case = 'master changed the tree'; Expected = 'DELIVERY_FROZEN_PROMOTION_TREE_CHANGED' }
+        @{ Case = 'missing Release proof'; Expected = 'DELIVERY_FROZEN_PROMOTION_PROOF_INVALID' }
+    ) {
+        $fixture = New-DeliveryFixture
+        try {
+            & git -C $fixture.root push --quiet origin 'HEAD:refs/heads/master'
+            & git -C $fixture.root switch --quiet -c feature/release-train
+            Set-Content -LiteralPath (Join-Path $fixture.root 'behavior.ps1') -Encoding UTF8 -Value "'resume-train'"
+            [void](New-Item -ItemType Directory -Force -Path (Join-Path $fixture.root 'tests/pester'))
+            Set-Content -LiteralPath (Join-Path $fixture.root 'tests/pester/ResumeTrain.Tests.ps1') -Encoding UTF8 -Value 'Describe "resume train" { It "works" { $true | Should -BeTrue } }'
+            & git -C $fixture.root add behavior.ps1 tests/pester/ResumeTrain.Tests.ps1
+            & git -C $fixture.root commit --quiet -m 'queued release'
+            $candidate = (& git -C $fixture.root rev-parse HEAD).Trim()
+            $candidateTree = (& git -C $fixture.root rev-parse 'HEAD^{tree}').Trim()
+            $arguments = @('-RepositoryRoot', ('"' + $fixture.root + '"'), '-GateScript', ('"' + $fixture.gate + '"'))
+            $publishArguments = $arguments + @('-ComponentFinalizerScript', ('"' + $fixture.finalizer + '"'))
+            Invoke-DeliveryTestPowerShell -Arguments ($arguments + @('-Action', 'RegisterChange', '-QueueId', 'train')) | Out-Null
+            Remove-Item -LiteralPath $fixture.modeLog
+            $hookPath = Join-Path $fixture.remote 'hooks/update'
+            [IO.File]::WriteAllText($hookPath, "#!/bin/sh`ntest ""`$1"" != refs/heads/master`n", [Text.UTF8Encoding]::new($false))
 
-                $released = (Invoke-DeliveryTestPowerShell -Arguments @("-Action", "PromoteRelease", "-RepositoryRoot", ('"' + $fixture.root + '"'), "-GateScript", ('"' + $fixture.gate + '"'))).stdout | ConvertFrom-Json
-                $released.status | Should -Be 'released'; $released.resumedReleaseTrain | Should -BeTrue; $released.qualificationReused | Should -BeTrue
-                @((Get-Content -LiteralPath $fixture.modeLog -Encoding UTF8)) | Should -Be @('Develop','Release')
+            $interrupted = Invoke-DeliveryTestPowerShell -Arguments ($publishArguments + @('-Action', 'PromoteRelease')) -AllowFailure
+            $interrupted.exitCode | Should -Not -Be 0
+            $interrupted.stderr | Should -Match 'DELIVERY_ATOMIC_RELEASE_REJECTED'
+            Remove-Item -LiteralPath $hookPath
+            (& git --git-dir=$($fixture.remote) rev-parse refs/heads/develop).Trim() | Should -Be $candidate
+            (& git --git-dir=$($fixture.remote) rev-parse refs/heads/master).Trim() | Should -Be $fixture.base
+            $attemptPath = Join-Path $fixture.root '.git/itl/publication-attempts/develop.json'
+            $attempt = Get-Content -LiteralPath $attemptPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            $attempt.phase | Should -Be 'remote-pushed'
+            $journal = Join-Path $fixture.root '.git/itl/operations'
+            $first = Get-Content -LiteralPath (Join-Path $journal "$($attempt.publicationTrace.id).json") -Raw -Encoding UTF8 | ConvertFrom-Json
+            $first.publication.channels.develop.commit | Should -BeExactly $candidate
+            $first.publication.channels.develop.recovered | Should -BeFalse
+            $first.publication.channels.PSObject.Properties['master'] | Should -BeNullOrEmpty
+
+            Set-Content -LiteralPath (Join-Path $fixture.root 'late.ps1') -Encoding UTF8 -Value "'late'"
+            & git -C $fixture.root add late.ps1
+            & git -C $fixture.root commit --quiet -m 'late registration'
+            $late = (& git -C $fixture.root rev-parse HEAD).Trim()
+            # Reuse the frozen ID with an advanced head and add an independent
+            # entry. The new base/head pairs must survive recovery.
+            foreach ($id in @('train', 'late')) {
+                & git -C $fixture.root update-ref "refs/itl/develop-queue/$id/base" $candidate
+                & git -C $fixture.root update-ref "refs/itl/develop-queue/$id/head" $late
+            }
+            $standalone = Invoke-DeliveryTestPowerShell -Arguments ($arguments + @('-Action', 'ReleaseMaster')) -AllowFailure
+            $standalone.stderr | Should -Match 'DELIVERY_RELEASE_QUEUE_NOT_EMPTY'
+
+            $beforeMaster = $fixture.base
+            $beforeDevelop = $candidate
+            switch ($Case) {
+                'push not yet recorded' {
+                    $attempt.phase = 'component-finalized'
+                    [IO.File]::WriteAllText($attemptPath, ($attempt | ConvertTo-Json -Depth 12), [Text.UTF8Encoding]::new($false))
+                }
+                'protected reconciliation already landed' {
+                    $squashed = (& git -C $fixture.root commit-tree $candidateTree -p $fixture.base -m 'protected master squash').Trim()
+                    $reconciled = (& git -C $fixture.root commit-tree $candidateTree -p $candidate -p $squashed -m 'reconcile protected master').Trim()
+                    & git -C $fixture.root push --quiet --atomic origin "${squashed}:refs/heads/master" "${reconciled}:refs/heads/develop"
+                    $LASTEXITCODE | Should -Be 0
+                    $beforeMaster = $squashed
+                }
+                'develop moved' {
+                    & git -C $fixture.root push --quiet origin "${late}:refs/heads/develop"
+                    $beforeDevelop = $late
+                }
+                'master changed the tree' {
+                    & git -C $fixture.root switch --quiet --detach $fixture.base
+                    Set-Content -LiteralPath (Join-Path $fixture.root 'master.ps1') -Encoding UTF8 -Value "'master'"
+                    & git -C $fixture.root add master.ps1
+                    & git -C $fixture.root commit --quiet -m 'divergent master'
+                    $beforeMaster = (& git -C $fixture.root rev-parse HEAD).Trim()
+                    & git -C $fixture.root push --quiet origin 'HEAD:refs/heads/master'
+                }
+                'missing Release proof' {
+                    $runRoot = Join-Path $fixture.root '.git/itl/runs'
+                    $proof = Get-ChildItem -LiteralPath $runRoot -Filter '*-release-*.json'
+                    @($proof).Count | Should -Be 1
+                    Remove-Item -LiteralPath $proof.FullName
+                }
+            }
+
+            $result = Invoke-DeliveryTestPowerShell -Arguments ($publishArguments + @('-Action', 'PromoteRelease')) -AllowFailure
+            if ($Expected) {
+                $result.exitCode | Should -Not -Be 0
+                $result.stderr | Should -Match $Expected
+                (& git --git-dir=$($fixture.remote) rev-parse refs/heads/develop).Trim() | Should -Be $beforeDevelop
+                (& git --git-dir=$($fixture.remote) rev-parse refs/heads/master).Trim() | Should -Be $beforeMaster
+                Test-Path -LiteralPath $attemptPath | Should -BeTrue
+            } else {
+                if ($result.exitCode -ne 0) { throw $result.stderr }
+                $released = $result.stdout | ConvertFrom-Json
+                $released.status | Should -Be 'released'
+                $released.resumedReleaseTrain | Should -BeTrue
+                $released.qualificationReused | Should -BeTrue
+                foreach ($branch in @('develop', 'master')) {
+                    (& git --git-dir=$($fixture.remote) rev-parse "refs/heads/$branch^{tree}").Trim() | Should -Be $candidateTree
+                }
                 Test-Path -LiteralPath $attemptPath | Should -BeFalse
-            } finally { Remove-DeliveryFixture -Fixture $fixture }
-        }
+            }
+            $linked = @(Get-ChildItem -LiteralPath $journal -Filter '*.json' -File | ForEach-Object {
+                Get-Content -LiteralPath $_.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
+            } | Where-Object { $_.publication.trace.id -ceq $attempt.publicationTrace.id })
+            $linked.Count | Should -Be 2
+            @($linked.publication.trace.startedAt | Select-Object -Unique).Count | Should -Be 1
+            $resumeRecord = $linked | Where-Object id -ne $first.id
+            if ($Expected) {
+                $resumeRecord.publication.channels.PSObject.Properties['master'] | Should -BeNullOrEmpty
+            } else {
+                $resumeRecord.publication.channels.master.commit | Should -BeExactly $released.masterCommit
+                $resumeRecord.publication.channels.master.recovered | Should -Be ($released.masterCommit -ceq $beforeMaster)
+                ([datetime]$resumeRecord.publication.channels.master.at) | Should -BeGreaterOrEqual ([datetime]$first.publication.channels.develop.at)
+            }
+            foreach ($id in @('train', 'late')) {
+                (& git -C $fixture.root rev-parse "refs/itl/develop-queue/$id/base").Trim() | Should -Be $candidate
+                (& git -C $fixture.root rev-parse "refs/itl/develop-queue/$id/head").Trim() | Should -Be $late
+            }
+            @(Get-Content -LiteralPath $fixture.modeLog -Encoding UTF8) | Should -Be @('Develop', 'Release')
+        } finally { Remove-DeliveryFixture -Fixture $fixture }
+    }
 
     It "resumes the saved ReleaseMaster merge and rejects the plan after the remote moves" {
         $fixture = New-DeliveryFixture
@@ -253,7 +377,7 @@ Describe "Source develop queue and delivery" {
                     'Invoke-DeliveryGitHubCli',
                     'Get-ReleaseRemoteCommit',
                     'Complete-ReleaseDevelopReconciliation',
-                    'Publish-ReleaseThroughGitHubPullRequest'
+                    'Publish-ReleaseThroughGitHubPullRequest', 'Add-DeliveryPublicationObservation'
                 ) | ForEach-Object { $_.Extent.Text })
                 $payload = & {
                     param([string[]]$FunctionDefinitions, [string]$Root, [string]$Repository, [string]$Commit, [string]$Tree, [string]$ExpectedMaster)
@@ -264,7 +388,15 @@ Describe "Source develop queue and delivery" {
                     }
                     foreach ($definition in $FunctionDefinitions) { Invoke-Expression $definition }
                     $script:Remote = "origin"
-                    Publish-ReleaseThroughGitHubPullRequest -CandidateRoot $Root -Repository $Repository -Candidate $Commit -CandidateTree $Tree -ExpectedDevelop $Commit -ExpectedMaster $ExpectedMaster
+                    function Update-DeliveryOperation {}
+                    $previous = Get-Variable -Name ActiveOperation -Scope Script -ValueOnly -ErrorAction SilentlyContinue
+                    $script:ActiveOperation = [pscustomobject]@{ publication = [pscustomobject]@{ channels = [pscustomobject]@{} } }
+                    try {
+                        $result = Publish-ReleaseThroughGitHubPullRequest -CandidateRoot $Root -Repository $Repository -Candidate $Commit -CandidateTree $Tree -ExpectedDevelop $Commit -ExpectedMaster $ExpectedMaster
+                        $script:ActiveOperation.publication.channels.master.commit | Should -BeExactly $result.masterCommit
+                        $script:ActiveOperation.publication.channels.master.recovered | Should -BeFalse
+                        $result
+                    } finally { $script:ActiveOperation = $previous }
                 } $definitions $fixture.root "fixture/repository" $candidate $candidateTree $fixture.base
 
                 $payload.mode | Should -Be "github-pull-request"

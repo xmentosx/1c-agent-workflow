@@ -876,12 +876,7 @@ function Invoke-PublishDevelopWithCleanup {
 }
 
 function Invoke-ReleaseMasterWithCleanup {
-    param(
-        [string]$PrequalifiedCommit = '',
-        [string]$PrequalifiedTree = '',
-        [DateTime]$PrequalifiedNotBefore = [DateTime]::MinValue,
-        [switch]$ReusePrequalifiedGates
-    )
+    param([object]$FrozenAttempt, [switch]$RecoverFrozenDevelop)
 
     $pre = Invoke-DeliveryChannelCleanupSafely -Channel Master -Phase pre-operation
     $released = Release-DevelopToMaster @PSBoundParameters

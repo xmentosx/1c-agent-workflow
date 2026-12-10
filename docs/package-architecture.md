@@ -719,7 +719,20 @@ them read-only from the existing run records. A change to registration,
 publication, gates, selection or reuse states which target it moves and quotes
 that report before and after; a new barrier or stage is accepted only with such
 evidence. Safety, verification and evidence contracts above are not traded for
-these targets.
+these targets. The report also shows the recorded gate time for trees without
+a passed Release, first-pass qualifications and the age and last failed stage
+of the current checkpoint.
+
+On 2026-12-10 the user approved publication timing in the existing source
+delivery operation archive. The first operation records the start before waiting
+for the existing lease. The frozen publication checkpoint carries its timing
+identity across resume and replacement plans. Only the publisher records channel
+milestones after exact remote ref verification. Recovery records that the ref
+was observed later when the original verification was interrupted. Report
+percentiles use recorded confirmations with a known start. Same-tree independent
+publications keep distinct identities. This extends diagnostics under the existing
+publisher lease. Admission, recovery, cancellation and rollback do not read
+timing records. Historical records without timings remain readable.
 
 Test classification is an executable-verification prerequisite, not a runtime
 diagnostic. A normal check stops before launching 1C when Vanessa or YAxUnit

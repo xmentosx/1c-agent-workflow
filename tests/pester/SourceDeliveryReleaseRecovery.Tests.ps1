@@ -40,7 +40,8 @@
         $script:recoveryPublicationBlocks[$name] = [scriptblock]::Create($decision.Extent.Text)
     }
     function Get-DevelopPublicationPhaseRank { param([string]$Phase) if ($Phase -eq 'release-qualified') { return 2 }; return 0 }
-    function Test-ExactPassedDeliveryRun { return $true }
+    function Restore-DeliveryQualification {}
+    function Restore-DeliveryPlanQualification {}
     function Get-DeliveryPlanGateBudgetSeconds { return 1 }
     function Invoke-SourceGate { param([string]$Mode) Add-Content -LiteralPath $script:recoveryOrderPath -Encoding UTF8 -Value $Mode }
     function Save-DeliveryQualification {}
@@ -97,7 +98,7 @@ if($dirty){exit 9}
         @{ Caller = 'Publish-AccumulatedDevelop' }, @{ Caller = 'Release-DevelopToMaster' }
     ) {
         $RequireRelease = $true; $attempt = [pscustomobject]@{ phase = 'candidate-built' }
-        $ReusePrequalifiedGates = $false; $worktree = [pscustomobject]@{ path = $script:recoveryCandidate }
+        $FrozenAttempt = $null; $worktree = [pscustomobject]@{ path = $script:recoveryCandidate }
         $remoteDevelop = 'fixture'; $deliveryPlan = @{}; $candidateTree = 'fixture'
         $customGate = $false; $candidateBeforeGate = ''
         & $script:recoveryPublicationBlocks[$Caller]
@@ -122,7 +123,7 @@ if($dirty){exit 9}
         @{ Case='failed-later'; Expected=@('recovery','readiness','Develop','Release') },
         @{ Case='merged'; Expected=@('recovery','readiness','Develop','Release') }
     ) {
-        $ReusePrequalifiedGates = $false
+        $FrozenAttempt = $null
         $customGate = $false
         $worktree = [pscustomobject]@{path=$script:recoveryCandidate}
         $remoteDevelop = 'a' * 40
@@ -208,8 +209,7 @@ if (-not (Test-Path -LiteralPath (Join-Path $E2EProjectRoot 'changed.txt'))) {
         & $script:recoveryPublicationBlocks['Publish-AccumulatedDevelop']
         $RequireRelease = $true; $attempt.phase = 'release-qualified'
         & $script:recoveryPublicationBlocks['Publish-AccumulatedDevelop']
-        $ReusePrequalifiedGates = $true; $candidateBeforeGate = 'exact'; $PrequalifiedCommit = 'exact'
-        $candidateTree = 'tree'; $PrequalifiedTree = 'tree'; $PrequalifiedNotBefore = [DateTime]::MinValue
+        $FrozenAttempt = [pscustomobject]@{ candidate = 'exact'; tree = 'tree' }
         & $script:recoveryPublicationBlocks['Release-DevelopToMaster']
         Test-Path -LiteralPath $script:recoveryOrderPath | Should -BeFalse
         Test-Path -LiteralPath (Join-Path $script:E2EProjectRoot 'residue.txt') | Should -BeTrue

@@ -522,6 +522,10 @@ function New-DevelopPublicationAttempt {
         queue = @($Entries | ForEach-Object { [pscustomobject]@{ id = [string]$_.id; base = [string]$_.base; head = [string]$_.head } })
         componentPlan = $ComponentPlan; componentPublication = $null; failures = @(); startedAt = $now; updatedAt = $now
     }
+    $operation = Get-Variable -Name ActiveOperation -Scope Script -ValueOnly -ErrorAction SilentlyContinue
+    if ($operation -and $operation.PSObject.Properties['publication']) {
+        $attempt | Add-Member -NotePropertyName publicationTrace -NotePropertyValue $operation.publication.trace
+    }
     Write-DevelopPublicationAttempt -Attempt $attempt
     return $attempt
 }
@@ -550,19 +554,26 @@ function Test-ExactPassedDeliveryRun {
         [Parameter(Mandatory = $true)][string]$Candidate,
         [Parameter(Mandatory = $true)][string]$Tree,
         [Parameter(Mandatory = $true)][DateTime]$NotBefore,
-        [string[]]$ReleaseCapability = @()
+        [string[]]$ReleaseCapability = @(), [switch]$Latest
     )
     $runRoot = Join-Path (Get-DeliveryCommonGitDirectory) "itl\runs"
     if (-not (Test-Path -LiteralPath $runRoot -PathType Container)) { return $false }
     foreach ($file in @(Get-ChildItem -LiteralPath $runRoot -File -Filter "*.json" | Sort-Object Name -Descending)) {
         try {
             $run = Get-Content -LiteralPath $file.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
-            if ([string]$run.mode -cne $Mode -or [string]$run.status -cne "passed" -or [int]$run.exitCode -ne 0) { continue }
+            if ([string]$run.mode -cne $Mode) { continue }
             if ([string]$run.commit -cne $Candidate -or [string]$run.tree -cne $Tree) { continue }
             if ((ConvertTo-DeliveryUtcDateTime -Value $run.startedAt) -lt $NotBefore.ToUniversalTime()) { continue }
+            if ([string]$run.status -cne "passed" -or [int]$run.exitCode -ne 0) {
+                if ($Latest) { return $false }
+                continue
+            }
             if ($Mode -eq "Release" -and @($ReleaseCapability).Count -gt 0) {
                 $qualifiedCapabilities = @($run.releaseCapabilities | ForEach-Object { [string]$_ })
-                if (@($ReleaseCapability | Where-Object { $qualifiedCapabilities -cnotcontains [string]$_ }).Count -gt 0) { continue }
+                if (@($ReleaseCapability | Where-Object { $qualifiedCapabilities -cnotcontains [string]$_ }).Count -gt 0) {
+                    if ($Latest) { return $false }
+                    continue
+                }
             }
             return $true
         } catch { continue }
@@ -584,7 +595,7 @@ function Get-PublishedDevelopRunForRelease {
 }
 
 function Complete-InterruptedDevelopPublication {
-    param([Parameter(Mandatory = $true)][string]$RemoteBefore, [Parameter(Mandatory = $true)][object[]]$Entries)
+    param([Parameter(Mandatory = $true)][string]$RemoteBefore)
     $attempt = Read-DevelopPublicationAttempt
     if (-not $attempt -or (Get-DevelopPublicationPhaseRank -Phase ([string]$attempt.phase)) -lt 3) { return $null }
     $publishedCommit = [string]$attempt.candidate
@@ -599,6 +610,10 @@ function Complete-InterruptedDevelopPublication {
     if (-not [bool]$installability.installable) { throw "Published develop is not installable; recovery will not report success." }
     if (-not $script:ComponentFinalizerScript) {
         [void](Assert-DeliveryOwnedAssetsPublished -CandidateRoot $script:Root -CandidateCommit $publishedCommit)
+    }
+    Use-DeliveryPublicationTrace -Attempt $attempt
+    if ($publishedCommit -ceq $RemoteBefore) {
+        Add-DeliveryPublicationObservation -Channel develop -Commit $publishedCommit -Recovered
     }
     Clear-PublishedQueueEntries -PublishedCommit $RemoteBefore -Entries @($attempt.queue)
     Sync-LocalDevelopAfterPublish
@@ -664,9 +679,10 @@ function Publish-AccumulatedDevelop {
     $remoteBefore = Get-GitValue -Arguments @("rev-parse", "$script:Remote/develop")
     $entries = @(Get-QueueEntries)
     $acceptedEntries = @($entries)
-    $interrupted = Complete-InterruptedDevelopPublication -RemoteBefore $remoteBefore -Entries $entries
+    $interrupted = Complete-InterruptedDevelopPublication -RemoteBefore $remoteBefore
     if ($interrupted) { return $interrupted }
     $frozenAttempt = Read-DevelopPublicationAttempt
+    $timedAttempt = $frozenAttempt
     # Only a pinned plan freezes queue membership. A checkpoint that failed
     # before pinning one holds no qualification, so a re-registered fix must
     # reach the next candidate; an unchanged queue still resumes its circuit.
@@ -759,6 +775,7 @@ function Publish-AccumulatedDevelop {
         throw "DELIVERY_REMOTE_MOVED: frozen base '$([string]$frozenAttempt.remoteBefore)', current origin/develop '$remoteBefore'. The original checkpoint and proof were preserved. Review remote movement, then repeat the same PublishDevelop options with -Replan '$([string]$frozenAttempt.planId)'."
     }
     if ($entries.Count -eq 0 -and -not $frozenPlan) { throw "There are no registered develop changes to publish." }
+    Use-DeliveryPublicationTrace -Attempt $timedAttempt
 
     $worktree = $null
     $deliverySucceeded = $false
@@ -1048,6 +1065,7 @@ function Publish-AccumulatedDevelop {
         }
         $remoteAfter = (Invoke-WorktreeGit -Root $worktree.path -Arguments @("ls-remote", $script:Remote, "refs/heads/develop")).stdout.Split([char]9)[0].Trim()
         if ($remoteAfter -ne $candidate) { throw "Published develop verification failed: expected $candidate, remote reports $remoteAfter." }
+        Add-DeliveryPublicationObservation -Channel develop -Commit $candidate
         Clear-PublishedQueueEntries -PublishedCommit $candidate -Entries @($attempt.queue)
         Sync-LocalDevelopAfterPublish
         $retainAttempt = (Get-Variable -Name RetainDevelopPublicationAttempt -Scope Script -ErrorAction SilentlyContinue) -and $script:RetainDevelopPublicationAttempt
@@ -1322,6 +1340,7 @@ function Publish-ReleaseThroughGitHubPullRequest {
         }
     }
 
+    Add-DeliveryPublicationObservation -Channel master -Commit $masterCommit -Recovered:(-not $pullRequest)
     $developCommit = Complete-ReleaseDevelopReconciliation -CandidateRoot $CandidateRoot -CandidateTree $CandidateTree -ExpectedDevelop $ExpectedDevelop -MasterCommit $masterCommit
     return [pscustomobject]@{
         mode = $(if ($pullRequest) { "github-pull-request" } else { "github-pull-request-recovery" })
@@ -1357,25 +1376,82 @@ function Restore-ReleaseMasterCandidate {
     [void](Invoke-WorktreeGit -Root $Root -Arguments @('merge', '--ff-only', $candidate))
 }
 
+function Get-FrozenPromotionPlan {
+    param([string]$CandidateRoot, [object]$Attempt)
+
+    $planId = if ($Attempt.PSObject.Properties['planId']) { [string]$Attempt.planId } else { '' }
+    $recovery = "The checkpoint and queue were preserved. Inspect Status and the saved evidence for '$($Attempt.candidate)', restore the verified original inputs, then repeat PromoteRelease."
+    if ($planId -cnotmatch '^[a-f0-9]{64}$') {
+        throw "DELIVERY_FROZEN_PROMOTION_PROOF_INVALID: the saved attempt has no valid plan ID. $recovery"
+    }
+    $planPath = Join-Path (Get-DeliveryPlanRoot) "$planId.json"
+    try {
+        $plan = Get-Content -LiteralPath $planPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ([string]$plan.planId -cne $planId -or
+            (Get-DeliveryCanonicalJsonSha256 -Value (Get-DeliveryPlanIdentity -Plan $plan)) -cne $planId -or
+            [string]$plan.candidate.commit -cne [string]$Attempt.candidate -or [string]$plan.candidate.tree -cne [string]$Attempt.tree -or
+            [string]$plan.candidate.baseCommit -cne [string]$Attempt.remoteBefore -or
+            -not $plan.requireRelease -or -not $plan.PSObject.Properties['queue']) {
+            throw 'The frozen plan does not match the saved candidate, queued ranges and required Release.'
+        }
+        $savedQueue = @($Attempt.queue | Sort-Object id | ForEach-Object { "$($_.id):$($_.base):$($_.head)" }) -join ','
+        $plannedQueue = @($plan.queue | Sort-Object id | ForEach-Object { "$($_.id):$($_.base):$($_.head)" }) -join ','
+        if ($savedQueue -cne $plannedQueue) { throw 'The checkpoint queue differs from the immutable plan.' }
+        $capabilities = @(if ($script:DeliveryCustomGateBoundary -and -not (Test-Path -LiteralPath (Join-Path $CandidateRoot 'scripts/release-e2e/stages.json') -PathType Leaf)) {
+            'custom-gate'
+        } else {
+            Resolve-DeliveryRequiredReleaseCapabilities -Catalog (Get-DeliveryReleaseStageCatalog -CandidateRoot $CandidateRoot) -RequireRelease
+        })
+        if (($capabilities -join ',') -cne (@($plan.releaseCapabilities) -join ',')) {
+            throw 'The saved plan does not cover the full Release catalog.'
+        }
+        $invalidEvidence = @(Get-DeliveryPlanInvalidEvidence -Plan $plan)
+        if ($invalidEvidence.Count) { throw ($invalidEvidence.reason -join '; ') }
+        $proof = @{
+            Candidate = [string]$Attempt.candidate; Tree = [string]$Attempt.tree
+            NotBefore = ConvertTo-DeliveryUtcDateTime -Value $Attempt.startedAt
+            Latest = $true
+        }
+        if (-not (Test-ExactPassedDeliveryRun -Mode Develop @proof)) { throw 'No applicable passed Develop run for the frozen attempt.' }
+        if (-not (Test-ExactPassedDeliveryRun -Mode Release -ReleaseCapability $capabilities @proof)) {
+            throw 'No applicable passed full Release run for the frozen attempt.'
+        }
+    } catch {
+        throw "DELIVERY_FROZEN_PROMOTION_PROOF_INVALID: '$planPath': $($_.Exception.Message) $recovery"
+    }
+    return $plan
+}
+
 function Release-DevelopToMaster {
-    param(
-        [string]$PrequalifiedCommit = "",
-        [string]$PrequalifiedTree = "",
-        [DateTime]$PrequalifiedNotBefore = [DateTime]::MinValue,
-        [switch]$ReusePrequalifiedGates
-    )
+    param([object]$FrozenAttempt, [switch]$RecoverFrozenDevelop)
     $operationStartedAt = [DateTime]::UtcNow
     Assert-ReleaseVersionRequest
     Assert-CleanDeliveryWorktree
-    if (@(Get-QueueEntries).Count -gt 0) { throw "ReleaseMaster requires an empty develop queue. Publish accumulated develop changes first." }
+    if ($FrozenAttempt -and [string]$FrozenAttempt.remote -cne $script:Remote) {
+        throw "DELIVERY_FROZEN_PROMOTION_REMOTE_CHANGED: saved remote '$($FrozenAttempt.remote)' differs from '$script:Remote'. The checkpoint and queue were preserved. Retry PromoteRelease with the original remote."
+    }
+    if (-not $FrozenAttempt -and @(Get-QueueEntries).Count -gt 0) { throw "DELIVERY_RELEASE_QUEUE_NOT_EMPTY: ReleaseMaster requires an empty develop queue. Publish accumulated develop changes first." }
+    Use-DeliveryPublicationTrace -Attempt $FrozenAttempt
     [void](Invoke-DeliveryGit -Arguments @("fetch", $script:Remote, "develop", "master"))
     $localDevelop = Get-GitValue -Arguments @("rev-parse", "develop")
     $remoteDevelop = Get-GitValue -Arguments @("rev-parse", "$script:Remote/develop")
     $remoteMaster = Get-GitValue -Arguments @("rev-parse", "$script:Remote/master")
+    $masterTree = if ($FrozenAttempt) { Get-GitValue -Arguments @('rev-parse', "$remoteMaster^{tree}") }
+    if ($FrozenAttempt -and $remoteDevelop -cne [string]$FrozenAttempt.candidate) {
+        # The protected finalizer may already have pushed its reconciliation
+        # merge before the process could clear the attempt. Accept that exact
+        # merge only after verifying both parents and both published trees.
+        $parents = (Get-GitValue -Arguments @('rev-list', '--parents', '-n', '1', $remoteDevelop)).Split(' ')
+        if ($parents.Count -ne 3 -or $parents[1] -cne [string]$FrozenAttempt.candidate -or $parents[2] -cne $remoteMaster -or
+            $masterTree -cne [string]$FrozenAttempt.tree -or
+            (Get-GitValue -Arguments @('rev-parse', "$remoteDevelop^{tree}")) -cne [string]$FrozenAttempt.tree) {
+            throw "DELIVERY_FROZEN_PROMOTION_REMOTE_CHANGED: origin/develop is '$remoteDevelop'; expected '$($FrozenAttempt.candidate)'. The checkpoint and queue were preserved. Inspect Status and reconcile the original publication before retrying PromoteRelease."
+        }
+    }
     if ($localDevelop -ne $remoteDevelop) {
         # The release train published develop itself; a detached publication root
         # leaves the checked-out develop behind, which is safe while it holds no local-only commits.
-        $behindOnly = $ReusePrequalifiedGates -and (Invoke-DeliveryGit -Arguments @("merge-base", "--is-ancestor", $localDevelop, $remoteDevelop) -AllowFailure).exitCode -eq 0
+        $behindOnly = $FrozenAttempt -and (Invoke-DeliveryGit -Arguments @("merge-base", "--is-ancestor", $localDevelop, $remoteDevelop) -AllowFailure).exitCode -eq 0
         if (-not $behindOnly) { throw "Local develop must equal origin/develop before ReleaseMaster." }
     }
 
@@ -1387,13 +1463,16 @@ function Release-DevelopToMaster {
         $worktree = New-DeliveryWorktree -StartPoint $remoteDevelop -Purpose "release-master"
         $masterAncestor = Invoke-WorktreeGit -Root $worktree.path -Arguments @("merge-base", "--is-ancestor", $remoteMaster, "HEAD") -AllowFailure
         if ($masterAncestor.exitCode -ne 0) {
-            $mergeMode = if ($ResumePlan) { "--no-commit" } else { "--no-edit" }
+            if ($FrozenAttempt -and $masterTree -cne [string]$FrozenAttempt.tree) {
+                throw "DELIVERY_FROZEN_PROMOTION_TREE_CHANGED: origin/master '$remoteMaster' is outside the frozen candidate and has a different tree. The checkpoint and queue were preserved. Inspect the divergent master before retrying PromoteRelease."
+            }
+            $mergeMode = if ($ResumePlan -and -not $FrozenAttempt) { "--no-commit" } else { "--no-edit" }
             $merge = Invoke-WorktreeGit -Root $worktree.path -Arguments @("merge", "--no-ff", $mergeMode, $remoteMaster) -AllowFailure
             if ($merge.exitCode -ne 0) {
                 [void](Invoke-WorktreeGit -Root $worktree.path -Arguments @("merge", "--abort") -AllowFailure)
                 throw "origin/master conflicts with develop. Resolve the release reconciliation on develop and publish it first."
             }
-            if ($ResumePlan) {
+            if ($ResumePlan -and -not $FrozenAttempt) {
                 try {
                     $mergeTree = (Invoke-WorktreeGit -Root $worktree.path -Arguments @('write-tree')).stdout.Trim()
                 } finally {
@@ -1405,25 +1484,33 @@ function Release-DevelopToMaster {
         $candidateBeforeGate = (Invoke-WorktreeGit -Root $worktree.path -Arguments @("rev-parse", "HEAD")).stdout.Trim()
         $candidateTree = (Invoke-WorktreeGit -Root $worktree.path -Arguments @("rev-parse", "HEAD^{tree}")).stdout.Trim()
         $customGate = [bool]$script:DeliveryCustomGateBoundary
-        $deliveryPlan = Invoke-DeliveryCandidatePlanCalculation -CandidateRoot $worktree.path -BaseCommit $remoteMaster -CandidateCommit $candidateBeforeGate -CandidateTree $candidateTree -RequireRelease -AllowCustomGateFixture:$customGate
-        $deliveryPlanPath = Save-DeliveryQualityPlan -Plan $deliveryPlan
+        $publishedDevelopRunId = ''
+        $publishedDevelopValidationMs = $null
+        if ($FrozenAttempt) {
+            if ($candidateTree -cne [string]$FrozenAttempt.tree) {
+                throw 'DELIVERY_FROZEN_PROMOTION_TREE_CHANGED: the release tree differs from the saved qualification. The checkpoint and queue were preserved. Inspect Status before retrying PromoteRelease.'
+            }
+            $deliveryPlan = Get-FrozenPromotionPlan -CandidateRoot $worktree.path -Attempt $FrozenAttempt
+            $deliveryPlanPath = Join-Path (Get-DeliveryPlanRoot) "$($deliveryPlan.planId).json"
+        } else {
+            $deliveryPlan = Invoke-DeliveryCandidatePlanCalculation -CandidateRoot $worktree.path -BaseCommit $remoteMaster -CandidateCommit $candidateBeforeGate -CandidateTree $candidateTree -RequireRelease -AllowCustomGateFixture:$customGate
+            $deliveryPlanPath = Save-DeliveryQualityPlan -Plan $deliveryPlan
+        }
         $candidateResourceId = Register-DeliveryResource -PlanId ([string]$deliveryPlan.planId) -Kind "candidate-worktree" -Owner "source-delivery" -Identity ([ordered]@{ path=$worktree.path; branch=$worktree.branch; candidate=$candidateBeforeGate }) -State "active"
         Assert-DeliveryQualityPlanMayRun -Plan $deliveryPlan
         $installability = Assert-DevelopCandidateInstallable -CandidateRoot $worktree.path
-        [void](Restore-DeliveryQualification -CandidateRoot $worktree.path -Tree $candidateTree)
-        [void](Restore-DeliveryPlanQualification -Plan $deliveryPlan -CandidateRoot $worktree.path)
-        $qualificationReused = $false
-        $publishedDevelopRunId = ''
-        $publishedDevelopValidationMs = $null
-        if ($ReusePrequalifiedGates -and $candidateBeforeGate -ceq $PrequalifiedCommit -and $candidateTree -ceq $PrequalifiedTree -and
-            (Test-ExactPassedDeliveryRun -Mode "Develop" -Candidate $candidateBeforeGate -Tree $candidateTree -NotBefore $PrequalifiedNotBefore) -and
-            (Test-ExactPassedDeliveryRun -Mode "Release" -Candidate $candidateBeforeGate -Tree $candidateTree -NotBefore $PrequalifiedNotBefore)) {
-            $qualificationReused = $true
+        if ($FrozenAttempt) {
+            if ($RecoverFrozenDevelop -and -not (Complete-InterruptedDevelopPublication -RemoteBefore $remoteDevelop)) {
+                throw 'The frozen develop publication could not be verified. Inspect Status and retry PromoteRelease.'
+            }
             Write-Verbose "Release train reuses exact-candidate Develop and Release qualification; no runtime gate is repeated."
-        } else {
+        }
+        if (-not $FrozenAttempt) {
+            [void](Restore-DeliveryQualification -CandidateRoot $worktree.path -Tree $candidateTree)
+            [void](Restore-DeliveryPlanQualification -Plan $deliveryPlan -CandidateRoot $worktree.path)
             Invoke-DeliveryReleaseStandRecovery -CandidateRoot $worktree.path
             $readinessPath = Assert-DeliveryReleaseStandReady -CandidateRoot $worktree.path -PassThru
-            if (-not $customGate -and -not $ReusePrequalifiedGates -and $candidateBeforeGate -ceq $remoteDevelop) {
+            if (-not $customGate -and $candidateBeforeGate -ceq $remoteDevelop) {
                 $priorDevelop = Get-PublishedDevelopRunForRelease -Candidate $candidateBeforeGate -Tree $candidateTree
                 $requiredJourneys = @($deliveryPlan.stages | Where-Object id -in @('develop.upgrade','develop.fresh') |
                     ForEach-Object { ([string]$_.id).Substring('develop.'.Length) })
@@ -1458,8 +1545,12 @@ function Release-DevelopToMaster {
         if ($githubRepository) {
             $publication = Publish-ReleaseThroughGitHubPullRequest -CandidateRoot $worktree.path -Repository $githubRepository -Candidate $candidate -CandidateTree $candidateTree -ExpectedDevelop $remoteDevelop -ExpectedMaster $remoteMaster
         } else {
+            if ($FrozenAttempt -and ((Get-ReleaseRemoteCommit -CandidateRoot $worktree.path -Branch 'develop') -cne $remoteDevelop -or
+                (Get-ReleaseRemoteCommit -CandidateRoot $worktree.path -Branch 'master') -cne $remoteMaster)) {
+                throw 'DELIVERY_FROZEN_PROMOTION_REMOTE_CHANGED: remote refs moved before the atomic push. Inspect Status and reconcile the original publication before retrying PromoteRelease.'
+            }
             $push = Invoke-WorktreeGit -Root $worktree.path -Arguments @("push", "--atomic", $script:Remote, "HEAD:refs/heads/develop", "HEAD:refs/heads/master") -AllowFailure
-            if ($push.exitCode -ne 0) { throw "Release candidate passed, but the atomic develop/master fast-forward push was rejected. Neither branch was published and no force push was attempted." }
+            if ($push.exitCode -ne 0) { throw "DELIVERY_ATOMIC_RELEASE_REJECTED: Release candidate passed, but the atomic develop/master fast-forward push was rejected. Neither branch was published and no force push was attempted." }
             $publication = [pscustomobject]@{ mode = "atomic-git"; pullRequest = $null; masterCommit = $candidate; developCommit = $candidate }
         }
         foreach ($branch in @("develop", "master")) {
@@ -1468,6 +1559,9 @@ function Release-DevelopToMaster {
             if ($remoteCommit -ne $expectedCommit) { throw "Remote $branch commit verification failed after release." }
             $remoteTree = (Invoke-WorktreeGit -Root $worktree.path -Arguments @("rev-parse", "$remoteCommit^{tree}")).stdout.Trim()
             if ($remoteTree -ne $candidateTree) { throw "Remote $branch tree verification failed after release." }
+        }
+        if ($publication.mode -eq 'atomic-git') {
+            Add-DeliveryPublicationObservation -Channel master -Commit $publication.masterCommit -Recovered:($publication.masterCommit -ceq $remoteMaster)
         }
         Publish-ReleaseVersion -Commit $publication.masterCommit
         Sync-LocalDevelopAfterPublish
@@ -1478,20 +1572,20 @@ function Release-DevelopToMaster {
             developCommit = $publication.developCommit; masterCommit = $publication.masterCommit
             developPublished = $true; dependenciesInstallable = [bool]$installability.installable; masterReleased = $true
             aiRulesCompatibility = [string]$installability.aiRulesStatus
-            qualificationReused = $qualificationReused
+            qualificationReused = [bool]$FrozenAttempt
             publishedDevelopRunId = $publishedDevelopRunId; publishedDevelopValidationMs = $publishedDevelopValidationMs
             planId = [string]$deliveryPlan.planId; planPath = $deliveryPlanPath
-            qualificationTiming = Get-DeliveryQualificationTimingSummary -Tree $candidateTree -NotBefore $(if ($PrequalifiedNotBefore -gt [DateTime]::MinValue) { $PrequalifiedNotBefore } else { $operationStartedAt }) -OperationStartedAt $operationStartedAt
+            qualificationTiming = Get-DeliveryQualificationTimingSummary -Tree $candidateTree -NotBefore $(if ($FrozenAttempt) { ConvertTo-DeliveryUtcDateTime -Value $FrozenAttempt.startedAt } else { $operationStartedAt }) -OperationStartedAt $operationStartedAt
         }
     } finally {
-        if (-not $deliverySucceeded -and $deliveryPlan -and $worktree) {
+        if (-not $FrozenAttempt -and -not $deliverySucceeded -and $deliveryPlan -and $worktree) {
             foreach ($mode in @("Develop", "Release")) {
                 try { [void](Register-DeliveryGateResources -Plan $deliveryPlan -CandidateRoot $worktree.path -Mode $mode -Failed) }
                 catch { Write-Warning "Could not journal failed $mode resources: $($_.Exception.Message)" }
             }
         }
         $customGate = $script:GateScript -ne (Join-Path $script:Root "scripts\check.ps1")
-        if ($deliverySucceeded -or $customGate) {
+        if ($deliverySucceeded -or $customGate -or ($FrozenAttempt -and -not $candidateResourceId)) {
             Remove-DeliveryWorktree -Worktree $worktree
             if ($candidateResourceId) { [void](Set-DeliveryResourceState -ResourceId $candidateResourceId -State "removed") }
         } elseif ($worktree) {
@@ -1504,52 +1598,51 @@ function Release-DevelopToMaster {
 function Promote-AccumulatedDevelopToMaster {
     param([switch]$WithChannelCleanup)
 
-    $entries = @(Get-QueueEntries)
-    if ($entries.Count -eq 0) {
-        [void](Invoke-DeliveryGit -Arguments @("fetch", $script:Remote, "develop"))
-        $remoteDevelop = Get-GitValue -Arguments @("rev-parse", "$script:Remote/develop")
-        $attempt = Read-DevelopPublicationAttempt
-        if ($attempt -and [bool]$attempt.requireRelease -and [string]$attempt.phase -eq "remote-pushed" -and [string]$attempt.candidate -eq $remoteDevelop -and
-            [string]$attempt.tree -eq (Get-GitValue -Arguments @("rev-parse", "$remoteDevelop^{tree}"))) {
-            Write-Verbose "PromoteRelease resumes the durable exact-candidate release train without repeating Develop or Release."
-            $releaseArguments = @{
-                PrequalifiedCommit = $remoteDevelop
-                PrequalifiedTree = [string]$attempt.tree
-                PrequalifiedNotBefore = ConvertTo-DeliveryUtcDateTime -Value $attempt.startedAt
-                ReusePrequalifiedGates = $true
-            }
-            $released = if ($WithChannelCleanup) { Invoke-ReleaseMasterWithCleanup @releaseArguments } else { Release-DevelopToMaster @releaseArguments }
-            if ($attempt.PSObject.Properties.Name -contains "promotionRef") { Remove-DevelopPromotionRef -Ref ([string]$attempt.promotionRef) }
-            Remove-DevelopPublicationAttempt
-            $released | Add-Member -NotePropertyName releaseTrain -NotePropertyValue $true -Force
-            $released | Add-Member -NotePropertyName resumedReleaseTrain -NotePropertyValue $true -Force
-            return $released
+    Assert-CleanDeliveryWorktree
+    $attempt = Read-DevelopPublicationAttempt
+    if (-not $attempt -and (Test-Path -LiteralPath (Get-DevelopPublicationAttemptPath) -PathType Leaf)) {
+        throw 'DELIVERY_FROZEN_PROMOTION_PROOF_INVALID: the saved publication checkpoint could not be read. Inspect Status and restore the original checkpoint before retrying PromoteRelease. The queue was preserved.'
+    }
+    $resume = $false
+    if ($attempt -and $attempt.requireRelease -and
+        (-not $attempt.PSObject.Properties['fullReleaseRequested'] -or $attempt.fullReleaseRequested)) {
+        if ([string]$attempt.phase -ceq 'remote-pushed') {
+            $resume = $true
+        } elseif ([string]$attempt.phase -ceq 'component-finalized') {
+            # The push may have landed before the phase update reached disk.
+            [void](Invoke-DeliveryGit -Arguments @('fetch', $script:Remote, 'develop'))
+            $observed = Get-GitValue -Arguments @('rev-parse', "$script:Remote/develop")
+            $resume = (Invoke-DeliveryGit -Arguments @('merge-base', '--is-ancestor', [string]$attempt.candidate, $observed) -AllowFailure).exitCode -eq 0
         }
-        Write-Verbose "PromoteRelease found no resumable train; using the ordinary ReleaseMaster qualification path."
-        return $(if ($WithChannelCleanup) { Invoke-ReleaseMasterWithCleanup } else { Release-DevelopToMaster })
+    }
+    $published = $null
+    $script:RetainDevelopPublicationAttempt = $true
+    if (-not $resume) {
+        if (@(Get-QueueEntries).Count -eq 0) {
+            Write-Verbose "PromoteRelease found no resumable train; using the ordinary ReleaseMaster qualification path."
+            return $(if ($WithChannelCleanup) { Invoke-ReleaseMasterWithCleanup } else { Release-DevelopToMaster })
+        }
+        $script:RequireRelease = $true
+        $published = if ($WithChannelCleanup) { Invoke-PublishDevelopWithCleanup } else { Publish-AccumulatedDevelop }
+        $attempt = Read-DevelopPublicationAttempt
+        if (-not $published.developPublished -or -not $published.releaseQualified -or -not $attempt -or
+            [string]$attempt.candidate -cne [string]$published.commit -or [string]$attempt.tree -cne [string]$published.tree) {
+            throw 'PromoteRelease requires an exact saved candidate published to develop with full Release qualification. Inspect Status and continue the saved publication.'
+        }
     }
 
-    $script:RequireRelease = $true
-    $script:RetainDevelopPublicationAttempt = $true
-    $published = if ($WithChannelCleanup) { Invoke-PublishDevelopWithCleanup } else { Publish-AccumulatedDevelop }
-    if (-not [bool]$published.developPublished -or -not [bool]$published.releaseQualified) {
-        throw "PromoteRelease requires an exact candidate published to develop with Release qualification."
-    }
-    $notBefore = ConvertTo-DeliveryUtcDateTime -Value $published.qualificationStartedAt
-    $releaseArguments = @{
-        PrequalifiedCommit = [string]$published.commit
-        PrequalifiedTree = [string]$published.tree
-        PrequalifiedNotBefore = $notBefore
-        ReusePrequalifiedGates = $true
-    }
+    $releaseArguments = @{ FrozenAttempt = $attempt; RecoverFrozenDevelop = ($resume -or [bool]($published.PSObject.Properties['recovered'] -and $published.recovered)) }
     $released = if ($WithChannelCleanup) { Invoke-ReleaseMasterWithCleanup @releaseArguments } else { Release-DevelopToMaster @releaseArguments }
-    $attempt = Read-DevelopPublicationAttempt
-    if ($attempt -and $attempt.PSObject.Properties.Name -contains "promotionRef") { Remove-DevelopPromotionRef -Ref ([string]$attempt.promotionRef) }
+    if ($attempt.PSObject.Properties['promotionRef']) { Remove-DevelopPromotionRef -Ref ([string]$attempt.promotionRef) }
     Remove-DevelopPublicationAttempt
     $released | Add-Member -NotePropertyName releaseTrain -NotePropertyValue $true -Force
-    $released | Add-Member -NotePropertyName developQualificationCommit -NotePropertyValue ([string]$published.commit) -Force
-    if ($WithChannelCleanup) {
-        [void](Add-DeliveryCleanupResults -Result $released -Runs @(@($published.cleanupRuns) + @($released.cleanupRuns)))
+    if ($resume) {
+        $released | Add-Member -NotePropertyName resumedReleaseTrain -NotePropertyValue $true -Force
+    } else {
+        $released | Add-Member -NotePropertyName developQualificationCommit -NotePropertyValue ([string]$attempt.candidate) -Force
+        if ($WithChannelCleanup) {
+            [void](Add-DeliveryCleanupResults -Result $released -Runs @(@($published.cleanupRuns) + @($released.cleanupRuns)))
+        }
     }
     return $released
 }

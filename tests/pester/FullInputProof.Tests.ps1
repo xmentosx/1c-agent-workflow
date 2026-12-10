@@ -72,6 +72,8 @@ It 'continues Full qualification with <Kind> inputs through actual scheduler pro
         $forkQualificationSha256=(Get-FileHash -LiteralPath $forkQualificationPath).Hash.ToLowerInvariant()
         $aiRulesRelease=[pscustomobject]@{repo='fixture';tag='fixture';commit=('a'*40);tree=('b'*40);upstreamRef='refs/heads/main';upstreamCommit=('c'*40)}
         $stages=New-Object 'Collections.Generic.List[object]'
+        $stages.Add([ordered]@{name='git-diff-check';status='passed';execution='executed'})
+        $stages.Add([ordered]@{name='release-e2e-prerun';status='failed';execution='speculative'})
         $startedAt=[DateTime]::UtcNow
         $overallStopwatch=[Diagnostics.Stopwatch]::StartNew()
         $pesterVersion=$first.pesterVersion
@@ -81,6 +83,8 @@ It 'continues Full qualification with <Kind> inputs through actual scheduler pro
         function Get-CurrentPesterInputIdentity { $observed }
         $record=Write-WorkflowQualification -Commit $commit -Tree $tree -EvidenceCommit $commit -ReuseKind executed -Result @{passed=1;failed=0;skipped=0}
         $record.schemaVersion | Should -Be 4
+        $record.stages.name | Should -BeExactly 'git-diff-check'
+        $stages.Count | Should -Be 2
         $record.reusable | Should -Be $ExpectedReusable
         if ($Kind -eq 'known') {
             # Preserve the distinct-directory producer above, then reproduce the

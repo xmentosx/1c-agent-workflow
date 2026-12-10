@@ -1279,9 +1279,17 @@ function Read-Example {
         Write-Utf8Json -Path $combinedPath -Value $combined
         $qualification = Write-DevelopQualification -Commit $commit -Tree $tree -ReportPath $combinedPath -IdentitySha256 $currentIdentity -JourneyRecords $records -Plan $plan
         $validJson = Get-Content -LiteralPath $developQualificationFullPath -Raw -Encoding UTF8
-        $arguments = @{ Commit=$commit; Tree=$tree; ExpectedIdentitySha256=$currentIdentity; ExpectedStandStateSha256=$standHash }
+        $reason = ''
+        $stored = @{ Commit=$commit; Tree=$tree; StoredProofOnly=$true; RejectionReason=([ref]$reason) }
+        $arguments = @{ Commit=$commit; Tree=$tree; ExpectedIdentitySha256=$currentIdentity; ExpectedStandStateSha256=$standHash; RejectionReason=([ref]$reason) }
 
+        (Test-DevelopQualification @stored).reuseKind | Should -Be 'exact-commit'
         (Test-DevelopQualification @arguments).reuseKind | Should -Be 'exact-commit'
+        $arguments.ExpectedIdentitySha256 = 'f' * 64
+        Test-DevelopQualification @arguments | Should -BeNullOrEmpty
+        $reason | Should -Match '^DEVELOP_PROOF_RUNTIME_CHANGED:'
+        $reason | Should -Match $currentIdentity
+        $arguments.ExpectedIdentitySha256 = $currentIdentity
         foreach ($defect in @('route-hash', 'route-identity', 'unplanned-execution', 'missing-planned-route', 'unknown-planned-route', 'duplicate-planned-route')) {
             $invalid = $validJson | ConvertFrom-Json
             switch ($defect) {
@@ -1296,6 +1304,8 @@ function Read-Example {
             Write-Utf8Json -Path (Join-Path $repoRoot $invalid.e2e.path) -Value $combined
             $invalid.e2e.sha256 = (Get-FileHash -LiteralPath (Join-Path $repoRoot $invalid.e2e.path)).Hash.ToLowerInvariant()
             Write-Utf8Json -Path $developQualificationFullPath -Value $invalid
+            Test-DevelopQualification @stored | Should -BeNullOrEmpty -Because $defect
+            ($reason -split ':', 2)[0] | Should -BeIn @('DEVELOP_PROOF_ROUTE_INVALID', 'DEVELOP_PROOF_PLAN_INVALID')
             Test-DevelopQualification @arguments | Should -BeNullOrEmpty -Because $defect
         }
         # Restore the writer's report and prove runtime stand changes and file tampering remain blocking.
@@ -1305,6 +1315,7 @@ function Read-Example {
         Test-DevelopQualification @arguments | Should -BeNullOrEmpty
         $arguments.ExpectedStandStateSha256 = $standHash
         (Test-DevelopQualification @arguments).reuseKind | Should -Be 'exact-commit'
+        $arguments.Remove('RejectionReason')
         $previousFullProof = [pscustomobject]@{qualification=(Get-Content -LiteralPath $qualificationFullPath -Raw -Encoding UTF8|ConvertFrom-Json)}
         $originalReportSha = (Get-FileHash -LiteralPath (Join-Path $repoRoot $qualification.e2e.path)).Hash
         $originalRouteHashes = @($records.Values | ForEach-Object { (Get-FileHash -LiteralPath $_.path).Hash })

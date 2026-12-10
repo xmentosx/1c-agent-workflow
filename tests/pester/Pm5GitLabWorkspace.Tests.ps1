@@ -1,0 +1,183 @@
+﻿BeforeAll {
+    $repository = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+    . (Join-Path $repository 'scripts/pm5-workspace/commands.ps1')
+}
+
+Describe 'PM5 GitLab workspace' {
+    It 'updates an existing per-workspace receipt with Cyrillic and spaces in the path' {
+        $root = Join-Path $TestDrive 'Рабочие места'
+        $id = '0123456789ab'
+        $path = Join-Path $root $id
+        [void][IO.Directory]::CreateDirectory($path)
+        $workspace = [pscustomobject]@{schema=1; id=$id; path=$path; phase='preparing'; lastError=''}
+        Save-Pm5Workspace $workspace
+        $workspace.phase = 'ready'
+        Save-Pm5Workspace $workspace
+
+        $saved = Get-Pm5Workspaces $root
+        $saved.phase | Should -BeExactly 'ready'
+        $saved.path | Should -BeExactly $path
+        @(Get-ChildItem -LiteralPath $path -File).Count | Should -Be 1
+    }
+
+    It 'lists an empty workspace through the Windows launcher with default runtime' {
+        $root = Join-Path $TestDrive 'Чистый профиль'
+        [void][IO.Directory]::CreateDirectory($root)
+        $launcher = Join-Path $repository 'scripts/pm5-workspace/PM5-Workspace.cmd'
+
+        $output = & $launcher -WorkspaceAction List -WorkspaceRoot $root
+
+        $LASTEXITCODE | Should -Be 0
+        (($output -join '') -replace '\s','') | Should -BeExactly '[]'
+    }
+
+    It 'lists a registered setup interrupted before Git has a first commit' {
+        $root = Join-Path $TestDrive 'Прерванное развёртывание'
+        $id = 'fedcba654321'
+        $workspacePath = Join-Path $root $id
+        $project = Join-Path $workspacePath 'src'
+        [void][IO.Directory]::CreateDirectory($project)
+        Invoke-Pm5Git $project @('init','--quiet')
+        $record = [pscustomobject]@{
+            schema=1; id=$id; path=$workspacePath; name='Пилот'; branch='codex/pilot'; phase='preparing'
+            workflowRoot=$repository; workflowPin=''; loadedSha=''; lastError='Не удалось получить исходники'
+        }
+        Save-Pm5Workspace $record
+
+        $status = Get-Pm5WorkspaceStatus (Get-Pm5Workspaces $root)
+        $status.branch | Should -BeExactly 'codex/pilot'
+        $status.phase | Should -BeExactly 'preparing'
+        $status.head | Should -BeNullOrEmpty
+        $status.lastError | Should -BeExactly $record.lastError
+        $status.busy | Should -BeFalse
+
+        $lockPath = Join-Path $workspacePath 'operation.lock'
+        $lock = [IO.File]::Open($lockPath,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+        try { (Get-Pm5WorkspaceStatus (Get-Pm5Workspaces $root)).busy | Should -BeTrue }
+        finally { $lock.Dispose() }
+        (Get-Pm5WorkspaceStatus (Get-Pm5Workspaces $root)).busy | Should -BeFalse
+    }
+
+    It 'isolates a native changed module and deletion while ignoring cursor-only changes' {
+        $before = Join-Path $TestDrive 'Исходная выгрузка'
+        $after = Join-Path $TestDrive 'Повторная выгрузка'
+        foreach ($tree in @($before,$after)) {
+            [void][IO.Directory]::CreateDirectory($tree)
+            [IO.File]::WriteAllText((Join-Path $tree 'Без изменений.xml'),'same')
+        }
+        [IO.File]::WriteAllText((Join-Path $before 'Новый модуль.bsl'),'before')
+        [IO.File]::WriteAllText((Join-Path $after 'Новый модуль.bsl'),'after')
+        [IO.File]::WriteAllText((Join-Path $before 'Удаляемый объект.xml'),'removed')
+        [IO.File]::WriteAllText((Join-Path $before 'ConfigDumpInfo.xml'),'first cursor')
+        [IO.File]::WriteAllText((Join-Path $after 'ConfigDumpInfo.xml'),'second cursor')
+        $delta = @(Get-Pm5ChangedFiles (Get-Pm5NativeTree $before) (Get-Pm5NativeTree $after))
+
+        $delta.Count | Should -Be 2
+        $delta | Should -Contain 'Новый модуль.bsl'
+        $delta | Should -Contain 'Удаляемый объект.xml'
+    }
+
+    It 'restores the original XML when interrupted after putting the staged tree in place' {
+        $root = Join-Path $TestDrive 'Восстановление XML'
+        $id = 'abcdef123456'
+        $workspacePath = Join-Path $root $id
+        $pending = 'export-' + '0'*32
+        $backup = Join-Path $workspacePath ($pending + '/backup-src')
+        $target = Join-Path $workspacePath 'src/src/cf'
+        [void][IO.Directory]::CreateDirectory($backup)
+        [void][IO.Directory]::CreateDirectory($target)
+        [IO.File]::WriteAllText((Join-Path $backup 'Модуль.bsl'),'original')
+        [IO.File]::WriteAllText((Join-Path $target 'Модуль.bsl'),'staged')
+        $workspace = [pscustomobject]@{schema=1; id=$id; path=$workspacePath; phase='exporting'; pending=$pending; lastError='interrupted'}
+
+        Restore-Pm5Workspace $workspace
+
+        [IO.File]::ReadAllText((Join-Path $target 'Модуль.bsl')) | Should -BeExactly 'original'
+        $saved = Get-Pm5Workspaces $root
+        $saved.phase | Should -BeExactly 'ready'
+        $saved.pending | Should -BeNullOrEmpty
+        @(Get-ChildItem -LiteralPath (Join-Path $workspacePath $pending) -Directory -Filter 'interrupted-*').Count | Should -Be 1
+    }
+
+    It 'opens the project and starts a merge request through distinct GitLab URLs' {
+        $workspace = [pscustomobject]@{origin='https://gitlab.example.test/1c/erp.git'; branch='dev/example'}
+
+        Get-Pm5GitLabPage $workspace | Should -BeExactly 'https://gitlab.example.test/1c/erp'
+        Get-Pm5GitLabPage $workspace -NewMergeRequest | Should -BeExactly 'https://gitlab.example.test/1c/erp/-/merge_requests/new?merge_request%5Bsource_branch%5D=dev%2Fexample'
+    }
+
+    It 'compares changed and new configuration files with local HEAD without staging them' {
+        $root = Join-Path $TestDrive 'Локальные проекты'
+        $id = 'aabbccddeeff'
+        $path = Join-Path $root $id
+        $repo = Join-Path $path 'src'
+        $configuration = Join-Path $repo 'src/cf'
+        [void][IO.Directory]::CreateDirectory($configuration)
+        $tracked = Join-Path $configuration 'Модуль конфигурации.bsl'
+        $newFile = Join-Path $configuration 'Новый объект.xml'
+        [IO.File]::WriteAllText($tracked,"committed source`n")
+        $workspace = [pscustomobject]@{
+            schema=1; id=$id; path=$path; name='Торговля'; branch='dev/test'; phase='ready'; sourceKind='File'
+            origin='https://gitlab.example.test/1c/trade.git'; workflowRoot=$repository; workflowPin=''; loadedSha=''; lastError=''
+        }
+        Invoke-Pm5Git $repo @('init','--initial-branch=dev/test','--quiet')
+        Invoke-Pm5Git $repo @('remote','add','origin',$workspace.origin)
+        Invoke-Pm5Git $repo @('add','--','src/cf')
+        Invoke-Pm5Git $repo @('-c','user.name=ITL Tests','-c','user.email=tests@localhost','commit','--quiet','-m','Initial XML')
+        [IO.File]::WriteAllText($tracked,"modified source`n")
+        [IO.File]::WriteAllText($newFile,"<object/>`n")
+        [IO.File]::WriteAllText((Join-Path $repo 'other.txt'),"outside configuration`n")
+        Save-Pm5Workspace $workspace
+
+        $diff = (Show-Pm5ConfigurationDiff $workspace) -join "`n"
+        $diff | Should -Match '(?m)^-committed source$'
+        $diff | Should -Match '(?m)^\+modified source$'
+        $diff | Should -Match '(?m)^\+<object/>$'
+        $diff | Should -Match 'Новый объект\.xml'
+        $diff | Should -Not -Match 'outside configuration'
+        Invoke-Pm5Git $repo @('diff','--cached','--name-only','-z') | Should -BeNullOrEmpty
+
+        $launcher = Join-Path $repository 'scripts/pm5-workspace/PM5-Workspace.cmd'
+        $output = & $launcher -WorkspaceAction UiSmoke -WorkspaceRoot $root
+        $LASTEXITCODE | Should -Be 0
+        $panel = ($output -join [Environment]::NewLine) | ConvertFrom-Json
+        $panel.form | Should -BeExactly 'Локальные проекты 1С'
+        $panel.details.'Ветка Git' | Should -BeExactly 'dev/test'
+        $panel.details.'Папка ИБ' | Should -BeExactly (Join-Path $path 'ib')
+        $panel.details.'Коммит Git' | Should -Match '^[a-f0-9]{40}$'
+        $panel.details.'Коммит ИБ' | Should -BeNullOrEmpty
+        $panel.labels | Should -Contain 'Сравнить XML с коммитом'
+        $panel.labels | Should -Contain 'Проект в GitLab'
+        $panel.labels | Should -Contain 'Новый merge request…'
+        $panel.setup.projectName | Should -BeNullOrEmpty
+        $panel.setup.origin | Should -BeNullOrEmpty
+        $panel.childTransport | Should -BeTrue
+    }
+
+    It 'captures Windows PowerShell host and warning output without CLIXML' {
+        $root = Join-Path $TestDrive 'Проверка журнала'
+        [void][IO.Directory]::CreateDirectory($root)
+        $childScript = Join-Path $root 'Пробный вывод.ps1'
+        $driver = Join-Path $root 'check-output.ps1'
+        [IO.File]::WriteAllText($childScript, "Write-Host 'Команда выполнена'`nWrite-Warning 'Проверка журнала'", [Text.UTF8Encoding]::new($true))
+        $command = @(
+            'param([string]$WindowModule,[string]$ChildScript)'
+            '[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)'
+            '. $WindowModule'
+            '$child = Start-Pm5WorkspaceChild $ChildScript @{}'
+            'try {'
+            '    if (-not $child.process.WaitForExit(15000) -or $child.process.ExitCode) { throw "Child process failed" }'
+            '    [pscustomobject]@{output=$child.output.GetAwaiter().GetResult();errors=$child.errors.GetAwaiter().GetResult()} | ConvertTo-Json -Compress'
+            '} finally { $child.process.Dispose() }'
+        ) -join [Environment]::NewLine
+        [IO.File]::WriteAllText($driver,$command,[Text.UTF8Encoding]::new($true))
+        $window = Join-Path $repository 'scripts/pm5-workspace/window.ps1'
+        $native = & powershell.exe -NoProfile -File $driver -WindowModule $window -ChildScript $childScript
+
+        $LASTEXITCODE | Should -Be 0
+        $streams = ($native -join [Environment]::NewLine) | ConvertFrom-Json
+        $streams.output | Should -Match 'Команда выполнена'
+        ($streams.output + $streams.errors) | Should -Match 'Проверка журнала'
+        ($streams.output + $streams.errors) | Should -Not -Match 'CLIXML'
+    }
+}
