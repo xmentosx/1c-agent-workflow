@@ -2403,8 +2403,15 @@ Describe 'On-demand execution guard plan' {
         Should -Invoke Start-ItlOnDemandBackendInstance -Times 0
     }
 
-    It 're-reads guard resources without resolving another interpreter for the admitted call' {
-        $reserved = Get-ItlOnDemandExecutionPlan -Family roctup -InstanceId $instanceId
+    It 're-reads <Family> guard resources without resolving another interpreter for the admitted call' -ForEach @(
+        @{Family = 'roctup'}, @{Family = 'vanessa-ui'}
+    ) {
+        Mock Get-VanessaServiceInfoBasePlan {
+            param($State, $CandidateGeneration)
+            $generation = if ($CandidateGeneration) { $CandidateGeneration } else { 'admitted-service' }
+            [pscustomobject]@{kind = 'file'; path = (Join-Path $root $generation); generation = $generation}
+        }
+        $reserved = Get-ItlOnDemandExecutionPlan -Family $Family -InstanceId $instanceId
         $reserved.python = Join-Path $root 'started guard/python.exe'
         $primary.devBranchInfoBasePath = Join-Path $root 'новая база'
         Mock Get-Setting {
@@ -2418,14 +2425,21 @@ Describe 'On-demand execution guard plan' {
         $savedInvocation = $env:ITL_EXECUTION_INVOCATION
         try {
             $env:ITL_EXECUTION_INVOCATION = ''
-            { Invoke-ItlOnDemandBackendBroker -Operation execution-plan -Family roctup -InstanceId $instanceId } | Should -Throw
+            { Invoke-ItlOnDemandBackendBroker -Operation execution-plan -Family $Family -InstanceId $instanceId } | Should -Throw
 
             $env:ITL_EXECUTION_INVOCATION = @{ schemaVersion=2; context=@{ id='test' }; plan=$reserved } | ConvertTo-Json -Depth 10 -Compress
-            $line = Invoke-ItlOnDemandBackendBroker -Operation execution-plan -Family roctup -InstanceId $instanceId
+            $line = Invoke-ItlOnDemandBackendBroker -Operation execution-plan -Family $Family -InstanceId $instanceId
             $plan = ($line.Substring('ITL_ONDEMAND_RESULT='.Length) | ConvertFrom-Json).executionGuard
             $plan.python | Should -Be $reserved.python
             $plan.targetBase.path | Should -Be $primary.devBranchInfoBasePath
-            $plan.bases[0].path | Should -Be $primary.devBranchInfoBasePath
+            $plan.bases.path | Should -Contain $primary.devBranchInfoBasePath
+            if ($Family -eq 'vanessa-ui') {
+                $plan.servicePlan.generation | Should -Be $reserved.servicePlan.generation
+                $plan.bases.path | Should -Contain $reserved.servicePlan.path
+                Should -Invoke Get-VanessaServiceInfoBasePlan -Times 1 -Exactly -ParameterFilter {
+                    $CandidateGeneration -eq $reserved.servicePlan.generation
+                }
+            }
             Should -Invoke Start-ItlOnDemandBackendInstance -Times 0
         } finally { $env:ITL_EXECUTION_INVOCATION = $savedInvocation }
     }
