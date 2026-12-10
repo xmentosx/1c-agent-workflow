@@ -13,11 +13,11 @@
     },
     {
       "incidentKey": "REPOSITORY_TRANSFER_EMPTY_COMPARISON@repository-transfer",
-      "generation": 1,
+      "generation": 2,
       "affects": ["develop", "master"],
       "codes": ["REPOSITORY_TRANSFER_EMPTY_COMPARISON"],
-      "symptom": "The Designer comparison between a repository version and a branch CF can report only the legend and hide real task changes; Git-only candidates cannot stand in for the native comparison.",
-      "fixedIn": "develop (commit: Pin and verify reviewed configuration transfer material)",
+      "symptom": "Designer can omit changed task objects from the fixed CF comparison; its silence previously removed verified objects from the review, load and repository commit.",
+      "fixedIn": "develop (commit: Verify transfer candidates missing from Designer comparison)",
       "regression": "tests/pester/RepositoryTransfer.Tests.ps1"
     },
     {

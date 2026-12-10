@@ -2246,6 +2246,64 @@ try {
         Mock-IndexedFixtureNotes
         @((Invoke-ItlMemoryRecall $b 'правило').cards|ForEach-Object {$_.noteId}) | Should -Contain 'old-long'
     }
+    It 'keeps prose applicability pending and lets another copy recall the corrected incident' {
+        $dataset=Get-ScopeDataset $b organization
+        $code='REPOSITORY_TRANSFER_EMPTY_COMPARISON'
+        $invalid=@{conditions='repository-transfer prepare, workflow develop@47493c6, платформа 8.3.27';incidentKey="$code@repository-transfer";incidentGeneration=1}
+        $evidence=@(@{source='test';reference='observed repository comparison'})
+        $fact="${code}: проверять кандидатов переноса при пустом сравнении."
+        $noteId=Get-ItlCatalogHash @($b.identity.workspaceId,$b.context.projectId,$fact)
+        {Invoke-ItlMemoryRemember $b $fact $dataset.label '' $invalid $evidence verified} |
+            Should -Throw "*MEMORY_CONDITION_UNKNOWN*note_id=$noteId*"
+        Should -Invoke Invoke-ItlMemoryHttp -Times 0 -Exactly
+        $pending=Invoke-ItlMemoryStatus $b -NoteId $noteId -LocalOnly
+        @($pending.pending|ForEach-Object {$_.noteId}) | Should -Contain $noteId
+
+        # A legacy original passed earlier writers and still has an exact ID.
+        $old=Add-FixtureNote $dataset 'legacy-incident' $fact
+        $legacy=ConvertTo-ItlCatalogCanonicalValue ($script:Originals[$old]|ConvertFrom-Json)
+        $legacy.applicability=$invalid
+        $script:Originals[$old]=ConvertTo-Json -InputObject $legacy -Depth 20 -Compress
+        $reader=New-MemoryFixture -KeepBackend
+        # The reproducer reads from the installed generation that still needed
+        # the workaround. An independent queued fix can advance the source registry.
+        $registryPath=Join-Path $reader.projectRoot '.agents/skills/1c-workflow/references/known-defects.json'
+        [void][IO.Directory]::CreateDirectory((Split-Path -Parent $registryPath))
+        $fixed=@{incidentKey="$code@repository-transfer";generation=1;affects=@('develop','master');fixedIn='fixture baseline'}
+        Write-Utf8TextAtomic $registryPath (ConvertTo-Json -InputObject @{entries=@($fixed)} -Depth 5)
+        Mock-IndexedFixtureNotes
+        $trace=@{}
+        $before=Invoke-ItlMemoryRecall $reader $code @($dataset.label) -Trace $trace
+        @($before.cards).Count | Should -Be 0
+        $before.coverage | Should -BeExactly partial
+        $before.coverageIssues[0].reason | Should -BeExactly note_applicability_unresolved
+        $trace.coverageIssues[0].count | Should -Be 1
+        (Invoke-ItlMemoryStatus $reader -DatasetName $dataset.label -DataId $old).applicable | Should -BeFalse
+
+        $corrected=Invoke-ItlMemoryRemember $b "${fact} Условие: prepare, платформа 8.3.27." $dataset.label $noteId @{incidentKey="$code@repository-transfer";incidentGeneration=1} $evidence verified
+        $corrected.state | Should -BeExactly durable
+        @((Invoke-ItlMemoryStatus $b -LocalOnly).pending).Count | Should -Be 0
+        $after=Invoke-ItlMemoryRecall $reader $code @($dataset.label)
+        @($after.cards|ForEach-Object {$_.source.dataId}) | Should -Be @($corrected.dataId)
+        Should -Invoke Invoke-ItlMemoryHttp -ParameterFilter {$Path -eq '/api/v1/remember'} -Times 1 -Exactly
+
+        $fixed.generation=2
+        Write-Utf8TextAtomic $registryPath (ConvertTo-Json -InputObject @{entries=@($fixed)} -Depth 5)
+        @((Invoke-ItlMemoryRecall $reader $code @($dataset.label)).cards).Count | Should -Be 0
+    }
+    It 'admits recognized conditions even when the writer does not satisfy them' {
+        $b.context.knowledgeContext.conditionValues=@{localCondition=$false}
+        $b.memoryProjection.snapshot.relations.knowledgeAreas=@{planning=@{conditions=@('catalogCondition')}}
+        $evidence=@(@{source='test';reference='condition declared for another target'})
+        $organization=Get-ScopeDataset $b organization
+        $saved=Invoke-ItlMemoryRemember $b 'Только при двух проверяемых условиях.' $organization.label 'conditional' @{conditions=@('localCondition','catalogCondition')} $evidence verified
+        $saved.state | Should -BeExactly durable
+        Mock-IndexedFixtureNotes
+        $filtered=Invoke-ItlMemoryRecall $b 'проверяемые условия' @($organization.label)
+        $filtered.coverageIssues[0].reason | Should -BeExactly note_inapplicable
+        $b.context.knowledgeContext.conditionValues=@{localCondition=$true;catalogCondition=$true}
+        (Invoke-ItlMemoryRecall $b 'проверяемые условия' @($organization.label)).cards[0].noteId | Should -BeExactly conditional
+    }
     It 'keeps a project write in the project unless one confirmed product home is proven' {
         $evidence=@(@{source='user';reference='chat 2026-11-15'})
         $project=Get-ProjectDataset $b;$product=Get-ScopeDataset $b product

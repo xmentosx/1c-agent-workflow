@@ -228,7 +228,7 @@ function Get-RepositoryTransferValue {
         if ($null -eq $property) { return $Default }
         $value = $property.Value
     }
-    if ($null -eq $value -or [string]::IsNullOrWhiteSpace([string]$value)) { return $Default }
+    if ($null -eq $value -or ($value -is [string] -and [string]::IsNullOrWhiteSpace($value))) { return $Default }
     return $value
 }
 
@@ -440,48 +440,139 @@ function Get-RepositoryTransferCandidateXml {
     return $document.DocumentElement.OuterXml
 }
 
-function Assert-RepositoryTransferOmittedCandidates {
-    param([object]$State, [object]$Scope, [object[]]$Candidates, [object]$Result, [string]$ReviewRoot)
-    if (-not $Candidates.Count) { return }
-    $continuation = 'Сверьте указанные файлы Git с выгрузкой ИБ ветки. Исправьте дубли или конфликты в исходниках. Если при частичной загрузке пропущена реальная правка, повторите update-dev-branch-base -ConfigLoadMode Full только для ИБ ветки, заново экспортируйте CF и повторите prepare.'
-    Set-RunStage -Stage 'repository-transfer.branch-content' -Detail 'Checking Git candidates missing from the CF comparison.'
+function Export-RepositoryTransferCandidateFiles {
+    param([string]$InfoBasePath, [string]$Kind, [string]$OutputPath, [string[]]$Names, [switch]$Scratch)
+    $arguments = @{}
+    if ($Scratch) { $arguments = @{ User = ''; Password = '' } }
+    $list = "$OutputPath-list.txt"
+    [IO.File]::WriteAllLines($list, [string[]]$Names, [Text.UTF8Encoding]::new($true))
+    $dumpArgs = @('/DumpConfigToFiles', $OutputPath, '-Format', 'Hierarchical')
+    # Designer ignores dump-specific switches placed after the global locale switches.
+    $localeArgs = @('/L', 'ru', '/VL', 'ru_RU')
     try {
-        $branch = Invoke-RepositoryTransferCompare -BranchState $State -SecondFile $Result.cfPath -ReportPath (Join-Path $ReviewRoot 'branch-vs-export.txt')
-        if (-not $branch.empty) { throw "ИБ ветки отличается от экспортированного CF. Отчёт: $($branch.path)" }
-        $list = Join-Path $ReviewRoot 'git-only-objects.txt'
-        $output = Join-Path $ReviewRoot 'branch-content'
-        [IO.File]::WriteAllLines($list, [string[]]$Candidates.name, [Text.UTF8Encoding]::new($true))
-        Invoke-Designer -InfoBasePath $State.devBranchInfoBasePath -InfoBaseKind $State.infoBaseKind -DesignerArgs @('/DumpConfigToFiles', $output, '-Format', 'Hierarchical', '-listFile', $list) | Out-Null
-        $different = @(foreach ($relative in @($Candidates | ForEach-Object relativePaths)) {
-            $source = Join-Path $Scope.exportPath $relative
-            $dump = Join-Path $output $relative
-            if (-not (Test-Path -LiteralPath $source -PathType Leaf) -or -not (Test-Path -LiteralPath $dump -PathType Leaf)) { $relative; continue }
-            if ((Get-FileHash -LiteralPath $source).Hash -ceq (Get-FileHash -LiteralPath $dump).Hash) { continue }
-            if ($relative -match '^(?:Roles/[^/]+/Ext/Rights|ChartsOfCharacteristicTypes/[^/]+)\.xml$') {
-                $actual = Get-RepositoryTransferCandidateXml $dump $relative
-                if ($actual -ceq (Get-RepositoryTransferCandidateXml $source $relative) -or
-                    $actual -ceq (Get-RepositoryTransferCandidateXml $source $relative -KeepLast)) { continue }
-            }
-            $relative
-        })
-        if ($different.Count) { throw "Содержимое кандидатов расходится: $($different -join ', '). Снимок файлов ИБ ветки: $output" }
+        Invoke-Designer -InfoBasePath $InfoBasePath -InfoBaseKind $Kind -DesignerArgs ($dumpArgs + @('-listFile', $list) + $localeArgs) @arguments | Out-Null
+        return $OutputPath
+    } catch {
+        # An added or removed object can only be listed on one side of the comparison.
+        $batch = $_.Exception.Data['ItlDesignerBatchResult']
+        if ($null -eq $batch -or -not $batch.ownedProcessesReleased -or -not $batch.logPath -or
+            (Read-Utf8Text -Path $batch.logPath) -notmatch 'Объект метаданных .+ не существует в конфигурации') { throw }
+        $fullPath = "$OutputPath-full"
+        $dumpArgs[1] = $fullPath
+        Invoke-Designer -InfoBasePath $InfoBasePath -InfoBaseKind $Kind -DesignerArgs ($dumpArgs + $localeArgs) @arguments | Out-Null
+        return $fullPath
+    }
+}
+
+function Get-RepositoryTransferFileSha {
+    param([string]$Path)
+    if (Test-Path -LiteralPath $Path -PathType Leaf) {
+        return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
+    }
+    return ''
+}
+
+function Get-RepositoryTransferFileReview {
+    param([string]$Before, [string]$After, [string]$Relative, [string]$EmptyFile, [string]$BeforeSha, [string]$AfterSha)
+    $git = (Get-Command git -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+    $left = if ($BeforeSha) { $Before } else { $EmptyFile }
+    $right = if ($AfterSha) { $After } else { $EmptyFile }
+    $diff = Invoke-ItlNativeProcessCapture -FilePath $git -Arguments @(
+        'diff', '--no-index', '--no-ext-diff', '--no-textconv', '--no-color', '--', $left, $right
+    ) -TimeoutSeconds 30
+    if ($diff.exitCode -notin @(0, 1)) { throw "Cannot compare $Relative. $($diff.stderr)" }
+    $details = [regex]::Match($diff.stdout, '(?ms)^@@.*').Value.TrimEnd()
+    if (-not $details) { $details = "SHA-256 до: $BeforeSha; после: $AfterSha" }
+    return "$Relative$([Environment]::NewLine)$details"
+}
+
+function Remove-RepositoryTransferMaterialScratch {
+    param([string]$Root, [string]$Path)
+    $prefix = [IO.Path]::GetFullPath($Root).TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
+    $absolutePath = [IO.Path]::GetFullPath($Path)
+    if (-not $absolutePath.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
+        throw "Invalid temporary repository transfer path: $Path"
+    }
+    if (Test-Path -LiteralPath $absolutePath) {
+        Remove-Item -LiteralPath $absolutePath -Recurse -Force -ErrorAction Continue
+    }
+}
+
+function Get-RepositoryTransferSupplementalReview {
+    param([object]$Scope, [object[]]$Candidates, [object]$Result, [string]$ReviewRoot)
+    if (-not $Candidates.Count) { return }
+    $continuation = 'Сверьте указанные файлы Git с CF. При пропуске правки повторите update-dev-branch-base -ConfigLoadMode Full только для ИБ ветки, заново экспортируйте CF и повторите prepare. Захваты сохранены.'
+    Set-RunStage -Stage 'repository-transfer.branch-content' -Detail 'Comparing candidate files in the two fixed CF snapshots.'
+    $workRoot = Split-Path -Parent $ReviewRoot
+    $scratchRoot = Join-Path $workRoot ('m-' + [guid]::NewGuid().ToString('N').Substring(0, 12))
+    $scratch = Join-Path $scratchRoot 'ib'
+    try {
+        New-Item -ItemType Directory -Path $scratchRoot -ErrorAction Stop | Out-Null
+        $log = Join-Path $ReviewRoot 'material-create.log'
+        $createArgs = @('CREATEINFOBASE', (New-FileInfoBaseConnectionString -Path $scratch), '/DisableStartupDialogs', '/Out', $log)
+        $platform = Get-PlatformPath
+        $created = Invoke-WithOneCSessionAdmissionContext -InfoBaseKind 'file' -InfoBasePath $scratch -Purpose 'repository-transfer-review-create' -ScriptBlock {
+            Invoke-NativeProcessAndWaitResult -FilePath $platform -Arguments $createArgs -OneCCreateInfoBaseSyntax -TimeoutSeconds 300
+        }
+        if ($created.exitCode -ne 0 -or -not (Test-Path -LiteralPath (Join-Path $scratch '1Cv8.1CD') -PathType Leaf)) {
+            throw "Could not create the temporary review infobase. Log: $log"
+        }
+        $names = @($Candidates | ForEach-Object name)
+        Invoke-Designer -InfoBasePath $scratch -InfoBaseKind 'file' -User '' -Password '' -DesignerArgs @('/LoadCfg', (Join-Path $ReviewRoot 'baseline.cf')) | Out-Null
+        $before = Export-RepositoryTransferCandidateFiles -InfoBasePath $scratch -Kind 'file' -OutputPath (Join-Path $scratchRoot 'before') -Names $names -Scratch
+        Invoke-Designer -InfoBasePath $scratch -InfoBaseKind 'file' -User '' -Password '' -DesignerArgs @('/LoadCfg', $Result.cfPath) | Out-Null
+        $after = Export-RepositoryTransferCandidateFiles -InfoBasePath $scratch -Kind 'file' -OutputPath (Join-Path $scratchRoot 'after') -Names $names -Scratch
+        $emptyFile = Join-Path $scratchRoot 'empty'
+        [IO.File]::WriteAllBytes($emptyFile, [byte[]]@())
+        foreach ($candidate in $Candidates) {
+            $files = @(foreach ($relative in $candidate.relativePaths) {
+                $source = Join-Path $Scope.exportPath $relative
+                $left = Join-Path $before $relative
+                $right = Join-Path $after $relative
+                $sourceSha = Get-RepositoryTransferFileSha $source
+                $beforeSha = Get-RepositoryTransferFileSha $left
+                $afterSha = Get-RepositoryTransferFileSha $right
+                if ($sourceSha -cne $afterSha) {
+                    $same = $false
+                    if ($sourceSha -and $afterSha -and $relative -match '^(?:Roles/[^/]+/Ext/Rights|ChartsOfCharacteristicTypes/[^/]+)\.xml$') {
+                        $actual = Get-RepositoryTransferCandidateXml $right $relative
+                        $same = $actual -ceq (Get-RepositoryTransferCandidateXml $source $relative) -or
+                            $actual -ceq (Get-RepositoryTransferCandidateXml $source $relative -KeepLast)
+                    }
+                    if (-not $same) { throw "Содержимое кандидата в CF отличается от Git: $relative" }
+                }
+                if ($beforeSha -ceq $afterSha) { continue }
+                $pathInfo = ConvertTo-ConfigRepositoryTransferPath -RelativePath $relative
+                [pscustomobject]@{
+                    path = $relative
+                    sha = $afterSha
+                    structural = ($pathInfo.scope -eq 'full' -and (-not $beforeSha -or -not $afterSha))
+                    detail = Get-RepositoryTransferFileReview -Before $left -After $right -Relative $relative -EmptyFile $emptyFile -BeforeSha $beforeSha -AfterSha $afterSha
+                }
+            })
+            if ($files.Count) { [pscustomobject]@{ name = $candidate.name; files = $files } }
+        }
     } catch {
         Set-RunFailureContext -Category 'source-integrity' -RequiredAction $continuation
         throw "REPOSITORY_TRANSFER_BRANCH_CONTENT_UNCONFIRMED: $($_.Exception.Message) $continuation"
+    } finally {
+        Remove-RepositoryTransferMaterialScratch -Root $workRoot -Path $scratchRoot
     }
 }
 
 function Get-RepositoryTransferReviewedScope {
-    param([object]$Scope, [object]$Partition)
+    param([object]$Scope, [object]$Partition, [object[]]$Supplemental = @())
+    $supplementalNames = @($Supplemental | ForEach-Object name)
+    $structuralNames = @($Supplemental | Where-Object { @($_.files | Where-Object structural).Count } | ForEach-Object name)
     $kept = [Collections.Generic.List[object]]::new()
     $omitted = [Collections.Generic.List[object]]::new()
     $structural = [Collections.Generic.List[string]]::new()
     foreach ($candidate in $Scope.candidates) {
         $name = [string]$candidate.name
         $changes = @($Partition.selected | Where-Object { $_.name -eq $name -or ($candidate.full -and $_.name.StartsWith("$name.", [StringComparison]::OrdinalIgnoreCase)) })
-        if (-not $changes.Count) { $omitted.Add($candidate); continue }
+        if (-not $changes.Count -and $name -notin $supplementalNames) { $omitted.Add($candidate); continue }
         $kept.Add($candidate)
-        if (@($changes | Where-Object { $_.name -eq $name -and $_.lines[$_.start] -match '^\t+- (?:-->|<--|\^)'}).Count) { $structural.Add($name) }
+        if ($name -in $structuralNames -or @($changes | Where-Object { $_.name -eq $name -and $_.lines[$_.start] -match '^\t+- (?:-->|<--|\^)'}).Count) { $structural.Add($name) }
     }
     $rootRequired = ($Scope.rootRequired -and (@($Partition.selected | Where-Object name -eq 'Конфигурация').Count -gt 0 -or
         @($structural | Where-Object { $_ -match '^[^.]+\.[^.]+$' }).Count -gt 0))
@@ -493,7 +584,7 @@ function Get-RepositoryTransferReviewedScope {
     return [pscustomobject]@{
         objects = @($kept | ForEach-Object name)
         fullObjects = @($kept | Where-Object full | ForEach-Object name)
-        commitFullObjects = @($Scope.commitFullObjects)
+        commitFullObjects = @(@($Scope.commitFullObjects) + $structuralNames | Sort-Object -Unique)
         rootRequired = $rootRequired
         loadPaths = @($loadPaths | Sort-Object -Unique)
         omitted = $omitted.ToArray()
@@ -518,15 +609,20 @@ function Remove-RepositoryTransferReviewBaseline {
 }
 
 function Write-RepositoryTransferScopedComparison {
-    param([object]$Report, [object]$Partition)
-    if ($Partition.excluded.Count -eq 0) { return $Report.path }
+    param([object]$Report, [object]$Partition, [object[]]$Supplemental = @())
+    if ($Partition.excluded.Count -eq 0 -and -not $Supplemental.Count) { return $Report.path }
     $path = [IO.Path]::ChangeExtension($Report.path, 'scope.txt')
     $lineIndexes = [System.Collections.Generic.SortedSet[int]]::new()
     foreach ($change in $Partition.selected) {
         $lineIndexes.UnionWith([int[]](@($change.parents) + @($change.start..$change.end)))
     }
     $lines = @(if ($Partition.selected.Count -gt 0) { $Partition.selected[0].lines[@($lineIndexes)] })
-    Write-Utf8Text -Path $path -Value ((@($Report.preamble) + $lines) -join "`r`n")
+    $fileDetails = @(foreach ($object in $Supplemental) {
+        ''
+        "$($object.name) (сравнение файлов из CF)"
+        $object.files | ForEach-Object detail
+    })
+    Write-Utf8Text -Path $path -Value ((@($Report.preamble) + $lines + $fileDetails) -join "`r`n")
     return $path
 }
 
@@ -757,7 +853,8 @@ function ConvertTo-RepositoryTransferReviewDetails {
 }
 
 function Write-RepositoryTransferReviewHtml {
-    param([object]$Report, [object]$Partition, [string]$Title, [string]$Basis, [string]$TextPath, [hashtable]$Modules = @{})
+    param([object]$Report, [object]$Partition, [string]$Title, [string]$Basis, [string]$TextPath,
+        [hashtable]$Modules = @{}, [object[]]$Supplemental = @())
     $path = [IO.Path]::ChangeExtension($TextPath, '.html')
     $htmlTitle = [Net.WebUtility]::HtmlEncode($Title)
     $htmlBasis = [Net.WebUtility]::HtmlEncode($Basis)
@@ -771,10 +868,11 @@ function Write-RepositoryTransferReviewHtml {
     $content = [Text.StringBuilder]::new()
     $number = 0
     foreach ($group in @(
-        @{ title = 'В составе переноса'; changes = $Partition.selected; open = ' open' }
-        @{ title = 'Вне состава'; changes = $Partition.excluded; open = '' }
+        @{ title = 'В составе переноса'; changes = $Partition.selected; files = $Supplemental; open = ' open' }
+        @{ title = 'Вне состава'; changes = $Partition.excluded; files = @(); open = '' }
     )) {
-        $objects = @($group.changes | Group-Object -Property name)
+        $objects = @(@($group.changes | Group-Object -Property name) +
+            @($group.files | ForEach-Object { [pscustomobject]@{ Name = $_.name; Group = @(); Files = $_.files } }))
         if (-not $objects.Count) { continue }
         [void]$nav.AppendLine(('<details class="nav-group"{2}><summary>{0} <span>{1}</span></summary>' -f $group.title, $objects.Count, $group.open))
         [void]$content.AppendLine(('<section class="objects"><h2>{0} <span>{1}</span></h2>' -f $group.title, $objects.Count))
@@ -783,7 +881,14 @@ function Write-RepositoryTransferReviewHtml {
             $name = [Net.WebUtility]::HtmlEncode($object.Name)
             [void]$nav.AppendLine(('<a data-object="{0}" href="#object-{0}">{1}</a>' -f $number, $name))
             [void]$content.AppendLine(('<details data-object="{0}" id="object-{0}"{2}><summary>{1}</summary><div class="details">' -f $number, $name, $group.open))
-            $hasSource = $Modules.ContainsKey($object.Name) -and $Modules[$object.Name].Count -gt 0
+            $files = @(Get-RepositoryTransferValue -Record $object -Name 'Files' -Default @())
+            if ($files.Count) {
+                [void]$content.AppendLine('<p>Сравнение файлов из CF. Конфигуратор пропустил этот объект в отчёте.</p>')
+                foreach ($file in $files) {
+                    [void]$content.AppendLine(('<pre>{0}</pre>' -f [Net.WebUtility]::HtmlEncode($file.detail)))
+                }
+            }
+            $hasSource = -not $files.Count -and $Modules.ContainsKey($object.Name) -and $Modules[$object.Name].Count -gt 0
             if ($hasSource) {
                 $moduleNumber = 0
                 foreach ($module in $Modules[$object.Name]) {
@@ -946,9 +1051,39 @@ function Get-RepositoryTransferSourceVersion {
     return [int](Get-RepositoryTransferValue -Record $Record -Name 'sourceVersion' -Default $Record.baseVersion)
 }
 
+function Get-RepositoryTransferSupplementalMismatch {
+    param([object[]]$Objects, [string]$ReportPath)
+    $root = Split-Path -Parent $ReportPath
+    $scratch = Join-Path $root ('m-' + [guid]::NewGuid().ToString('N').Substring(0, 12))
+    try {
+        New-Item -ItemType Directory -Path $scratch -ErrorAction Stop | Out-Null
+        $dump = Export-RepositoryTransferCandidateFiles -InfoBasePath (Get-SourceInfoBasePath) -Kind (Get-InfoBaseKind) `
+            -OutputPath (Join-Path $scratch 'source') -Names @($Objects | ForEach-Object name)
+        foreach ($object in $Objects) {
+            foreach ($file in $object.files) {
+                $actual = Get-RepositoryTransferFileSha (Join-Path $dump $file.path)
+                if ($actual -cne [string]$file.sha) {
+                    [pscustomobject]@{ name = $object.name; path = $file.path; actual = $actual; expected = [string]$file.sha }
+                }
+            }
+        }
+    } finally {
+        Remove-RepositoryTransferMaterialScratch -Root $root -Path $scratch
+    }
+}
+
 function Test-RepositoryTransferAppliedResult {
     param([object]$Record, [string]$ReportPath, [int]$AgainstVersion = (Get-RepositoryTransferSourceVersion $Record))
     $branch = Invoke-RepositoryTransferCompare -SecondFile ([string]$Record.cfCopyPath) -ReportPath $ReportPath
+    $supplemental = @(Get-RepositoryTransferValue -Record $Record -Name 'supplementalObjects' -Default @())
+    if ($supplemental.Count) {
+        $mismatch = @(Get-RepositoryTransferSupplementalMismatch -Objects $supplemental -ReportPath $ReportPath)
+        if ($mismatch.Count) {
+            $materialReport = [IO.Path]::ChangeExtension($ReportPath, 'material.json')
+            Write-Utf8Text -Path $materialReport -Value (ConvertTo-Json -InputObject $mismatch -Depth 4)
+            return [pscustomobject]@{ matches = $false; path = $materialReport; differences = @($mismatch | ForEach-Object name | Sort-Object -Unique) }
+        }
+    }
     if ($AgainstVersion -eq [int]$Record.baseVersion -and @(Get-RepositoryTransferValue -Record $Record -Name 'excludedDifferences' -Default @()).Count -eq 0) {
         return [pscustomobject]@{ matches = $branch.empty; path = $branch.path; differences = @($branch.changes | ForEach-Object { $_.name } | Sort-Object -Unique) }
     }
@@ -1293,7 +1428,10 @@ function New-RepositoryTransferReviewRecord {
     } | ForEach-Object name | Sort-Object -Unique)
     $partition = Split-RepositoryTransferCompare -Report $total -Scope $scope
     $selected = Get-RepositoryTransferReviewedScope -Scope $Scope -Partition $partition
-    Assert-RepositoryTransferOmittedCandidates -State $State -Scope $Scope -Candidates $selected.omitted -Result $Result -ReviewRoot $ReviewRoot
+    $supplemental = @(Get-RepositoryTransferSupplementalReview -Scope $Scope -Candidates $selected.omitted -Result $Result -ReviewRoot $ReviewRoot)
+    if ($supplemental.Count) {
+        $selected = Get-RepositoryTransferReviewedScope -Scope $Scope -Partition $partition -Supplemental $supplemental
+    }
     if (-not $selected.objects.Count) {
         $excluded = @($partition.excluded | ForEach-Object { $_.name } | Sort-Object -Unique)
         Set-RunFailureContext -Category 'source-integrity' -RequiredAction "Сверить состав задачи и пересобрать результат. Новый перенос сможет включить подтверждённые правки.`nИгнорировать все отличия или отложить. Состав останется пустым, версии не будет, захваты сохранятся."
@@ -1304,14 +1442,14 @@ function New-RepositoryTransferReviewRecord {
         throw "REPOSITORY_TRANSFER_BRANCH_CONTENT_UNCONFIRMED: для рассмотренных отличий нет файлов для частичной загрузки. Отчёт: $($total.path)"
     }
     $now = if ($null -ne $applied) { Invoke-RepositoryTransferCompare -SecondFile $result.cfPath -ReportPath (Join-Path $ReviewRoot "attempt-$attempt-now.txt") } else { $total }
-    $totalReportPath = Write-RepositoryTransferScopedComparison -Report $total -Partition $partition
+    $totalReportPath = Write-RepositoryTransferScopedComparison -Report $total -Partition $partition -Supplemental $supplemental
     $nowPartition = if ($null -ne $applied) { Split-RepositoryTransferCompare -Report $now -Scope $selected } else { $partition }
     $nowReportPath = if ($null -ne $applied) { Write-RepositoryTransferScopedComparison -Report $now -Partition $nowPartition } else { $totalReportPath }
     $totalReviewPath = ''
     $nowReviewPath = ''
     try {
         $totalModules = Get-RepositoryReviewModules -Scope $scope -Base ([string](Get-RepositoryTransferValue -Record $scope -Name 'baseCommit' -Default '')) -Head $result.head
-        $totalReviewPath = Write-RepositoryTransferReviewHtml -Report $total -Partition $partition -Title 'Итог относительно хранилища' -Basis "Версия хранилища $latest и CF ветки" -TextPath $totalReportPath -Modules $totalModules
+        $totalReviewPath = Write-RepositoryTransferReviewHtml -Report $total -Partition $partition -Title 'Итог относительно хранилища' -Basis "Версия хранилища $latest и CF ветки" -TextPath $totalReportPath -Modules $totalModules -Supplemental $supplemental
         $nowReviewPath = if ($null -ne $applied) {
             $nowModules = Get-RepositoryReviewModules -Scope $scope -Base ([string](Get-RepositoryTransferValue -Record $applied -Name 'head' -Default '')) -Head $result.head
             Write-RepositoryTransferReviewHtml -Report $now -Partition $nowPartition -Title 'Изменения в подключённой ИБ' -Basis 'Текущая конфигурация подключённой ИБ и CF ветки' -TextPath $nowReportPath -Modules $nowModules
@@ -1348,6 +1486,9 @@ function New-RepositoryTransferReviewRecord {
         nowReviewPath = $nowReviewPath
         fullReportPath = $total.path
         unchangedCandidates = @($selected.omitted | ForEach-Object name)
+        supplementalObjects = @(foreach ($object in $supplemental) {
+            @{ name = $object.name; files = @(foreach ($file in $object.files) { @{ path = $file.path; sha = $file.sha } }) }
+        })
         excludedDifferences = @($partition.excluded | ForEach-Object { $_.name } | Sort-Object -Unique)
         applied = $applied
         createdAt = $(if ($Existing) { [string](Get-RepositoryTransferValue -Record $Existing -Name 'createdAt' -Default (Get-Date).ToString('o')) } else { (Get-Date).ToString('o') })
@@ -1432,6 +1573,9 @@ function Invoke-RepositoryTransferApply {
     Assert-RepositoryTransferStage -Record $record -Allowed @('approved', 'applying') -Step 'apply'
     $workRoot = Get-RepositoryTransferWorkRoot -State $State
     $resumed = ([string]$record['stage'] -eq 'applying')
+    if (-not $resumed -and -not $record.Contains('supplementalObjects') -and @(Get-RepositoryTransferValue -Record $record -Name 'unchangedCandidates' -Default @()).Count) {
+        throw 'REPOSITORY_TRANSFER_MATERIAL_CHANGED: повторите prepare и согласуйте состав со сверкой пропущенных объектов.'
+    }
     $loadNeeded = $true
     if ($resumed) {
         Assert-RepositoryTransferReviewedTarget -Record $record
@@ -1500,6 +1644,7 @@ function Invoke-RepositoryTransferApply {
         cfCopyPath = $record['cfCopyPath']; cfSha256 = $record['cfSha256']; baseVersion = $record['baseVersion']; sourceVersion = (Get-RepositoryTransferSourceVersion $record); head = $record['head']
         objects = @($record['objects']); fullObjects = @($record['fullObjects']); rootRequired = $record['rootRequired']
         reviewId = $record['reviewId']; commitFullObjects = @($record['commitFullObjects'])
+        supplementalObjects = @(Get-RepositoryTransferValue -Record $record -Name 'supplementalObjects' -Default @())
         excludedDifferences = @(Get-RepositoryTransferValue -Record $record -Name 'excludedDifferences' -Default @())
         at = (Get-Date).ToString('o')
     }

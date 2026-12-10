@@ -4,7 +4,7 @@
 TBD - created by archiving change mantis-attachment-content-search. Update Purpose after archive.
 ## Requirements
 ### Requirement: Bounded extraction of visible supported files
-Mantis MCP SHALL extract text from visible PDF text layers, DOCX and XLSX files within published limits for input size, parser time/memory, pages/paragraphs/cells and output text. It MUST NOT execute macros, follow external links or OCR a scan in this change.
+Mantis MCP SHALL extract text from visible PDF text layers, DOCX and XLSX files in private projects within published limits for input size, parser time/memory, pages/paragraphs/cells and output text. It MUST NOT execute macros, follow external links or OCR a scan in this change.
 
 #### Scenario: Supported attachment
 - **WHEN** a visible issue contains a supported file within limits
@@ -31,6 +31,12 @@ The existing `search_tickets` tool SHALL support an attachment-content-only mode
 
 ### Requirement: Revocation and current visibility
 Extracted text, FTS rows and vectors SHALL follow the parent issue, comment and file visibility contract. Confirmed loss of access or deletion MUST remove the derived searchable content. Transient Mantis unavailability MUST retain the last verified cache under the agreed no-TTL policy and label its freshness.
+
+Only projects whose Mantis visibility is confirmed as private SHALL contribute attachment names and content to search or embeddings. Existing attachment fragments and extraction records for other projects SHALL be removed from the index. Issue text, comments and authorized direct attachment reads continue to follow their existing visibility rules.
+
+#### Scenario: An indexed private project becomes public
+- **WHEN** the project catalog confirms that the project is now public
+- **THEN** the former filename and attachment content matches disappear from search, are excluded from future embedding batches and are scheduled for vector cleanup
 
 #### Scenario: Private comment file becomes inaccessible
 - **WHEN** a refreshed issue no longer exposes the comment or attachment to the service account

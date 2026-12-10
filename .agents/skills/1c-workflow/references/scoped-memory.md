@@ -173,6 +173,10 @@ proofs go by reference in `evidence` and conditions in `applicability`, outside
 that limit. A longer `data` is refused with `MEMORY_NOTE_TOO_LONG` before any
 backend call; the pending source is kept and `remember` with the same `note_id`
 and shortened data completes it. Notes stored before the limit are read as before.
+Use `applicability.conditions` for condition keys declared in the catalog or
+configured for this copy. Put descriptive conditions in `data`. An unknown key
+returns `MEMORY_CONDITION_UNKNOWN` and the pending note ID. Correct the condition
+and repeat `remember` with that ID before it is sent.
 While scoped memory is connected to Claude Code in an ITL project, ITL turns off
 Claude's built-in auto memory (`autoMemoryEnabled: false` in
 `.claude/settings.local.json`, unless the user set that key). An open Claude
@@ -267,6 +271,9 @@ not proof of absence. `coverage=partial` means incomplete coverage (a failed or
 late group, an unattributed fragment, an unread or inapplicable original);
 reaching `top_k`, the candidate cap or the token cap sets `truncated=true`
 instead. Calibration: improve-memory-content-quality evidence.
+`coverageIssues` distinguishes unavailable originals, inapplicable notes,
+unresolved applicability (such as an unknown condition on an older note), and
+deadlines. Exact status with the full ID can still inspect an admitted original.
 The optional public `datasets` argument accepts admitted labels, not UUIDs; the
 owner resolves those labels to pinned native IDs. Omit it to use the current
 admitted union. An explicit list is validated before search. The denial names

@@ -347,6 +347,7 @@ class Index:
         self.card_cache = SearchCache(CARD_CACHE_ENTRIES, CARD_CACHE_BYTES, 64 << 10)
         self.embedding_worker = None
         self.embedding_lock = threading.RLock()
+        self.attachment_catalog_ready = False
         # The same short publication gate spans paid native flush + SQL-ready
         # and the COW pointer commit. Private copy/index/verify never takes it.
         self.vector_flush_lock = getattr(vectors, "publication", threading.RLock())
@@ -562,14 +563,11 @@ class Index:
     def catalogs(self):
         projects = self.api.projects()
         current = {int(p["id"]) for p in projects}
-        for project in projects:
-            pid = int(project["id"])
-            old = self.state.one("SELECT status FROM projects WHERE id=?", (pid,))
-            if old:
-                self.state.run("UPDATE projects SET data=?,status=CASE WHEN status='access_removed' THEN 'initializing' ELSE status END WHERE id=?",
-                               (encode(project), pid))
-            else:
-                self.state.run("INSERT INTO projects(id,data) VALUES(?,?)", (pid, encode(project)))
+        # A visibility update must not split selecting and dispatching
+        # a batch of attachment fragments.
+        with self.embedding_lock:
+            for project in projects:
+                self.state.put_project(project)
         missing = [r["id"] for r in self.state.all("SELECT id FROM projects WHERE status<>'access_removed'") if r["id"] not in current]
         if missing:
             self.api.me()
@@ -577,6 +575,7 @@ class Index:
             for pid in missing:
                 if pid not in confirmed:
                     self.state.purge_project(pid)
+        self.attachment_catalog_ready = True
         try:
             tags = self.api.tags()
             previous = self.state.one("SELECT data FROM catalog WHERE key='tags'")
@@ -708,6 +707,15 @@ class Index:
                            (upper, self.state.clock(), project_id))
             self.state.run("DELETE FROM delta_progress WHERE project_id=?", (project_id,))
 
+    def _mark_embedding_ready(self, fragment_id, version, key):
+        updated = self.state.run("UPDATE fragments SET vector_id=?,vector_version=? WHERE id=? AND version=?",
+                                 (key, version, fragment_id, version)).rowcount
+        if updated:
+            # A private project can regain an identical attachment fragment
+            # before compaction retires the previous vector.
+            self.state.run("DELETE FROM vector_deletes WHERE id=?", (key,))
+        return updated
+
     def flush_embedding_spool(self):
         """Flush paid vectors once, then atomically mark their SQLite versions ready."""
         if not self.vectors:
@@ -742,9 +750,7 @@ class Index:
                     current = self.state.one("SELECT version FROM embedding_spool WHERE fragment_id=?",
                                              (row["fragment_id"],))
                     if current and current["version"] == row["version"]:
-                        ready += self.state.run(
-                            "UPDATE fragments SET vector_id=?,vector_version=? WHERE id=? AND version=?",
-                            (key, row["version"], row["fragment_id"], row["version"])).rowcount
+                        ready += self._mark_embedding_ready(row["fragment_id"], row["version"], key)
                         self.state.run("DELETE FROM embedding_spool WHERE fragment_id=? AND version=?",
                                        (row["fragment_id"], row["version"]))
                     else:
@@ -757,6 +763,8 @@ class Index:
         """One recent lane protects freshness; other lanes drain the oldest backlog."""
         selected = sorted(self.sync_projects)
         scope = (" AND i.project_id IN (" + ",".join("?" for _ in selected) + ")") if selected else ""
+        if not self.attachment_catalog_ready:
+            scope += " AND f.kind NOT IN ('filename','attachment_content')"
         now = self.state.clock()
         self.embedding_cooldowns = {key: until for key, until in self.embedding_cooldowns.items() if until > now}
         window = self.embedding_batch + len(self.embedding_claimed) + len(self.embedding_cooldowns)
@@ -793,8 +801,7 @@ class Index:
                         key = digest([row["id"], row["version"]])
                         if key in present:
                             with self.state.transaction():
-                                if self.state.run("UPDATE fragments SET vector_id=?,vector_version=? WHERE id=? AND version=?",
-                                                  (key, row["version"], row["id"], row["version"])).rowcount:
+                                if self._mark_embedding_ready(row["id"], row["version"], key):
                                     self.state.changed(source=False)
                         else:
                             missing.append(row)
@@ -934,7 +941,8 @@ class Index:
             self.work_lock.release()
 
     def extract_pending(self, limit=2):
-        if not self.attachment_enabled or self.paused.is_set() or self.stop.is_set():
+        if (not self.attachment_enabled or not self.attachment_catalog_ready or
+                self.paused.is_set() or self.stop.is_set()):
             return 0
         if not self.attachment_work_lock.acquire(blocking=False):
             return 0
@@ -957,6 +965,8 @@ class Index:
                     issue, _, stale = self.refresh(issue_id, allow_cache=False)
                     if stale:
                         raise ApiError("Mantis did not freshly verify the attachment")
+                    if not self.state.indexes_attachments(object_id(issue["project"])):
+                        continue
                     info = file_descriptors(issue).get(file_id)
                     if not info:
                         self.state.drop_attachment(issue_id, file_id)
