@@ -75,7 +75,10 @@ Describe 'Delivery run hot index' {
         [IO.File]::WriteAllText((Join-Path $local 'pester.xml'), $junit, $utf8)
         $stages = @(1..11 | ForEach-Object { @{ name = "slow-$_"; status = 'passed'; durationMs = 100000 + $_; finishedAt = $started.ToString('o') } })
         $stages += @{ name = 'develop-e2e-upgrade-prerun'; status = 'failed'; durationMs = 5; finishedAt = $started.AddSeconds(1).ToString('o'); detail = "develop-e2e-upgrade-prerun failed with exit code 1. See $stageOut and $stageErr" }
-        $summary = @{ startedAt = $started.ToString('o'); tests = $null; stages = $stages }
+        $summary = @{
+            mode = 'Develop'; status = 'failed'; commit = ('a' * 40); tree = ('b' * 40)
+            startedAt = $started.ToString('o'); tests = $null; stages = $stages
+        }
         [IO.File]::WriteAllText((Join-Path $local 'check-summary.json'), ($summary | ConvertTo-Json -Depth 6), $utf8)
 
         $raw = Write-DeliveryRunRecord -Mode Develop -Status failed -ErrorMessage "Develop source gate failed with exit code 1. See $gateOut and $gateErr" -WorkingRoot $root -StartedAt $started -FinishedAt $started.AddSeconds(3) -ExitCode 1
@@ -85,6 +88,7 @@ Describe 'Delivery run hot index' {
         $record.failure.stage | Should -BeExactly 'develop-e2e-upgrade-prerun'
         @($record.failure.codes) | Should -Be @('ITL_VANESSA_TIMEOUT')
         $record.failure.testCount | Should -Be 1
+        $script:DeliveryLastRunFailure.pesterFiles | Should -BeNullOrEmpty
         $record.failure.tests[0].name | Should -BeExactly "Focus.reports $nonAscii"
         $record.failure.tests[0].file | Should -BeExactly 'tests/pester/VanessaAgentFocus.Tests.ps1'
         $record.failure.tests[0].message | Should -BeExactly 'Expected 0, but got 1.'

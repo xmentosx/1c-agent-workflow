@@ -1344,7 +1344,7 @@ function Get-DeliveryFailedJUnitTests {
 function Get-DeliveryFailureSummary {
     # Durable cause of a failed gate: stage, error codes, failed tests and
     # bounded log tails, so diagnosis does not depend on retained %TEMP% logs.
-    param([AllowEmptyString()][string]$ErrorMessage, [AllowNull()][object]$Summary, [Parameter(Mandatory = $true)][string]$WorkingRoot, [Parameter(Mandatory = $true)][datetime]$StartedAt)
+    param([AllowEmptyString()][string]$ErrorMessage, [AllowNull()][object]$Summary, [Parameter(Mandatory = $true)][string]$WorkingRoot, [Parameter(Mandatory = $true)][datetime]$StartedAt, [ref]$PesterFiles)
     $failedStages = @(if ($Summary -and $Summary.PSObject.Properties['stages']) { @($Summary.stages | Where-Object { [string]$_.status -eq 'failed' } | Sort-Object { [string]$_.finishedAt }) })
     $stage = if ($failedStages.Count) { $failedStages[0] } else { $null }
     $detail = if ($stage) { [string]$stage.detail } else { '' }
@@ -1361,6 +1361,13 @@ function Get-DeliveryFailureSummary {
     $junitPath = Join-Path $WorkingRoot 'build\test-results\local\pester.xml'
     if ((Test-Path -LiteralPath $junitPath -PathType Leaf) -and (Get-Item -LiteralPath $junitPath).LastWriteTimeUtc -ge $StartedAt.ToUniversalTime().AddSeconds(-2)) {
         try { $tests = @(Get-DeliveryFailedJUnitTests -Path $junitPath -WorkingRoot $WorkingRoot) } catch { $tests = @() }
+    }
+    if ($PesterFiles -and $stage -and [string]$stage.name -ceq 'pester') {
+        $paths = @($tests | ForEach-Object { [string]$_.file })
+        # Keep the entire canonical file set. The diagnostic list below is capped.
+        if (@($paths | Where-Object { $_ -cnotmatch '^tests/pester/[^\\/]+\.Tests\.ps1$' }).Count -eq 0) {
+            $PesterFiles.Value = @($paths | Sort-Object -Unique)
+        }
     }
     # check.ps1's diagnostic isolated rerun: passed, failed or skipped per test.
     $rerunPath = Join-Path $WorkingRoot 'build\test-results\local\pester-isolated-rerun.json'
@@ -1454,12 +1461,28 @@ function Write-DeliveryRunRecord {
     }
     $script:DeliveryLastRunFailure = $null
     if ($Status -ne 'passed') {
-        try { $record['failure'] = Get-DeliveryFailureSummary -ErrorMessage $ErrorMessage -Summary $summary -WorkingRoot $WorkingRoot -StartedAt $StartedAt }
-        catch { $record['failure'] = [pscustomobject][ordered]@{ stage = ''; detail = "failure summary unavailable: $($_.Exception.Message)"; codes = @(); testCount = 0; tests = @(); logs = @() } }
+        $pesterFiles = @()
+        $failureInputs = @{ ErrorMessage=$ErrorMessage; Summary=$summary; WorkingRoot=$WorkingRoot; StartedAt=$StartedAt }
+        if ($summary -and $summary.PSObject.Properties['status'] -and [string]$summary.status -ceq 'failed' -and
+            $summary.PSObject.Properties['mode'] -and [string]$summary.mode -ceq $Mode -and
+            $summary.PSObject.Properties['commit'] -and [string]$summary.commit -ceq $record.commit -and
+            $summary.PSObject.Properties['tree'] -and [string]$summary.tree -ceq $record.tree) {
+            $failureInputs.PesterFiles = [ref]$pesterFiles
+        }
+        try { $record['failure'] = Get-DeliveryFailureSummary @failureInputs }
+        catch {
+            $pesterFiles = @()
+            $record['failure'] = [pscustomobject][ordered]@{ stage = ''; detail = "failure summary unavailable: $($_.Exception.Message)"; codes = @(); testCount = 0; tests = @(); logs = @() }
+        }
         # The gate's own message is always "exit code 1, see <log>"; the failed
         # stage detail carries the cause that decides the class.
         $record['failureClass'] = Get-DeliveryFailureClass -Message ($ErrorMessage + "`n" + [string]$record['failure'].detail) -Stage $Mode
-        $script:DeliveryLastRunFailure = [pscustomobject]@{ mode = $Mode; failureClass = [string]$record['failureClass']; identity = (Get-DeliveryGateFailureIdentity -Mode $Mode -Failure $record['failure']) }
+        $script:DeliveryLastRunFailure = [pscustomobject]@{
+            mode = $Mode
+            failureClass = [string]$record['failureClass']
+            identity = Get-DeliveryGateFailureIdentity -Mode $Mode -Failure $record['failure']
+            pesterFiles = @($pesterFiles)
+        }
     }
     $name = "{0}-{1}-{2}.json" -f $StartedAt.ToString("yyyyMMdd-HHmmss-fff"), $Mode.ToLowerInvariant(), $record.id; $target = Join-Path $runRoot $name; $temp = "$target.tmp"
     $indexLock = $null

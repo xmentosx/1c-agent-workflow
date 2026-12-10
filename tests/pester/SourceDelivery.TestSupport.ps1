@@ -127,12 +127,27 @@ if ($Mode -eq 'Targeted') { Add-Content -LiteralPath (Join-Path $PSScriptRoot 'b
 if ($Mode -eq 'Release') { Add-Content -LiteralPath (Join-Path $PSScriptRoot 'build\gate-release-resume.log') -Encoding UTF8 -Value $ReleaseResumeMode }
 if ($Mode -eq 'Release') { Add-Content -LiteralPath (Join-Path $PSScriptRoot 'build\gate-release-capabilities.log') -Encoding UTF8 -Value $ReleaseCapabilities }
 if ($Mode -eq 'Full' -and $env:ITL_TEST_FAIL_DELIVERY_FULL -eq 'true') { exit 15 }
-if ($Mode -eq 'Full' -and (Test-Path -LiteralPath 'broken.marker')) {
-    # A registered range carries a defect: report its failing Pester file as the real worker would.
-    $shards = Join-Path (Get-Location) 'build\test-results\local\pester-shards'
-    New-Item -ItemType Directory -Force -Path $shards | Out-Null
+$failedDevelopE2E = $Mode -eq 'Develop' -and $env:ITL_TEST_SPECULATIVE_PESTER_WITH_DEVELOP_FAILURE -eq 'true'
+if ($failedDevelopE2E -or ($Mode -eq 'Full' -and (Test-Path -LiteralPath 'broken.marker'))) {
+    $local = Join-Path (Get-Location) 'build/test-results/local'
+    New-Item -ItemType Directory -Force -Path $local | Out-Null
     $suite = [Security.SecurityElement]::Escape((Join-Path (Get-Location) (Get-Content -LiteralPath 'broken.marker' -Raw).Trim()))
-    Set-Content -LiteralPath (Join-Path $shards 'worker-1.xml') -Encoding UTF8 -Value ('<?xml version="1.0" encoding="utf-8"?><testsuites><testsuite name="' + $suite + '" tests="1" failures="1" errors="0"><testcase name="fixture" status="Failed"><failure message="broken"/></testcase></testsuite></testsuites>')
+    $report = Join-Path $local 'pester.xml'
+    $stage = 'pester'
+    if ($failedDevelopE2E) {
+        $speculative = Join-Path $local 'speculative-pester'
+        New-Item -ItemType Directory -Force -Path $speculative | Out-Null
+        $report = Join-Path $speculative 'worker-1.xml'
+        $stage = 'develop-e2e-upgrade-prerun'
+    }
+    Set-Content -LiteralPath $report -Encoding UTF8 -Value ('<?xml version="1.0" encoding="utf-8"?><testsuites><testsuite name="' + $suite + '" tests="1" failures="1" errors="0"><testcase name="fixture" classname="' + $suite + '" status="Failed"><failure message="broken"/></testcase></testsuite></testsuites>')
+    $stamp = [DateTime]::UtcNow.ToString('o')
+    @{
+        mode=$Mode; status='failed'; startedAt=$stamp; finishedAt=$stamp
+        commit=(& git rev-parse HEAD).Trim(); tree=(& git rev-parse 'HEAD^{tree}').Trim()
+        e2eReportPath=''; tests=@{passed=0;failed=[int](-not $failedDevelopE2E);skipped=0}
+        stages=@(@{name=$stage;status='failed';finishedAt=$stamp;durationMs=1;detail='The fixture stage failed'})
+    } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $local 'check-summary.json') -Encoding UTF8
     exit 16
 }
 if ($Mode -eq 'Full') {

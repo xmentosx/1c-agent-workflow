@@ -104,6 +104,38 @@ Describe 'Pre-push remote movement recovery' {
     }
 }
 Describe 'Failing registered range deferral' {
+    It 'preserves the candidate after a Develop E2E failure with a speculative Pester report' {
+        $fixture = $null
+        $prior = $env:ITL_TEST_SPECULATIVE_PESTER_WITH_DEVELOP_FAILURE
+        try {
+            $fixture = New-FrozenFixture
+            Set-Content -LiteralPath (Join-Path $fixture.root 'scripts/test.ps1') -Encoding UTF8 -Value "param([string[]]`$Path) if (Test-Path -LiteralPath (Join-Path `$PSScriptRoot '..\broken.marker')) { exit 1 }; exit 0"
+            & git -C $fixture.root add --all
+            & git -C $fixture.root commit --quiet -m 'test: focused runner'
+            & git -C $fixture.root push --quiet origin HEAD:develop
+            $fixture.base = (& git -C $fixture.root rev-parse HEAD).Trim()
+            $alpha = Add-FrozenTask $fixture alpha
+            Invoke-FrozenDelivery $fixture RegisterChange @('-QueueId','alpha') | Out-Null
+            & git -C $fixture.root switch --quiet -c beta $fixture.base
+            Set-Content -LiteralPath (Join-Path $fixture.root 'broken.marker') -Encoding UTF8 -Value 'tests/pester/beta.Tests.ps1'
+            $beta = Add-FrozenTask $fixture beta
+            Invoke-FrozenDelivery $fixture RegisterChange @('-QueueId','beta') | Out-Null
+
+            $env:ITL_TEST_SPECULATIVE_PESTER_WITH_DEVELOP_FAILURE = 'true'
+            $run = Invoke-FrozenDelivery $fixture PublishDevelop -AllowFailure
+            $run.exitCode | Should -Not -Be 0
+            $status = (Invoke-FrozenDelivery $fixture Status @('-StatusDetail','Full')).stdout | ConvertFrom-Json
+            $status.runHistory.lastRuns[0].failure.stage | Should -BeExactly 'develop-e2e-upgrade-prerun'
+            $status.deferredQueue | Should -BeNullOrEmpty
+            @($status.queue.head | Sort-Object) | Should -Be @(@($alpha,$beta) | Sort-Object)
+            $status.deferralHistory.total | Should -Be 0
+            (& git -C $fixture.root ls-remote origin refs/heads/develop).Split("`t")[0] | Should -BeExactly $fixture.base
+        } finally {
+            $env:ITL_TEST_SPECULATIVE_PESTER_WITH_DEVELOP_FAILURE = $prior
+            Remove-DeliveryFixture $fixture
+        }
+    }
+
     It 'defers the one range that alone fails, publishes the rest in the same operation, and re-registration lifts it' {
         $fixture=$null
         try {
