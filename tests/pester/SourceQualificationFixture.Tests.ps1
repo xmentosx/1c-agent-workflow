@@ -841,6 +841,24 @@ foreach($root in @($ProjectRoot)+@($scope.roots)){
         $continued=New-SourceE2EFixtureProject @options
         $continued.execution|Should -BeExactly 'continued'
         $continued.projectRoot|Should -BeExactly $ready.projectRoot
+
+        $foreignRoot=(Split-Path -Parent $failed.projectRoot)+'-ffffffff'
+        $foreignProject=Join-Path $foreignRoot 'project'
+        $foreignBranch=Join-Path $foreignRoot 'branch'
+        [void][IO.Directory]::CreateDirectory($foreignProject)
+        [void][IO.Directory]::CreateDirectory($foreignBranch)
+        $foreign=Read-QualificationFixtureJson -Path (Get-QualificationFixtureClaimPath -ProjectRoot $ready.projectRoot)
+        $foreign.copyRoot=$foreignRoot
+        $foreign.projectRoot=$foreignProject
+        $foreign.branchRoot=$foreignBranch
+        $foreign.workflowCommonGit=Join-Path $TestDrive 'different clone/.git'
+        Write-QualificationFixtureJson -Path (Get-QualificationFixtureClaimPath -ProjectRoot $foreignProject) -Value $foreign
+
+        # A new publication worktree has no Prepare receipt from this run.
+        $options.ReceiptPath=Join-Path $TestDrive 'new worktree with spaces/release-fixture.json'
+        $rediscovered=New-SourceE2EFixtureProject @options
+        $rediscovered.execution|Should -BeExactly 'continued'
+        $rediscovered.projectRoot|Should -BeExactly $ready.projectRoot
         Should -Invoke Invoke-SourceFixtureInstalledAction -Times 1 -ParameterFilter {$Action -eq 'release-e2e-snapshot'}
         Should -Invoke Invoke-SourceFixtureInstalledAction -Times 2 -ParameterFilter {$Action -eq 'release-e2e-restore'}
         Should -Invoke Invoke-SourceFixtureInstalledAction -Times 1 -ParameterFilter {$Action -eq 'update-workflow'}

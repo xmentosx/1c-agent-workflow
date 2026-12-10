@@ -3,6 +3,7 @@ param(
     [string]$RepositoryRoot = "",
     # Explicit run directory for fixtures; defaults to the common Git directory's itl\runs.
     [string]$RunRoot = "",
+    [string]$AttemptPath = "",
     [int]$Weeks = 4,
     [datetime]$Now = [DateTime]::UtcNow
 )
@@ -22,6 +23,7 @@ if (-not $RunRoot) {
     . (Join-Path $PSScriptRoot "git-path-list.ps1")
     $commonGit = Get-RepositoryCommonGitDirectory -RepositoryRoot $RepositoryRoot
     $RunRoot = Join-Path $commonGit "itl\runs"
+    if (-not $AttemptPath) { $AttemptPath = Join-Path $commonGit 'itl/publication-attempts/develop.json' }
 }
 
 function Get-MetricPercentile {
@@ -52,6 +54,7 @@ $runs = @(foreach ($file in @(Get-ChildItem -LiteralPath $RunRoot -Filter "*.jso
     }
 })
 
+$qualifiedTrees = @($runs | Where-Object { $_.mode -eq 'Release' -and $_.status -eq 'passed' -and $_.tree } | Select-Object -ExpandProperty tree -Unique)
 $report = foreach ($week in @($runs | Group-Object week | Sort-Object Name)) {
     $items = @($week.Group)
     $targeted = @($items | Where-Object mode -eq "Targeted")
@@ -59,9 +62,16 @@ $report = foreach ($week in @($runs | Group-Object week | Sort-Object Name)) {
     # Publication time is every Develop/Release run spent on a tree that a
     # Release finally qualified, including failed retries of that tree.
     $qualified = @($items | Where-Object { $_.mode -eq "Release" -and $_.status -eq "passed" -and $_.tree } | ForEach-Object tree | Sort-Object -Unique)
+    $firstPass = [Collections.Generic.List[double]]::new()
     $publication = @(foreach ($tree in $qualified) {
-        (@($runs | Where-Object { $_.tree -eq $tree -and $_.mode -in @("Develop", "Release") }) | Measure-Object minutes -Sum).Sum
+        $gateRuns = @($runs | Where-Object { $_.tree -eq $tree -and $_.mode -in @("Develop", "Release") })
+        $gateMinutes = ($gateRuns | Measure-Object minutes -Sum).Sum
+        if ($gateRuns.Count -eq 2 -and @($gateRuns | Where-Object { $_.mode -eq 'Develop' -and $_.status -eq 'passed' }).Count -eq 1) {
+            $firstPass.Add($gateMinutes)
+        }
+        $gateMinutes
     })
+    $unqualified = @($items | Where-Object { $_.mode -in @('Develop', 'Release') -and $_.tree -and $_.tree -notin $qualifiedTrees })
     $repeated = @($items | Where-Object { $_.status -ne "passed" -and $_.tree } | Group-Object mode, tree | Where-Object Count -ge 2)
     $failed = @($items | Where-Object status -ne "passed")
     [pscustomobject][ordered]@{
@@ -76,6 +86,10 @@ $report = foreach ($week in @($runs | Group-Object week | Sort-Object Name)) {
         targetedP90Minutes = Get-MetricPercentile -Values $passedTargeted -Fraction 0.9
         publications = $qualified.Count
         publicationP90Minutes = Get-MetricPercentile -Values $publication -Fraction 0.9
+        firstPassQualifications = $firstPass.Count
+        firstPassQualificationP90Minutes = Get-MetricPercentile -Values ($firstPass.ToArray()) -Fraction 0.9
+        unqualifiedTrees = @($unqualified | Select-Object -ExpandProperty tree -Unique).Count
+        unqualifiedGateMinutes = [Math]::Round(($unqualified | Measure-Object minutes -Sum).Sum, 1)
         repeatedFailuresOnUnchangedTree = $repeated.Count
     }
 }
@@ -89,4 +103,24 @@ $status = if ($latest.Count -eq 0) { "no-runs" } else {
     )
     if ($misses.Count) { "missed: " + ($misses -join ", ") } else { "met" }
 }
-[pscustomobject][ordered]@{ schemaVersion = 1; runRoot = $RunRoot; targets = $targets; latestWeek = $status; weeks = @($report) } | ConvertTo-Json -Depth 6
+$currentAttempt = $null
+if ($AttemptPath -and (Test-Path -LiteralPath $AttemptPath -PathType Leaf)) {
+    try {
+        $attempt = [IO.File]::ReadAllText($AttemptPath, [Text.Encoding]::UTF8) | ConvertFrom-Json
+        $phase = [string]$attempt.phase
+        $start = ([datetime]$attempt.startedAt).ToUniversalTime()
+        if ($start -gt $Now.ToUniversalTime()) { throw 'Attempt starts after the report observation.' }
+        $failure = if ($attempt.PSObject.Properties['failures']) {
+            $attempt.failures | Sort-Object lastFailedAt -Descending | Select-Object -First 1
+        }
+        $currentAttempt = [pscustomobject]@{
+            phase = $phase; candidate = [string]$attempt.candidate
+            elapsedMinutes = [Math]::Round(($Now.ToUniversalTime() - $start).TotalMinutes, 1)
+            failedStage = if ($failure) { [string]$failure.stage } else { '' }
+        }
+    } catch { $currentAttempt = [pscustomobject]@{ phase = 'unknown'; warning = 'publication checkpoint could not be read' } }
+}
+[pscustomobject][ordered]@{
+    schemaVersion = 1; runRoot = $RunRoot; targets = $targets; latestWeek = $status
+    currentAttempt = $currentAttempt; weeks = @($report)
+} | ConvertTo-Json -Depth 6

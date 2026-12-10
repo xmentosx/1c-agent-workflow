@@ -16,6 +16,10 @@ Describe "Delivery target report" {
             @{ mode = "Develop"; status = "passed"; at = "2026-11-18T08:00:00Z"; min = 30; tree = "c1" },
             @{ mode = "Release"; status = "failed"; at = "2026-11-18T09:00:00Z"; min = 20; tree = "c1"; error = "release-e2e failed with exit code 1." },
             @{ mode = "Release"; status = "passed"; at = "2026-11-18T10:00:00Z"; min = 25; tree = "c1" },
+            @{ mode = "Develop"; status = "passed"; at = "2026-11-18T12:00:00Z"; min = 20; tree = "c2" },
+            @{ mode = "Release"; status = "passed"; at = "2026-11-18T12:30:00Z"; min = 15; tree = "c2" },
+            @{ mode = "Develop"; status = "passed"; at = "2026-11-18T13:00:00Z"; min = 14; tree = "c3" },
+            @{ mode = "Release"; status = "failed"; at = "2026-11-18T13:20:00Z"; min = 7; tree = "c3" },
             @{ mode = "Targeted"; status = "passed"; at = "2026-10-01T08:00:00Z"; min = 99; tree = "old" }
         )
         $index = 0
@@ -26,23 +30,40 @@ Describe "Delivery target report" {
         }
         [IO.File]::WriteAllText((Join-Path $runRoot "broken.json"), "{ not json", [Text.UTF8Encoding]::new($false))
 
-        $run = Invoke-TestPowerShellFile -FilePath (Join-Path $RepoRoot "scripts\delivery-metrics.ps1") -Arguments @("-RunRoot", $runRoot, "-Weeks", "1", "-Now", "2026-11-20T12:00:00Z")
+        $attemptPath = Join-Path $TestDrive 'контрольная точка.json'
+        $attempt = @{
+            phase = 'develop-qualified'; candidate = 'candidate-3'; startedAt = '2026-11-20T10:30:00Z'
+            failures = @(
+                @{stage='Release';lastFailedAt='2026-11-20T11:30:00Z'},
+                @{stage='Develop';lastFailedAt='2026-11-20T11:00:00Z'}
+            )
+        }
+        [IO.File]::WriteAllText($attemptPath, ($attempt | ConvertTo-Json -Depth 5), [Text.UTF8Encoding]::new($false))
+        $run = Invoke-TestPowerShellFile -FilePath (Join-Path $RepoRoot "scripts\delivery-metrics.ps1") -Arguments @("-RunRoot", $runRoot, "-AttemptPath", $attemptPath, "-Weeks", "1", "-Now", "2026-11-20T12:00:00Z")
         $run.exitCode | Should -Be 0 -Because $run.combinedText
         $report = ($run.stdout -join [Environment]::NewLine) | ConvertFrom-Json
         $report.targets.targetedP90Minutes | Should -Be 10
         @($report.weeks).Count | Should -Be 1
         $week = $report.weeks[0]
         $week.week | Should -Be "2026-11-16"
-        $week.runs | Should -Be 7
+        $week.runs | Should -Be 11
         $week.targetedRuns | Should -Be 4
         $week.targetedTimeouts | Should -Be 1
         $week.targetedFailureRate | Should -Be 0.5
         $week.targetedP90Minutes | Should -Be 8
-        $week.publications | Should -Be 1
+        $week.publications | Should -Be 2
         # Develop 30 + failed Release 20 + passed Release 25 on the qualified tree.
         $week.publicationP90Minutes | Should -Be 75
+        $week.firstPassQualifications | Should -Be 1
+        $week.firstPassQualificationP90Minutes | Should -Be 35
+        $week.unqualifiedTrees | Should -Be 1
+        $week.unqualifiedGateMinutes | Should -Be 21
+        $report.currentAttempt.candidate | Should -Be 'candidate-3'
+        $report.currentAttempt.phase | Should -Be 'develop-qualified'
+        $report.currentAttempt.elapsedMinutes | Should -Be 90
+        $report.currentAttempt.failedStage | Should -Be 'Release'
         $week.repeatedFailuresOnUnchangedTree | Should -Be 1
-        $week.failedHours | Should -Be 1.4
+        $week.failedHours | Should -Be 1.5
         $report.latestWeek | Should -Be "missed: publicationP90Minutes, repeatedFailuresOnUnchangedTree"
     }
 }
