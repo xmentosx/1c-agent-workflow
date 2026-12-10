@@ -672,7 +672,7 @@ function Publish-AccumulatedDevelop {
     $continuedFrom = Get-Variable -Name DeliveryOperationStartedAt -Scope Script -ValueOnly -ErrorAction SilentlyContinue
     $operationStartedAt = if ($continuedFrom) { [DateTime]$continuedFrom } else { [DateTime]::UtcNow }
     $script:DeliveryPreservedCandidate = $null
-    $script:DeliveryFailedPesterFiles = @()
+    $script:DeliveryLastRunFailure = $null
     $fullReleaseRequested = [bool]$RequireRelease
     Assert-CleanDeliveryWorktree
     [void](Invoke-DeliveryGit -Arguments @("fetch", $script:Remote, "develop"))
@@ -1099,9 +1099,6 @@ function Publish-AccumulatedDevelop {
             }
         }
         $customGate = [bool]$script:DeliveryCustomGateBoundary
-        if (-not $deliverySucceeded -and $worktree) {
-            try { $script:DeliveryFailedPesterFiles = @(Get-DeliveryFailedPesterFiles -CandidateRoot $worktree.path) } catch { $script:DeliveryFailedPesterFiles = @() }
-        }
         if ($deliverySucceeded -or $customGate) {
             Remove-DeliveryWorktree -Worktree $worktree
             if ($candidateResourceId) { [void](Set-DeliveryResourceState -ResourceId $candidateResourceId -State "removed") }
@@ -1112,20 +1109,6 @@ function Publish-AccumulatedDevelop {
             [Console]::Error.WriteLine("WARNING: Develop candidate was preserved for diagnosis and retry: $($worktree.path) (branch $($worktree.branch)). The queue is unchanged.")
         }
     }
-}
-
-function Get-DeliveryFailedPesterFiles {
-    param([Parameter(Mandatory = $true)][string]$CandidateRoot)
-    $root = [IO.Path]::GetFullPath($CandidateRoot).TrimEnd('\') + '\'
-    $files = foreach ($report in @(Get-ChildItem -LiteralPath (Join-Path $CandidateRoot 'build/test-results') -Recurse -File -Filter 'worker-*.xml' -ErrorAction SilentlyContinue)) {
-        try { $xml = [xml][IO.File]::ReadAllText($report.FullName) } catch { continue }
-        foreach ($suite in @($xml.SelectNodes('//testsuite'))) {
-            if (([int]$suite.GetAttribute('failures') + [int]$suite.GetAttribute('errors')) -le 0) { continue }
-            $full = [IO.Path]::GetFullPath([string]$suite.GetAttribute('name'))
-            if ($full.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) { $full.Substring($root.Length).Replace('\', '/') }
-        }
-    }
-    return @($files | Sort-Object -Unique)
 }
 
 function Test-DeliveryPesterFilesAt {
@@ -1149,11 +1132,18 @@ function Resolve-DevelopFailingEntryDeferral {
     # A product Pester failure is attributed only when its files pass on
     # published develop and fail with exactly one queued range merged alone.
     # Integration-only, environment, stand or E2E failures stay a normal stop.
+    $gate = Get-Variable -Name DeliveryLastRunFailure -Scope Script -ValueOnly -ErrorAction SilentlyContinue
+    if (-not $gate -or $gate.failureClass -cne 'product' -or @($gate.pesterFiles).Count -eq 0) { return $null }
     $attempt = Read-DevelopPublicationAttempt
-    $files = @(Get-Variable -Name DeliveryFailedPesterFiles -Scope Script -ValueOnly -ErrorAction SilentlyContinue | ForEach-Object { [string]$_ } | Where-Object { $_ })
-    if (-not $attempt -or $files.Count -eq 0) { return $null }
-    $latest = @($attempt.failures | Sort-Object { [string]$_.lastFailedAt } -Descending | Select-Object -First 1)
-    if ($latest.Count -eq 0 -or [string]$latest[0].failureClass -cne 'product') { return $null }
+    if (-not $attempt) { return $null }
+    $latest = $attempt.failures | Sort-Object { [string]$_.lastFailedAt } -Descending | Select-Object -First 1
+    if (-not $latest -or [string]$latest.failureClass -cne 'product') { return $null }
+    $mode = switch -CaseSensitive ([string]$latest.stage) {
+        'Develop' { 'Develop' }
+        'compatibility-qualification' { 'Full' }
+    }
+    if ($mode -cne [string]$gate.mode) { return $null }
+    $files = @($gate.pesterFiles)
     $entries = @($attempt.queue)
     if ($entries.Count -lt 2) { return $null }
     $preserved = Get-Variable -Name DeliveryPreservedCandidate -Scope Script -ValueOnly -ErrorAction SilentlyContinue
@@ -1176,7 +1166,7 @@ function Resolve-DevelopFailingEntryDeferral {
     }
     if ($failing.Count -ne 1) { return $null }
     $planId = if ($attempt.PSObject.Properties['planId']) { [string]$attempt.planId } else { '' }
-    return [pscustomobject]@{ entry=$failing[0]; stage=[string]$latest[0].stage; files=$files; planId=$planId
+    return [pscustomobject]@{ entry=$failing[0]; stage=[string]$latest.stage; files=$files; planId=$planId
         reason="Pester files fail with only this range merged on published develop $remoteBefore and pass without it: $($files -join ', ')" }
 }
 
