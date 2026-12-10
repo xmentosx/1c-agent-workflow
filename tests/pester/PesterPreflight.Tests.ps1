@@ -173,9 +173,9 @@ Describe 'Memory admission remains inside the Pester scheduler' {
         $catalog.contracts[0].tests+=@('tests/pester/Second.Tests.ps1')
         if($Recovery -eq 'commit-serial-recovery') {
             Move-Item (Join-Path $root 'tests/pester/Runtime.Tests.ps1') (Join-Path $root 'tests/pester/ReleaseAdmission.Tests.ps1')
-            Move-Item (Join-Path $root 'tests/pester/Second.Tests.ps1') (Join-Path $root 'tests/pester/ReleaseOrchestration.Tests.ps1')
+            Move-Item (Join-Path $root 'tests/pester/Second.Tests.ps1') (Join-Path $root 'tests/pester/ReleaseSnapshotContinuation.Tests.ps1')
             $catalog.contracts[0].primaryTest='tests/pester/ReleaseAdmission.Tests.ps1'
-            $catalog.contracts[0].tests=@('tests/pester/ReleaseAdmission.Tests.ps1','tests/pester/ReleaseOrchestration.Tests.ps1')
+            $catalog.contracts[0].tests=@('tests/pester/ReleaseAdmission.Tests.ps1','tests/pester/ReleaseSnapshotContinuation.Tests.ps1')
         }
         [IO.File]::WriteAllText($catalogPath,($catalog|ConvertTo-Json -Depth 8))
         & git -C $root add --all
