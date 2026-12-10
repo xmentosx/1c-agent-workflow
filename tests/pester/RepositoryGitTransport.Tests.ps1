@@ -103,6 +103,7 @@ It 'preserves explicitly empty and nonempty Git stdin in a Unicode repository' {
         New-Item -ItemType Directory -Force -Path $root | Out-Null
         & git -C $root init --quiet
         $LASTEXITCODE | Should -Be 0
+        Mock Start-Process { throw 'Git with stdin must retain the process handle from launch' }
         (Invoke-RepositoryGit -RepositoryRoot $root -Arguments @('hash-object','--stdin') -StandardInput '').stdout.Trim() | Should -BeExactly 'e69de29bb2d1d6434b8b29ae775ad8c2e48c5391'
         (Invoke-RepositoryGit -RepositoryRoot $root -Arguments @('hash-object','--stdin') -StandardInput 'test').stdout.Trim() | Should -BeExactly '30d74d258442c7c65512eafab474568dd706c430'
         $content='Данные: путь с пробелом'
@@ -111,6 +112,11 @@ It 'preserves explicitly empty and nonempty Git stdin in a Unicode repository' {
         $expected=(& git -C $root hash-object -- $file).Trim()
         $LASTEXITCODE | Should -Be 0
         (Invoke-RepositoryGit -RepositoryRoot $root -Arguments @('hash-object','--stdin') -StandardInput $content).stdout.Trim() | Should -BeExactly $expected
+        (Invoke-RepositoryGit -RepositoryRoot $root -Arguments @('hash-object','--stdin') -StandardInput ([char]0xFEFF + $content)).stdout.Trim() | Should -BeExactly $expected
+        $failed = Invoke-RepositoryGit -RepositoryRoot $root -Arguments @('rev-parse','--verify','refs/heads/missing') -StandardInput ('x' * 65536) -AllowFailure
+        $failed.exitCode | Should -Not -Be 0
+        $failed.stderr | Should -Not -BeNullOrEmpty
+        Should -Invoke Start-Process -Times 0 -Exactly
     }
 
 It 'drains large Unicode Git stderr and stdout without blocking either pipe' {
