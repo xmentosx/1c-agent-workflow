@@ -21,18 +21,26 @@ disposition ресурсов поставки, Develop retry cache и Release bu
 `develop`, затем выпускает то же дерево в `master`. Перед дорогими gate проходят
 installability, owned-component plan и read-only finalizer preflight; для
 невыпущенной ревизии Vanessa он сразу находит её exact сборку или останавливается с
-`COMPONENT_ARCHIVE_UNAVAILABLE` до подготовки стенда. Второй
-`Develop`/`Release` перед master запрещён: reuse разрешается только при совпадении
-commit/tree и наличии двух passed run records, созданных текущей publication
-attempt. Если reconciliation с `master` меняет candidate, reuse закрывается и
-обычный release gate выполняется полностью.
+`COMPONENT_ARCHIVE_UNAVAILABLE` до подготовки стенда.
+Продвижение в `master` использует сохранённый план, точные commit/tree и
+пройденные Develop и полный Release текущей попытки. Контрольная точка остаётся
+в общем Git-каталоге до подтверждения `master` и согласования `develop`.
 
-После публикации в `develop` release-train checkpoint остаётся в общем Git
-каталоге до подтверждённого `master`. Поэтому новый процесс `PromoteRelease`
-возобновляет тот же commit/tree и не повторяет уже прошедшие Develop/Release.
-Запуск из отсоединённого worktree допустим: локальный `develop`, выгруженный в
-другой копии, может отставать от опубликованного кандидата, но коммиты, которых
-нет в `origin/develop`, по-прежнему блокируют перенос в `master`.
+Повторный `PromoteRelease` сначала завершает продвижение этого кандидата без
+повторных Develop и Release. Поздние регистрации и обновлённые base/head уже
+известных записей остаются для следующего вызова. Самостоятельный
+`ReleaseMaster` по-прежнему требует пустую очередь. В отсоединённом worktree
+локальный `develop` может отставать от опубликованного кандидата. Локальные
+коммиты, которых нет в `origin/develop`, блокируют продвижение.
+
+Если удалённый `develop` ушёл с кандидата, согласование `master` меняет
+квалифицированное дерево или план и доказательства не прошли проверку,
+`PromoteRelease` сохраняет контрольную точку и очередь. `Status` показывает
+попытку и её план. Сверьте удалённые refs и указанные доказательства, восстановите
+подтверждённые входы и повторите `PromoteRelease`. После частичного успеха
+защищённой публикации команда проверяет уже опубликованное дерево и завершает
+согласование `develop`. Удалённые ветки обновляются через прежние проверки
+публикации.
 
 Supervisor ведёт `.git/itl/resources/v1/ledger.json`. Он регистрирует candidate и
 fresh worktree/базы/launcher identity, reusable stands, snapshots, current

@@ -128,7 +128,7 @@ It "keeps the queue after remote push when interrupted recovery finds a missing 
             function Clear-PublishedQueueEntries { $script:queueCleared = $true }
             $entry = [pscustomobject]@{ head=$remoteCommit }
 
-            { Complete-InterruptedDevelopPublication -RemoteBefore $remoteCommit -Entries @($entry) } | Should -Throw '*vanessaMcp.vaExtension*'
+            { Complete-InterruptedDevelopPublication -RemoteBefore $remoteCommit } | Should -Throw '*vanessaMcp.vaExtension*'
             $script:checkedCommit | Should -Be $remoteCommit
             $script:queueCleared | Should -BeFalse
         }
