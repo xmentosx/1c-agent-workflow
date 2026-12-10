@@ -24,7 +24,8 @@ $OutputEncoding=[Text.UTF8Encoding]::new($false)
 
 if ($WorkspaceAction -in @('Gui','UiSmoke')) {
     . (Join-Path $PSScriptRoot 'pm5-workspace/window.ps1')
-    Show-Pm5WorkspaceWindow -Root $WorkspaceRoot -EntryPoint $PSCommandPath -DefaultOrigin $Origin -RuntimeRoot $WorkflowRoot -DefaultPlatform $PlatformPath -DefaultCatalog $CatalogPath -Smoke:($WorkspaceAction -eq 'UiSmoke')
+    $defaultOrigin = if ($PSBoundParameters.ContainsKey('Origin')) { $Origin }
+    Show-Pm5WorkspaceWindow -Root $WorkspaceRoot -EntryPoint $PSCommandPath -DefaultOrigin $defaultOrigin -RuntimeRoot $WorkflowRoot -DefaultPlatform $PlatformPath -DefaultCatalog $CatalogPath -Smoke:($WorkspaceAction -eq 'UiSmoke')
     return
 }
 
@@ -39,29 +40,29 @@ if ($WorkspaceAction -eq 'Setup') {
     }
     $workspace = New-Pm5WorkspaceRecord $request
     Save-Pm5Workspace $workspace
-    Write-Host ('Рабочее место ' + $workspace.id + ' — ' + $workspace.path)
+    Write-Host ('Локальный проект ' + $workspace.id + ' — ' + $workspace.path)
 } else {
     $workspace = Get-Pm5Workspaces $WorkspaceRoot | Where-Object id -CEQ $WorkspaceId | Select-Object -First 1
-    if ($null -eq $workspace) { throw 'Выберите зарегистрированное рабочее место.' }
+    if ($null -eq $workspace) { throw 'Выберите зарегистрированный локальный проект.' }
 }
 if ($WorkspaceAction -eq 'Status') { Get-Pm5WorkspaceStatus $workspace | ConvertTo-Json -Depth 7; return }
 if ($WorkspaceAction -notin @('Setup','Recover') -and $workspace.phase -cne 'ready') {
-    throw 'Рабочее место не готово. Посмотрите причину в статусе и воспользуйтесь восстановлением или создайте новое место.'
+    throw 'Локальный проект не готов. Посмотрите причину в статусе и воспользуйтесь восстановлением или разверните проект заново.'
 }
 
 $exclusive = $null
 try {
     try { $exclusive = [IO.File]::Open((Join-Path $workspace.path 'operation.lock'),[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::Write,[IO.FileShare]::None) }
-    catch [IO.IOException] { throw 'На этом рабочем месте уже выполняется операция. Дождитесь её завершения и обновите список.' }
+    catch [IO.IOException] { throw 'На этом локальном проекте уже выполняется операция. Дождитесь её завершения и обновите список.' }
     if ($WorkspaceAction -ne 'Setup') {
         $workspace = Get-Pm5Workspaces $WorkspaceRoot | Where-Object id -CEQ $WorkspaceId | Select-Object -First 1
         if ($WorkspaceAction -ne 'Recover' -and $workspace.phase -cne 'ready') {
-            throw 'Рабочее место не готово. Обновите список и восстановите незавершённую операцию.'
+            throw 'Локальный проект не готов. Обновите список и восстановите незавершённую операцию.'
         }
     }
     if ($WorkspaceAction -in @('Setup','Load','Export','Designer')) {
         $revision = Invoke-Pm5Git $workspace.workflowRoot @('rev-parse','HEAD')
-        if ($revision -cne $workspace.workflowPin) { throw 'Текущая версия ITL отличается от закрепления рабочего места.' }
+        if ($revision -cne $workspace.workflowPin) { throw 'Текущая версия ITL отличается от закрепления проекта.' }
         $env:PLATFORM_PATH=$workspace.platform
         . (Join-Path $workspace.workflowRoot '.agents/skills/1c-workflow/scripts/agent-1c.ps1') -ProjectRoot $workspace.path -Action help *> $null
         . (Join-Path $workspace.workflowRoot 'scripts/vanessa-build-runtime.ps1')
@@ -77,7 +78,7 @@ try {
             Invoke-DesignerInteractive -InfoBasePath (Join-Path $workspace.path 'ib') -InfoBaseKind file -User $workspace.userName -Password ''
         }
         'Commit'  { Commit-Pm5Workspace $workspace $Message }
-        'Diff'    { $repo=Assert-Pm5Repository $workspace; Invoke-Pm5Git $repo @('--no-pager','diff','HEAD','--','src/cf') }
+        'Diff'    { Show-Pm5ConfigurationDiff $workspace }
         'Push'    {
             $repo=Assert-Pm5Repository $workspace -Clean
             Invoke-Pm5Git $repo @('push','--set-upstream','origin',('HEAD:refs/heads/' + $workspace.branch))
