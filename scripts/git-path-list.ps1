@@ -22,27 +22,6 @@ function Invoke-RepositoryGit {
 
     $allArguments = @("-C", ([System.IO.Path]::GetFullPath($RepositoryRoot)), "-c", "core.quotepath=false") + @($Arguments)
     $argumentLine = (@($allArguments | ForEach-Object { ConvertTo-GitProcessArgument -Value ([string]$_) }) -join " ")
-    if ($null -ne $StandardInput) {
-        $token = [guid]::NewGuid().ToString("N")
-        $inputPath = Join-Path ([IO.Path]::GetTempPath()) ("itl-git-stdin-$token.txt")
-        $stdoutPath = Join-Path ([IO.Path]::GetTempPath()) ("itl-git-stdout-$token.txt")
-        $stderrPath = Join-Path ([IO.Path]::GetTempPath()) ("itl-git-stderr-$token.txt")
-        try {
-            [IO.File]::WriteAllText($inputPath, ([string]$StandardInput).TrimStart([char]0xFEFF), [Text.UTF8Encoding]::new($false))
-            $native = Start-Process -FilePath "git.exe" -ArgumentList $argumentLine -WindowStyle Hidden -RedirectStandardInput $inputPath -RedirectStandardOutput $stdoutPath -RedirectStandardError $stderrPath -Wait -PassThru
-            $null = $native.Handle
-            $result = [pscustomobject]@{
-                exitCode = [int]$native.ExitCode
-                stdout = $(if (Test-Path $stdoutPath) { [IO.File]::ReadAllText($stdoutPath, [Text.Encoding]::UTF8) } else { "" })
-                stderr = $(if (Test-Path $stderrPath) { [IO.File]::ReadAllText($stderrPath, [Text.Encoding]::UTF8) } else { "" })
-            }
-            if ($result.exitCode -ne 0 -and -not $AllowFailure) { throw "git $($Arguments -join ' ') failed with exit code $($result.exitCode): $($result.stderr.Trim())" }
-            return $result
-        } finally {
-            Remove-Item -LiteralPath $inputPath, $stdoutPath, $stderrPath -Force -ErrorAction SilentlyContinue
-        }
-    }
-
     $startInfo = New-Object System.Diagnostics.ProcessStartInfo
     $startInfo.FileName = "git.exe"
     $startInfo.Arguments = $argumentLine
@@ -63,7 +42,18 @@ function Invoke-RepositoryGit {
         if (-not $process.Start()) { throw "Unable to start git." }
         $stdoutTask = $process.StandardOutput.ReadToEndAsync()
         $stderrTask = $process.StandardError.ReadToEndAsync()
-        $process.StandardInput.Close()
+        $inputStream = $process.StandardInput.BaseStream
+        try {
+            if ($null -ne $StandardInput) {
+                $bytes = $utf8.GetBytes(([string]$StandardInput).TrimStart([char]0xFEFF))
+                $inputStream.Write($bytes, 0, $bytes.Length)
+            }
+        } catch [IO.IOException] {
+            # Git can exit before reading stdin. Preserve its exit code and stderr.
+            if (($_.Exception.HResult -band 0xFFFF) -notin @(109, 232, 233)) { throw }
+        } finally {
+            $inputStream.Dispose()
+        }
         $process.WaitForExit()
         $stdout = $stdoutTask.GetAwaiter().GetResult()
         $stderr = $stderrTask.GetAwaiter().GetResult()
