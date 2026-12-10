@@ -611,10 +611,14 @@ Tracked timings задают порядок запуска и округляют
 работающий этап; иначе он остаётся в прежнем последовательном пути. После
 полного текущего static последовательные journey берут сохранённый сценарный
 proof или выполняют сценарий как раньше; Release gate по-прежнему идёт после
-Develop и переиспользует стадию только через собственный checkpoint. Упавший
-journey завершает Develop ошибкой после окончания соседних этапов, их proof
-остаётся для `source-repair.ps1`; упавшая заранее Release стадия помечается
-`speculative` и выполняется Release gate. `check-summary.json.memory` хранит
+Develop и переиспользует стадию только через собственный checkpoint. При
+ошибке Develop gate сразу сообщает её и просит фоновый Release завершиться
+на границе этапа. Release сохраняет пройденные этапы для `Auto` и выполняет
+очистку. Соседние Develop journey сохраняют свой proof для
+`source-repair.ps1`. Ошибка фонового Release помечается `speculative`.
+`qualification-fixture-candidate.metrics.fixtureExecution` в отчёте gate
+показывает, подготовлена новая копия или использована существующая.
+`check-summary.json.memory` хранит
 минимум свободной памяти и пик commit для настройки порогов.
 
 В sharded runner выбранный `SourceDeliveryAdmission.Tests.ps1` завершается до

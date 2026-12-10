@@ -77,6 +77,41 @@ done
             } finally { Remove-DeliveryFixture -Fixture $fixture }
         }
 
+    It 'releases the published tree with only exact-head deferrals and preserves the queue' {
+        $fixture = $null
+        try {
+            $fixture = New-DeliveryFixture
+            $base = $fixture.base
+            & git -C $fixture.root push --quiet origin HEAD:refs/heads/master
+            & git -C $fixture.root commit --quiet --allow-empty -m 'published release candidate'
+            $candidate = (& git -C $fixture.root rev-parse HEAD).Trim()
+            & git -C $fixture.root push --quiet origin HEAD:refs/heads/develop
+            & git -C $fixture.root switch --quiet -c deferred-release-change
+            New-Item -ItemType Directory -Force -Path (Join-Path $fixture.root 'tests\pester') | Out-Null
+            Set-Content -LiteralPath (Join-Path $fixture.root 'tests\pester\Future.Tests.ps1') -Value "Describe 'future' { It 'works' { `$true | Should -BeTrue } }"
+            & git -C $fixture.root add tests/pester/Future.Tests.ps1
+            & git -C $fixture.root commit --quiet -m 'future change'
+            $head = (& git -C $fixture.root rev-parse HEAD).Trim()
+            $argsForDelivery = @('-RepositoryRoot', ('"'+$fixture.root+'"'), '-GateScript', ('"'+$fixture.gate+'"'), '-ComponentFinalizerScript', ('"'+$fixture.finalizer+'"'))
+            Invoke-DeliveryTestPowerShell -Arguments ($argsForDelivery + @('-Action','RegisterChange','-BaseRef',$candidate,'-QueueId','future')) | Out-Null
+            & git -C $fixture.root switch --quiet develop
+            Invoke-DeliveryTestPowerShell -Arguments ($argsForDelivery + @('-Action','PublishDevelop','-DeferEntry','future','-DeferReason','fixture-deferred')) -AllowFailure | Out-Null
+            $prefix = 'refs/itl/develop-queue/future'
+            $deferral = (& git -C $fixture.root rev-parse --verify "$prefix/deferred").Trim()
+            $deferral | Should -Match '^[a-f0-9]{40}$'
+            $result = (Invoke-DeliveryTestPowerShell -Arguments ($argsForDelivery + @('-Action','ReleaseMaster'))).stdout | ConvertFrom-Json
+            $result.masterReleased | Should -BeTrue
+            (& git --git-dir=$($fixture.remote) rev-parse refs/heads/master).Trim() | Should -BeExactly $candidate
+            (& git --git-dir=$($fixture.remote) rev-parse refs/heads/develop).Trim() | Should -BeExactly $candidate
+            (& git -C $fixture.root rev-parse "$prefix/base").Trim() | Should -BeExactly $candidate
+            (& git -C $fixture.root rev-parse "$prefix/head").Trim() | Should -BeExactly $head
+            (& git -C $fixture.root rev-parse "$prefix/deferred").Trim() | Should -BeExactly $deferral
+            & git -C $fixture.root update-ref "$prefix/head" $candidate
+            $advanced = Invoke-DeliveryTestPowerShell -Arguments ($argsForDelivery + @('-Action','ReleaseMaster')) -AllowFailure
+            $advanced.stderr | Should -Match 'DELIVERY_RELEASE_QUEUE_NOT_EMPTY'
+        } finally { Remove-DeliveryFixture $fixture }
+    }
+
     It "promotes from a detached worktree while develop stays checked out in the main checkout" {
             $fixture = $null
             try {
