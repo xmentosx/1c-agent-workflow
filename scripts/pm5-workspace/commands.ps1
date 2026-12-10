@@ -46,6 +46,27 @@ function Get-Pm5RepositoryUrl {
     $uri.AbsoluteUri
 }
 
+function Get-Pm5GitLabPage {
+    param([object]$Workspace,[switch]$NewMergeRequest)
+    $project = (Get-Pm5RepositoryUrl $Workspace.origin) -replace '\.git$',''
+    if ($NewMergeRequest) {
+        return $project + '/-/merge_requests/new?merge_request%5Bsource_branch%5D=' + [Uri]::EscapeDataString($Workspace.branch)
+    }
+    $project
+}
+
+function Show-Pm5ConfigurationDiff {
+    param([object]$Workspace)
+    $root = Assert-Pm5Repository $Workspace
+    $arguments = @('--no-pager','diff','--no-color','--no-ext-diff')
+    Invoke-Pm5Git $root ($arguments + @('HEAD','--','src/cf'))
+    . (Join-Path $PSScriptRoot '../git-path-list.ps1')
+    $untracked = Get-RepositoryGitPathList -RepositoryRoot $root -Arguments @('-c','core.longpaths=true','ls-files','--others','--exclude-standard','-z','--','src/cf')
+    foreach ($path in $untracked) {
+        Invoke-Pm5Git $root ($arguments + @('--no-index','--','/dev/null',$path)) -AllowExitCodeOne
+    }
+}
+
 function Copy-Pm5FileBase {
     param([string]$Source,[string]$Destination)
     $input = [IO.File]::Open($Source,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
@@ -281,11 +302,11 @@ function Publish-Pm5NativeChanges {
 function Restore-Pm5Workspace {
     param([object]$Workspace)
     $relative = $Workspace.pending
-    if ($relative -cnotmatch '^(load|export)-[a-f0-9]{32}$') { throw 'Для этого рабочего места нет незавершённой операции с резервной копией.' }
+    if ($relative -cnotmatch '^(load|export)-[a-f0-9]{32}$') { throw 'Для этого проекта нет незавершённой операции с резервной копией.' }
     $run = Join-Path $Workspace.path $relative
     if ($Workspace.phase -ceq 'loading') {
         $backup = Join-Path $run 'backup.1CD'
-        if (-not [IO.File]::Exists($backup)) { throw 'Исходная установка прервалась. Создайте новое рабочее место из исходной ИБ.' }
+        if (-not [IO.File]::Exists($backup)) { throw 'Исходная установка прервалась. Создайте новый локальный проект из исходной ИБ.' }
         $database = Join-Path $Workspace.path 'ib/1Cv8.1CD'
         $replacement = Join-Path (Split-Path -Parent $database) ('restore-' + [Guid]::NewGuid().ToString('N') + '.1CD')
         Copy-Pm5FileBase $backup $replacement
@@ -302,7 +323,7 @@ function Restore-Pm5Workspace {
     $Workspace.pending = ''
     $Workspace.lastError = ''
     Save-Pm5Workspace $Workspace
-    Write-Host 'Рабочее место восстановлено.'
+    Write-Host 'Локальный проект восстановлен.'
 }
 
 function Get-Pm5SourceFingerprint {
@@ -332,9 +353,9 @@ function Sync-Pm5ExportedCommit {
 
 function New-Pm5WorkspaceRecord {
     param([object]$Request)
-    if (-not [IO.Path]::IsPathRooted($Request.root)) { throw 'Укажите абсолютный каталог рабочих мест.' }
+    if (-not [IO.Path]::IsPathRooted($Request.root)) { throw 'Укажите абсолютный каталог локальных проектов.' }
     $name = $Request.name.Trim()
-    if (-not $name) { throw 'Укажите название рабочего места.' }
+    if (-not $name) { throw 'Укажите название проекта.' }
     $origin = Get-Pm5RepositoryUrl $Request.origin
     $branch = $Request.branch.Trim()
     if ($branch -notmatch '^[a-zA-Z0-9][a-zA-Z0-9/_\.-]+$' -or $branch -in @('master','main','develop')) {
@@ -390,7 +411,7 @@ function New-Pm5WorkspaceRecord {
     }
     $id = [Guid]::NewGuid().ToString('N').Substring(0,12)
     $workspacePath = Join-Path ([IO.Path]::GetFullPath($Request.root)) $id
-    if ([IO.Directory]::Exists($workspacePath)) { throw 'Каталог рабочего места уже существует.' }
+    if ([IO.Directory]::Exists($workspacePath)) { throw 'Каталог проекта уже существует.' }
     [void][IO.Directory]::CreateDirectory($workspacePath)
     [pscustomobject]@{
         schema=1; id=$id; path=$workspacePath; name=$name; origin=$origin; branch=$branch
@@ -407,7 +428,7 @@ function Initialize-Pm5Workspace {
     [void][IO.Directory]::CreateDirectory($repo)
     Invoke-Pm5Git $repo @('init') | Out-Null
     Invoke-Pm5Git $repo @('remote','add','origin',$Workspace.origin) | Out-Null
-    Write-Host 'Получаю master пилотного проекта.'
+    Write-Host 'Получаю master проекта из GitLab.'
     Invoke-Pm5Git $repo @('fetch','--no-tags','origin','+refs/heads/master:refs/remotes/origin/master') | Out-Null
     $start = Invoke-Pm5Git $repo @('rev-parse','refs/remotes/origin/master')
     $existing = Invoke-Pm5Git $repo @('ls-remote','--heads','origin',('refs/heads/' + $Workspace.branch))
