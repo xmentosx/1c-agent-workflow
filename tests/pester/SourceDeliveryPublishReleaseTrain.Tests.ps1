@@ -166,6 +166,11 @@ done
             $attemptPath = Join-Path $fixture.root '.git/itl/publication-attempts/develop.json'
             $attempt = Get-Content -LiteralPath $attemptPath -Raw -Encoding UTF8 | ConvertFrom-Json
             $attempt.phase | Should -Be 'remote-pushed'
+            $journal = Join-Path $fixture.root '.git/itl/operations'
+            $first = Get-Content -LiteralPath (Join-Path $journal "$($attempt.publicationTrace.id).json") -Raw -Encoding UTF8 | ConvertFrom-Json
+            $first.publication.channels.develop.commit | Should -BeExactly $candidate
+            $first.publication.channels.develop.recovered | Should -BeFalse
+            $first.publication.channels.PSObject.Properties['master'] | Should -BeNullOrEmpty
 
             Set-Content -LiteralPath (Join-Path $fixture.root 'late.ps1') -Encoding UTF8 -Value "'late'"
             & git -C $fixture.root add late.ps1
@@ -192,6 +197,7 @@ done
                     $reconciled = (& git -C $fixture.root commit-tree $candidateTree -p $candidate -p $squashed -m 'reconcile protected master').Trim()
                     & git -C $fixture.root push --quiet --atomic origin "${squashed}:refs/heads/master" "${reconciled}:refs/heads/develop"
                     $LASTEXITCODE | Should -Be 0
+                    $beforeMaster = $squashed
                 }
                 'develop moved' {
                     & git -C $fixture.root push --quiet origin "${late}:refs/heads/develop"
@@ -230,6 +236,19 @@ done
                     (& git --git-dir=$($fixture.remote) rev-parse "refs/heads/$branch^{tree}").Trim() | Should -Be $candidateTree
                 }
                 Test-Path -LiteralPath $attemptPath | Should -BeFalse
+            }
+            $linked = @(Get-ChildItem -LiteralPath $journal -Filter '*.json' -File | ForEach-Object {
+                Get-Content -LiteralPath $_.FullName -Raw -Encoding UTF8 | ConvertFrom-Json
+            } | Where-Object { $_.publication.trace.id -ceq $attempt.publicationTrace.id })
+            $linked.Count | Should -Be 2
+            @($linked.publication.trace.startedAt | Select-Object -Unique).Count | Should -Be 1
+            $resumeRecord = $linked | Where-Object id -ne $first.id
+            if ($Expected) {
+                $resumeRecord.publication.channels.PSObject.Properties['master'] | Should -BeNullOrEmpty
+            } else {
+                $resumeRecord.publication.channels.master.commit | Should -BeExactly $released.masterCommit
+                $resumeRecord.publication.channels.master.recovered | Should -Be ($released.masterCommit -ceq $beforeMaster)
+                ([datetime]$resumeRecord.publication.channels.master.at) | Should -BeGreaterOrEqual ([datetime]$first.publication.channels.develop.at)
             }
             foreach ($id in @('train', 'late')) {
                 (& git -C $fixture.root rev-parse "refs/itl/develop-queue/$id/base").Trim() | Should -Be $candidate
@@ -358,7 +377,7 @@ done
                     'Invoke-DeliveryGitHubCli',
                     'Get-ReleaseRemoteCommit',
                     'Complete-ReleaseDevelopReconciliation',
-                    'Publish-ReleaseThroughGitHubPullRequest'
+                    'Publish-ReleaseThroughGitHubPullRequest', 'Add-DeliveryPublicationObservation'
                 ) | ForEach-Object { $_.Extent.Text })
                 $payload = & {
                     param([string[]]$FunctionDefinitions, [string]$Root, [string]$Repository, [string]$Commit, [string]$Tree, [string]$ExpectedMaster)
@@ -369,7 +388,15 @@ done
                     }
                     foreach ($definition in $FunctionDefinitions) { Invoke-Expression $definition }
                     $script:Remote = "origin"
-                    Publish-ReleaseThroughGitHubPullRequest -CandidateRoot $Root -Repository $Repository -Candidate $Commit -CandidateTree $Tree -ExpectedDevelop $Commit -ExpectedMaster $ExpectedMaster
+                    function Update-DeliveryOperation {}
+                    $previous = Get-Variable -Name ActiveOperation -Scope Script -ValueOnly -ErrorAction SilentlyContinue
+                    $script:ActiveOperation = [pscustomobject]@{ publication = [pscustomobject]@{ channels = [pscustomobject]@{} } }
+                    try {
+                        $result = Publish-ReleaseThroughGitHubPullRequest -CandidateRoot $Root -Repository $Repository -Candidate $Commit -CandidateTree $Tree -ExpectedDevelop $Commit -ExpectedMaster $ExpectedMaster
+                        $script:ActiveOperation.publication.channels.master.commit | Should -BeExactly $result.masterCommit
+                        $script:ActiveOperation.publication.channels.master.recovered | Should -BeFalse
+                        $result
+                    } finally { $script:ActiveOperation = $previous }
                 } $definitions $fixture.root "fixture/repository" $candidate $candidateTree $fixture.base
 
                 $payload.mode | Should -Be "github-pull-request"

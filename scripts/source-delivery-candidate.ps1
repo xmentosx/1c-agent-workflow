@@ -522,6 +522,10 @@ function New-DevelopPublicationAttempt {
         queue = @($Entries | ForEach-Object { [pscustomobject]@{ id = [string]$_.id; base = [string]$_.base; head = [string]$_.head } })
         componentPlan = $ComponentPlan; componentPublication = $null; failures = @(); startedAt = $now; updatedAt = $now
     }
+    $operation = Get-Variable -Name ActiveOperation -Scope Script -ValueOnly -ErrorAction SilentlyContinue
+    if ($operation -and $operation.PSObject.Properties['publication']) {
+        $attempt | Add-Member -NotePropertyName publicationTrace -NotePropertyValue $operation.publication.trace
+    }
     Write-DevelopPublicationAttempt -Attempt $attempt
     return $attempt
 }
@@ -607,6 +611,10 @@ function Complete-InterruptedDevelopPublication {
     if (-not $script:ComponentFinalizerScript) {
         [void](Assert-DeliveryOwnedAssetsPublished -CandidateRoot $script:Root -CandidateCommit $publishedCommit)
     }
+    Use-DeliveryPublicationTrace -Attempt $attempt
+    if ($publishedCommit -ceq $RemoteBefore) {
+        Add-DeliveryPublicationObservation -Channel develop -Commit $publishedCommit -Recovered
+    }
     Clear-PublishedQueueEntries -PublishedCommit $RemoteBefore -Entries @($attempt.queue)
     Sync-LocalDevelopAfterPublish
     $retainAttempt = (Get-Variable -Name RetainDevelopPublicationAttempt -Scope Script -ErrorAction SilentlyContinue) -and $script:RetainDevelopPublicationAttempt
@@ -674,6 +682,7 @@ function Publish-AccumulatedDevelop {
     $interrupted = Complete-InterruptedDevelopPublication -RemoteBefore $remoteBefore
     if ($interrupted) { return $interrupted }
     $frozenAttempt = Read-DevelopPublicationAttempt
+    $timedAttempt = $frozenAttempt
     # Only a pinned plan freezes queue membership. A checkpoint that failed
     # before pinning one holds no qualification, so a re-registered fix must
     # reach the next candidate; an unchanged queue still resumes its circuit.
@@ -766,6 +775,7 @@ function Publish-AccumulatedDevelop {
         throw "DELIVERY_REMOTE_MOVED: frozen base '$([string]$frozenAttempt.remoteBefore)', current origin/develop '$remoteBefore'. The original checkpoint and proof were preserved. Review remote movement, then repeat the same PublishDevelop options with -Replan '$([string]$frozenAttempt.planId)'."
     }
     if ($entries.Count -eq 0 -and -not $frozenPlan) { throw "There are no registered develop changes to publish." }
+    Use-DeliveryPublicationTrace -Attempt $timedAttempt
 
     $worktree = $null
     $deliverySucceeded = $false
@@ -1055,6 +1065,7 @@ function Publish-AccumulatedDevelop {
         }
         $remoteAfter = (Invoke-WorktreeGit -Root $worktree.path -Arguments @("ls-remote", $script:Remote, "refs/heads/develop")).stdout.Split([char]9)[0].Trim()
         if ($remoteAfter -ne $candidate) { throw "Published develop verification failed: expected $candidate, remote reports $remoteAfter." }
+        Add-DeliveryPublicationObservation -Channel develop -Commit $candidate
         Clear-PublishedQueueEntries -PublishedCommit $candidate -Entries @($attempt.queue)
         Sync-LocalDevelopAfterPublish
         $retainAttempt = (Get-Variable -Name RetainDevelopPublicationAttempt -Scope Script -ErrorAction SilentlyContinue) -and $script:RetainDevelopPublicationAttempt
@@ -1329,6 +1340,7 @@ function Publish-ReleaseThroughGitHubPullRequest {
         }
     }
 
+    Add-DeliveryPublicationObservation -Channel master -Commit $masterCommit -Recovered:(-not $pullRequest)
     $developCommit = Complete-ReleaseDevelopReconciliation -CandidateRoot $CandidateRoot -CandidateTree $CandidateTree -ExpectedDevelop $ExpectedDevelop -MasterCommit $masterCommit
     return [pscustomobject]@{
         mode = $(if ($pullRequest) { "github-pull-request" } else { "github-pull-request-recovery" })
@@ -1419,6 +1431,7 @@ function Release-DevelopToMaster {
         throw "DELIVERY_FROZEN_PROMOTION_REMOTE_CHANGED: saved remote '$($FrozenAttempt.remote)' differs from '$script:Remote'. The checkpoint and queue were preserved. Retry PromoteRelease with the original remote."
     }
     if (-not $FrozenAttempt -and @(Get-QueueEntries).Count -gt 0) { throw "DELIVERY_RELEASE_QUEUE_NOT_EMPTY: ReleaseMaster requires an empty develop queue. Publish accumulated develop changes first." }
+    Use-DeliveryPublicationTrace -Attempt $FrozenAttempt
     [void](Invoke-DeliveryGit -Arguments @("fetch", $script:Remote, "develop", "master"))
     $localDevelop = Get-GitValue -Arguments @("rev-parse", "develop")
     $remoteDevelop = Get-GitValue -Arguments @("rev-parse", "$script:Remote/develop")
@@ -1546,6 +1559,9 @@ function Release-DevelopToMaster {
             if ($remoteCommit -ne $expectedCommit) { throw "Remote $branch commit verification failed after release." }
             $remoteTree = (Invoke-WorktreeGit -Root $worktree.path -Arguments @("rev-parse", "$remoteCommit^{tree}")).stdout.Trim()
             if ($remoteTree -ne $candidateTree) { throw "Remote $branch tree verification failed after release." }
+        }
+        if ($publication.mode -eq 'atomic-git') {
+            Add-DeliveryPublicationObservation -Channel master -Commit $publication.masterCommit -Recovered:($publication.masterCommit -ceq $remoteMaster)
         }
         Publish-ReleaseVersion -Commit $publication.masterCommit
         Sync-LocalDevelopAfterPublish

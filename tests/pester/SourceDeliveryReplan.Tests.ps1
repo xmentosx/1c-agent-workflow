@@ -144,6 +144,9 @@ Describe 'Explicit develop plan replacement' {
             $replacement=Read-FrozenAttempt $fixture
             $replacement.replacesPlanId | Should -BeExactly $oldPlan
             $replacement.replanQueueScope | Should -BeExactly 'Frozen'
+            $original.publicationTrace.id | Should -Not -BeNullOrEmpty
+            $replacement.publicationTrace.id | Should -BeExactly $original.publicationTrace.id
+            $replacement.publicationTrace.startedAt | Should -Be $original.publicationTrace.startedAt
             @($replacement.queue.id) | Should -Be @('alpha')
             $replacement.queue[0].head | Should -BeExactly $alpha
             $newPlan=Get-Content -LiteralPath (Join-Path $fixture.root ".git/itl/plans/v1/$($replacement.planId).json") -Raw | ConvertFrom-Json

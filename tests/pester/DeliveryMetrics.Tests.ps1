@@ -66,4 +66,35 @@ Describe "Delivery target report" {
         $week.failedHours | Should -Be 1.5
         $report.latestWeek | Should -Be "missed: publicationP90Minutes, repeatedFailuresOnUnchangedTree"
     }
+
+    It 'reports verified branch wall times across attempts and ignores recovered times' {
+        $runs = Join-Path $TestDrive 'gate records'
+        $operations = Join-Path $TestDrive 'журнал операций'
+        [void](New-Item -ItemType Directory -Path $runs, $operations)
+        $trace = @{ id = ('a' * 32); startedAt = '2026-11-15T23:50:00Z'; action = 'PromoteRelease' }
+        $other = @{ id = ('c' * 32); startedAt = '2026-11-16T02:15:00Z'; action = 'ReleaseMaster' }
+        $observations = @(
+            @{ id = ('a' * 32); trace = $trace; channels = @{develop=@{commit=('e'*40);at='2026-11-16T00:10:00Z';recovered=$false}} },
+            @{ id = ('b' * 32); trace = $trace; channels = @{master=@{commit=('f'*40);at='2026-11-16T03:00:00Z';recovered=$false}} },
+            @{ id = ('d' * 32); trace = $trace; channels = @{master=@{commit=('f'*40);at='2026-11-16T01:00:00Z';recovered=$true}} },
+            @{ id = ('c' * 32); trace = $other; channels = @{master=@{commit=('f'*40);at='2026-11-16T02:30:00Z';recovered=$false}} }
+        )
+        foreach ($observation in $observations) {
+            $record = @{id=$observation.id; publication=@{trace=$observation.trace;channels=$observation.channels}}
+            [IO.File]::WriteAllText((Join-Path $operations "$($observation.id).json"), ($record | ConvertTo-Json -Depth 6), [Text.UTF8Encoding]::new($false))
+        }
+        $run = Invoke-TestPowerShellFile -FilePath (Join-Path $RepoRoot 'scripts/delivery-metrics.ps1') -Arguments @(
+            '-RunRoot', $runs, '-OperationRoot', $operations, '-Weeks', '1', '-Now', '2026-11-20T12:00:00Z')
+        $run.exitCode | Should -Be 0 -Because $run.combinedText
+        $report = ($run.stdout -join [Environment]::NewLine) | ConvertFrom-Json
+        $week = $report.weeks[0]
+        $week.runs | Should -Be 0
+        $week.publicationP90Minutes | Should -BeNullOrEmpty
+        $week.verifiedDevelopPublications | Should -Be 1
+        $week.verifiedMasterPublications | Should -Be 2
+        $week.developWallP90Minutes | Should -Be 20
+        $week.masterWallP90Minutes | Should -Be 190
+        $week.developToMasterSamples | Should -Be 1
+        $week.developToMasterP90Minutes | Should -Be 170
+    }
 }
