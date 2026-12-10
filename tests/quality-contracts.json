@@ -773,7 +773,7 @@
       "gate": "targeted",
       "budgetSeconds": 180,
       "primaryTest": "tests/pester/SourceE2EWorkflowUpdate.Tests.ps1",
-      "paths": ["scripts/source-e2e-workflow-update.ps1", "scripts/source-e2e-fixture.ps1", "scripts/invoke-develop-e2e.ps1", "scripts/update-installed-workflow.ps1", "tests/pester/SourceE2EWorkflowUpdate.Tests.ps1"],
+      "paths": ["scripts/source-e2e-workflow-update.ps1", "scripts/source-e2e-fixture.ps1", "scripts/release-e2e/managed-package.ps1", "scripts/invoke-develop-e2e.ps1", "scripts/update-installed-workflow.ps1", "tests/pester/SourceE2EWorkflowUpdate.Tests.ps1"],
       "reuseInputPaths": ["tests/fixtures/gate-stand/cf/Configuration.xml", "scripts/git-path-list.ps1", "scripts/source-delivery-process.ps1", "scripts/source-e2e-storage.ps1", "scripts/source-e2e-manifest-repair.ps1", "scripts/stand-env-identity.ps1", ".agents/skills/1c-workflow/scripts/lib/*.ps1"],
       "tests": ["tests/pester/SourceE2EWorkflowUpdate.Tests.ps1"]
     },

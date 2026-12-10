@@ -689,11 +689,11 @@ Describe 'Shared Release early admission' -Tag 'ReleaseAdmissionContract' {
         . (Join-Path $RepoRoot 'scripts/stand-env-identity.ps1')
         . (Join-Path $RepoRoot 'scripts/release-e2e/workflow-transition.ps1')
         . (Join-Path $RepoRoot 'scripts/release-e2e/admission.ps1')
-        . (Join-Path $RepoRoot '.agents/skills/1c-workflow/scripts/lib/agent-1c.package-content.ps1')
+        . (Join-Path $RepoRoot 'scripts/release-e2e/managed-package.ps1')
         $tokens = $null; $errors = $null
         $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $RepoRoot 'scripts/test-release-readiness.ps1'), [ref]$tokens, [ref]$errors)
         if ($errors) { throw 'Readiness owner must parse' }
-        foreach ($name in @('Add-ReadinessIssue', 'Get-JsonFile', 'Get-GitValue', 'Get-FileSha256', 'Test-PathInsideRoot', 'Get-ManagedTextOrBinarySha256', 'Test-ReleaseStandDirtRolledBack', 'Test-ReleaseCheckpointPreflight')) {
+        foreach ($name in @('Add-ReadinessIssue', 'Get-JsonFile', 'Get-GitValue', 'Get-FileSha256', 'Test-PathInsideRoot', 'Test-ReleaseStandDirtRolledBack', 'Test-ReleaseCheckpointPreflight')) {
             $definition = $ast.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq $name }, $false)
             . ([scriptblock]::Create($definition.Extent.Text))
         }

@@ -21,6 +21,7 @@ Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'git-path-list.ps1')
 . (Join-Path $PSScriptRoot 'source-e2e-manifest-repair.ps1')
 . (Join-Path $PSScriptRoot 'source-e2e-workflow-update.ps1')
+. (Join-Path $PSScriptRoot 'release-e2e/managed-package.ps1')
 . (Join-Path $PSScriptRoot 'source-proof-json.ps1')
 . (Join-Path $PSScriptRoot 'source-delivery-process.ps1')
 . (Join-Path $PSScriptRoot 'stand-env-identity.ps1')
@@ -120,13 +121,12 @@ function Invoke-SourceFixtureInstalledProcess {
 function Invoke-SourceFixtureWorkflowUpdate {
     param([string]$Root, [string]$CandidateRoot, [string]$AgentTarget, [string]$LogRoot, [int]$TimeoutSeconds=3600)
     $updateClient=Resolve-SourceE2EAgentTarget -ProjectRoot $Root -AgentTarget $AgentTarget
-    $null=Invoke-SourceE2EWorkflowUpdate -Root $Root -CandidateRoot $CandidateRoot -AgentTarget $updateClient -TimeoutSeconds $TimeoutSeconds -InstalledOperation {
-        param($Budget,$CatalogArguments)
-        Invoke-SourceFixtureInstalledAction -Root $Root -Action 'update-workflow' -Arguments $CatalogArguments -AgentTarget $updateClient -LogRoot $LogRoot -TimeoutSeconds $Budget -AllowFailure
-    } -SourceOperation {
-        param($ScriptPath,$Arguments,$Budget)
-        Invoke-SourceFixtureInstalledProcess -Root $Root -Action 'update-workflow-source-continuation' -AgentTarget $updateClient -LogRoot $LogRoot -TimeoutSeconds $Budget -AllowFailure -ScriptPath $ScriptPath -ScriptArguments $Arguments
-    }
+    # Release qualifies the exact installed candidate. The historical updater
+    # remains part of the Develop upgrade journey.
+    $arguments = @('-ProjectRoot',$Root,'-SourceRoot',$CandidateRoot,'-AgentTarget',$updateClient)
+    $arguments += @(Get-SourceE2ECatalogArguments -Root $Root)
+    $null = Invoke-SourceFixtureInstalledProcess -Root $Root -Action 'update-workflow-candidate' -AgentTarget $updateClient -LogRoot $LogRoot -TimeoutSeconds $TimeoutSeconds `
+        -ScriptPath (Join-Path $CandidateRoot 'scripts/update-installed-workflow.ps1') -ScriptArguments $arguments
 }
 
 function Invoke-SourceFixtureRefresh {
@@ -436,12 +436,15 @@ function Get-SourceFixtureWorkflowUpdateProof {
             $owned=$oldOwned+@($specsByCommit[$cursor])+@(Get-AiRulesOpenSpecScaffoldPaths)
             $matcher=New-WorkflowUpdatePathMatcher -ManagedPathSpecs $owned
             $oldMatcher=New-WorkflowUpdatePathMatcher -ManagedPathSpecs $oldOwned
-            $changedPaths=@(Get-RepositoryGitPathList -RepositoryRoot $Root -Arguments @('diff','--name-only','-z',$old,$cursor))
-            $existing=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-            if($changedPaths.Count){foreach($path in @(Get-RepositoryGitPathList -RepositoryRoot $Root -Arguments (@('ls-tree','-r','--name-only','-z',$old,'--')+@($changedPaths|ForEach-Object {':(literal)'+$_})))){[void]$existing.Add($path)}}
-            foreach($path in $changedPaths){
+            # With renames disabled, additions are the only paths absent from
+            # the old tree. Renames are validated as an addition and a deletion.
+            $changes=@(Get-RepositoryGitPathList -RepositoryRoot $Root -Arguments @('diff','--name-status','--no-renames','--no-ext-diff','-z',$old,$cursor,'--'))
+            if($changes.Count % 2 -ne 0){throw 'FIXTURE_WORKFLOW_UPDATE_CHAIN_INVALID: unreadable Git path inventory'}
+            for($i=0;$i -lt $changes.Count;$i+=2){
+                $status=$changes[$i];$path=$changes[$i+1]
+                if($status -cnotmatch '^[ADMT]$'){throw 'FIXTURE_WORKFLOW_UPDATE_CHAIN_INVALID: unexpected Git path status'}
                 if($path -cmatch '^src/' -or ($path -cmatch '^tests/' -and -not (Test-WorkflowUpdatePathAllowed -Path $path -Matcher $static)) -or
-                    ($existing.Contains($path) -and -not (Test-WorkflowUpdatePathAllowed -Path $path -Matcher $oldMatcher) -and
+                    ($status -cne 'A' -and -not (Test-WorkflowUpdatePathAllowed -Path $path -Matcher $oldMatcher) -and
                         -not (Test-WorkflowUpdateScaffoldClaim -Path $path -Completed $completed -OldCommit $old)) -or
                     -not (Test-WorkflowUpdatePathAllowed -Path $path -Matcher $matcher)){
                     throw "FIXTURE_WORKFLOW_UPDATE_BUSINESS_CHANGE: '$path' is outside the workflow transition"
@@ -508,7 +511,7 @@ function Test-SourceE2EFixtureWorkflowChain {
 }
 
 function Get-SourceE2EFixtureCapsule {
-    param([string]$ProjectRoot, [ValidateSet('Develop','Release')][string]$Phase, [string]$AgentTarget='', [switch]$Recapture,[switch]$AcknowledgeWorkflowUpdate)
+    param([string]$ProjectRoot, [ValidateSet('Develop','Release')][string]$Phase, [string]$AgentTarget='', [switch]$Recapture,[switch]$AcknowledgeWorkflowUpdate,[ref]$ValidatedManifest)
     $ProjectRoot=[IO.Path]::GetFullPath($ProjectRoot).TrimEnd('\','/')
     if($Recapture -and $AcknowledgeWorkflowUpdate){throw 'FIXTURE_CAPTURE_OPTIONS_CONFLICT: acknowledge preserves the capsule; recapture replaces it'}
     $configPath=Join-Path $ProjectRoot '.agent-1c/release-e2e.json'
@@ -553,6 +556,7 @@ function Get-SourceE2EFixtureCapsule {
             $saved.qualificationFixtures.$Phase=$descriptor
             Write-QualificationFixtureJson -Path $configPath -Value $saved
         }
+        if($ValidatedManifest){$ValidatedManifest.Value=$manifest}
         return $descriptor
         } finally {foreach($handle in @($standLease.handles)){$handle.stream.Dispose()}}
     }
@@ -618,8 +622,18 @@ function Find-SourceReleaseFixtureSuccessor {
     return $match
 }
 
+function Assert-SourceReleaseFixtureManagedPackage {
+    param([object[]]$ExpectedInventory, [string]$Root)
+    $paths = @(Get-ManagedPackageMismatches -ExpectedInventory $ExpectedInventory -ActualInventory @(Get-ManagedPackageInventory -Root $Root))
+    if ($paths.Count) {
+        $preview = @($paths | Select-Object -First 8) -join ', '
+        throw "FIXTURE_RELEASE_PACKAGE_DRIFT: '$Root' has $($paths.Count) managed path mismatch(es): $preview. Inspect the retained preparation logs, correct the package updater and repeat the original Release."
+    }
+}
+
 function New-SourceE2EFixtureProject {
     param([string]$ProjectRoot, [ValidateSet('Develop','Release')][string]$Phase, [string]$CandidateRoot, [string]$ProjectsRoot='C:\itlj', [string]$AgentTarget='', [string]$AiRulesSource='', [string]$ReceiptPath='', [string]$CapsulePath='', [string]$CapsuleSha256='', [long]$DatabaseBudgetBytes=0)
+    $manifest=$null
     $sealedAdmission=[bool]($CapsulePath -or $CapsuleSha256 -or $DatabaseBudgetBytes)
     if($sealedAdmission){
         if($Phase -ne 'Develop' -or -not $CapsulePath -or $CapsuleSha256 -cnotmatch '^[a-f0-9]{64}$' -or $DatabaseBudgetBytes -le 0 -or $DatabaseBudgetBytes -gt ([long]::MaxValue/4)){
@@ -627,9 +641,13 @@ function New-SourceE2EFixtureProject {
         }
         $descriptor=[pscustomobject]@{path=[IO.Path]::GetFullPath($CapsulePath);sha256=$CapsuleSha256;phase=$Phase}
     }else{
-        $descriptor=Get-SourceE2EFixtureCapsule -ProjectRoot $ProjectRoot -Phase $Phase -AgentTarget $AgentTarget
+        $descriptor=Get-SourceE2EFixtureCapsule -ProjectRoot $ProjectRoot -Phase $Phase -AgentTarget $AgentTarget -ValidatedManifest ([ref]$manifest)
     }
-    $manifest=Read-QualificationFixtureCapsule -ManifestPath ([string]$descriptor.path) -Sha256 ([string]$descriptor.sha256)
+    # Existing live-seed admission already read and validated every artifact.
+    # Context installation validates them again when materializing a new copy.
+    if($null -eq $manifest){
+        $manifest=Read-QualificationFixtureCapsule -ManifestPath ([string]$descriptor.path) -Sha256 ([string]$descriptor.sha256)
+    }
     if($sealedAdmission){
         if([string]$manifest.phase -cne $Phase -or [IO.Path]::GetFullPath($ProjectRoot).TrimEnd('\','/') -ine [IO.Path]::GetFullPath([string]$manifest.sourceProjectRoot).TrimEnd('\','/')){throw 'FIXTURE_CAPSULE_RECOVERY_CONTEXT: use the exact source project and Develop capsule; original seed currentness remains unavailable.'}
         if($DatabaseBudgetBytes -lt (Get-Item -LiteralPath (Join-Path (Split-Path -Parent $descriptor.path) 'infobase.dt')).Length){throw 'FIXTURE_CAPSULE_RECOVERY_BUDGET: provide a conservative restored-database budget at least as large as the DT; preserve the capsule and repeat Prepare.'}
@@ -740,6 +758,8 @@ function New-SourceE2EFixtureProject {
             Invoke-SourceFixtureWorkflowUpdate -Root $target -CandidateRoot $CandidateRoot -AgentTarget $AgentTarget -LogRoot $logs
             $installed=Read-QualificationFixtureJson -Path (Join-Path $target '.agent-1c/dependency-lock.json')
             if([string]$installed.dependencies.workflowPackage.commit -cne $commit){throw 'FIXTURE_INSTALLED_CANDIDATE_MISMATCH'}
+            $expectedInventory = @(Get-ManagedPackageInventory -Root $CandidateRoot)
+            Assert-SourceReleaseFixtureManagedPackage -ExpectedInventory $expectedInventory -Root $target
             $workloadChanges=@(Get-RepositoryGitPathList -RepositoryRoot $target -Arguments @('diff','--name-only','-z','HEAD','--','src/cf','src/cfe','tests/features'))
             if($workloadChanges.Count){throw 'FIXTURE_WORKLOAD_CHANGED_DURING_PREPARATION'}
             Invoke-RepositoryGit -RepositoryRoot $target -Arguments @('add','--all')|Out-Null
@@ -753,6 +773,7 @@ function New-SourceE2EFixtureProject {
             $null=Invoke-SourceFixtureInstalledAction -Root $branch -Action 'refresh-dev-branch-lite' -Arguments @('-DevBranchName',$context.branchName,'-ExpectedMasterCommit',$masterHead) -AgentTarget $AgentTarget -LogRoot $logs -TimeoutSeconds 5400
             $installed=Read-QualificationFixtureJson -Path (Join-Path $branch '.agent-1c/dependency-lock.json')
             if([string]$installed.dependencies.workflowPackage.commit -cne $commit){throw 'FIXTURE_REFRESHED_CANDIDATE_MISMATCH'}
+            Assert-SourceReleaseFixtureManagedPackage -ExpectedInventory $expectedInventory -Root $branch
         }finally{$env:ITL_WORKFLOW_SOURCE_PATH=$previousSource;$env:ITL_AI_RULES_SOURCE_PATH=$previousRules}
     }
     $claim.status='ready';$claim['restoreDurationMs']=$restore.durationMs;$claim['preparationDurationMs']=[int64]$watch.ElapsedMilliseconds

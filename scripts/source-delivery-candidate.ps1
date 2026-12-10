@@ -1420,7 +1420,9 @@ function Release-DevelopToMaster {
     if ($FrozenAttempt -and [string]$FrozenAttempt.remote -cne $script:Remote) {
         throw "DELIVERY_FROZEN_PROMOTION_REMOTE_CHANGED: saved remote '$($FrozenAttempt.remote)' differs from '$script:Remote'. The checkpoint and queue were preserved. Retry PromoteRelease with the original remote."
     }
-    if (-not $FrozenAttempt -and @(Get-QueueEntries).Count -gt 0) { throw "DELIVERY_RELEASE_QUEUE_NOT_EMPTY: ReleaseMaster requires an empty develop queue. Publish accumulated develop changes first." }
+    if (-not $FrozenAttempt -and @(Get-PublishableQueueEntries -Entries @(Get-QueueEntries)).Count -gt 0) {
+        throw 'DELIVERY_RELEASE_QUEUE_NOT_EMPTY: ReleaseMaster requires no publishable develop entries. Use PromoteRelease for the active queue.'
+    }
     Use-DeliveryPublicationTrace -Attempt $FrozenAttempt
     [void](Invoke-DeliveryGit -Arguments @("fetch", $script:Remote, "develop", "master"))
     $localDevelop = Get-GitValue -Arguments @("rev-parse", "develop")
@@ -1608,7 +1610,7 @@ function Promote-AccumulatedDevelopToMaster {
     $published = $null
     $script:RetainDevelopPublicationAttempt = $true
     if (-not $resume) {
-        if (@(Get-QueueEntries).Count -eq 0) {
+        if (@(Get-PublishableQueueEntries -Entries @(Get-QueueEntries)).Count -eq 0) {
             Write-Verbose "PromoteRelease found no resumable train; using the ordinary ReleaseMaster qualification path."
             return $(if ($WithChannelCleanup) { Invoke-ReleaseMasterWithCleanup } else { Release-DevelopToMaster })
         }

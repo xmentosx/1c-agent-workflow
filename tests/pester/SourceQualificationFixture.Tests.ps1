@@ -660,12 +660,18 @@ foreach($root in @($ProjectRoot)+@($scope.roots)){
         $first=New-SourceE2EFixtureProject -ProjectRoot $seed.project -Phase Develop -CandidateRoot $RepoRoot -ProjectsRoot $projects
         # A previous attempt has progressed; the next one must still use the baseline.
         Write-Utf8Text -Path (Join-Path $first.branchRoot 'src/cf/invalid.bsl') -Value 'changed by previous owned attempt'
+        $readOriginalCapsule = (Get-Command Read-QualificationFixtureCapsule).ScriptBlock
+        Mock Read-QualificationFixtureCapsule {
+            & $readOriginalCapsule -ManifestPath $ManifestPath -Sha256 $Sha256
+        }
         $second=New-SourceE2EFixtureProject -ProjectRoot $seed.project -Phase Develop -CandidateRoot $RepoRoot -ProjectsRoot $projects
         $second.projectRoot|Should -Not -Be $first.projectRoot
         $second.capsule.sha256|Should -BeExactly $first.capsule.sha256
         (Read-Utf8Text -Path (Join-Path $second.branchRoot 'src/cf/invalid.bsl'))|Should -BeExactly 'original negative source'
         Should -Invoke Invoke-SourceFixtureInstalledAction -Times 1 -ParameterFilter {$Action -eq 'release-e2e-snapshot'}
         Should -Invoke Invoke-SourceFixtureInstalledAction -Times 2 -ParameterFilter {$Action -eq 'release-e2e-restore'}
+        # Live-seed admission and context installation each verify the capsule once.
+        Should -Invoke Read-QualificationFixtureCapsule -Exactly -Times 2
     }
 
     It 'recovers independent Develop targets from exact capsule while missing live seed remains unavailable' {
@@ -804,7 +810,6 @@ foreach($root in @($ProjectRoot)+@($scope.roots)){
                 'release-e2e-snapshot'{$i=[Array]::IndexOf($Arguments,'-ReleaseSnapshotPath');Write-Utf8Text -Path (Join-Path $Root $Arguments[$i+1]) -Value 'synthetic release database'}
                 'qualification-create-infobase'{$state=Read-QualificationFixtureJson -Path (Join-Path $Root ('.agent-1c/dev-branches/'+$Arguments[1]+'.json'));Write-Utf8Text -Path (Join-Path $state.devBranchInfoBasePath '1Cv8.1CD') -Value 'synthetic native create result'}
                 'release-e2e-restore'{{Open-SourceE2EFixtureUse -ProjectRoot (Join-Path (Split-Path -Parent $Root) 'project')}|Should -Throw '*FIXTURE_COPY_IN_USE*';if($script:failRestore){$script:failRestore=$false;throw 'original restore failure; target retained'}}
-                'update-workflow'{Write-Utf8Text -Path (Join-Path $Root '.agent-1c/dependency-lock.json') -Value ('{"dependencies":{"workflowPackage":{"commit":"'+$script:fixtureCandidateCommit+'"}}}')}
                 'refresh-dev-branch'{throw 'Full refresh requires a source database absent from this sealed fixture; preserve the native reproducer.'}
                 'refresh-dev-branch-lite'{
                     $i=[Array]::IndexOf($Arguments,'-ExpectedMasterCommit')
@@ -812,13 +817,19 @@ foreach($root in @($ProjectRoot)+@($scope.roots)){
                 }
                 default{throw "Unexpected action $Action"}
             }
-            $stdout='mock'
-            if($Action -eq 'update-workflow'){
-                $stdout=Join-Path $LogRoot 'update-workflow.mock.stdout.log'
-                Write-Utf8Text -Path $stdout -Value '{"action":"update-workflow","status":"succeeded"}'
-            }
-            return [pscustomobject]@{exitCode=0;stdout=$stdout;stderr='mock';durationMs=12}
+            return [pscustomobject]@{exitCode=0;stdout='mock';stderr='mock';durationMs=12}
         }
+        Mock Invoke-SourceFixtureInstalledProcess {
+            $ScriptPath | Should -BeExactly (Join-Path $RepoRoot 'scripts/update-installed-workflow.ps1')
+            $ScriptArguments[0..3] | Should -Be @('-ProjectRoot', $Root, '-SourceRoot', $RepoRoot)
+            foreach ($entry in @(Get-ManagedPackageInventory -Root $RepoRoot)) {
+                $destination = Join-Path $Root $entry.path
+                [void][IO.Directory]::CreateDirectory((Split-Path -Parent $destination))
+                [IO.File]::Copy((Join-Path $RepoRoot $entry.path), $destination, $true)
+            }
+            Write-Utf8Text -Path (Join-Path $Root '.agent-1c/dependency-lock.json') -Value ('{"dependencies":{"workflowPackage":{"commit":"'+$script:fixtureCandidateCommit+'"}}}')
+            return [pscustomobject]@{exitCode=0;stdout='mock';stderr='mock';durationMs=12}
+        } -ParameterFilter { $Action -eq 'update-workflow-candidate' }
         $receipt=Join-Path $TestDrive 'release-fixture.json'
         $options=@{ProjectRoot=$seed.project;Phase='Release';CandidateRoot=$RepoRoot;ProjectsRoot=(Join-Path $TestDrive 'release owned projects');AiRulesSource=$RepoRoot;ReceiptPath=$receipt}
         {New-SourceE2EFixtureProject @options}|Should -Throw '*original restore failure*'
@@ -861,7 +872,7 @@ foreach($root in @($ProjectRoot)+@($scope.roots)){
         $rediscovered.projectRoot|Should -BeExactly $ready.projectRoot
         Should -Invoke Invoke-SourceFixtureInstalledAction -Times 1 -ParameterFilter {$Action -eq 'release-e2e-snapshot'}
         Should -Invoke Invoke-SourceFixtureInstalledAction -Times 2 -ParameterFilter {$Action -eq 'release-e2e-restore'}
-        Should -Invoke Invoke-SourceFixtureInstalledAction -Times 1 -ParameterFilter {$Action -eq 'update-workflow'}
+        Should -Invoke Invoke-SourceFixtureInstalledProcess -Exactly -Times 1 -ParameterFilter {$Action -eq 'update-workflow-candidate'}
         Should -Invoke Invoke-SourceFixtureInstalledAction -Times 0 -ParameterFilter {$Action -eq 'refresh-dev-branch'}
         Should -Invoke Invoke-SourceFixtureInstalledAction -Times 1 -ParameterFilter {$Action -eq 'refresh-dev-branch-lite' -and '-ExpectedMasterCommit' -in $Arguments}
     }

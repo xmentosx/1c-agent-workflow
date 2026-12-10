@@ -849,10 +849,21 @@ function Invoke-SourceGate {
             $callerDeadlineBinds = $hardSeconds -lt $gateBudgetSeconds
         }
         $watch = [Diagnostics.Stopwatch]::StartNew(); $lastLength = -1L; $lastProgress = [DateTime]::UtcNow
+        $awaitPrerunFailure = $prerunCapabilities.Count -gt 0 -and $Mode -eq 'Develop' -and $gate -eq $authoritativeGate
         while (-not $process.WaitForExit(5000)) {
             $length = 0L
-            foreach ($path in @($stdout, $stderr)) { if (Test-Path $path) { $length += (Get-Item $path).Length } }
-            if ($length -ne $lastLength) { $lastLength = $length; $lastProgress = [DateTime]::UtcNow }
+            foreach ($path in @($stdout, $stderr)) { if (Test-Path -LiteralPath $path) { $length += (Get-Item -LiteralPath $path).Length } }
+            if ($length -ne $lastLength) {
+                $lastLength = $length; $lastProgress = [DateTime]::UtcNow
+                if ($awaitPrerunFailure) {
+                    $failureNotice = Get-Content -LiteralPath $stdout -Encoding UTF8 -Tail 64 -ErrorAction SilentlyContinue |
+                        Where-Object { $_ -clike 'ITL_GATE_PRERUN_STOP: *' } | Select-Object -First 1
+                    if ($failureNotice) {
+                        $awaitPrerunFailure = $false
+                        Write-Host ('Develop failed while speculative Release was running. ' + ($failureNotice -creplace '^ITL_GATE_PRERUN_STOP: ', ''))
+                    }
+                }
+            }
             $noProgress = ([DateTime]::UtcNow - $lastProgress).TotalMinutes -ge 15
             if ($watch.Elapsed.TotalSeconds -ge $hardSeconds -or $noProgress) {
                 Stop-DeliveryProcessTree -Process $process

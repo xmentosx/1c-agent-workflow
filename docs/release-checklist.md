@@ -187,6 +187,10 @@ When that remote development commit is ready for the stable channel, run:
   -AiRulesSource D:\Git\itl_ai_rules_1c-r31-codechecker-logic
 ```
 
+If every remaining queue entry is deferred for its exact registered head,
+`ReleaseMaster` can release the published `develop` and leaves those entries in
+the queue. Local `develop` must match `origin/develop`.
+
 For a GitHub remote, `ReleaseMaster` completes the protected `master` update
 through a generated pull request and the repository's allowed rebase merge. It
 then reconciles that actual master commit into `develop` without force and

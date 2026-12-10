@@ -210,6 +210,9 @@ if ($releaseCheckCount -gt 3 -and $ConfigLoadMode -ne "Auto") { throw "release E
         $evidencePath = Join-Path $ProjectRoot "build\test-results\release-e2e\config-roundtrip.json"
         New-Item -ItemType Directory -Force -Path (Split-Path -Parent $evidencePath) | Out-Null
         Set-Content -LiteralPath $evidencePath -Encoding UTF8 -Value ($evidence | ConvertTo-Json -Depth 5)
+        if ($env:ITL_TEST_PRERUN_STOP_PATH) {
+            [IO.File]::WriteAllBytes($env:ITL_TEST_PRERUN_STOP_PATH, [byte[]]@())
+        }
     }
     "release-e2e-extension-smoke" {
         if ($env:ITL_TEST_FAIL_RELEASE_EXTENSION -eq "true") {
@@ -297,8 +300,34 @@ if ($releaseCheckCount -gt 3 -and $ConfigLoadMode -ne "Auto") { throw "release E
             (Get-FileHash -LiteralPath ([string]$interruptedCheckpoint.stages.'seed-parallel'.evidencePath) -Algorithm SHA256).Hash.ToLowerInvariant() | Should -Be ([string]$interruptedCheckpoint.stages.'seed-parallel'.evidenceSha256)
             Remove-Item -LiteralPath $sourceCandidateOutputRoot -Recurse -Force
 
-            # Fail once at the extension stage after the expensive configuration
-            # stages have passed, then prove Auto resume reuses those checkpoints.
+            # Request a stop inside the native step, after it has started.
+            $stopPath = Join-Path $tempRoot "release-e2e-prerun-stop-$([guid]::NewGuid().ToString('N'))"
+            $stopSummaryPath = Join-Path $tempRoot "release-prerun-stop-summary.json"
+            $oldStopFlag = $env:ITL_TEST_PRERUN_STOP_PATH
+            $env:ITL_TEST_PRERUN_STOP_PATH = $stopPath
+            $previousPreference = $ErrorActionPreference
+            $ErrorActionPreference = "Continue"
+            try {
+                $stopOutput = & powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File (Join-Path $RepoRoot "scripts\invoke-release-e2e.ps1") `
+                    -ProjectRoot $mainRoot -AiRulesSource $aiRulesRoot -HelperPath $helperPath -OutputPath $stopSummaryPath -PrerunStopPath $stopPath 2>&1
+                $stopExitCode = $LASTEXITCODE
+            } finally {
+                $ErrorActionPreference = $previousPreference
+                $env:ITL_TEST_PRERUN_STOP_PATH = $oldStopFlag
+            }
+            $stopExitCode | Should -Not -Be 0
+            Test-Path -LiteralPath $stopSummaryPath -PathType Leaf | Should -BeTrue -Because ($stopOutput -join [Environment]::NewLine)
+            $stopSummary = Get-Content -LiteralPath $stopSummaryPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            $stopSummary.error | Should -Match '^RELEASE_E2E_PRERUN_STOPPED'
+            @($stopSummary.resumedStages) | Should -Contain 'seed-parallel'
+            @($stopSummary.executedStages) | Should -Be @('server-reset', 'config-cadence', 'config-roundtrip')
+            $stopSummary.stages.'config-roundtrip'.status | Should -Be 'passed'
+            $stopCheckpoint = Get-Content -LiteralPath $interruptedCheckpointPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            $stopCheckpoint.cleanup.status | Should -Be 'passed'
+            $stopCheckpoint.stages.PSObject.Properties.Name | Should -Not -Contain 'extension-smoke'
+
+            # Auto resumes the saved stages. A genuine failure at extension
+            # smoke still leaves their evidence available for the next run.
             $failureSummaryPath = Join-Path $tempRoot "release-failure-summary.json"
             $oldFailureFlag = $env:ITL_TEST_FAIL_RELEASE_EXTENSION
             $env:ITL_TEST_FAIL_RELEASE_EXTENSION = "true"
@@ -319,9 +348,10 @@ if ($releaseCheckCount -gt 3 -and $ConfigLoadMode -ne "Auto") { throw "release E
             $failureSummary.error | Should -Match "release-e2e-extension-smoke failed with exit code 1"
             @($failureSummary.resumedStages) | Should -Contain "seed-parallel"
             @($failureSummary.executedStages) | Should -Not -Contain "seed-parallel"
-            @($failureSummary.executedStages) | Should -Contain "server-reset"
-            @($failureSummary.executedStages) | Should -Contain "config-cadence"
-            @($failureSummary.executedStages) | Should -Contain "config-roundtrip"
+            @($failureSummary.resumedStages) | Should -Contain "server-reset"
+            @($failureSummary.resumedStages) | Should -Contain "config-cadence"
+            @($failureSummary.resumedStages) | Should -Contain "config-roundtrip"
+            @($failureSummary.executedStages) | Should -Be @("extension-smoke")
             $targetMarkerStep = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('0Jgg0Y8g0LLRi9C/0L7Qu9C90Y/RjiDQutC+0LQg0LLRgdGC0YDQvtC10L3QvdC+0LPQviDRj9C30YvQutCwINC90LAg0YHQtdGA0LLQtdGA0LUgKNCg0LDRgdGI0LjRgNC10L3QuNC1KQ=='))
             [IO.File]::ReadAllText((Join-Path $worktreeRoot "tests\features\workflow-release-e2e.feature"), [Text.Encoding]::UTF8) | Should -Match ([regex]::Escape($targetMarkerStep))
             $releaseCatalog = Get-Content -LiteralPath (Join-Path $worktreeRoot "tests\verification-suites.branch.json") -Raw -Encoding UTF8 | ConvertFrom-Json
