@@ -336,7 +336,7 @@ Describe 'Source quality catalog contracts' {
         $serialAssignment | Should -Not -BeNullOrEmpty
         . ([scriptblock]::Create($serialAssignment.Extent.Text))
         @($serialTestNames) | Should -Be @('CompactRunnerWatchdog.Tests.ps1','CompactItlRunner.Tests.ps1','DependencyLocks.Tests.ps1','ReleaseGate.Tests.ps1',
-            'ReleaseOrchestration.Tests.ps1','E2EClientSelection.Tests.ps1',
+            'E2EClientSelection.Tests.ps1',
             'ReleaseSnapshotContinuation.Tests.ps1','ReleaseAdmission.Tests.ps1')
         $check = Get-Content -LiteralPath (Join-Path $RepoRoot "scripts\check.ps1") -Raw -Encoding UTF8
         $check | Should -Match 'Invoke-PowerShellChild -ScriptPath \$shardRunner -Arguments \$shardArguments -TimeoutSeconds \$modeHardBudgetSeconds' -Because "the selected shard runner must use the Targeted contract budget instead of a second hard-coded limit"
