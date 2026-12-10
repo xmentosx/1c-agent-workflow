@@ -148,7 +148,7 @@ function Add-StageResult {
     param(
         [string]$Name,
         [string]$Status,
-        [ValidateSet("executed", "reused", "skipped", "infrastructure-retried-once")][string]$Execution,
+        [ValidateSet("executed", "reused", "skipped", "infrastructure-retried-once", "speculative")][string]$Execution,
         [string]$Reason,
         [string]$Detail,
         [datetime]$StartedAt,
