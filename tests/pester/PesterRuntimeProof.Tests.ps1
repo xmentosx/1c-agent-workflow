@@ -382,10 +382,10 @@ Describe 'External Pester runtime custom configuration' {
         # Agent hosts often export GIT_* prompt/editor overrides. Each case
         # models its own overrides and must not inherit the caller's.
         $script:hostGitEnvironment=@(Get-ChildItem Env: | Where-Object {$_.Name -match '^GIT_'} | ForEach-Object {[pscustomobject]@{Name=$_.Name;Value=$_.Value}})
-        foreach($entry in $script:hostGitEnvironment){[Environment]::SetEnvironmentVariable($entry.Name,$null,'Process')}
+        foreach($entry in $script:hostGitEnvironment){Remove-Item -LiteralPath ('Env:'+$entry.Name)}
     }
     AfterEach {
-        Get-ChildItem Env: | Where-Object {$_.Name -match '^GIT_'} | ForEach-Object {[Environment]::SetEnvironmentVariable($_.Name,$null,'Process')}
+        Get-ChildItem Env: | Where-Object {$_.Name -match '^GIT_'} | ForEach-Object {Remove-Item -LiteralPath ('Env:'+$_.Name)}
         foreach($entry in $script:hostGitEnvironment){[Environment]::SetEnvironmentVariable($entry.Name,$entry.Value,'Process')}
     }
     It 'reuses real Git proof across equal worktree configuration and rejects a changed setting' {
@@ -427,6 +427,62 @@ Describe 'External Pester runtime custom configuration' {
             $hostPager.git.status | Should -BeExactly known
             $hostPager.git.sha256 | Should -BeExactly $plain.git.sha256
         } finally {$env:GIT_PAGER=$saved}
+    }
+
+    It 'reuses a local Git fixture with the same HTTPS configuration and executes when a value changes' {
+        $root = New-RuntimeProofFixture 'Local Git with transport configuration'
+        $catalogPath = Join-Path $root 'tests/quality-contracts.json'
+        $catalog = Get-Content -LiteralPath $catalogPath -Raw | ConvertFrom-Json
+        $catalog | Add-Member pesterExternalRuntimeProfiles ([pscustomobject]@{'git-local'=[pscustomobject]@{kind='git';localTransportOnly=$true}})
+        $catalog | Add-Member pesterExternalRuntimeTests ([pscustomobject]@{'tests/pester/Runtime.Tests.ps1'=@('git-local')})
+        [IO.File]::WriteAllText($catalogPath, ($catalog | ConvertTo-Json -Depth 8))
+        $testPath = Join-Path $root 'tests/pester/Runtime.Tests.ps1'
+        $test = [IO.File]::ReadAllText($testPath).Replace(
+            '$true | Should -BeTrue',
+            '(& git -C (Join-Path $PSScriptRoot "../..") rev-parse --is-inside-work-tree).Trim() | Should -BeExactly "true"')
+        [IO.File]::WriteAllText($testPath, $test, [Text.UTF8Encoding]::new($true))
+        & git -C $root add --all
+        & git -C $root commit -qm 'local Git transport scope'
+        $LASTEXITCODE | Should -Be 0
+
+        $env:GIT_CONFIG_COUNT = '1'
+        $env:GIT_CONFIG_KEY_0 = 'credential.https://example.invalid/git/workflow.useHttpPath'
+        $env:GIT_CONFIG_VALUE_0 = 'true'
+        $cold = Invoke-RuntimeProofFixture $root out-local-cold
+        $cold.executedWorkerCount | Should -Be 1
+        $witness = $cold.workers[0].externalRuntimeIdentity.'git-local'
+        $witness.status | Should -BeExactly known -Because $witness.reason
+        $warm = Invoke-RuntimeProofFixture $root out-local-warm
+        $warm.reusedWorkerCount | Should -Be 1
+        $warm.workers[0].inputDigest | Should -BeExactly $cold.workers[0].inputDigest
+        $env:GIT_CONFIG_VALUE_0 = 'false'
+        $changed = Invoke-RuntimeProofFixture $root out-local-changed
+        $changed.executedWorkerCount | Should -Be 1
+        $changed.workers[0].inputDigest | Should -Not -Be $cold.workers[0].inputDigest
+        @(Get-Content -LiteralPath (Join-Path $root 'counter.txt')).Count | Should -Be 2
+    }
+
+    It 'rejects overrides outside the local Git transport contract' {
+        $root = New-RuntimeProofFixture 'Git override shape'
+        $profiles = [pscustomobject]@{git=[pscustomobject]@{kind='git'}; 'git-local'=[pscustomobject]@{kind='git';localTransportOnly=$true}}
+        $env:GIT_CONFIG_COUNT = '1'
+        $env:GIT_CONFIG_KEY_0 = 'credential.https://example.invalid/git/workflow.helper'
+        $env:GIT_CONFIG_VALUE_0 = 'unused-fixture-helper'
+        $receipt = Get-PesterExternalRuntimeReceipt $root $profiles
+        $receipt.git.status | Should -BeExactly unknown
+        $receipt.'git-local'.status | Should -BeExactly known -Because $receipt.'git-local'.reason
+
+        $env:GIT_CONFIG_KEY_0 = 'core.hooksPath'
+        (Get-PesterExternalRuntimeReceipt $root $profiles).'git-local'.status | Should -BeExactly unknown
+        $env:GIT_CONFIG_KEY_0 = 'http.https://example.invalid/git/workflow.followRedirects'
+        $env:GIT_CONFIG_VALUE_0 = $null
+        (Get-PesterExternalRuntimeReceipt $root $profiles).'git-local'.reason | Should -Match 'ordered configuration array'
+
+        $env:GIT_CONFIG_COUNT = $null
+        $env:GIT_CONFIG_KEY_0 = $null
+        & git -C $root config 'url.https://example.invalid/.insteadOf' 'file://local/'
+        $LASTEXITCODE | Should -Be 0
+        (Get-PesterExternalRuntimeReceipt $root $profiles).'git-local'.reason | Should -Match 'Git URL rewriting'
     }
     It 'does not qualify external hooks referenced by Git configuration' {
         $root=New-RuntimeProofFixture 'External Git hooks'
