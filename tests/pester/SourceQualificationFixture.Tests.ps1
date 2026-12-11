@@ -443,6 +443,34 @@ foreach($root in @($ProjectRoot)+@($scope.roots)){
         @($rewritten|Select-Object -Skip 1).Count|Should -Be $rows.Count
     }
 
+    It 'shares only immutable Git reads between fixture phases and checks current receipts again' {
+        $seed = New-QualificationSeed -Root (Join-Path $TestDrive 'Капсулы двух фаз')
+        $configPath = Join-Path $seed.project '.agent-1c/release-e2e.json'
+        $config = Read-QualificationFixtureJson -Path $configPath
+        $config.devBranchName = $config.developDevBranchName
+        $config.worktreePath = $config.developWorktreePath
+        Write-QualificationFixtureJson -Path $configPath -Value $config
+        $null = Get-SourceE2EFixtureCapsule -ProjectRoot $seed.project -Phase Release
+        $null = Get-SourceE2EFixtureCapsule -ProjectRoot $seed.project -Phase Develop
+        $null = Add-SeedWorkflowUpdate -Root $seed.project -Value one
+        $snapshot = Add-SeedWorkflowUpdate -Root $seed.project -Value two
+        $cache = @{}
+        $readGitPaths = (Get-Command Get-RepositoryGitPathList).ScriptBlock
+        Mock Get-RepositoryGitPathList {
+            & $readGitPaths -RepositoryRoot $RepositoryRoot -Arguments $Arguments -StandardInput $StandardInput
+        } -ParameterFilter { $Arguments[0] -eq 'diff-tree' }
+        $release = Get-SourceE2EFixtureCapsule -ProjectRoot $seed.project -Phase Release -AcknowledgeWorkflowUpdate -GitProofCache $cache
+        $develop = Get-SourceE2EFixtureCapsule -ProjectRoot $seed.project -Phase Develop -AcknowledgeWorkflowUpdate -GitProofCache $cache
+        @($develop.workflowUpdateAdmission.master.receipts.id) | Should -Be @($release.workflowUpdateAdmission.master.receipts.id)
+        Should -Invoke Get-RepositoryGitPathList -Exactly -Times 1 -ParameterFilter { $Arguments[0] -eq 'diff-tree' }
+        $receiptPath = Join-Path $snapshot 'transaction.json'
+        $receipt = Read-QualificationFixtureJson -Path $receiptPath
+        $receipt.branchRef = 'refs/heads/foreign'
+        Write-QualificationFixtureJson -Path $receiptPath -Value $receipt
+        { Get-SourceE2EFixtureCapsule -ProjectRoot $seed.project -Phase Develop -GitProofCache $cache } |
+            Should -Throw '*FIXTURE_WORKFLOW_UPDATE_CHAIN_INVALID*'
+    }
+
     It 'waits for an in-flight stand update under its lifecycle locks instead of proving a half-retained chain' {
         $seed=New-QualificationSeed -Root (Join-Path $TestDrive 'Стенд занят обновлением')
         $null=Get-SourceE2EFixtureCapsule -ProjectRoot $seed.project -Phase Develop

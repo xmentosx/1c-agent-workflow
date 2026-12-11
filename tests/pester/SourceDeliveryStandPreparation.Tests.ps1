@@ -237,6 +237,25 @@ if(-not(Test-Path -LiteralPath (Join-Path $ProjectRoot 'installed.txt'))){throw 
         function Assert-DeliveryReleaseStandReady { Add-Content -LiteralPath $script:order -Value 'readiness' -Encoding UTF8 }
         $script:AgentTarget='codex';$script:ResumePlan='';$script:Action='PublishDevelop'
     }
+    It 'checks both phases in one owner call per boundary when the candidate supports paired checks' {
+        $script:standPreparation.capsules += [pscustomobject]@{
+            phase='Release'; path=$script:standPreparation.capsules[0].path; sha256=$script:standPreparation.capsules[0].sha256
+            root=$script:standRoot; needsAdmission=$false
+        }
+        $capture=@'
+param($Action,$ProjectRoot,$Phase,$AgentTarget,[switch]$AcknowledgeWorkflowUpdate,$OutputPath,$NextPhaseOutputPath)
+$ErrorActionPreference='Stop'
+Add-Content -LiteralPath (Join-Path $ProjectRoot 'order.txt') -Value "$Action-$Phase" -Encoding UTF8
+if($Phase -ne 'Develop' -or (Split-Path -Leaf $NextPhaseOutputPath) -notmatch 'Release\.json$'){throw 'expected paired phase argument'}
+if(($Action -eq 'Capture') -ne $AcknowledgeWorkflowUpdate.IsPresent){throw 'unexpected admission mode'}
+'@
+        [IO.File]::WriteAllText((Join-Path $script:standCandidate 'scripts/source-e2e-fixture.ps1'),$capture,[Text.UTF8Encoding]::new($true))
+        $attempt = [pscustomobject]@{phase='candidate-built'}
+        Invoke-DeliveryStandPreparation -CandidateRoot $script:standCandidate -Preparation $script:standPreparation -Attempt $attempt
+        @(Get-Content -LiteralPath $script:order -Encoding UTF8) | Should -Be @('Verify-Develop','update','Capture-Develop')
+        @($attempt.standPreparation.steps.name) | Should -Be @('stand-chain-preflight-Develop-Release','stand-workflow-update','stand-capture-Develop-Release')
+    }
+
     It 'warms the gate shard cache with the same candidate and fork only while stand owners run, on success and failure' {
         $runner=@'
 param($RepositoryRoot,$OutputRoot,$JunitPath,$WorkerCount,$RequestedWorkerCount,[switch]$WorkerCountDefaulted,$AiRulesSource)

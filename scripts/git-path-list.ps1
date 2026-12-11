@@ -70,12 +70,13 @@ function Invoke-RepositoryGit {
 function Get-RepositoryGitPathList {
     param(
         [Parameter(Mandatory = $true)][string]$RepositoryRoot,
-        [Parameter(Mandatory = $true)][string[]]$Arguments
+        [Parameter(Mandatory = $true)][string[]]$Arguments,
+        [AllowNull()][object]$StandardInput = $null
     )
 
     if ($Arguments.Count -eq 0) { return @() }
     if ($Arguments -notcontains "-z") { throw "Git path-list commands must include -z." }
-    $result = Invoke-RepositoryGit -RepositoryRoot $RepositoryRoot -Arguments $Arguments
+    $result = Invoke-RepositoryGit -RepositoryRoot $RepositoryRoot -Arguments $Arguments -StandardInput $StandardInput
     if (-not $result.stdout) { return @() }
     return @($result.stdout.Split([char]0, [System.StringSplitOptions]::RemoveEmptyEntries) | Where-Object { $_ })
 }

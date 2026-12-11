@@ -232,6 +232,7 @@ func run() error {
 	}
 	vanessaFileAuthoringOutcome := ""
 	var vanessaFileAuthoringCalls []string
+	timingsMs := map[string]int64{}
 	vanessaScenarioEvidencePassed := false
 	serializedFacadeHandoffPassed := false
 	secondSurvived := false
@@ -242,16 +243,19 @@ func run() error {
 		}
 	}()
 	for index := 0; index < *instances; index++ {
+		connectStarted := time.Now()
 		item, err := connect(ctx, *exe, *family, *projectRoot, *catalog, *helper, *idleTimeout)
 		if err != nil {
 			return err
 		}
 		connected = append(connected, item)
+		timingsMs["facadeConnectMs"] += time.Since(connectStarted).Milliseconds()
 		observeConcurrency()
 		if item.count != gatewayPublicToolCount {
 			return fmt.Errorf("facade gateway tools/list count=%d, expected=%d; internal catalog count=%d", item.count, gatewayPublicToolCount, expectedCount)
 		}
 		var result *mcp.CallToolResult
+		openStarted := time.Now()
 		if index > 0 {
 			previous := connected[len(connected)-2]
 			releasePrevious := func() error {
@@ -292,11 +296,12 @@ func run() error {
 			return fmt.Errorf("could not bind facade session to its runtime state")
 		}
 		initial = append(initial, *item.state)
+		timingsMs["backendOpenAndFirstCallMs"] += time.Since(openStarted).Milliseconds()
 		if *vanessaSmoke {
 			if *family != "vanessa-ui" {
 				return fmt.Errorf("--vanessa-ui-smoke requires --family vanessa-ui")
 			}
-			outcome, calls, err := runVanessaSmoke(ctx, item.session, item.state.TestClientPort, *vanessaFeature, *vanessaSecondaryFeature, func(delta int) {
+			outcome, calls, err := runVanessaSmoke(ctx, item.session, item.state.TestClientPort, *vanessaFeature, *vanessaSecondaryFeature, timingsMs, func(delta int) {
 				connectedTestClients += delta
 				observeConcurrency()
 			})
@@ -324,6 +329,7 @@ func run() error {
 	}
 	var missingStateEvidence *missingStateRecoveryEvidence
 	if *verifyMissingState {
+		recoveryStarted := time.Now()
 		item := connected[len(connected)-1]
 		missingStateEvidence, err = verifySessionMissingStateRecovery(ctx, runtimeRoot, *item.state,
 			func(name string, args any) (*mcp.CallToolResult, error) {
@@ -333,6 +339,7 @@ func run() error {
 			return fmt.Errorf("same-connection missing-state recovery: %w", err)
 		}
 		item.state = &missingStateEvidence.Replacement
+		timingsMs["missingStateRecoveryMs"] = time.Since(recoveryStarted).Milliseconds()
 	}
 
 	if *instances == 2 && !secondSurvived {
@@ -380,6 +387,7 @@ func run() error {
 		"cleanupPassed":                 true, "idleCleanupPassed": idleCleanupPassed, "vanessaUiSmokePassed": *vanessaSmoke,
 		"maxConcurrentSessions": maxConcurrentSessions, "ownedProcessExitWaitMs": ownedProcessExitWait.Milliseconds(),
 		"executionGuardWaitMs": maximumGuardWait.Milliseconds(), "facadeCloseWaitMs": maximumFacadeCloseWait.Milliseconds(),
+		"timingsMs":  timingsMs,
 		"capturedAt": time.Now().UTC().Format(time.RFC3339Nano),
 	}
 	if missingStateEvidence != nil {
@@ -767,7 +775,7 @@ func validateInstanceHistory(family string, states []runtimeState, releasedResou
 	return nil
 }
 
-func runVanessaSmoke(ctx context.Context, session *mcp.ClientSession, testClientPort int, featurePath, secondaryFeaturePath string, observeTestClient func(int)) (string, []string, error) {
+func runVanessaSmoke(ctx context.Context, session *mcp.ClientSession, testClientPort int, featurePath, secondaryFeaturePath string, timingsMs map[string]int64, observeTestClient func(int)) (string, []string, error) {
 	if featurePath == "" || secondaryFeaturePath == "" {
 		return "", nil, fmt.Errorf("Vanessa authoring smoke requires --vanessa-feature and --vanessa-secondary-feature")
 	}
@@ -777,6 +785,7 @@ func runVanessaSmoke(ctx context.Context, session *mcp.ClientSession, testClient
 		}
 	}
 	authoringCalls := make([]string, 0, 16)
+	authoringStarted := time.Now()
 	for _, call := range []struct {
 		name      string
 		arguments map[string]any
@@ -808,6 +817,7 @@ func runVanessaSmoke(ctx context.Context, session *mcp.ClientSession, testClient
 		}
 		authoringCalls = append(authoringCalls, call.proof)
 	}
+	timingsMs["fileAuthoringAndScenariosMs"] += time.Since(authoringStarted).Milliseconds()
 	var osWindows *mcp.CallToolResult
 	for _, call := range []struct {
 		name      string
@@ -818,6 +828,7 @@ func runVanessaSmoke(ctx context.Context, session *mcp.ClientSession, testClient
 		{name: "get_window_list_testclient", arguments: map[string]any{}},
 		{name: "get_window_list_os", arguments: map[string]any{}},
 	} {
+		callStarted := time.Now()
 		result, err := callInnerTool(ctx, session, call.name, call.arguments)
 		if err != nil {
 			return "", nil, fmt.Errorf("Vanessa smoke %s: %w", call.name, err)
@@ -828,8 +839,11 @@ func runVanessaSmoke(ctx context.Context, session *mcp.ClientSession, testClient
 		if call.name == "get_window_list_os" {
 			osWindows = result
 		}
-		if call.name == "manage_test_client" && observeTestClient != nil {
-			observeTestClient(1)
+		if call.name == "manage_test_client" {
+			timingsMs["testClientConnectMs"] += time.Since(callStarted).Milliseconds()
+			if observeTestClient != nil {
+				observeTestClient(1)
+			}
 		}
 	}
 	title := firstOSWindowTitle(osWindows)

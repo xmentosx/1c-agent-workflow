@@ -432,7 +432,8 @@ func TestRunVanessaSmokeCoversColdHotAndSelectedScenarioPathsBeforeUI(t *testing
 	secondaryFeaturePath := `D:\Git\PM5 КОРП - work 1-perf1\tests\features\Проверка второго пути.feature`
 	clientCount := 0
 	maxClientCount := 0
-	outcome, authoringCalls, err := runVanessaSmoke(context.Background(), session, 48151, featurePath, secondaryFeaturePath, func(delta int) {
+	timingsMs := map[string]int64{}
+	outcome, authoringCalls, err := runVanessaSmoke(context.Background(), session, 48151, featurePath, secondaryFeaturePath, timingsMs, func(delta int) {
 		clientCount += delta
 		if clientCount > maxClientCount {
 			maxClientCount = clientCount
@@ -440,6 +441,11 @@ func TestRunVanessaSmokeCoversColdHotAndSelectedScenarioPathsBeforeUI(t *testing
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	for _, step := range []string{"fileAuthoringAndScenariosMs", "testClientConnectMs"} {
+		if duration, ok := timingsMs[step]; !ok || duration < 0 {
+			t.Fatalf("missing or invalid timing for %s: %v", step, timingsMs)
+		}
 	}
 	if clientCount != 0 || maxClientCount != 1 {
 		t.Fatalf("unexpected TestClient concurrency observation: current=%d max=%d", clientCount, maxClientCount)
@@ -556,7 +562,7 @@ func TestRunVanessaSmokeRequiresManagedTestClientClose(t *testing.T) {
 		return successfulProbeResult(name)
 	})
 
-	outcome, calls, err := runVanessaSmoke(context.Background(), session, 48151, `D:\Git\PM5 КОРП - work 1-perf1\tests\features\Проверка пути.feature`, `D:\Git\PM5 КОРП - work 1-perf1\tests\features\Проверка второго пути.feature`, nil)
+	outcome, calls, err := runVanessaSmoke(context.Background(), session, 48151, `D:\Git\PM5 КОРП - work 1-perf1\tests\features\Проверка пути.feature`, `D:\Git\PM5 КОРП - work 1-perf1\tests\features\Проверка второго пути.feature`, map[string]int64{}, nil)
 	if err == nil || !strings.Contains(err.Error(), "close_test_client returned a tool error") {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -576,7 +582,7 @@ func TestRunVanessaSmokeRejectsFileAuthoringBackendFailure(t *testing.T) {
 		return successfulProbeResult(name)
 	})
 
-	outcome, calls, err := runVanessaSmoke(context.Background(), session, 48151, `D:\Git\PM5 КОРП\tests\features\Проверка пути.feature`, `D:\Git\PM5 КОРП\tests\features\Проверка второго пути.feature`, nil)
+	outcome, calls, err := runVanessaSmoke(context.Background(), session, 48151, `D:\Git\PM5 КОРП\tests\features\Проверка пути.feature`, `D:\Git\PM5 КОРП\tests\features\Проверка второго пути.feature`, map[string]int64{}, nil)
 	if err == nil || !strings.Contains(err.Error(), "open_feature_file returned a tool error") {
 		t.Fatalf("unexpected error: %v", err)
 	}
