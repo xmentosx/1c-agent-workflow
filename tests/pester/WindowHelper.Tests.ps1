@@ -878,7 +878,7 @@ static class FakeClient {
         # 1C does and keeps its UI thread busy on WM_PRINT.
         Add-Type -Namespace WhTest -Name Desk -MemberDefinition @'
 [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
-[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string cls, string title);
+[DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
 [DllImport("user32.dll")] public static extern IntPtr OpenInputDesktop(uint flags, bool inherit, uint access);
 [DllImport("user32.dll")] public static extern bool CloseDesktop(IntPtr desk);
 '@ -ErrorAction SilentlyContinue
@@ -997,9 +997,20 @@ static class FakeFormClient {
             [array]::IndexOf($events, 'foreground-returned') | Should -BeLessThan ([array]::IndexOf($events, 'hidden')) -Because "the focus returns before the capture of the form ($evidence)"
             $returned = $entries[[array]::IndexOf($events, 'foreground-returned')]
             [string]$returned.role | Should -Be 'testclient'
+            [string]$returned.result | Should -BeIn @('plain', 'nudge', 'attach') -Because $evidence
             [int64]$returned.exposureMs | Should -BeLessThan 400 -Because 'the return does not wait for the busy WM_PRINT'
-            $foreground = [WhTest.Desk]::GetForegroundWindow()
-            $foreground | Should -Not -Be ([WhTest.Desk]::FindWindow('V8TopLevelFrameSDIsec', 'ITL fake settings form'))
+
+            # The journal follows ShowWindowAsync submission. The busy fixture
+            # still needs to process the hide on its own UI thread.
+            $hidden = $entries[[array]::IndexOf($events, 'hidden')]
+            $formWindow = [IntPtr][long]$hidden.hwnd
+            $formWindow | Should -Not -Be ([IntPtr]::Zero)
+            while ([DateTime]::UtcNow -lt $deadline -and
+                ([WhTest.Desk]::IsWindowVisible($formWindow) -or [WhTest.Desk]::GetForegroundWindow() -eq $formWindow)) {
+                Start-Sleep -Milliseconds 50
+            }
+            [WhTest.Desk]::IsWindowVisible($formWindow) | Should -BeFalse -Because $evidence
+            [WhTest.Desk]::GetForegroundWindow() | Should -Not -Be $formWindow -Because $evidence
         } finally {
             if (-not $client.HasExited) { $client.Kill(); $client.WaitForExit(5000) | Out-Null }
             $client.Dispose()
