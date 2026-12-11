@@ -99,8 +99,8 @@ while($null -ne ($line=[Console]::ReadLine())){
                 if($contextNotice -and $value -is [Collections.IDictionary]){$value['contextChanged']=$contextNotice;$contextNotice=$null}
                 if($recallWatch){$trace['elapsedMs']=$recallWatch.ElapsedMilliseconds}
                 Add-ItlMemoryUsage $binding $name $sessionId 'ok' $value $trace
-                $writeUnsettled=$name -ceq 'remember' -and $value.state -in @('rejected','unconfirmed')
-                $result=@{content=@(@{type='text';text=(ConvertTo-Json -InputObject $value -Depth 40 -Compress)});isError=$writeUnsettled}
+                $writeRejected=$name -ceq 'remember' -and $value.state -ceq 'rejected'
+                $result=@{content=@(@{type='text';text=(ConvertTo-Json -InputObject $value -Depth 40 -Compress)});isError=$writeRejected}
             }
             default {throw 'MEMORY_METHOD_UNKNOWN'}
         }

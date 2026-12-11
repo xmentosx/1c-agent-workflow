@@ -331,8 +331,9 @@ retiring a note also discards its unsent update. A draft that was already sent
 is reconciled by exact `memory_status(dataset_name, note_id)` first.
 Precise correction updates its original through the qualified native update API.
 
-A rejected or unconfirmed remember returns a tool error with the pending note ID.
-Only a durable receipt confirms a save. A definite HTTP refusal reports its status;
+A rejected remember returns a tool error with the pending note ID.
+An unconfirmed remember returns pending and the exact status lookup in a normal
+tool response. Only a durable receipt confirms a save. A definite HTTP refusal reports its status;
 after resolving it, retry the original arguments and note ID once. A timeout,
 unresolved name conflict or older refusal without a recorded cause requires an
 exact status lookup. Keep the pending source when there is no matching original.
