@@ -11,9 +11,9 @@ function New-Pm5Button {
 }
 
 function Show-Pm5SetupDialog {
-    param([Windows.Forms.Form]$Owner,[string]$Origin,[string]$RuntimeRoot,[string]$Platform,[string]$DefaultCatalog,[switch]$Smoke)
+    param([Windows.Forms.Form]$Owner,[string]$Origin,[string]$RuntimeRoot,[string]$Platform,[string]$DefaultCatalog,[switch]$Smoke,[switch]$Migration)
     $dialog = [Windows.Forms.Form]::new()
-    $dialog.Text = 'Развернуть локальный проект 1С'
+    $dialog.Text = if ($Migration) { 'Перенести существующую ИБ' } else { 'Развернуть локальный проект 1С' }
     $dialog.StartPosition = 'CenterParent'
     $dialog.ClientSize = [Drawing.Size]::new(720,455)
     $dialog.MinimizeBox = $false
@@ -32,11 +32,13 @@ function Show-Pm5SetupDialog {
     if (-not $Origin -and $DefaultCatalog) {
         $Origin = (Get-Content -Raw -Encoding UTF8 -LiteralPath $DefaultCatalog | ConvertFrom-Json).origin
     }
+    $sourceValues = if ($Migration) { @('File','Dt') } else { @('Demo','Test','File','Dt') }
+    $sourceLabels = @{Demo='Демобаза проекта'; Test='Тестовый снимок'; File='Файловая ИБ'; Dt='Файл DT'}
     $fields = @(
         @{key='Name';label='Название проекта';value=''},
         @{key='Origin';label='Репозиторий GitLab';value=$Origin},
         @{key='Branch';label='Рабочая ветка';value=('dev/' + $user.ToLowerInvariant())},
-        @{key='SourceKind';label='Источник данных';options=@('Демобаза проекта','Тестовый снимок','Файловая ИБ','Файл DT')},
+        @{key='SourceKind';label='Источник данных';options=@($sourceValues | ForEach-Object { $sourceLabels[$_] })},
         @{key='SourcePath';label='Папка ИБ или DT';value='';browse='seed'},
         @{key='CatalogPath';label='Каталог снимков JSON';value=$DefaultCatalog;browse='file'},
         @{key='WorkflowRoot';label='Каталог ITL Workflow';value=$RuntimeRoot;browse='folder'},
@@ -57,7 +59,7 @@ function Show-Pm5SetupDialog {
             $input = [Windows.Forms.ComboBox]::new()
             $input.DropDownStyle = 'DropDownList'
             $input.Items.AddRange($field.options)
-            $input.SelectedIndex = if ($DefaultCatalog) { 0 } else { 2 }
+            $input.SelectedIndex = if ($DefaultCatalog -or $Migration) { 0 } else { 2 }
         } else {
             $input = [Windows.Forms.TextBox]::new()
             $input.Text = $field.value
@@ -72,7 +74,7 @@ function Show-Pm5SetupDialog {
             $button.Add_Click({
                 param($sender,$eventArgs)
                 $f = $sender.Tag
-                if ($f.browse -eq 'folder' -or ($f.browse -eq 'seed' -and $controls.SourceKind.SelectedIndex -eq 2)) {
+                if ($f.browse -eq 'folder' -or ($f.browse -eq 'seed' -and $sourceValues[$controls.SourceKind.SelectedIndex] -eq 'File')) {
                     $picker = [Windows.Forms.FolderBrowserDialog]::new()
                     try {
                         if ($picker.ShowDialog($dialog) -eq 'OK') { $controls[$f.key].Text = $picker.SelectedPath }
@@ -91,7 +93,7 @@ function Show-Pm5SetupDialog {
     $actions = [Windows.Forms.FlowLayoutPanel]::new()
     $actions.Dock = 'Fill'
     $actions.Padding = [Windows.Forms.Padding]::new(0,8,0,0)
-    $ok = New-Pm5Button 'Развернуть' ''
+    $ok = New-Pm5Button $(if ($Migration) { 'Скопировать ИБ' } else { 'Развернуть' }) ''
     $ok.DialogResult = 'OK'
     $cancel = New-Pm5Button 'Отмена' ''
     $cancel.DialogResult = 'Cancel'
@@ -110,7 +112,7 @@ function Show-Pm5SetupDialog {
         }
         if ($dialog.ShowDialog($Owner) -ne 'OK') { return }
         $result = @{
-            SourceKind=@('Demo','Test','File','Dt')[$controls.SourceKind.SelectedIndex]
+            SourceKind=$sourceValues[$controls.SourceKind.SelectedIndex]
         }
         foreach ($field in $fields | Where-Object key -NE 'SourceKind') { $result[$field.key] = $controls[$field.key].Text.Trim() }
         $result
@@ -169,11 +171,12 @@ function Show-Pm5WorkspaceWindow {
     $form.Controls.Add($grid)
     $selector = [Windows.Forms.TableLayoutPanel]::new()
     $selector.Dock = 'Fill'
-    $selector.ColumnCount = 4
+    $selector.ColumnCount = 5
     $null = $selector.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Absolute',84))
     $null = $selector.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Percent',100))
     $null = $selector.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Absolute',115))
     $null = $selector.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Absolute',140))
+    $null = $selector.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Absolute',156))
     $list = [Windows.Forms.ComboBox]::new()
     $list.Dock = 'Top'
     $list.DropDownStyle = 'DropDownList'
@@ -186,8 +189,10 @@ function Show-Pm5WorkspaceWindow {
     $selector.Controls.Add($list,1,0)
     $refresh = New-Pm5Button 'Обновить' 'List'
     $create = New-Pm5Button 'Развернуть…' 'Setup'
+    $migrate = New-Pm5Button 'Перенести ИБ…' 'Migrate'
     $selector.Controls.Add($refresh,2,0)
     $selector.Controls.Add($create,3,0)
+    $selector.Controls.Add($migrate,4,0)
     $grid.Controls.Add($selector,0,0)
 
     $details = [Windows.Forms.TableLayoutPanel]::new()
@@ -224,8 +229,9 @@ function Show-Pm5WorkspaceWindow {
     $grid.Controls.Add($details,0,1)
     $operations = [Windows.Forms.FlowLayoutPanel]::new()
     $operations.Dock = 'Fill'
+    $operations.AutoScroll = $true
     $grid.Controls.Add($operations,0,2)
-    $buttons = @($refresh,$create)
+    $buttons = @($refresh,$create,$migrate)
     $tips = [Windows.Forms.ToolTip]::new()
     $diffDescription = 'Файлы конфигурации в src/cf сравниваются с последним локальным коммитом (HEAD). Правки в ИБ появятся здесь после выгрузки XML.'
     $actionDescriptions = @{
@@ -233,11 +239,14 @@ function Show-Pm5WorkspaceWindow {
         Push='Отправляет локальные коммиты в выбранную рабочую ветку GitLab.'
         GitLab='Открывает страницу проекта GitLab.'
         MergeRequest='Открывает в GitLab форму запроса на слияние выбранной ветки. Слияние выполняется в GitLab.'
+        ReviewMigration='Сравнивает выгрузку старой ИБ с выбранным базовым коммитом и показывает предлагаемые правки.'
+        ApplyMigration='Создаёт локальный коммит из проверенных правок и загружает его в копию ИБ.'
     }
     foreach ($item in @(
         @('Получить из GitLab','Receive'),@('Загрузить в ИБ','Load'),@('Конфигуратор','Designer'),
         @('Выгрузить XML','Export'),@('Сравнить XML с коммитом','Diff'),@('Коммит…','Commit'),@('Отправить ветку','Push'),
-        @('Проект в GitLab','GitLab'),@('Новый merge request…','MergeRequest'),@('Открыть папку','Folder'),@('Восстановить','Recover')
+        @('Проект в GitLab','GitLab'),@('Новый merge request…','MergeRequest'),@('Открыть папку','Folder'),@('Восстановить','Recover'),
+        @('Сверить старую ИБ…','ReviewMigration'),@('Применить перенос…','ApplyMigration')
     )) {
         $button = New-Pm5Button $item[0] $item[1]
         if ($actionDescriptions[$item[1]]) { $tips.SetToolTip($button,$actionDescriptions[$item[1]]) }
@@ -259,17 +268,19 @@ function Show-Pm5WorkspaceWindow {
     $operationNames = @{
         Setup='Развёртывание';Receive='Получение обновлений';Load='Загрузка в ИБ';Designer='Конфигуратор'
         Export='Выгрузка XML';Diff='Сравнение XML с последним локальным коммитом';Commit='Коммит';Push='Отправка ветки';Recover='Восстановление'
+        Migrate='Копирование старой ИБ';ReviewMigration='Сверка старой ИБ';ApplyMigration='Применение переноса'
     }
 
     function Update-Pm5WindowState {
         $selectedIndex = $list.SelectedIndex
         $installed = $state.installed
         $item = if ($selectedIndex -ge 0 -and $selectedIndex -lt $installed.Count) { $installed[$selectedIndex] }
+        $review = Get-StateValue $item 'migrationReview'
         $status = if ($item) { Get-Pm5WorkspaceStatus $item }
         foreach ($value in $values.Values) { $value.Text = '' }
         if ($status) {
             $values.state.Text = if ($status.busy) { 'Выполняется операция' } else {
-                @{ready='Готово';preparing='Развёртывание прервано';loading='Незавершённая загрузка';exporting='Незавершённая выгрузка'}[$status.phase]
+                @{ready='Готово';preparing='Развёртывание прервано';loading='Незавершённая загрузка';exporting='Незавершённая выгрузка';'migration-review'='Старая ИБ скопирована · требуется сверка и применение'}[$status.phase]
             }
             if ($status.dirty) { $values.state.Text += ' · Есть незакоммиченные правки' }
             $values.branch.Text = $status.branch
@@ -283,10 +294,13 @@ function Show-Pm5WorkspaceWindow {
         } else { $values.state.Text = 'Нет развёрнутых проектов' }
         foreach ($button in $buttons) {
             $button.Enabled = -not $state.child -and (
-                $button.Tag -in @('List','Setup') -or
+                $button.Tag -in @('List','Setup','Migrate') -or
                 ($item -and (($button.Tag -in @('Folder','GitLab','MergeRequest')) -or
                 ($button.Tag -eq 'Recover' -and $item.pending) -or
-                ($button.Tag -ne 'Recover' -and $item.phase -eq 'ready')))
+                ($item.phase -eq 'migration-review' -and
+                    (($button.Tag -eq 'ReviewMigration' -and -not (Get-StateValue $review 'commit')) -or
+                     ($button.Tag -in @('ApplyMigration','Diff') -and $review))) -or
+                ($button.Tag -notin @('Recover','ReviewMigration','ApplyMigration') -and $item.phase -eq 'ready')))
             )
         }
     }
@@ -318,8 +332,8 @@ function Show-Pm5WorkspaceWindow {
                 if ($operation -eq 'List') { Update-Pm5WorkspaceList; return }
                 if ($state.child) { return }
                 $input = @{WorkspaceAction=$operation;WorkspaceRoot=$Root}
-                if ($operation -eq 'Setup') {
-                    $settings = Show-Pm5SetupDialog $form $DefaultOrigin $RuntimeRoot $DefaultPlatform $DefaultCatalog
+                if ($operation -in @('Setup','Migrate')) {
+                    $settings = Show-Pm5SetupDialog $form $DefaultOrigin $RuntimeRoot $DefaultPlatform $DefaultCatalog -Migration:($operation -eq 'Migrate')
                     if (-not $settings) { return }
                     foreach ($key in $settings.Keys) { $input[$key]=$settings[$key] }
                 } else {
@@ -331,7 +345,13 @@ function Show-Pm5WorkspaceWindow {
                         return
                     }
                     $input.WorkspaceId=$selected.id
-                    if ($operation -eq 'Commit') {
+                    if ($operation -eq 'ReviewMigration') {
+                        Add-Type -AssemblyName Microsoft.VisualBasic
+                        $input.BaselineSha = [Microsoft.VisualBasic.Interaction]::InputBox(
+                            'Укажите полный SHA коммита, соответствующего старой версии хранилища. Оставьте поле пустым, чтобы увидеть варианты из истории Git.',
+                            'Сверка старой ИБ', (Get-StateValue (Get-StateValue $selected 'migrationReview') 'baseline' -Default '')).Trim()
+                    }
+                    if ($operation -in @('Commit','ApplyMigration')) {
                         Add-Type -AssemblyName Microsoft.VisualBasic
                         $message = [Microsoft.VisualBasic.Interaction]::InputBox('Сообщение коммита','Коммит XML','')
                         if (-not $message.Trim()) { return }
@@ -360,7 +380,7 @@ function Show-Pm5WorkspaceWindow {
             $status = if ($child.process.ExitCode) { 'Ошибка операции' } else { 'Операция завершена' }
             $output = $child.output.GetAwaiter().GetResult()
             $errors = $child.errors.GetAwaiter().GetResult()
-            if ($state.operation -eq 'Diff') {
+            if ($state.operation -eq 'Diff' -and $list.SelectedIndex -ge 0 -and $state.installed[$list.SelectedIndex].phase -eq 'ready') {
                 $status = $diffDescription
                 if ($child.process.ExitCode) { $status += [Environment]::NewLine + 'Ошибка сравнения' }
                 elseif (-not $output.Trim()) { $output = 'Незакоммиченных изменений в src/cf нет.' }

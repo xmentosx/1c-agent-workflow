@@ -1,12 +1,18 @@
 ﻿. (Join-Path $PSScriptRoot '../../.agents/skills/1c-workflow/scripts/lib/agent-1c.core.ps1')
 # PM5 pilot GitLab workspaces. This file is loaded by the operator's entrypoint.
+. (Join-Path $PSScriptRoot '../../.agents/skills/1c-workflow/scripts/lib/agent-1c.runtime-values.ps1')
 function Invoke-Pm5Git {
     param([string]$Path, [string[]]$Arguments, [switch]$AllowExitCodeOne)
-    $result = & git -c core.longpaths=true -c core.autocrlf=false -c core.quotepath=false -C $Path @Arguments
-    if ($LASTEXITCODE -and -not ($AllowExitCodeOne -and $LASTEXITCODE -eq 1)) {
-        throw ('Git не выполнил операцию ' + $Arguments[0] + ' (код ' + $LASTEXITCODE + ').')
+    . (Join-Path $PSScriptRoot '../git-path-list.ps1')
+    $result = Invoke-RepositoryGit -RepositoryRoot $Path -Arguments (@('-c','core.longpaths=true','-c','core.autocrlf=false') + $Arguments) -AllowFailure
+    if ($result.exitCode -and -not ($AllowExitCodeOne -and $result.exitCode -eq 1)) {
+        throw ('Git не выполнил операцию ' + $Arguments[0] + ' (код ' + $result.exitCode + '). ' + $result.stderr.Trim())
     }
-    $result
+    if ($result.stderr) { Write-Host $result.stderr.TrimEnd() }
+    if ($result.stdout) {
+        if ($Arguments -contains '-z') { return $result.stdout }
+        $result.stdout.TrimEnd([char[]]@([char]13,[char]10)) -split '\r?\n'
+    }
 }
 
 function Get-Pm5Workspaces {
@@ -133,6 +139,8 @@ function Get-Pm5WorkspaceStatus {
         installedWorkflow=$installed; pinnedWorkflow=$Workspace.workflowPin
         head=$head; loadedSha=$Workspace.loadedSha; dirty=$dirty; phase=$Workspace.phase
         busy=(Test-Pm5WorkspaceBusy $Workspace.path); lastError=$Workspace.lastError
+        migrationBaseline=(Get-StateValue (Get-StateValue $Workspace 'migrationReview') 'baseline')
+        migrationBackup=(Get-StateValue $Workspace 'migrationBackup')
     }
 }
 
@@ -170,7 +178,7 @@ function Export-Pm5NativeTree {
 
 function Remove-Pm5ProducedTree {
     param([object]$Workspace,[string]$Relative)
-    if ($Relative -cnotmatch '^(load-[a-f0-9]{32}/(before|baseline)|export-[a-f0-9]{32}/(backup-src|native))$') { return }
+    if ($Relative -cnotmatch '^(load-[a-f0-9]{32}/(before|baseline)|export-[a-f0-9]{32}/(backup-src|native)|migration-[a-f0-9]{32}/(candidate|baseline|native-baseline|ib))$') { return }
     $root = [IO.Path]::GetFullPath($Workspace.path).TrimEnd('\') + '\'
     $path = [IO.Path]::GetFullPath((Join-Path $root $Relative))
     if (-not $path.StartsWith($root,[StringComparison]::OrdinalIgnoreCase) -or -not [IO.Directory]::Exists($path)) { return }
@@ -182,7 +190,7 @@ function Remove-Pm5ProducedTree {
 }
 
 function Invoke-Pm5ConfigurationLoad {
-    param([object]$Workspace,[switch]$Initial)
+    param([object]$Workspace,[switch]$Initial,[switch]$Migration)
     $repo = Assert-Pm5Repository $Workspace -Clean
     $head = Invoke-Pm5Git $repo @('rev-parse','HEAD')
     $tree = Join-Path $repo 'src/cf'
@@ -202,9 +210,15 @@ function Invoke-Pm5ConfigurationLoad {
         }
         Copy-Pm5FileBase $database (Join-Path $run 'backup.1CD')
     }
+    if ($Migration -and -not [IO.File]::Exists((Join-Path $Workspace.path 'legacy-backup/1Cv8.1CD'))) {
+        throw 'Не найдена сохранённая копия старой ИБ. Повторите подготовку переноса.'
+    }
     $Workspace.phase = 'loading'
     $Workspace.pending = [IO.Path]::GetFileName($run)
     Save-Pm5Workspace $Workspace
+    if ($Migration) {
+        Invoke-Pm5Designer $Workspace @('/ConfigurationRepositoryUnbindCfg','-force') (Join-Path $run 'Unbind.result')
+    }
     Write-Host ('Загружаю ' + $head.Substring(0,8) + ' в рабочую ИБ.')
     Invoke-Pm5Designer $Workspace @('/LoadConfigFromFiles',$tree,'-Format','Hierarchical') (Join-Path $run 'LoadConfig.result')
     Invoke-Pm5Designer $Workspace @('/UpdateDBCfg','-Dynamic-') (Join-Path $run 'UpdateDB.result')
@@ -304,8 +318,11 @@ function Restore-Pm5Workspace {
     $relative = $Workspace.pending
     if ($relative -cnotmatch '^(load|export)-[a-f0-9]{32}$') { throw 'Для этого проекта нет незавершённой операции с резервной копией.' }
     $run = Join-Path $Workspace.path $relative
+    $migration = $Workspace.phase -ceq 'loading' -and -not $Workspace.loadedSha -and (Get-StateValue $Workspace 'migrationReview')
     if ($Workspace.phase -ceq 'loading') {
-        $backup = Join-Path $run 'backup.1CD'
+        $backup = if ($migration) {
+            Join-Path $Workspace.path 'legacy-backup/1Cv8.1CD'
+        } else { Join-Path $run 'backup.1CD' }
         if (-not [IO.File]::Exists($backup)) { throw 'Исходная установка прервалась. Создайте новый локальный проект из исходной ИБ.' }
         $database = Join-Path $Workspace.path 'ib/1Cv8.1CD'
         $replacement = Join-Path (Split-Path -Parent $database) ('restore-' + [Guid]::NewGuid().ToString('N') + '.1CD')
@@ -319,7 +336,7 @@ function Restore-Pm5Workspace {
             [IO.Directory]::Move($backup,$target)
         } elseif (-not [IO.Directory]::Exists($target)) { throw 'Не найдены ни рабочий XML, ни резервная копия.' }
     } else { throw 'Эта операция не требует восстановления.' }
-    $Workspace.phase = 'ready'
+    $Workspace.phase = if ($migration) { 'migration-review' } else { 'ready' }
     $Workspace.pending = ''
     $Workspace.lastError = ''
     Save-Pm5Workspace $Workspace
@@ -419,11 +436,12 @@ function New-Pm5WorkspaceRecord {
         workflowRoot=$workflow; workflowRevision=$revision; workflowPin=$Request.pin; platform=$platform
         updateHandler=$handlers[0]; deferredHandler=$handlers[1]
         phase='preparing'; loadedSha=''; baseline=''; pending=''; lastError=''; exportedFingerprint=''; exportedBaseline=''
+        migrationReview=$null; migrationBackup=''
     }
 }
 
 function Initialize-Pm5Workspace {
-    param([object]$Workspace)
+    param([object]$Workspace,[switch]$Migration)
     $repo = Join-Path $Workspace.path 'src'
     [void][IO.Directory]::CreateDirectory($repo)
     Invoke-Pm5Git $repo @('init') | Out-Null
@@ -433,6 +451,7 @@ function Initialize-Pm5Workspace {
     $start = Invoke-Pm5Git $repo @('rev-parse','refs/remotes/origin/master')
     $existing = Invoke-Pm5Git $repo @('ls-remote','--heads','origin',('refs/heads/' + $Workspace.branch))
     if ($existing) {
+        if ($Migration) { throw 'Для переноса выберите новую ветку GitLab от master.' }
         Invoke-Pm5Git $repo @('fetch','--no-tags','origin',('refs/heads/' + $Workspace.branch)) | Out-Null
         $start = Invoke-Pm5Git $repo @('rev-parse','FETCH_HEAD')
     }
@@ -450,7 +469,11 @@ function Initialize-Pm5Workspace {
         Invoke-Designer -InfoBasePath $base -InfoBaseKind file -User '' -Password '' -DesignerArgs @('/RestoreIB',$Workspace.seed,'/DumpResult',$restoreResult) | Out-Null
         if ((Get-Content -Raw -LiteralPath $restoreResult).Trim() -cne '0') { throw ('Восстановление DT завершилось ошибкой. См. ' + $restoreResult) }
     }
-    Invoke-Pm5ConfigurationLoad $Workspace -Initial
+    if ($Migration) {
+        Initialize-Pm5LegacyReview $Workspace
+    } else {
+        Invoke-Pm5ConfigurationLoad $Workspace -Initial
+    }
 }
 
 function Receive-Pm5Workspace {

@@ -1,6 +1,6 @@
 ﻿[CmdletBinding()]
 param(
-    [ValidateSet('Gui','List','Status','Setup','Receive','Load','Export','Commit','Push','Diff','Recover','Designer','UiSmoke')]
+    [ValidateSet('Gui','List','Status','Setup','Migrate','ReviewMigration','ApplyMigration','Receive','Load','Export','Commit','Push','Diff','Recover','Designer','UiSmoke')]
     [string]$WorkspaceAction='Gui',
     [string]$WorkspaceRoot=(Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile)) 'PM5'),
     [string]$WorkspaceId,
@@ -14,13 +14,15 @@ param(
     [string]$WorkflowPin,
     [string]$PlatformPath='C:\Program Files\1cv8\8.3.27.2342\bin\1cv8.exe',
     [string]$InfoBaseUser='Администратор',
-    [string]$Message
+    [string]$Message,
+    [string]$BaselineSha
 )
 $ErrorActionPreference='Stop'
 if (-not $WorkflowRoot) { $WorkflowRoot = Split-Path -Parent $PSScriptRoot }
 [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
 $OutputEncoding=[Text.UTF8Encoding]::new($false)
 . (Join-Path $PSScriptRoot 'pm5-workspace/commands.ps1')
+. (Join-Path $PSScriptRoot 'pm5-workspace/migration.ps1')
 
 if ($WorkspaceAction -in @('Gui','UiSmoke')) {
     . (Join-Path $PSScriptRoot 'pm5-workspace/window.ps1')
@@ -33,7 +35,11 @@ if ($WorkspaceAction -eq 'List') {
     ConvertTo-Json -InputObject @(Get-Pm5Workspaces $WorkspaceRoot | ForEach-Object { Get-Pm5WorkspaceStatus $_ }) -Depth 7
     return
 }
-if ($WorkspaceAction -eq 'Setup') {
+$initialize = $WorkspaceAction -in @('Setup','Migrate')
+if ($initialize) {
+    if ($WorkspaceAction -eq 'Migrate' -and $SourceKind -notin @('File','Dt')) {
+        throw 'Для переноса старой ИБ укажите её папку или резервный DT.'
+    }
     $request = [pscustomobject]@{
         root=$WorkspaceRoot; name=$Name; origin=$Origin; branch=$Branch; sourceKind=$SourceKind; source=$SourcePath
         catalog=$CatalogPath; workflow=$WorkflowRoot; pin=$WorkflowPin; platform=$PlatformPath; userName=$InfoBaseUser
@@ -46,21 +52,24 @@ if ($WorkspaceAction -eq 'Setup') {
     if ($null -eq $workspace) { throw 'Выберите зарегистрированный локальный проект.' }
 }
 if ($WorkspaceAction -eq 'Status') { Get-Pm5WorkspaceStatus $workspace | ConvertTo-Json -Depth 7; return }
-if ($WorkspaceAction -notin @('Setup','Recover') -and $workspace.phase -cne 'ready') {
-    throw 'Локальный проект не готов. Посмотрите причину в статусе и воспользуйтесь восстановлением или разверните проект заново.'
-}
 
 $exclusive = $null
 try {
     try { $exclusive = [IO.File]::Open((Join-Path $workspace.path 'operation.lock'),[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::Write,[IO.FileShare]::None) }
     catch [IO.IOException] { throw 'На этом локальном проекте уже выполняется операция. Дождитесь её завершения и обновите список.' }
-    if ($WorkspaceAction -ne 'Setup') {
+    if (-not $initialize) {
         $workspace = Get-Pm5Workspaces $WorkspaceRoot | Where-Object id -CEQ $WorkspaceId | Select-Object -First 1
-        if ($WorkspaceAction -ne 'Recover' -and $workspace.phase -cne 'ready') {
+        $migrationReview = $workspace.phase -ceq 'migration-review'
+        if ($WorkspaceAction -in @('ReviewMigration','ApplyMigration') -and -not $migrationReview) {
+            throw 'Выберите проект, ожидающий сверки старой ИБ.'
+        }
+        if ($WorkspaceAction -ne 'Recover' -and $workspace.phase -cne 'ready' -and
+            -not ($migrationReview -and $WorkspaceAction -in @('ReviewMigration','ApplyMigration','Diff'))) {
             throw 'Локальный проект не готов. Обновите список и восстановите незавершённую операцию.'
         }
     }
-    if ($WorkspaceAction -in @('Setup','Load','Export','Designer')) {
+    if ($WorkspaceAction -in @('Setup','Migrate','ApplyMigration','Load','Export','Designer') -or
+        ($WorkspaceAction -eq 'ReviewMigration' -and $BaselineSha)) {
         $revision = Invoke-Pm5Git $workspace.workflowRoot @('rev-parse','HEAD')
         if ($revision -cne $workspace.workflowPin) { throw 'Текущая версия ITL отличается от закрепления проекта.' }
         $env:PLATFORM_PATH=$workspace.platform
@@ -70,6 +79,9 @@ try {
     }
     switch ($WorkspaceAction) {
         'Setup'   { Initialize-Pm5Workspace $workspace }
+        'Migrate' { Initialize-Pm5Workspace $workspace -Migration }
+        'ReviewMigration' { Compare-Pm5LegacyConfiguration $workspace $BaselineSha }
+        'ApplyMigration'  { Complete-Pm5LegacyMigration $workspace $Message }
         'Receive' { Receive-Pm5Workspace $workspace }
         'Load'    { Invoke-Pm5ConfigurationLoad $workspace }
         'Export'  { Publish-Pm5NativeChanges $workspace }
@@ -78,7 +90,10 @@ try {
             Invoke-DesignerInteractive -InfoBasePath (Join-Path $workspace.path 'ib') -InfoBaseKind file -User $workspace.userName -Password ''
         }
         'Commit'  { Commit-Pm5Workspace $workspace $Message }
-        'Diff'    { Show-Pm5ConfigurationDiff $workspace }
+        'Diff'    {
+            if ($migrationReview) { Show-Pm5MigrationDiff $workspace }
+            else { Show-Pm5ConfigurationDiff $workspace }
+        }
         'Push'    {
             $repo=Assert-Pm5Repository $workspace -Clean
             Invoke-Pm5Git $repo @('push','--set-upstream','origin',('HEAD:refs/heads/' + $workspace.branch))
