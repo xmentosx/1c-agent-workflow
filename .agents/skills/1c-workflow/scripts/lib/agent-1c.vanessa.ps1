@@ -583,7 +583,7 @@ function ConvertFrom-VanessaFeatureTableRow {
 }
 
 function Get-VanessaFeatureScenarioDefinitions {
-    param([string[]]$FeatureFiles)
+    param([string[]]$FeatureFiles, [hashtable]$SourceLines = @{})
 
     $scenarios = New-Object System.Collections.Generic.List[object]
     foreach ($featureFile in @($FeatureFiles)) {
@@ -598,7 +598,8 @@ function Get-VanessaFeatureScenarioDefinitions {
         $exampleIndex = 0
         $lineNumber = 0
 
-        foreach ($line in @(Get-Content -LiteralPath $featureFile -Encoding UTF8)) {
+        $lines = if ($SourceLines.ContainsKey($featureFile)) { $SourceLines[$featureFile] } else { Get-Content -LiteralPath $featureFile -Encoding UTF8 }
+        foreach ($line in $lines) {
             $lineNumber++
             if ($line -match '^\s*@') {
                 foreach ($token in @([regex]::Matches($line, '@(?<tag>[^\s@]+)'))) {
@@ -630,6 +631,7 @@ function Get-VanessaFeatureScenarioDefinitions {
                 $current = [pscustomobject][ordered]@{
                     source = $featureFile
                     sourceLine = $lineNumber
+                    backgroundStepCount = $backgroundSteps.Count
                     featureName = $featureName
                     name = ([string]$scenarioMatch.Groups['name'].Value).Trim()
                     isOutline = ($kind -match '(?i)Структура|шаблон|Outline|Template')
