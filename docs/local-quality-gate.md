@@ -605,8 +605,9 @@ Tracked timings задают порядок запуска и округляют
 
 `Develop` запускает сценарии upgrade и fresh без proof параллельно со static,
 начиная с самого длинного journey. Если PublishDevelop требует Release, он
-передаёт `-PrerunReleaseCapabilities`, и gate заранее готовит Release fixture и
-выполняет эти стадии `invoke-release-e2e.ps1` на ней. Каждый дочерний этап
+передаёт `-PrerunReleaseCapabilities`. Дочерний процесс готовит изолированную
+Release fixture параллельно с Pester и запускает стадии на этой копии.
+Свежий экспорт `result-cleanup` выполняет финальный Release. Каждый дочерний этап
 стартует только при свободной памяти и запасе commit (ниже 90%) по 2/4 GiB на
 работающий этап; иначе он остаётся в прежнем последовательном пути. После
 полного текущего static последовательные journey берут сохранённый сценарный
@@ -618,6 +619,11 @@ Develop и переиспользует стадию только через с�
 `source-repair.ps1`. Ошибка фонового Release помечается `speculative`.
 `qualification-fixture-candidate.metrics.fixtureExecution` в отчёте gate
 показывает, подготовлена новая копия или использована существующая.
+`Capture` и `Verify` для двух капсул могут читать историю Git парой в одном
+процессе. Каждая фаза заново проверяет текущие квитанции и файлы стенда
+под его блокировками. Отчёт `ondemand-mcp.json` содержит длительности
+подготовки базы и проб по семействам, а пробы фиксируют длительность
+открытия backend, подключения TestClient и файловых сценариев.
 `check-summary.json.memory` хранит
 минимум свободной памяти и пик commit для настройки порогов.
 
@@ -884,6 +890,11 @@ hosts also set `GIT_EDITOR`, `GIT_SEQUENCE_EDITOR` or `GIT_TERMINAL_PROMPT`; the
 act only when Git would ask a person, so the Git profile qualifies them by exact
 value: equal values reuse, a changed value executes again. Go observation disables
 downloads.
+Repository-only fixtures declare the `git-local` profile. The observer accepts
+complete `GIT_CONFIG_COUNT` arrays limited to URL-scoped HTTPS credential and
+HTTP transport settings and hashes their exact values. Git URL rewriting or a
+Git override outside this profile causes a fresh execution. The original fixture
+still runs with its inherited Git configuration.
 Source stdlib-only venv creation uses `-I -S` so global Python site plugins are
 not unobserved inputs. BookStack/SPPR keep their original direct package tests:
 measured full environment observation costs more than executing those tests.

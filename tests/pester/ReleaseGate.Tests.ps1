@@ -125,13 +125,26 @@ Describe "Release gate scripts" {
         function Invoke-PowerShellChild {
             param($ScriptPath, [string[]]$Arguments, $TimeoutSeconds, $NoProgressSeconds, $LogName)
             $Arguments[1] | Should -Be 'Capture'
-            $Arguments[3]
+            $nextPhase = [Array]::IndexOf($Arguments,'-NextPhaseOutputPath')
+            [pscustomobject]@{
+                phase = $Arguments[[Array]::IndexOf($Arguments,'-Phase') + 1]
+                output = $Arguments[[Array]::IndexOf($Arguments,'-OutputPath') + 1]
+                nextOutput = $(if($nextPhase -ge 0){$Arguments[$nextPhase + 1]})
+            }
         }
 
         $effectiveMode = 'Release'
-        @(& $body) | Should -Be @('Develop')
+        $release = @(& $body)
+        $release.Count | Should -Be 1
+        $release[0].phase | Should -BeExactly 'Develop'
+        (Split-Path -Leaf $release[0].output) | Should -BeExactly 'fixture-develop-capsule.json'
+        $release[0].nextOutput | Should -BeNullOrEmpty
         $effectiveMode = 'Develop'
-        @(& $body) | Should -Be @('Release', 'Develop')
+        $develop = @(& $body)
+        $develop.Count | Should -Be 1
+        $develop[0].phase | Should -BeExactly 'Release'
+        (Split-Path -Leaf $develop[0].output) | Should -BeExactly 'fixture-release-capsule.json'
+        (Split-Path -Leaf $develop[0].nextOutput) | Should -BeExactly 'fixture-develop-capsule.json'
     }
 
     It 'preserves native Release bootstrap Unicode stdout and formatted error bytes' {

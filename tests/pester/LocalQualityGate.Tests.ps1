@@ -80,7 +80,7 @@ Describe "Local quality gate contract" {
         $tokens = $null
         $errors = $null
         $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $RepoRoot 'scripts/check.ps1'), [ref]$tokens, [ref]$errors)
-        $definitions = foreach ($name in @('Add-StageResult', 'Start-ReleaseStagePrerun')) {
+        $definitions = foreach ($name in @('Add-StageResult', 'Get-ReleaseE2EProgressPaths', 'Start-ReleaseStagePrerun', 'Complete-StagePreruns', 'Complete-ParallelGateStage')) {
             $ast.Find({
                 param($node)
                 $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq $name
@@ -89,22 +89,33 @@ Describe "Local quality gate contract" {
         $gate = New-Module -ArgumentList (, $definitions) -ScriptBlock {
             param($Definitions)
             foreach ($definition in $Definitions) { . ([scriptblock]::Create($definition)) }
-            $script:stagePreruns = @{}
+            $script:stagePreruns = [ordered]@{}
             $script:stages = [Collections.Generic.List[object]]::new()
             function Update-GateMemoryTelemetry {}
             function Get-GateMemorySnapshot { return @{} }
             function Test-GateParallelStageAdmission { param($Running, $Snapshot) return $true }
-            function Invoke-ReleaseFixtureCandidatePreparation { throw 'Fixture preparation failed' }
+            function Get-QualityReleaseStageCatalog {}
+            function Get-ReleaseE2EBudgetProjection { [pscustomobject]@{e2eHardSeconds=600} }
+            function Start-PowerShellChildProcess {
+                param($ScriptPath, $Arguments, $LogName)
+                [pscustomobject]@{startedAt=[DateTime]::UtcNow; failure='FIXTURE_ACTION_FAILED'}
+            }
+            function Wait-PowerShellChildProcess { param($Child) throw $Child.failure }
         }
         $record = & $gate {
+            param($Root)
             $ErrorActionPreference = 'Stop'
+            $repoRoot=$Root; $outputRoot=$Root; $E2EProjectRoot=$Root; $FreshProjectsRoot=$Root
+            $releaseContextPath=Join-Path $Root 'context.json'
+            $aiRulesRelease=$null; $forkSourceRoot=''; $resolvedAiRulesSource='fork'; $AgentTarget=''; $qualityCatalog=@{}
             Start-ReleaseStagePrerun -Capabilities @('extension-smoke')
+            Complete-StagePreruns
             $script:stages[0]
-        }
+        } $TestDrive
         $record.name | Should -BeExactly 'release-e2e-prerun'
         $record.status | Should -BeExactly 'failed'
         $record.execution | Should -BeExactly 'speculative'
-        $record.detail | Should -BeExactly 'Fixture preparation failed'
+        $record.detail | Should -BeExactly 'FIXTURE_ACTION_FAILED'
     }
 
     It "starts quick and untimed Pester files before the longest-first lane" {

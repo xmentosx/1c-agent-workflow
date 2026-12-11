@@ -238,6 +238,49 @@ function Invoke-DeliveryStandPreparation {
     }
 }
 
+function Invoke-DeliveryStandCapsulePhases {
+    param([string]$CandidateRoot, [object]$Preparation, [object]$Attempt, [ValidateSet('Verify','Capture')][string]$Action)
+    $scriptPath = Join-Path $CandidateRoot 'scripts/source-e2e-fixture.ps1'
+    $capsules = @($Preparation.capsules)
+    $prefix = if ($Action -eq 'Verify') { 'stand-chain-preflight-' } else { 'stand-capture-' }
+    $admission = @($capsules | ForEach-Object { [bool]($Preparation.requiresWorkflowUpdate -or $_.needsAdmission) })
+    $pair = $false
+    if ($capsules.Count -eq 2 -and $capsules[0].phase -cne $capsules[1].phase -and
+        ($Action -eq 'Verify' -or $admission[0] -eq $admission[1]) -and (Test-Path -LiteralPath $scriptPath -PathType Leaf)) {
+        # A current supervisor can still resume a candidate predating paired checks.
+        $tokens = $null; $errors = $null
+        $ast = [Management.Automation.Language.Parser]::ParseFile($scriptPath, [ref]$tokens, [ref]$errors)
+        $pair = -not $errors.Count -and $ast.ParamBlock -and
+            @($ast.ParamBlock.Parameters | Where-Object { $_.Name.VariablePath.UserPath -eq 'NextPhaseOutputPath' }).Count -eq 1
+    }
+
+    $reportRoot = Join-Path $CandidateRoot 'build/test-results/delivery'
+    $width = if ($pair) { 2 } else { 1 }
+    for ($i = 0; $i -lt $capsules.Count; $i += $width) {
+        $phase = [string]$capsules[$i].phase
+        $name = $prefix + $phase
+        $arguments = @('-File',$scriptPath,'-Action',$Action,'-ProjectRoot',$Preparation.projectRoot,'-Phase',$phase,
+            '-OutputPath',(Join-Path $reportRoot ($name+'.json')))
+        if ($pair) {
+            $nextPhase = [string]$capsules[$i+1].phase
+            $arguments += @('-NextPhaseOutputPath',(Join-Path $reportRoot ($prefix+$nextPhase+'.json')))
+            $name += '-'+$nextPhase
+        }
+        if ($Action -eq 'Capture') {
+            if ($admission[$i]) { $arguments += '-AcknowledgeWorkflowUpdate' }
+            $client = Get-Variable AgentTarget -ValueOnly -ErrorAction SilentlyContinue
+            if ($client) { $arguments += @('-AgentTarget',[string]$client) }
+        }
+        $Attempt.standPreparation.steps += Invoke-DeliveryStandOwner -CandidateRoot $CandidateRoot -Name $name -BudgetSeconds (900*$width) -Arguments $arguments
+        if ($Action -eq 'Capture') {
+            foreach ($capsule in $capsules[$i..($i+$width-1)]) {
+                if ((Get-FileHash -LiteralPath $capsule.path -Algorithm SHA256).Hash -ine $capsule.sha256) { throw 'FIXTURE_CAPSULE_SHA_MISMATCH: preparation must preserve the original baseline.' }
+            }
+        }
+        Write-DevelopPublicationAttempt -Attempt $Attempt
+    }
+}
+
 function Invoke-DeliveryStandPreparationOwners {
     param([string]$CandidateRoot, [object]$Preparation, [object]$Attempt, [switch]$RequireRelease)
     $prior = if ($Attempt.PSObject.Properties['standPreparation']) { $Attempt.standPreparation } else { $null }
@@ -282,11 +325,7 @@ function Invoke-DeliveryStandPreparationOwners {
         $pending = @(@($Preparation.projectRoot) + @($Preparation.roots) | Where-Object {
             @(Get-ChildItem -LiteralPath (Join-Path $_ '.agent-1c/snapshots/workflow-update') -Directory -Filter 'itl-workflow-update-rollback-*' -ErrorAction SilentlyContinue).Count })
         if (-not $pending.Count) {
-            foreach ($capsule in $Preparation.capsules) {
-                $chainReport = Join-Path $CandidateRoot ('build/test-results/delivery/stand-chain-preflight-'+$capsule.phase+'.json')
-                $record.steps += Invoke-DeliveryStandOwner -CandidateRoot $CandidateRoot -Name ('stand-chain-preflight-'+$capsule.phase) -BudgetSeconds 900 -Arguments @('-File',(Join-Path $CandidateRoot 'scripts/source-e2e-fixture.ps1'),'-Action','Verify','-ProjectRoot',$Preparation.projectRoot,'-Phase',$capsule.phase,'-OutputPath',$chainReport)
-                Write-DevelopPublicationAttempt -Attempt $Attempt
-            }
+            Invoke-DeliveryStandCapsulePhases -CandidateRoot $CandidateRoot -Preparation $Preparation -Attempt $Attempt -Action Verify
         }
         $scopePath = Join-Path $CandidateRoot 'build/test-results/delivery/stand-update-roots.json'
         [void][IO.Directory]::CreateDirectory((Split-Path -Parent $scopePath))
@@ -303,18 +342,8 @@ function Invoke-DeliveryStandPreparationOwners {
         $record.steps += Invoke-DeliveryStandOwner -CandidateRoot $CandidateRoot -Name 'stand-workflow-update' -BudgetSeconds 3600 -EnvironmentOverrides $environment -Arguments @('-File',(Join-Path $CandidateRoot 'scripts/update-installed-workflow.ps1'),'-ProjectRoot',$Preparation.projectRoot,'-SourceRoot',$CandidateRoot,'-WorkflowUpdateBranchRootsFile',$scopePath)
         Write-DevelopPublicationAttempt -Attempt $Attempt
     }
-    foreach ($capsule in $Preparation.capsules) {
-        # Capture owns full chain/backup, environment, business bytes and original
-        # DB SHA validation. Admission cannot bless an arbitrary stand change.
-        $captureReport = Join-Path $CandidateRoot ('build/test-results/delivery/stand-capture-'+$capsule.phase+'.json')
-        $arguments = @('-File',(Join-Path $CandidateRoot 'scripts/source-e2e-fixture.ps1'),'-Action','Capture','-ProjectRoot',$Preparation.projectRoot,'-Phase',$capsule.phase,'-OutputPath',$captureReport)
-        if ($Preparation.requiresWorkflowUpdate -or $capsule.needsAdmission) { $arguments += '-AcknowledgeWorkflowUpdate' }
-        $client = Get-Variable AgentTarget -ValueOnly -ErrorAction SilentlyContinue
-        if ($client) { $arguments += @('-AgentTarget',[string]$client) }
-        $record.steps += Invoke-DeliveryStandOwner -CandidateRoot $CandidateRoot -Name ('stand-capture-'+$capsule.phase) -BudgetSeconds 900 -Arguments $arguments
-        if ((Get-FileHash -LiteralPath $capsule.path -Algorithm SHA256).Hash -ine $capsule.sha256) { throw 'FIXTURE_CAPSULE_SHA_MISMATCH: preparation must preserve the original baseline.' }
-        Write-DevelopPublicationAttempt -Attempt $Attempt
-    }
+    # Capture still owns each phase's full live seed and immutable capsule validation.
+    Invoke-DeliveryStandCapsulePhases -CandidateRoot $CandidateRoot -Preparation $Preparation -Attempt $Attempt -Action Capture
     $record.status='passed'
     $record | Add-Member -NotePropertyName durationMs -NotePropertyValue ([int64]([DateTime]::UtcNow - [DateTime]::Parse($record.startedAt).ToUniversalTime()).TotalMilliseconds)
     Write-DevelopPublicationAttempt -Attempt $Attempt

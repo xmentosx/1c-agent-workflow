@@ -10,6 +10,7 @@ param(
     [switch]$Recapture,
     [switch]$AcknowledgeWorkflowUpdate,
     [string]$OutputPath='',
+    [string]$NextPhaseOutputPath='',
     [string]$FixtureReceiptPath='',
     [string]$TerminalReportPath='',
     [string]$DiagnosticRoot='',
@@ -374,8 +375,35 @@ function Save-SourceFixtureChainProofHashes {
     Write-Utf8TextAtomic -Path (Get-SourceFixtureChainProofHashPath -Root $Root) -Value (($lines -join "`n")+"`n")
 }
 
+function Get-SourceFixtureGitChangesByCommit {
+    param([string]$Root, [string[]]$Transitions)
+    $changesByCommit = @{}
+    if (-not $Transitions.Count) { return $changesByCommit }
+    # diff-tree compares the commit on stdin with its explicit parent.
+    # --always emits a header even for an empty tree delta.
+    $records = @(Get-RepositoryGitPathList -RepositoryRoot $Root -Arguments @(
+        'diff-tree','--stdin','-r','--name-status','--no-renames','--no-ext-diff','-z','--format=%H','--always'
+    ) -StandardInput (($Transitions -join "`n") + "`n"))
+    $index = 0
+    foreach ($transition in $Transitions) {
+        $head = $transition.Substring(0,40)
+        if ($index -ge $records.Count -or $records[$index++] -cne $head) {
+            throw 'FIXTURE_WORKFLOW_UPDATE_CHAIN_INVALID: unreadable Git delta header'
+        }
+        $changes = [Collections.Generic.List[object]]::new()
+        while ($index -lt $records.Count -and $records[$index] -cmatch '^\n?[ADMT]$') {
+            $status = $records[$index++].TrimStart([char]10)
+            if ($index -ge $records.Count) { throw 'FIXTURE_WORKFLOW_UPDATE_CHAIN_INVALID: missing changed Git path' }
+            $changes.Add([pscustomobject]@{status=$status; path=$records[$index++]})
+        }
+        $changesByCommit[$head] = $changes.ToArray()
+    }
+    if ($index -ne $records.Count) { throw 'FIXTURE_WORKFLOW_UPDATE_CHAIN_INVALID: unexpected Git delta record' }
+    return $changesByCommit
+}
+
 function Get-SourceFixtureWorkflowUpdateProof {
-    param([string]$Root,[string]$OriginalCommit,[string]$OriginalEnvPath,[string]$ExpectedBranchRef)
+    param([string]$Root,[string]$OriginalCommit,[string]$OriginalEnvPath,[string]$ExpectedBranchRef,[hashtable]$GitProofCache)
     $previousRoot=Get-Variable -Name ProjectRoot -Scope Script -ErrorAction SilentlyContinue
     $hadRoot=$null -ne $previousRoot;$previousRootValue=if($hadRoot){$previousRoot.Value}else{$null}
     # The owner's in-memory hash and real-directory caches, unless an enclosing
@@ -389,24 +417,50 @@ function Get-SourceFixtureWorkflowUpdateProof {
         $head=(Invoke-RepositoryGit -RepositoryRoot $Root -Arguments @('rev-parse','HEAD')).stdout.Trim()
         $branchRef=(Invoke-RepositoryGit -RepositoryRoot $Root -Arguments @('symbolic-ref','--quiet','HEAD')).stdout.Trim()
         if($branchRef -cne $ExpectedBranchRef){throw 'FIXTURE_SEED_BRANCH_MISMATCH'}
-        $saved=@();$parent=Join-Path $Root '.agent-1c/snapshots/workflow-update'
+        $saved=@();$savedByHead=@{};$parent=Join-Path $Root '.agent-1c/snapshots/workflow-update'
         if(Test-Path -LiteralPath $parent){
             $saved=@(foreach($directory in @(Get-ChildItem -LiteralPath $parent -Directory -Filter 'itl-workflow-update-completed-*')){
                 try{$projection=Read-QualificationFixtureJson -Path (Join-Path $directory.FullName 'transaction.json')}catch{continue}
                 [pscustomobject]@{id=$directory.Name.Substring('itl-workflow-update-completed-'.Length);receipt=$projection}
             })
         }
+        foreach ($entry in $saved) {
+            $completedHead = [string]$entry.receipt.completedHead
+            if (-not $completedHead -or [string]$entry.receipt.preUpdateHead -ceq $completedHead) { continue }
+            if (-not $savedByHead.ContainsKey($completedHead)) { $savedByHead[$completedHead] = [Collections.Generic.List[object]]::new() }
+            $savedByHead[$completedHead].Add($entry)
+        }
         # Commit parents are immutable. Read the bounded first-parent range in
         # one Git process, then verify every hop against its terminal receipt.
-        $parentsByCommit=@{}
+        $parentsByCommit=@{};$transitions=[Collections.Generic.List[string]]::new()
         if($head -cne $OriginalCommit -and $saved.Count){
             $limit='--max-count='+$saved.Count
             $history=Invoke-RepositoryGit -RepositoryRoot $Root -Arguments @('log','--first-parent','--no-notes','--no-show-signature','--format=%H %P',$limit,$head,'--')
             foreach($line in ($history.stdout.Trim() -split '\r?\n')){
                 if($line -cnotmatch '^[a-f0-9]{40}( [a-f0-9]{40})*$'){throw 'FIXTURE_WORKFLOW_UPDATE_CHAIN_INVALID: unreadable Git parent inventory'}
-                $parentsByCommit[$line.Substring(0,40)]=$line
+                $commit=$line.Substring(0,40)
+                if ($commit -ceq $OriginalCommit -or $line.Length -ne 81) { break }
+                $parentsByCommit[$commit]=$line
+                $transitions.Add($line)
             }
         }
+        $changesByCommit=@{}
+        if ($null -ne $GitProofCache) {
+            # Scope to this read-only batch, this root and exact immutable
+            # commit/parent pairs. Current receipts and target bytes are read
+            # again under the existing stand lease for each phase.
+            if (-not $GitProofCache.ContainsKey($script:ProjectRoot)) {
+                $GitProofCache[$script:ProjectRoot]=@{changes=@{};specs=@{}}
+            }
+            $gitProof=$GitProofCache[$script:ProjectRoot]
+            $changesByCommit=$gitProof.changes
+            $specsByCommit=$gitProof.specs
+        } else {
+            $specsByCommit=@{}
+        }
+        $missingTransitions=@($transitions|Where-Object {-not $changesByCommit.ContainsKey($_)})
+        $readChanges=Get-SourceFixtureGitChangesByCommit -Root $Root -Transitions $missingTransitions
+        foreach($transition in $missingTransitions){$changesByCommit[$transition]=$readChanges[$transition.Substring(0,40)]}
         $cursor=$head;$seen=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
         $expected=@{};$proof=New-Object Collections.Generic.List[object];$originalEnv=Join-Path $Root '.dev.env'
         # Every retained hop is re-proven, so a long-lived stand takes minutes
@@ -416,11 +470,10 @@ function Get-SourceFixtureWorkflowUpdateProof {
         $hopWatch=[Diagnostics.Stopwatch]::StartNew()
         # A commit's managed path specs are a function of its blobs; each commit
         # is both the old side of one hop and the new side of the next.
-        $specsByCommit=@{}
         $static=New-WorkflowUpdatePathMatcher -ManagedPathSpecs @(Get-WorkflowUpdateManagedPathSpecs -StaticOnly)
         while($cursor -cne $OriginalCommit){
             if(-not $seen.Add($cursor)){throw 'FIXTURE_WORKFLOW_UPDATE_CHAIN_INVALID: cyclic history'}
-            $selected=@($saved|Where-Object {[string]$_.receipt.completedHead -ceq $cursor -and [string]$_.receipt.preUpdateHead -cne $cursor})
+            $selected=@(if($savedByHead.ContainsKey($cursor)){$savedByHead[$cursor]|Where-Object {[string]$_.receipt.completedHead -ceq $cursor}})
             if($selected.Count -ne 1){throw 'FIXTURE_WORKFLOW_UPDATE_CHAIN_UNPROVEN: expected one terminal update for every Git hop; retain the capsule and reconcile through update-workflow'}
             # The update owner validates identity, terminal phase and every backup byte.
             $completed=Get-WorkflowUpdateCompletedSnapshot -SnapshotId $selected[0].id
@@ -438,11 +491,8 @@ function Get-SourceFixtureWorkflowUpdateProof {
             $oldMatcher=New-WorkflowUpdatePathMatcher -ManagedPathSpecs $oldOwned
             # With renames disabled, additions are the only paths absent from
             # the old tree. Renames are validated as an addition and a deletion.
-            $changes=@(Get-RepositoryGitPathList -RepositoryRoot $Root -Arguments @('diff','--name-status','--no-renames','--no-ext-diff','-z',$old,$cursor,'--'))
-            if($changes.Count % 2 -ne 0){throw 'FIXTURE_WORKFLOW_UPDATE_CHAIN_INVALID: unreadable Git path inventory'}
-            for($i=0;$i -lt $changes.Count;$i+=2){
-                $status=$changes[$i];$path=$changes[$i+1]
-                if($status -cnotmatch '^[ADMT]$'){throw 'FIXTURE_WORKFLOW_UPDATE_CHAIN_INVALID: unexpected Git path status'}
+            foreach($change in $changesByCommit[$parents]){
+                $status=$change.status;$path=$change.path
                 if($path -cmatch '^src/' -or ($path -cmatch '^tests/' -and -not (Test-WorkflowUpdatePathAllowed -Path $path -Matcher $static)) -or
                     ($status -cne 'A' -and -not (Test-WorkflowUpdatePathAllowed -Path $path -Matcher $oldMatcher) -and
                         -not (Test-WorkflowUpdateScaffoldClaim -Path $path -Completed $completed -OldCommit $old)) -or
@@ -477,12 +527,12 @@ function Get-SourceFixtureWorkflowUpdateProof {
 }
 
 function Get-SourceFixtureSeedWorkflowProof {
-    param([string]$ProjectRoot,[object]$Descriptor,[object]$Manifest)
+    param([string]$ProjectRoot,[object]$Descriptor,[object]$Manifest,[hashtable]$GitProofCache)
     $capsule=Split-Path -Parent ([string]$Descriptor.path)
     if((Get-RepositoryCommonGitDirectory -RepositoryRoot $ProjectRoot) -ine (Get-RepositoryCommonGitDirectory -RepositoryRoot ([string]$Manifest.sourceBranchRoot))){throw 'FIXTURE_SEED_NOT_REGISTERED'}
     $workflowRepository=Split-Path -Parent $PSScriptRoot
     if((Invoke-RepositoryGit -RepositoryRoot $workflowRepository -Arguments @('merge-base','--is-ancestor',[string]$Manifest.workflowCommit,'refs/remotes/origin/develop') -AllowFailure).exitCode -ne 0){throw 'FIXTURE_BASELINE_NOT_PUBLISHED'}
-    return [ordered]@{capsuleSha256=[string]$Descriptor.sha256;master=(Get-SourceFixtureWorkflowUpdateProof -Root $ProjectRoot -OriginalCommit ([string]$Manifest.masterCommit) -OriginalEnvPath (Join-Path $capsule 'master.env') -ExpectedBranchRef 'refs/heads/master');branch=(Get-SourceFixtureWorkflowUpdateProof -Root ([string]$Manifest.sourceBranchRoot) -OriginalCommit ([string]$Manifest.branchCommit) -OriginalEnvPath (Join-Path $capsule 'branch.env') -ExpectedBranchRef ('refs/heads/itldev/'+[string]$Manifest.branchName))}
+    return [ordered]@{capsuleSha256=[string]$Descriptor.sha256;master=(Get-SourceFixtureWorkflowUpdateProof -Root $ProjectRoot -OriginalCommit ([string]$Manifest.masterCommit) -OriginalEnvPath (Join-Path $capsule 'master.env') -ExpectedBranchRef 'refs/heads/master' -GitProofCache $GitProofCache);branch=(Get-SourceFixtureWorkflowUpdateProof -Root ([string]$Manifest.sourceBranchRoot) -OriginalCommit ([string]$Manifest.branchCommit) -OriginalEnvPath (Join-Path $capsule 'branch.env') -ExpectedBranchRef ('refs/heads/itldev/'+[string]$Manifest.branchName) -GitProofCache $GitProofCache)}
 }
 
 function Test-SourceE2EFixtureWorkflowChain {
@@ -490,7 +540,7 @@ function Test-SourceE2EFixtureWorkflowChain {
     # path outside an update transaction can still be returned exactly here;
     # once the next update completes over it, its receipt records the written
     # bytes as before-state and the gap stays in the seed history.
-    param([string]$ProjectRoot,[ValidateSet('Develop','Release')][string]$Phase)
+    param([string]$ProjectRoot,[ValidateSet('Develop','Release')][string]$Phase,[hashtable]$GitProofCache)
     $ProjectRoot=[IO.Path]::GetFullPath($ProjectRoot).TrimEnd('\','/')
     $config=ConvertFrom-DeliveryProofJson -Json (Read-Utf8Text -Path (Join-Path $ProjectRoot '.agent-1c/release-e2e.json'))
     $property=$config.PSObject.Properties['qualificationFixtures']
@@ -499,7 +549,7 @@ function Test-SourceE2EFixtureWorkflowChain {
     $manifest=Read-QualificationFixtureCapsule -ManifestPath ([string]$descriptor.path) -Sha256 ([string]$descriptor.sha256)
     $standLease=Enter-SourceFixtureStandLease -Roots @($ProjectRoot,[string]$manifest.sourceBranchRoot)
     try {
-        try {$proof=Get-SourceFixtureSeedWorkflowProof -ProjectRoot $ProjectRoot -Descriptor $descriptor -Manifest $manifest}
+        try {$proof=Get-SourceFixtureSeedWorkflowProof -ProjectRoot $ProjectRoot -Descriptor $descriptor -Manifest $manifest -GitProofCache $GitProofCache}
         catch {
             if($_.Exception.Message -clike 'FIXTURE_WORKFLOW_UPDATE_PATH_CHANGED:*'){
                 throw "$($_.Exception.Message). No stand update ran: return that path to the state its last completed update recorded and repeat the same PublishDevelop; a write that cannot be returned exactly needs a reviewed Capture -Recapture."
@@ -511,7 +561,7 @@ function Test-SourceE2EFixtureWorkflowChain {
 }
 
 function Get-SourceE2EFixtureCapsule {
-    param([string]$ProjectRoot, [ValidateSet('Develop','Release')][string]$Phase, [string]$AgentTarget='', [switch]$Recapture,[switch]$AcknowledgeWorkflowUpdate,[ref]$ValidatedManifest)
+    param([string]$ProjectRoot, [ValidateSet('Develop','Release')][string]$Phase, [string]$AgentTarget='', [switch]$Recapture,[switch]$AcknowledgeWorkflowUpdate,[ref]$ValidatedManifest,[hashtable]$GitProofCache)
     $ProjectRoot=[IO.Path]::GetFullPath($ProjectRoot).TrimEnd('\','/')
     if($Recapture -and $AcknowledgeWorkflowUpdate){throw 'FIXTURE_CAPTURE_OPTIONS_CONFLICT: acknowledge preserves the capsule; recapture replaces it'}
     $configPath=Join-Path $ProjectRoot '.agent-1c/release-e2e.json'
@@ -528,7 +578,7 @@ function Get-SourceE2EFixtureCapsule {
         $workflowContinued=$AcknowledgeWorkflowUpdate -or $null -ne $admission
         $proof=$null
         if($workflowContinued){
-            $proof=Get-SourceFixtureSeedWorkflowProof -ProjectRoot $ProjectRoot -Descriptor $descriptor -Manifest $manifest
+            $proof=Get-SourceFixtureSeedWorkflowProof -ProjectRoot $ProjectRoot -Descriptor $descriptor -Manifest $manifest -GitProofCache $GitProofCache
             if(-not $AcknowledgeWorkflowUpdate -and (ConvertTo-DeliveryProofJson -InputObject $proof -Depth 32 -Compress) -cne (ConvertTo-DeliveryProofJson -InputObject $admission.Value -Depth 32 -Compress)){throw 'FIXTURE_SEED_CHANGED: a new workflow transition needs explicit Capture -AcknowledgeWorkflowUpdate'}
         }
         $seedState=Read-QualificationFixtureJson -Path (Join-Path ([string]$manifest.sourceBranchRoot) ('.agent-1c/dev-branches/'+[string]$manifest.branchName+'.json'))
@@ -797,6 +847,10 @@ if($Action){
     if(-not $ProjectRoot -or -not $OutputPath){throw 'Fixture operation requires -ProjectRoot and -OutputPath'}
     if($Recapture -and $Action -ne 'Capture'){throw 'Recapture is an explicit Capture operation, not a target repair'}
     if($AcknowledgeWorkflowUpdate -and $Action -ne 'Capture'){throw 'AcknowledgeWorkflowUpdate is an explicit Capture operation'}
+    if($NextPhaseOutputPath -and ($Action -notin @('Capture','Verify') -or $Recapture -or
+            [IO.Path]::GetFullPath($NextPhaseOutputPath) -ieq [IO.Path]::GetFullPath($OutputPath))){
+        throw 'FIXTURE_PHASE_PAIR_OPTIONS: use Capture or Verify with distinct output paths; recapture remains phase-specific.'
+    }
     if(($CapsulePath -or $CapsuleSha256 -or $DatabaseBudgetBytes) -and $Action -ne 'Prepare'){throw 'FIXTURE_CAPSULE_RECOVERY_INPUT: sealed-capsule recovery is an explicit Prepare operation only.'}
     if($Action -eq 'DisposeCopy'){
         $fixture=Read-QualificationFixtureJson -Path $FixtureReceiptPath
@@ -805,8 +859,29 @@ if($Action){
         if([IO.Path]::GetFullPath($OutputPath).StartsWith($copyPrefix,[StringComparison]::OrdinalIgnoreCase)){throw 'FIXTURE_COPY_EVIDENCE_INSIDE_TARGET'}
         $result=Remove-SourceE2EFixtureCopy -Fixture $fixture -CandidateRoot $CandidateRoot -ReportPath $TerminalReportPath -DiagnosticRoot $DiagnosticRoot
     }
-    elseif($Action -eq 'Capture'){$result=Get-SourceE2EFixtureCapsule -ProjectRoot $ProjectRoot -Phase $Phase -AgentTarget $AgentTarget -Recapture:$Recapture -AcknowledgeWorkflowUpdate:$AcknowledgeWorkflowUpdate}
-    elseif($Action -eq 'Verify'){$result=Test-SourceE2EFixtureWorkflowChain -ProjectRoot $ProjectRoot -Phase $Phase}
+    elseif($Action -in @('Capture','Verify')){
+        $phases=[ordered]@{}
+        $phases[$Phase]=$OutputPath
+        if($NextPhaseOutputPath){
+            $nextPhase=if($Phase -eq 'Develop'){'Release'}else{'Develop'}
+            $phases[$nextPhase]=$NextPhaseOutputPath
+        }
+        $gitProofCache=@{}
+        $previousGitReplace=$env:GIT_NO_REPLACE_OBJECTS
+        try {
+            # The cache contains reads of real content-addressed Git objects.
+            $env:GIT_NO_REPLACE_OBJECTS='1'
+            foreach($phaseName in $phases.Keys){
+                $result=if($Action -eq 'Capture'){
+                    Get-SourceE2EFixtureCapsule -ProjectRoot $ProjectRoot -Phase $phaseName -AgentTarget $AgentTarget -Recapture:$Recapture -AcknowledgeWorkflowUpdate:$AcknowledgeWorkflowUpdate -GitProofCache $gitProofCache
+                }else{
+                    Test-SourceE2EFixtureWorkflowChain -ProjectRoot $ProjectRoot -Phase $phaseName -GitProofCache $gitProofCache
+                }
+                Write-QualificationFixtureJson -Path $phases[$phaseName] -Value $result
+            }
+        }finally{$env:GIT_NO_REPLACE_OBJECTS=$previousGitReplace}
+        return
+    }
     else{$result=New-SourceE2EFixtureProject -ProjectRoot $ProjectRoot -Phase $Phase -CandidateRoot $CandidateRoot -ProjectsRoot $FreshProjectsRoot -AgentTarget $AgentTarget -AiRulesSource $AiRulesSource -ReceiptPath $OutputPath -CapsulePath $CapsulePath -CapsuleSha256 $CapsuleSha256 -DatabaseBudgetBytes $DatabaseBudgetBytes}
     Write-QualificationFixtureJson -Path $OutputPath -Value $result
 }

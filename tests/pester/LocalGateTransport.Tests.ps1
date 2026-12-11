@@ -68,6 +68,84 @@ Describe "Local quality gate contract" {
         @($script:stagePreruns.Keys) | Should -Be @('develop-e2e-upgrade-prerun')
     }
 
+    It 'starts fixture preparation in the Release child and reserves result export for the final gate' {
+        $tokens=$null; $errors=$null
+        $ast=[Management.Automation.Language.Parser]::ParseFile((Join-Path $RepoRoot scripts/check.ps1),[ref]$tokens,[ref]$errors)
+        @($errors) | Should -BeNullOrEmpty
+        foreach ($name in @('Start-ReleaseStagePrerun','Get-ReleaseE2EProgressPaths')) {
+            . ([scriptblock]::Create($ast.Find({param($n)$n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $name},$true).Extent.Text))
+        }
+        $outputRoot = Join-Path $TestDrive 'Отчеты Release'
+        $E2EProjectRoot = Join-Path $TestDrive 'Исходный стенд'
+        $FreshProjectsRoot = Join-Path $TestDrive 'Копии стенда'
+        $releaseContextPath = Join-Path $outputRoot 'release-context.json'
+        $aiRulesRelease=$null; $forkSourceRoot=''; $resolvedAiRulesSource='fork'; $AgentTarget='codex'; $qualityCatalog=@{}
+        $script:stagePreruns=[ordered]@{}
+        function Update-GateMemoryTelemetry {}
+        function Get-GateMemorySnapshot {}
+        function Test-GateParallelStageAdmission { $true }
+        function Get-QualityReleaseStageCatalog {}
+        function Get-ReleaseE2EBudgetProjection { [pscustomobject]@{e2eHardSeconds=600} }
+        function Invoke-ReleaseFixtureCandidatePreparation { throw 'synchronous fixture preparation' }
+        function Start-PowerShellChildProcess {
+            param($ScriptPath, $Arguments, $LogName)
+            [pscustomobject]@{startedAt=[DateTime]::UtcNow; path=$ScriptPath; arguments=$Arguments; log=$LogName}
+        }
+        Start-ReleaseStagePrerun -Capabilities @('result-cleanup')
+        $script:stagePreruns.Count | Should -Be 0
+        Start-ReleaseStagePrerun -Capabilities @('seed-parallel','result-cleanup')
+        $child = $script:stagePreruns['release-e2e-prerun'].child
+        (Split-Path -Leaf $child.path) | Should -BeExactly 'invoke-release-prerun.ps1'
+        $child.arguments[[array]::IndexOf($child.arguments, '-Capabilities') + 1] | Should -BeExactly 'seed-parallel'
+        $child.arguments[[array]::IndexOf($child.arguments, '-ProjectRoot') + 1] | Should -BeExactly $E2EProjectRoot
+        $child.arguments | Should -Contain '-PrerunStopPath'
+        @(& $child.getProgressPaths).Count | Should -Be 0
+    }
+
+    It 'passes a ready fixture to the Release runner and stops before native stages on a pending stop request' {
+        $candidate = Join-Path $TestDrive 'Кандидат Release'
+        $scripts = Join-Path $candidate 'scripts'
+        [void][IO.Directory]::CreateDirectory($scripts)
+        $entry = Join-Path $scripts 'invoke-release-prerun.ps1'
+        Copy-Item -LiteralPath (Join-Path $RepoRoot 'scripts/invoke-release-prerun.ps1') -Destination $entry
+        $factory = @'
+param($Action,$Phase,$ProjectRoot,$CandidateRoot,$AiRulesSource,$AgentTarget,$FreshProjectsRoot,$OutputPath)
+if ($Action -ne 'Prepare' -or $Phase -ne 'Release' -or $AgentTarget -ne 'codex') { throw 'unexpected factory invocation' }
+$fixture = @{projectRoot=(Join-Path $FreshProjectsRoot 'project');claim=@{status='ready'}}
+[IO.File]::WriteAllText($OutputPath, ($fixture | ConvertTo-Json))
+'@
+        $runner = @'
+param($ProjectRoot,$AiRulesSource,$HelperPath,$OutputPath,$ResumeMode,$Capabilities,$QualificationContextPath,$PrerunStopPath,$AgentTarget)
+if ($ResumeMode -ne 'Auto' -or $Capabilities -ne 'seed-parallel' -or $AgentTarget -ne 'codex') { throw 'unexpected runner invocation' }
+[IO.File]::WriteAllText($OutputPath, $ProjectRoot)
+'@
+        [IO.File]::WriteAllText((Join-Path $scripts 'source-e2e-fixture.ps1'),$factory)
+        [IO.File]::WriteAllText((Join-Path $scripts 'invoke-release-e2e.ps1'),$runner)
+        $receipt = Join-Path $candidate 'fixture.json'
+        $report = Join-Path $candidate 'summary.txt'
+        $stop = Join-Path $candidate 'stop'
+        $copies = Join-Path $candidate 'Копии стенда'
+        $arguments = @('-ProjectRoot',$candidate,'-AiRulesSource',$candidate,'-FreshProjectsRoot',$copies,
+            '-FixtureReceiptPath',$receipt,'-QualificationContextPath',$receipt,'-OutputPath',$report,
+            '-Capabilities','seed-parallel','-PrerunStopPath',$stop,'-AgentTarget','codex')
+        $run = Invoke-TestPowerShellFile -FilePath $entry -Arguments $arguments
+        $run.exitCode | Should -Be 0 -Because $run.combinedText
+        [IO.File]::ReadAllText($report) | Should -BeExactly (Join-Path $copies 'project')
+        [IO.File]::WriteAllBytes($stop,[byte[]]@())
+        $arguments[[Array]::IndexOf($arguments,$report)] = Join-Path $candidate 'stopped.txt'
+        $stopped = Invoke-TestPowerShellFile -FilePath $entry -Arguments $arguments
+        $stopped.exitCode | Should -Not -Be 0
+        $stopped.combinedText | Should -Match 'RELEASE_E2E_PRERUN_STOPPED'
+        Test-Path -LiteralPath (Join-Path $candidate 'stopped.txt') | Should -BeFalse
+
+        Remove-Item -LiteralPath $stop
+        [IO.File]::WriteAllText((Join-Path $scripts 'source-e2e-fixture.ps1'),"throw 'FIXTURE_ACTION_FAILED'")
+        $failed = Invoke-TestPowerShellFile -FilePath $entry -Arguments $arguments
+        $failed.exitCode | Should -Not -Be 0
+        $failed.combinedText | Should -Match 'FIXTURE_ACTION_FAILED'
+        Test-Path -LiteralPath (Join-Path $candidate 'stopped.txt') | Should -BeFalse
+    }
+
     It 'collects every concurrent stage before failing and keeps a speculative failure non-blocking' {
         $tokens=$null;$errors=$null
         $ast=[Management.Automation.Language.Parser]::ParseFile((Join-Path $RepoRoot scripts/check.ps1),[ref]$tokens,[ref]$errors)

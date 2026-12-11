@@ -282,6 +282,15 @@ unsupported schema, or unreadable attempt is fail-closed and cannot produce an
 eligible promotion disposition; the promotion ref may still be required by
 `Restore-DevelopCompatibilityPromotion` after interruption.
 
+В результате поставки `qualificationTiming.operationDurationMs` считается
+от начала всей операции с учётом сохранённого начала при продолжении.
+`invocationDurationMs` показывает время текущего запуска после получения
+блокировки. Отчёт включает
+разбивку подготовки стенда, время до запуска Develop и моменты подтверждения
+веток. Для восстановленного подтверждения указывается время наблюдения и
+`recovered=true`. Если первоначальное время недоступно, соответствующее
+сквозное время остаётся пустым.
+
 ## Release уже опубликованного develop в master
 
 ```powershell
