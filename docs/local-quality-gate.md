@@ -890,6 +890,11 @@ hosts also set `GIT_EDITOR`, `GIT_SEQUENCE_EDITOR` or `GIT_TERMINAL_PROMPT`; the
 act only when Git would ask a person, so the Git profile qualifies them by exact
 value: equal values reuse, a changed value executes again. Go observation disables
 downloads.
+Repository-only fixtures declare the `git-local` profile. The observer accepts
+complete `GIT_CONFIG_COUNT` arrays limited to URL-scoped HTTPS credential and
+HTTP transport settings and hashes their exact values. Git URL rewriting or a
+Git override outside this profile causes a fresh execution. The original fixture
+still runs with its inherited Git configuration.
 Source stdlib-only venv creation uses `-I -S` so global Python site plugins are
 not unobserved inputs. BookStack/SPPR keep their original direct package tests:
 measured full environment observation costs more than executing those tests.

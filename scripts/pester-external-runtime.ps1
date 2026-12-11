@@ -91,6 +91,36 @@ function Add-PesterExternalComponentEnvironment {
         Add-PesterExternalTree $directory $Lines
     }
 }
+function Assert-PesterGitProcessConfiguration {
+    param([bool]$LocalTransportOnly)
+    $promptSettings = @('GIT_PAGER','GIT_EDITOR','GIT_SEQUENCE_EDITOR','GIT_TERMINAL_PROMPT')
+    $overrides = @(Get-ChildItem Env: | Where-Object { $_.Name -match '^GIT_' -and $_.Name -notin $promptSettings })
+    if (-not $overrides.Count -or (-not $LocalTransportOnly -and -not ($overrides | Where-Object Value))) { return }
+    if (-not $LocalTransportOnly -or @($overrides | Where-Object Name -NotMatch '^GIT_CONFIG_(COUNT|KEY_[0-9]+|VALUE_[0-9]+)$').Count) {
+        throw 'Git process overrides are not qualified; execute without reuse.'
+    }
+
+    $config = @{}
+    foreach ($entry in $overrides) { $config[$entry.Name] = $entry.Value }
+    $count = 0
+    if ($config['GIT_CONFIG_COUNT'] -cnotmatch '^(0|[1-9][0-9]*)$' -or
+            -not [int]::TryParse($config['GIT_CONFIG_COUNT'], [ref]$count) -or
+            $config.Count -ne (1L + 2L * $count)) {
+        throw 'Git process overrides require a complete ordered configuration array; execute without reuse.'
+    }
+    for ($i = 0; $i -lt $count; $i++) {
+        $parts = [regex]::Match([string]$config["GIT_CONFIG_KEY_$i"], '^(credential|http)\.(https://.+)\.([a-z]+)$', 'IgnoreCase')
+        $settings = if ($parts.Groups[1].Value -ieq 'credential') { 'helper','useHttpPath' } else { 'proactiveAuth','followRedirects' }
+        $url = $null
+        if (-not $config.ContainsKey("GIT_CONFIG_VALUE_$i") -or -not $parts.Success -or $parts.Groups[3].Value -notin $settings -or
+                -not [uri]::TryCreate($parts.Groups[2].Value, [UriKind]::Absolute, [ref]$url) -or
+                -not $url.IsWellFormedOriginalString() -or $url.HostNameType -eq [UriHostNameType]::Unknown -or
+                $url.UserInfo -or $url.Query -or $url.Fragment) {
+            throw 'Git process overrides include unqualified configuration outside HTTPS transport; execute without reuse.'
+        }
+    }
+}
+
 function Get-PesterExternalProfile {
     param([string]$RepositoryRoot,[string]$Name,[object]$Definition)
     $lines=[Collections.Generic.List[string]]::new()
@@ -114,6 +144,8 @@ function Get-PesterExternalProfile {
             $lines.Add('os='+[Environment]::OSVersion.VersionString)
         }
         'git' {
+            $localTransportOnly = $Definition.PSObject.Properties['localTransportOnly'] -and $Definition.localTransportOnly -eq $true
+            Assert-PesterGitProcessConfiguration -LocalTransportOnly:$localTransportOnly
             $git=Get-PesterExternalExecutable git
             Add-PesterExternalFile $git $lines
             $exec=(Invoke-PesterExternalCommand $git @('--exec-path')).Trim()
@@ -130,12 +162,8 @@ function Get-PesterExternalProfile {
             if($config -match '(?i)(?:^|\x00)(?:includeif\.[^\n]+|core\.(?:hookspath|attributesfile|excludesfile)|init\.templatedir)\n'){
                 throw 'Git conditional configuration or external hooks/attribute/template paths are not qualified; execute without reuse.'
             }
-            # Agent hosts set noninteractive editor/prompt/pager values. They act
-            # only when Git would ask a person, and the environment line below
-            # hashes their exact values. Path and execution overrides stay unknown.
-            $interactive=@('GIT_PAGER','GIT_EDITOR','GIT_SEQUENCE_EDITOR','GIT_TERMINAL_PROMPT')
-            if(@(Get-ChildItem Env:|Where-Object {$_.Name -match '^GIT_' -and $_.Value -and $_.Name -notin $interactive}).Count){
-                throw 'Git process overrides are not qualified; execute without reuse.'
+            if ($localTransportOnly -and $config -match '(?i)(?:^|\x00)url\.[^\n\x00]+\.(?:insteadof|pushinsteadof)(?:\n|\x00|$)') {
+                throw 'Git URL rewriting may introduce transport outside the local fixture; execute without reuse.'
             }
             $userRoot=if($env:HOME){$env:HOME}else{$env:USERPROFILE}
             $configRoot=if($env:XDG_CONFIG_HOME){$env:XDG_CONFIG_HOME}else{Join-Path $userRoot '.config'}
