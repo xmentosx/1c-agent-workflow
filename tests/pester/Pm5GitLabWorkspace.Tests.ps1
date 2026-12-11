@@ -2,6 +2,7 @@
     $repository = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
     . (Join-Path $repository 'scripts/pm5-workspace/commands.ps1')
     . (Join-Path $repository 'scripts/pm5-workspace/migration.ps1')
+    . (Join-Path $repository 'scripts/pm5-workspace/file-update.ps1')
     . (Join-Path $repository '.agents/skills/1c-workflow/scripts/lib/agent-1c.sessions.ps1')
 }
 
@@ -156,6 +157,13 @@ Describe 'PM5 GitLab workspace' {
         $panel.setup.projectName | Should -BeNullOrEmpty
         $panel.setup.origin | Should -BeNullOrEmpty
         $panel.childTransport | Should -BeTrue
+        $panel.tabs | Should -Contain 'Обновление базы'
+        $panel.tabs | Should -Contain 'Разработка'
+        $panel.initialTab | Should -BeExactly 'Обновление базы'
+        $panel.developmentGroups | Should -Contain 'Обновить рабочую базу'
+        $panel.developmentGroups | Should -Contain 'Сохранить свои правки'
+        $panel.fileUpdate.action | Should -BeExactly 'Обновить базу'
+        $panel.fileUpdate.actionEnabled | Should -BeFalse
     }
 
 
@@ -232,20 +240,86 @@ Describe 'PM5 GitLab workspace' {
         [IO.File]::ReadAllText((Join-Path $target 'Другой.xml')) | Should -BeExactly 'new master'
     }
 
+
+    It 'lists reachable local launcher databases and skips stale and server entries' {
+        $base = Join-Path $TestDrive 'База аналитика'
+        [void][IO.Directory]::CreateDirectory($base)
+        [IO.File]::WriteAllText((Join-Path $base '1Cv8.1CD'),'fixture')
+        $list = Join-Path $TestDrive 'ibases.v8i'
+        [IO.File]::WriteAllLines($list,[string[]]@(
+            '[Локальная ИБ]',('Connect=File="' + $base + '";'),
+            '[Старый путь]','Connect=File="K:\Архив";',
+            '[Сервер]','Connect=Srvr="host";Ref="main";'
+        ),[Text.UTF8Encoding]::new($true))
+
+        $bases = @(Get-Pm5RegisteredFileBases -LauncherPath $list)
+        $bases.Count | Should -Be 1
+        $bases[0].name | Should -BeExactly 'Локальная ИБ'
+        $bases[0].path | Should -BeExactly $base
+    }
+
+    It 'pins a Jenkins build and rejects changed artifact bytes before applying the package' {
+        $root = Join-Path $TestDrive 'Комплект обновления'
+        [void][IO.Directory]::CreateDirectory($root)
+        $good = Join-Path $root 'expected.bin'
+        [IO.File]::WriteAllText($good,'fixture')
+        $hash = (Get-FileHash -LiteralPath $good).Hash.ToLowerInvariant()
+        $metadata = @{
+            schemaVersion=1; kind='1c-file-base-update'; build=17; product='PM5 КОРП'; version='5.0.3.97'
+            platform='8.3.27.2342'; uuid=$script:Pm5FileUpdateUuid; sourceCommit='c'*40
+            files=@('configuration.cf','update-main.epf','update-deferred.epf' | ForEach-Object { @{name=$_; bytes=7; sha256=$hash} })
+        } | ConvertTo-Json -Depth 5
+        Mock Invoke-RestMethod { [pscustomobject]@{number=17; result='SUCCESS'} }
+        Mock Invoke-WebRequest {
+            param($Uri,$OutFile)
+            if ($Uri -like '*/update.json') { [IO.File]::WriteAllText($OutFile,$metadata); return }
+            if ($Uri -like '*/configuration.cf') { [IO.File]::WriteAllText($OutFile,'corrupt'); return }
+            throw 'The verified configuration should have blocked the package.'
+        }
+        { Get-Pm5JenkinsFileUpdate -Destination $root } | Should -Throw '*контрольная сумма файла Jenkins configuration.cf*'
+        Should -Invoke Invoke-WebRequest -Times 1 -Exactly -ParameterFilter { $Uri -like '*/17/artifact/local-update-17/configuration.cf' }
+    }
+
+    It 'keeps the existing database and proceeds after its session lock has been released' {
+        $base = Join-Path $TestDrive 'Занятая база аналитика'
+        [void][IO.Directory]::CreateDirectory($base)
+        $database = Join-Path $base '1Cv8.1CD'
+        [IO.File]::WriteAllText($database,'original')
+        $holder = [IO.File]::Open($database,'Open','ReadWrite','ReadWrite')
+        try {
+            { Invoke-Pm5FileUpdate -DatabasePath $base } | Should -Throw '*Файловая база занята*'
+        } finally { $holder.Dispose() }
+
+        [IO.File]::ReadAllText($database) | Should -BeExactly 'original'
+        [IO.File]::Exists((Join-Path $base '1Cv8.itl-update.lock')) | Should -BeFalse
+        @(Get-ChildItem -LiteralPath $base -Force).Count | Should -Be 1
+        { Invoke-Pm5FileUpdate -DatabasePath $base -ConfigurationPath (Join-Path $base 'missing.cf') } | Should -Throw '*Выберите готовый файл конфигурации*'
+        [IO.File]::ReadAllText($database) | Should -BeExactly 'original'
+    }
+
     It 'captures Windows PowerShell host and warning output without CLIXML' {
         $root = Join-Path $TestDrive 'Проверка журнала'
         [void][IO.Directory]::CreateDirectory($root)
         $childScript = Join-Path $root 'Пробный вывод.ps1'
         $driver = Join-Path $root 'check-output.ps1'
-        [IO.File]::WriteAllText($childScript, "Write-Host 'Команда выполнена'`nWrite-Warning 'Проверка журнала'", [Text.UTF8Encoding]::new($true))
+        $childCommand = @(
+            'param([switch]$ReadUpdatePassword)'
+            '[Console]::InputEncoding=[Text.UTF8Encoding]::new($false)'
+            'if (-not $ReadUpdatePassword -or [Console]::ReadLine() -cne ''Тест 1!'' ) { throw ''Password did not round-trip'' }'
+            'Write-Host ''Команда выполнена'''
+            'Write-Warning ''Проверка журнала'''
+        ) -join [Environment]::NewLine
+        [IO.File]::WriteAllText($childScript,$childCommand,[Text.UTF8Encoding]::new($true))
         $command = @(
             'param([string]$WindowModule,[string]$ChildScript)'
             '[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)'
             '. $WindowModule'
-            '$child = Start-Pm5WorkspaceChild $ChildScript @{}'
+            '$child = Start-Pm5WorkspaceChild $ChildScript @{} -UpdatePassword ''Тест 1!'''
             'try {'
             '    if (-not $child.process.WaitForExit(15000) -or $child.process.ExitCode) { throw "Child process failed" }'
-            '    [pscustomobject]@{output=$child.output.GetAwaiter().GetResult();errors=$child.errors.GetAwaiter().GetResult()} | ConvertTo-Json -Compress'
+            '    $encoded = ($child.process.StartInfo.Arguments -split '' '')[-1]'
+            '    $launch = [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String($encoded))'
+            '    [pscustomobject]@{output=$child.output.GetAwaiter().GetResult();errors=$child.errors.GetAwaiter().GetResult();launch=$launch} | ConvertTo-Json -Compress'
             '} finally { $child.process.Dispose() }'
         ) -join [Environment]::NewLine
         [IO.File]::WriteAllText($driver,$command,[Text.UTF8Encoding]::new($true))
@@ -257,5 +331,6 @@ Describe 'PM5 GitLab workspace' {
         $streams.output | Should -Match 'Команда выполнена'
         ($streams.output + $streams.errors) | Should -Match 'Проверка журнала'
         ($streams.output + $streams.errors) | Should -Not -Match 'CLIXML'
+        ($streams.output + $streams.errors + $streams.launch) | Should -Not -Match 'Тест 1!'
     }
 }

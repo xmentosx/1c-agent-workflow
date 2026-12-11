@@ -120,12 +120,13 @@ function Show-Pm5SetupDialog {
 }
 
 function Start-Pm5WorkspaceChild {
-    param([string]$Script,[hashtable]$Parameters)
+    param([string]$Script,[hashtable]$Parameters,[string]$UpdatePassword)
     $parts = @("& '" + $Script.Replace("'","''") + "'")
     foreach ($key in $Parameters.Keys) {
         $parts += '-' + $key
         $parts += "'" + ([string]$Parameters[$key]).Replace("'","''") + "'"
     }
+    if ($UpdatePassword) { $parts += '-ReadUpdatePassword' }
     # Write text directly so Windows PowerShell does not serialize host and warning records.
     $command = @(
         '[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)'
@@ -145,10 +146,19 @@ function Start-Pm5WorkspaceChild {
     $info.CreateNoWindow = $true
     $info.RedirectStandardOutput = $true
     $info.RedirectStandardError = $true
+    $info.RedirectStandardInput = [bool]$UpdatePassword
     $info.StandardOutputEncoding = [Text.Encoding]::UTF8
     $info.StandardErrorEncoding = [Text.Encoding]::UTF8
     $process = [Diagnostics.Process]::Start($info)
-    [pscustomobject]@{ process=$process;output=$process.StandardOutput.ReadToEndAsync();errors=$process.StandardError.ReadToEndAsync() }
+    $output = $process.StandardOutput.ReadToEndAsync()
+    $errors = $process.StandardError.ReadToEndAsync()
+    if ($UpdatePassword) {
+        try {
+            $inputWriter = [IO.StreamWriter]::new($process.StandardInput.BaseStream,[Text.UTF8Encoding]::new($false),1024,$true)
+            try { $inputWriter.WriteLine($UpdatePassword) } finally { $inputWriter.Dispose() }
+        } finally { $process.StandardInput.Close() }
+    }
+    [pscustomobject]@{ process=$process;output=$output;errors=$errors }
 }
 
 function Show-Pm5WorkspaceWindow {
@@ -161,14 +171,23 @@ function Show-Pm5WorkspaceWindow {
     $form.ClientSize = [Drawing.Size]::new(980,690)
     $form.MinimumSize = [Drawing.Size]::new(860,640)
     $form.Font = [Drawing.Font]::new('Segoe UI',10)
+    . (Join-Path $PSScriptRoot 'file-update-window.ps1')
+    $tabs = [Windows.Forms.TabControl]::new()
+    $tabs.Dock = 'Fill'
+    $updatePage = [Windows.Forms.TabPage]::new('Обновление базы')
+    $development = [Windows.Forms.TabPage]::new('Разработка')
+    $tabs.TabPages.AddRange(@($updatePage,$development))
+    $form.Controls.Add($tabs)
+    $tabs.SelectedIndex = 0
+    $fileUpdate = New-Pm5FileUpdatePage $updatePage $form $EntryPoint $RuntimeRoot $DefaultPlatform
     $grid = [Windows.Forms.TableLayoutPanel]::new()
     $grid.Dock = 'Fill'
     $grid.Padding = [Windows.Forms.Padding]::new(18)
     $grid.ColumnCount = 1
-    $grid.RowCount = 4
-    foreach ($height in @(44,238,105)) { $null = $grid.RowStyles.Add([Windows.Forms.RowStyle]::new('Absolute',$height)) }
+    $grid.RowCount = 6
+    foreach ($height in @(44,236,36,144,42)) { $null = $grid.RowStyles.Add([Windows.Forms.RowStyle]::new('Absolute',$height)) }
     $null = $grid.RowStyles.Add([Windows.Forms.RowStyle]::new('Percent',100))
-    $form.Controls.Add($grid)
+    $development.Controls.Add($grid)
     $selector = [Windows.Forms.TableLayoutPanel]::new()
     $selector.Dock = 'Fill'
     $selector.ColumnCount = 5
@@ -227,30 +246,79 @@ function Show-Pm5WorkspaceWindow {
         $row++
     }
     $grid.Controls.Add($details,0,1)
-    $operations = [Windows.Forms.FlowLayoutPanel]::new()
-    $operations.Dock = 'Fill'
-    $operations.AutoScroll = $true
-    $grid.Controls.Add($operations,0,2)
+    $guidance = [Windows.Forms.Label]::new()
+    $guidance.TextAlign = 'MiddleLeft'
+    $guidance.Dock = 'Fill'
+    $guidance.AccessibleName = 'Следующее действие'
+    $grid.Controls.Add($guidance,0,2)
+    $groups = [Windows.Forms.TableLayoutPanel]::new()
+    $groups.Dock = 'Fill'
+    $groups.RowCount = 1
+    $groups.ColumnCount = 3
+    foreach ($width in @(27,45,28)) {
+        $null = $groups.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Percent',$width))
+    }
+    $grid.Controls.Add($groups,0,3)
+    $special = [Windows.Forms.FlowLayoutPanel]::new()
+    $special.Dock = 'Fill'
+    $grid.Controls.Add($special,0,4)
     $buttons = @($refresh,$create,$migrate)
     $tips = [Windows.Forms.ToolTip]::new()
     $diffDescription = 'Файлы конфигурации в src/cf сравниваются с последним локальным коммитом (HEAD). Правки в ИБ появятся здесь после выгрузки XML.'
     $actionDescriptions = @{
+        List='Обновляет список проектов и сведения о выбранном проекте.'
+        Setup='Создаёт рабочую ветку и отдельную базу из выбранного источника данных.'
+        Migrate='Готовит копию существующей базы с незавершёнными правками для переноса из хранилища.'
         Diff=$diffDescription
         Push='Отправляет локальные коммиты в выбранную рабочую ветку GitLab.'
         GitLab='Открывает страницу проекта GitLab.'
         MergeRequest='Открывает в GitLab форму запроса на слияние выбранной ветки. Слияние выполняется в GitLab.'
         ReviewMigration='Сравнивает выгрузку старой ИБ с выбранным базовым коммитом и показывает предлагаемые правки.'
         ApplyMigration='Создаёт локальный коммит из проверенных правок и загружает его в копию ИБ.'
+        Receive='Получает новые коммиты в рабочую ветку. База обновляется отдельной кнопкой.'
+        Load='Применяет текущий коммит Git к рабочей базе.'
+        Designer='Открывает Конфигуратор именно для выбранной рабочей базы.'
+        Export='Выгружает правки из Конфигуратора в файлы текущей ветки.'
+        Commit='Сохраняет выгруженные правки локальным коммитом.'
+        Folder='Открывает папку файлов выбранного проекта.'
+        Recover='Восстанавливает локальный проект после прерванной загрузки или выгрузки.'
     }
-    foreach ($item in @(
-        @('Получить из GitLab','Receive'),@('Загрузить в ИБ','Load'),@('Конфигуратор','Designer'),
-        @('Выгрузить XML','Export'),@('Сравнить XML с коммитом','Diff'),@('Коммит…','Commit'),@('Отправить ветку','Push'),
-        @('Проект в GitLab','GitLab'),@('Новый merge request…','MergeRequest'),@('Открыть папку','Folder'),@('Восстановить','Recover'),
-        @('Сверить старую ИБ…','ReviewMigration'),@('Применить перенос…','ApplyMigration')
-    )) {
-        $button = New-Pm5Button $item[0] $item[1]
-        if ($actionDescriptions[$item[1]]) { $tips.SetToolTip($button,$actionDescriptions[$item[1]]) }
-        $operations.Controls.Add($button)
+    $sections = @(
+        @{ label='Обновить рабочую базу'; hint='Получите коммиты, затем примените их к базе.'
+           actions=@(@('Получить из GitLab','Receive'),@('Загрузить в ИБ','Load')) },
+        @{ label='Сохранить свои правки'; hint='Выгрузите правки из Конфигуратора, проверьте и отправьте коммит.'
+           actions=@(@('Конфигуратор','Designer'),@('Выгрузить XML','Export'),@('Сравнить XML с коммитом','Diff'),@('Коммит…','Commit'),@('Отправить ветку','Push')) },
+        @{ label='GitLab и файлы'; hint='После отправки ветки создайте запрос на слияние.'
+           actions=@(@('Проект в GitLab','GitLab'),@('Новый merge request…','MergeRequest'),@('Открыть папку','Folder')) }
+    )
+    foreach ($button in $buttons) { $tips.SetToolTip($button,$actionDescriptions[$button.Tag]) }
+    for ($index=0; $index -lt $sections.Count; $index++) {
+        $section = $sections[$index]
+        $box = [Windows.Forms.GroupBox]::new()
+        $box.Text = $section.label
+        $box.Dock = 'Fill'
+        $box.Padding = [Windows.Forms.Padding]::new(6)
+        $groups.Controls.Add($box,$index,0)
+        $description = [Windows.Forms.Label]::new()
+        $description.Text = $section.hint
+        $description.Dock = 'Top'
+        $description.Height = 36
+        $layout = [Windows.Forms.FlowLayoutPanel]::new()
+        $layout.Dock = 'Fill'
+        $layout.AutoScroll = $true
+        $box.Controls.Add($layout)
+        $box.Controls.Add($description)
+        foreach ($action in $section.actions) {
+            $button = New-Pm5Button $action[0] $action[1]
+            $tips.SetToolTip($button,$actionDescriptions[$action[1]])
+            $layout.Controls.Add($button)
+            $buttons += $button
+        }
+    }
+    foreach ($action in @(@('Сверить старую ИБ…','ReviewMigration'),@('Применить перенос…','ApplyMigration'),@('Восстановить','Recover'))) {
+        $button = New-Pm5Button $action[0] $action[1]
+        $tips.SetToolTip($button,$actionDescriptions[$action[1]])
+        $special.Controls.Add($button)
         $buttons += $button
     }
     $log = [Windows.Forms.TextBox]::new()
@@ -261,7 +329,7 @@ function Show-Pm5WorkspaceWindow {
     $log.WordWrap = $false
     $log.Font = [Drawing.Font]::new('Consolas',10)
     $log.AccessibleName = 'Журнал операций'
-    $grid.Controls.Add($log,0,3)
+    $grid.Controls.Add($log,0,5)
     $timer = [Windows.Forms.Timer]::new()
     $timer.Interval = 250
     $state = @{ child=$null; installed=@(); timer=$timer; started=[datetime]::MinValue; operation='' }
@@ -292,7 +360,18 @@ function Show-Pm5WorkspaceWindow {
             $values.source.Text = @{File='Файловая ИБ';Dt='Файл DT';Demo='Демобаза';Test='Тестовый снимок'}[[string]$item.sourceKind]
             if ($item.seedVersion) { $values.source.Text += ' · ' + $item.seedVersion + ', ' + $item.seedDate }
         } else { $values.state.Text = 'Нет развёрнутых проектов' }
+        $guidance.Text = if (-not $item) { 'Выберите проект или нажмите «Развернуть…».' }
+            elseif ($state.child -or $status.busy) { 'Дождитесь завершения операции над проектом.' }
+            elseif ($item.pending) { 'Нажмите «Восстановить», чтобы вернуться к состоянию перед прерванной операцией.' }
+            elseif ($item.phase -eq 'migration-review' -and (Get-StateValue $review 'commit')) { 'Проверьте разницу с опорным коммитом и нажмите «Применить перенос…».' }
+            elseif ($item.phase -eq 'migration-review') { 'Нажмите «Сверить старую ИБ…» и выберите опорный коммит.' }
+            elseif ($status.dirty) { 'Нажмите «Сравнить XML с коммитом», затем «Коммит…» и «Отправить ветку».' }
+            elseif ($status.head -and $status.loadedSha -and $status.head -cne $status.loadedSha) { 'Коммит Git отличается от коммита базы. Для применения нажмите «Загрузить в ИБ».' }
+            else { 'Чтобы начать правку, откройте «Конфигуратор». Для обновления сначала получите коммиты из GitLab.' }
         foreach ($button in $buttons) {
+            if ($button.Tag -in @('ReviewMigration','ApplyMigration','Recover')) {
+                $button.Visible = $item -and (($item.phase -eq 'migration-review' -and $button.Tag -ne 'Recover') -or ($item.pending -and $button.Tag -eq 'Recover'))
+            }
             $button.Enabled = -not $state.child -and (
                 $button.Tag -in @('List','Setup','Migrate') -or
                 ($item -and (($button.Tag -in @('Folder','GitLab','MergeRequest')) -or
@@ -397,7 +476,12 @@ function Show-Pm5WorkspaceWindow {
         }
     })
     try {
-        Update-Pm5WorkspaceList
+        if ($Smoke) { Update-Pm5WorkspaceList }
+        $tabs.Add_SelectedIndexChanged({
+            if ($tabs.SelectedTab -eq $development) {
+                try { Update-Pm5WorkspaceList } catch { $log.Text = $_.Exception.Message }
+            }
+        })
         if ($Smoke) {
             $form.CreateControl()
             $setup = Show-Pm5SetupDialog $form $DefaultOrigin $RuntimeRoot $DefaultPlatform $DefaultCatalog -Smoke
@@ -419,6 +503,8 @@ function Show-Pm5WorkspaceWindow {
                 selection=($fields.GetEnumerator() | ForEach-Object { $_.Key + ' ' + $_.Value }) -join [Environment]::NewLine
                 details=$fields; setup=$setup; childTransport=$childTransport; buttons=@($buttons | ForEach-Object Tag)
                 labels=@($buttons | ForEach-Object Text); diffDescription=$diffDescription
+                tabs=@($tabs.TabPages | ForEach-Object Text); initialTab=$tabs.SelectedTab.Text
+                developmentGroups=@($sections | ForEach-Object label); fileUpdate=$fileUpdate
             } | ConvertTo-Json -Depth 5
         } else { $null = $form.ShowDialog() }
     } finally { $timer.Dispose(); $tips.Dispose(); $form.Dispose() }
