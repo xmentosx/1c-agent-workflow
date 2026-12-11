@@ -146,7 +146,7 @@ function Get-MergePreservationReportRoot {
 }
 
 function Get-MergePreservationPlan {
-    param([string]$BranchCommit, [string]$TargetCommit, [string[]]$ExcludedPaths = @(), [string]$ResultCommit = '')
+    param([string]$BranchCommit, [string]$TargetCommit, [string[]]$ExcludedPaths = @(), [string]$ResultCommit = '', [object]$TransferProof)
     $branch = (Get-GitOutput @('rev-parse', '--verify', ($BranchCommit + '^{commit}'))).Trim()
     $target = (Get-GitOutput @('rev-parse', '--verify', ($TargetCommit + '^{commit}'))).Trim()
     $bases = @(Get-GitOutput @('merge-base', '--all', $branch, $target))
@@ -165,6 +165,12 @@ function Get-MergePreservationPlan {
         foreach ($path in $paths) {
             $left = $ours[$path]; $right = $theirs[$path]
             $result = if ($resultChanges.ContainsKey($path)) { $resultChanges[$path] } else { $left }
+            if ($null -ne $TransferProof -and $TransferProof.ContainsKey($path)) {
+                $transfer = $TransferProof[$path]
+                if ($base -ceq $transfer.base -and $left.oldBlob -ceq $transfer.baseBlob -and
+                    $left.blob -ceq $transfer.branchBlob -and $right.blob -ceq $transfer.targetBlob -and
+                    $result.blob -ceq $transfer.branchBlob -and $result.mode -ceq '100644') { continue }
+            }
             $sameParents = $left.blob -ceq $right.blob -and $left.mode -ceq $right.mode
             if ($sameParents -and $result.blob -ceq $left.blob -and $result.mode -ceq $left.mode) { continue }
             $replaced = if ($result.blob -ceq $left.oldBlob -and $result.mode -ceq $left.oldMode) { 'both' }
@@ -211,8 +217,8 @@ function Get-MergePreservationPlan {
 }
 
 function Assert-DevBranchMergePreservation {
-    param([string]$BranchCommit, [string]$TargetCommit, [string[]]$ExcludedPaths = @())
-    $plan = Get-MergePreservationPlan -BranchCommit $BranchCommit -TargetCommit $TargetCommit -ExcludedPaths $ExcludedPaths
+    param([string]$BranchCommit, [string]$TargetCommit, [string[]]$ExcludedPaths = @(), [object]$TransferProof)
+    $plan = Get-MergePreservationPlan -BranchCommit $BranchCommit -TargetCommit $TargetCommit -ExcludedPaths $ExcludedPaths -TransferProof $TransferProof
     $root = Get-MergePreservationReportRoot -BranchCommit $plan.branchCommit -TargetCommit $plan.targetCommit
     $reportPath = Join-Path $root 'review.json'
     $decisionPath = Join-Path $root 'decisions.json'

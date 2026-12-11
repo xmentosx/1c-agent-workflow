@@ -977,6 +977,13 @@ Rollback restores the manual CF route; repository versions and Mantis
 records stay. Evidence: the change's `evidence.md` stand on 8.3.27.2130 and
 8.5.4.1878.
 
+On 2026-12-11 the user approved [merge recovery after transfer](../openspec/changes/recover-transferred-merge-base/design.md).
+The branch lifecycle uses the existing confirmed transfer record to resolve
+only an untouched Git conflict on an approved file whose target bytes agree
+with the transfer. Preservation checks the exact branch result in the index.
+The existing merge transaction owns retries and manual resolutions. With
+insufficient evidence it continues through ordinary Git recovery.
+
 On 2026-12-03 the user approved receiving the current repository configuration
 for all unlocked objects while the transfer keeps its captures. The same owner
 uses the native repository update without `-revised` after a proved collateral

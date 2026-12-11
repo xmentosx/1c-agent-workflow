@@ -192,6 +192,11 @@ On `recover-refresh-all:`, continue each recorded action in its named worktree. 
 
 On `LIFECYCLE_MERGE_PRESERVATION_REVIEW_REQUIRED`, follow [merge preservation](merge-preservation.md): inspect the retained two-sided changes, repair compatible intent or record result-bound evidence for a justified replacement, then repeat the same helper. A clear Git conflict list and valid XML/BSL do not prove that both sides' changes survived.
 
+After a configuration repository transfer, refresh can resolve a repeated
+conflict for an approved file when master still holds the exact transferred
+version and the Git conflict result is untouched. Independent edits and
+manually edited resolutions continue through the usual merge recovery.
+
 ## RESET_DEV_BRANCH / LOCK_CONFIG_REPOSITORY_OBJECTS
 
 `reset-dev-branch` supports ready configuration branches and recreates the branch in place. It checkpoints current work, validates the local-master seed, creates a normal cleanup commit on top of that checkpoint whose tree exactly equals the recorded local `master`, restores the file/server branch base from that exact seed, unbinds a restored repository-backed copy, reinitializes branch runtime state and removes the previous task's ignored runtime (see [artifact retention](artifact-retention.md)). Previous work remains reachable at the reported previous HEAD. Reset replaces the primary branch infobase in place. The state journal remains `resetting` until completion; repeat the same command to resume, including a reset journaled by an older workflow at an archive phase. The final report prints the previous and new HEAD, master commit, infobase path and removed leftovers. Extension branches fail before checkpoint or mutation.
