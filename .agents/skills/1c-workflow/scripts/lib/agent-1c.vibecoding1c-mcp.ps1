@@ -825,6 +825,14 @@ function Test-Vibecoding1cMcpEndpointUsableForClientConfig {
     return -not [bool](Get-Vibecoding1cMcpEndpointUnavailableStatus -Endpoint $Endpoint)
 }
 
+function Test-Vibecoding1cMcpCatalogIntent {
+    param([object]$Endpoint)
+
+    # A pinned catalog role entry is configuration selected by the catalog, not
+    # a registry readiness claim; its native readiness is reported separately.
+    return [bool](Get-Vibecoding1cMcpObjectValue -Object $Endpoint -Name 'catalogIntent' -Default $false)
+}
+
 function ConvertTo-Vibecoding1cMcpTimestampText {
     param([object]$Value)
 
@@ -1014,9 +1022,14 @@ function Get-Vibecoding1cMcpSelectionCompleteness {
     $registryPath = Join-Path (Get-Vibecoding1cMcpRegistryRoot) "registry.json"
     $canValidateRegistryEndpoints = $RefreshRegistry -or (Test-Path -LiteralPath $registryPath -PathType Leaf -ErrorAction SilentlyContinue)
     $registrySnapshot = if ($canValidateRegistryEndpoints) { Read-Vibecoding1cMcpRegistry } else { $null }
+    $productContext = Get-Vibecoding1cMcpPinnedProductContext
     foreach ($server in Select-Vibecoding1cMcpManifestServers) {
         $id = [string](Get-Vibecoding1cMcpObjectValue -Object $server -Name "id" -Default "")
         if (-not $id) {
+            continue
+        }
+        # A pinned catalog owns this role; the legacy entry no longer selects its endpoint.
+        if ($null -ne $productContext -and (Test-ItlProductProjectCatalogRole -ServerId $id -Selection $Selection)) {
             continue
         }
 
@@ -3761,6 +3774,11 @@ function Test-Vibecoding1cMcpEndpointMatchesSelection {
         [object]$Selection
     )
 
+    # The pinned catalog selected this intent after the enabled/local-override
+    # checks; legacy host and config ids no longer select its endpoint.
+    if (Test-Vibecoding1cMcpCatalogIntent -Endpoint $Endpoint) {
+        return $true
+    }
     $id = [string](Get-Vibecoding1cMcpObjectValue -Object $Endpoint -Name "id" -Default "")
     $server = Get-Vibecoding1cMcpManifestServerById -ServerId $id
     if ($null -eq $server) {
@@ -3817,9 +3835,14 @@ function Get-Vibecoding1cMcpKiloConfigPath {
     return (Join-Path $script:ProjectRoot ".kilo\kilo.json")
 }
 
+function Get-Vibecoding1cMcpPinnedProductContext {
+    if (-not (Test-Path -LiteralPath 'Function:\Get-ItlProductProjectOperationContext')) { return $null }
+    return (Get-ItlProductProjectOperationContext)
+}
+
 function Get-Vibecoding1cMcpClientConfigEndpointSet {
     param([object]$ProductContext=$null)
-    if($null -eq $ProductContext -and (Get-Command Get-ItlProductProjectOperationContext -ErrorAction SilentlyContinue)){$ProductContext=Get-ItlProductProjectOperationContext}
+    if($null -eq $ProductContext){$ProductContext=Get-Vibecoding1cMcpPinnedProductContext}
     $registrySnapshot = Read-Vibecoding1cMcpRegistry
     $globalEndpoints = @(Get-Vibecoding1cMcpCurrentEndpoints -IncludeGlobal | Where-Object { [string](Get-Vibecoding1cMcpObjectValue -Object $_ -Name "scope" -Default "") -eq "global" })
     $localEndpoints = @(Get-Vibecoding1cMcpCurrentEndpoints | Where-Object { [string](Get-Vibecoding1cMcpObjectValue -Object $_ -Name "scope" -Default "") -ne "global" })
@@ -3867,7 +3890,7 @@ function Get-Vibecoding1cMcpClientConfigEndpointSet {
             }
             $intent=Get-ItlCatalogField $ProductContext.endpointIntents $role
             if($null -eq $intent -or -not (Test-Vibecoding1cMcpServerEnabled -Server @{id=$id} -Selection $selection)){continue}
-            $byClientName[$name]=[pscustomobject]@{id=$id;name=$name;clientNames=@{aiRules1c=$name};scope=$(if($role -eq 'productDocs'){'global'}else{'project'});url=$intent.url;provider='remote';family='vibecoding1c';configurationIntent=$true;status='unknown';health='unknown';sourceId=$intent.sourceId;hostId=$intent.hostId;configId=$intent.configId;namespace=$intent.namespace;catalogRevision=$ProductContext.catalogRevision;toolTimeoutSeconds=300}
+            $byClientName[$name]=[pscustomobject]@{id=$id;name=$name;clientNames=@{aiRules1c=$name};scope=$(if($role -eq 'productDocs'){'global'}else{'project'});url=$intent.url;provider='remote';family='vibecoding1c';configurationIntent=$true;catalogIntent=$true;status='unknown';health='unknown';sourceId=$intent.sourceId;hostId=$intent.hostId;configId=$intent.configId;namespace=$intent.namespace;catalogRevision=$ProductContext.catalogRevision;toolTimeoutSeconds=300}
         }
     }
     $allEndpoints = @($byClientName.Values)
@@ -3901,12 +3924,14 @@ function Get-Vibecoding1cMcpReadyClientConfigNames {
     $registryOperation = Get-Variable -Name ItlMcpRegistryOperation -Scope Script -ErrorAction SilentlyContinue
     if ($null -ne $registryOperation -and $null -ne $registryOperation.Value.error) {
         # Cached publication is selection evidence, not current remote readiness.
+        # A catalog intent comes from the pinned catalog revision, not that publication.
         return @(Get-Vibecoding1cMcpClientConfigClientNames -Endpoints @($endpointSet.allEndpoints | Where-Object {
-            [string](Get-Vibecoding1cMcpObjectValue -Object $_ -Name 'provider' -Default '') -ne 'remote' -and
-            (Test-Vibecoding1cMcpEndpointUsableForClientConfig -Endpoint $_)
+            (Test-Vibecoding1cMcpCatalogIntent -Endpoint $_) -or
+            ([string](Get-Vibecoding1cMcpObjectValue -Object $_ -Name 'provider' -Default '') -ne 'remote' -and
+            (Test-Vibecoding1cMcpEndpointUsableForClientConfig -Endpoint $_))
         }))
     }
-    return @(Get-Vibecoding1cMcpClientConfigClientNames -Endpoints @($endpointSet.allEndpoints | Where-Object { Test-Vibecoding1cMcpEndpointUsableForClientConfig -Endpoint $_ }))
+    return @(Get-Vibecoding1cMcpClientConfigClientNames -Endpoints @($endpointSet.allEndpoints | Where-Object { (Test-Vibecoding1cMcpCatalogIntent -Endpoint $_) -or (Test-Vibecoding1cMcpEndpointUsableForClientConfig -Endpoint $_) }))
 }
 
 function Get-Vibecoding1cMcpSelectedClientConfigNames {
