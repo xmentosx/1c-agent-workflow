@@ -278,6 +278,46 @@
             Should -Throw "*rolled back*missingClient=*$required*"
         (Get-ItlMcpFileState $path) | Should -BeExactly $before
     }
+    It 'attaches Codex to a catalog-bound Claude project whose catalog roles have no native readiness' -Tag CatalogMcpReconcile {
+        # Field defect: attach rejected the three catalog roles as not ready and
+        # rolled back, although Claude already used them and the servers answered.
+        git -C $root init --quiet
+        $snapshot.registry.hosts=@(@{hostId='source';configurations=@(@{id='corp';configurationName='PM5 CORP';configurationVersion='5.0.3.59'});servers=@(
+            @{id='code';scope='project';configId='corp';family='vibecoding1c';url='http://source.invalid:22100/mcp'},
+            @{id='graph';scope='project';configId='corp';family='vibecoding1c';url='http://source.invalid:22101/mcp'})})
+        $snapshot.catalog.sources=@('code','graph'|ForEach-Object {@{sourceId=('corp-'+$_);role=$_;endpoint=@{hostId='source';serverId=$_;configId='corp'};origin=@{productId='pm5'}}})
+        $snapshot.catalog.products[1].roles=@{code=@{mode='own';sourceId='corp-code'};graph=@{mode='own';sourceId='corp-graph'}}
+        # The pre-catalog selection still names a host that the catalog replaced.
+        $legacy=@{schemaVersion=1;servers=@(Select-Vibecoding1cMcpManifestServers|ForEach-Object {@{id=$_.id;enabled=($_.id -in @('code','graph'));provider='remote';configId='retired';hostId='retired-host'}})}
+        Write-Vibecoding1cMcpJsonFile (Get-Vibecoding1cMcpSelectionPath) $legacy
+        $script:Config.aiRules.tools=@('claude-code')
+        Write-Utf8TextAtomic $script:ConfigPath ($script:Config|ConvertTo-Json -Depth 10)
+        $candidate=Select-ItlProductProjectCandidate five
+        $null=Invoke-ItlProductProjectAssociation $candidate
+        $required=@('1c-code-metadata-mcp','1c-graph-metadata-mcp')
+        foreach($name in $required){(Read-ItlClientMcpEntries claude-code).Contains($name)|Should -BeTrue -Because 'association configures the existing client'}
+        $claudePath=@(Get-ItlClientMcpConfigPaths claude-code)[0]
+        $claudeBefore=Get-ItlMcpFileState $claudePath
+        foreach($guard in @('Assert-MasterWorktreeContext','Assert-WorkflowTrackedGitClean','Sync-ItlClientUserEnvironment','Sync-ItlClientSurfaces','Sync-ItlClientRequiredPackage')){Mock $guard {}}
+        Mock Test-AiRulesManifestHasUserChanges {$false}
+        # The installer runs the same preflight and final reconcile around its copy.
+        Mock Update-AiRules1c {
+            Invoke-AiRules1cManagedMcpConfigReconcile -Operation 'ai_rules_1c update preflight' -PlanOnly|Out-Null
+            Invoke-AiRules1cManagedMcpConfigReconcile -Operation 'ai_rules_1c update'|Out-Null
+        }
+        # itl-switch-client is a standalone command without a caller's registry operation.
+        Remove-Variable ItlMcpRegistryOperation -Scope Script
+        Mock Update-Vibecoding1cMcpRegistryCheckout {throw 'attach must reuse the applied catalog revision'}
+
+        Switch-ItlClient -Client codex -Mode attach *> $null
+
+        @(Get-AgentTargets)|Should -Be @('claude-code','codex')
+        $codex=Read-ItlClientMcpEntries codex
+        $codex['1c-code-metadata-mcp'].url|Should -BeExactly $candidate.context.endpointIntents.code.url
+        $codex['1c-graph-metadata-mcp'].url|Should -BeExactly $candidate.context.endpointIntents.graph.url
+        (Get-ItlMcpFileState $claudePath)|Should -BeExactly $claudeBefore
+        Should -Invoke Update-Vibecoding1cMcpRegistryCheckout -Times 0
+    }
     It 'retains legacy presence for an existing empty native selection file' -Tag CatalogLegacyEnrollment {
         $path=Get-Vibecoding1cMcpSelectionPath
         Write-Vibecoding1cMcpJsonFile $path @{}

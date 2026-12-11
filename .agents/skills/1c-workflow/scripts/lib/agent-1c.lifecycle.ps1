@@ -16395,10 +16395,46 @@ function Invoke-MergeWithTrackedWindowsPathAliases {
     }
 }
 
+function Resolve-DevBranchRepositoryTransferMergeConflicts {
+    param([object]$Proof, [string]$BranchCommit)
+
+    if ($null -eq $Proof -or $Proof.Count -eq 0) { return }
+    try { $autoTree = (Get-GitOutput @('rev-parse', '--verify', '--quiet', 'AUTO_MERGE^{tree}')).Trim() }
+    catch { return }
+    $unmerged = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($entry in @(Get-GitPathList -Arguments @('ls-files', '--unmerged', '-z'))) {
+        [void]$unmerged.Add($entry)
+    }
+    $candidates = @(foreach ($path in $Proof.Keys) {
+        $file = $Proof[$path]
+        if ($unmerged.Contains("100644 $($file.baseBlob) 1`t$path") -and
+            $unmerged.Contains("100644 $($file.branchBlob) 2`t$path") -and
+            $unmerged.Contains("100644 $($file.targetBlob) 3`t$path")) { $path }
+    })
+    if ($candidates.Count -eq 0) { return }
+
+    $autoFiles = Get-RepositoryTransferMergeTreeFiles -Tree $autoTree -Paths $candidates
+    $resolved = 0
+    foreach ($path in $candidates) {
+        if (-not $autoFiles.ContainsKey($path)) { continue }
+        $item = Get-Item -LiteralPath (Join-Path $script:ProjectRoot $path) -ErrorAction SilentlyContinue
+        if (-not $item -or $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
+        # Compare with Git's unedited worktree result. Staged resolutions and
+        # edits to conflict markers are inputs to ordinary merge recovery.
+        try { $workingBlob = (Get-GitOutput @('hash-object', '--no-filters', '--', $path)).Trim() }
+        catch { continue }
+        if ($workingBlob -cne $autoFiles[$path]) { continue }
+        Invoke-WorkflowGitLiteralPathMutation -Arguments @('--literal-pathspecs', 'restore', "--source=$BranchCommit", '--staged', '--worktree') -LiteralPaths @($path)
+        $resolved++
+    }
+    if ($resolved -gt 0) { Write-Host "Resolved $resolved Git merge conflict(s) using confirmed repository transfer files." }
+}
+
 function Merge-MasterPreservingBranchConfigDumpInfo {
     param(
         [string]$MasterBranch = (Get-MasterBranch),
-        [string]$BranchCommit = (Get-CurrentCommit)
+        [string]$BranchCommit = (Get-CurrentCommit),
+        [object]$State
     )
 
     $branchDumpInfoPaths = @(Get-ConfigDumpInfoRepoPathsAtCommit -Commit $BranchCommit)
@@ -16439,6 +16475,10 @@ function Merge-MasterPreservingBranchConfigDumpInfo {
 
     Restore-BranchConfigDumpInfoFromCommit -Commit $BranchCommit -RepoPaths $allDumpInfoPaths
     Resolve-RefreshDependencyLockMergeConflict | Out-Null
+    $transferProof = if ($null -ne $State -and -not $sourceByteContractTransition) {
+        Get-RepositoryTransferMergeProof -State $State -BranchCommit $BranchCommit -TargetCommit $MasterBranch
+    }
+    Resolve-DevBranchRepositoryTransferMergeConflicts -Proof $transferProof -BranchCommit $BranchCommit
     $remainingConflicts = @(Get-DevBranchMergeUnmergedPaths)
     if ($remainingConflicts.Count -gt 0) {
         throw "Master merge still has non-ConfigDumpInfo conflicts after preserving the branch synchronization cursor: $($remainingConflicts -join ', ')"
@@ -16455,7 +16495,7 @@ function Merge-MasterPreservingBranchConfigDumpInfo {
     if (Test-RefreshDependencyLockSemanticMergeResult -BranchCommit $BranchCommit -TargetCommit $MasterBranch) {
         $preservationExcludedPaths += ".agent-1c/dependency-lock.json"
     }
-    Assert-DevBranchMergePreservation -BranchCommit $BranchCommit -TargetCommit $MasterBranch -ExcludedPaths $preservationExcludedPaths
+    Assert-DevBranchMergePreservation -BranchCommit $BranchCommit -TargetCommit $MasterBranch -ExcludedPaths $preservationExcludedPaths -TransferProof $transferProof
     Invoke-Git @("commit", "--no-edit")
 }
 
@@ -16666,7 +16706,8 @@ function Invoke-NewDevBranchLifecycleMerge {
         -Stage "prepared"
 
     try {
-        Merge-MasterPreservingBranchConfigDumpInfo -MasterBranch $TargetCommit -BranchCommit $branchCommit
+        $transferState = if ($Operation -in @('refresh-dev-branch', 'refresh-dev-branch-lite')) { $State }
+        Merge-MasterPreservingBranchConfigDumpInfo -MasterBranch $TargetCommit -BranchCommit $branchCommit -State $transferState
     } catch {
         $mergeFailure = $_
         if (-not (Test-GitMergeInProgress)) {
@@ -16894,6 +16935,13 @@ function Resume-DevBranchLifecycleMergeIfPresent {
         )
         Restore-BranchConfigDumpInfoFromCommit -Commit $transaction.branchCommit -RepoPaths $cursorPaths
         Resolve-RefreshDependencyLockMergeConflict | Out-Null
+        $sourceByteContractTransition = Test-OneCSourceByteContractTransition `
+            -BranchCommit $transaction.branchCommit `
+            -TargetCommit $transaction.targetCommit
+        $transferProof = if (-not $sourceByteContractTransition -and $Operation -in @('refresh-dev-branch', 'refresh-dev-branch-lite')) {
+            Get-RepositoryTransferMergeProof -State $State -BranchCommit $transaction.branchCommit -TargetCommit $transaction.targetCommit
+        }
+        Resolve-DevBranchRepositoryTransferMergeConflicts -Proof $transferProof -BranchCommit $transaction.branchCommit
 
         $unmergedPaths = @(Get-DevBranchMergeUnmergedPaths)
         if ($unmergedPaths.Count -gt 0) {
@@ -16917,9 +16965,6 @@ function Resume-DevBranchLifecycleMergeIfPresent {
                 -ConflictPaths $unmergedPaths
         }
 
-        $sourceByteContractTransition = Test-OneCSourceByteContractTransition `
-            -BranchCommit $transaction.branchCommit `
-            -TargetCommit $transaction.targetCommit
         $unstagedPaths = @(Get-DevBranchMergeUnstagedPaths)
         $conflictPathsStillUnstaged = @($unstagedPaths | Where-Object { @($transaction.conflictPaths) -ccontains $_ })
         $unexpectedUnstagedPaths = @(if ($sourceByteContractTransition) {
@@ -17000,7 +17045,7 @@ function Resume-DevBranchLifecycleMergeIfPresent {
         if (Test-RefreshDependencyLockSemanticMergeResult -BranchCommit $transaction.branchCommit -TargetCommit $transaction.targetCommit) {
             $preservationExcludedPaths += ".agent-1c/dependency-lock.json"
         }
-        Assert-DevBranchMergePreservation -BranchCommit $transaction.branchCommit -TargetCommit $transaction.targetCommit -ExcludedPaths $preservationExcludedPaths
+        Assert-DevBranchMergePreservation -BranchCommit $transaction.branchCommit -TargetCommit $transaction.targetCommit -ExcludedPaths $preservationExcludedPaths -TransferProof $transferProof
         Invoke-Git @("commit", "--no-edit")
         $State = Read-DevBranchState -Name $DevBranchName
         Complete-DevBranchLifecycleMergeTransaction -State $State -Transaction $transaction

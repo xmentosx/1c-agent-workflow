@@ -1290,6 +1290,106 @@ try {
         }finally{$serverErrors=Stop-MemoryServer $server}
         $serverErrors | Should -BeNullOrEmpty
     }
+    It 'returns an unconfirmed remember as pending over stdio and reconciles the original once' {
+        $policy=Install-MemoryPolicyFixture $b.projectRoot
+        $b.policyProofs=@{cursor=(Get-ItlMemoryPolicyProof $policy $b.projectRoot)}
+        $dataset=(Get-ScopeDataset $b project).datasetId
+        $dataId=[guid]::NewGuid().ToString()
+        $ready=Join-Path $TestDrive 'remember-port.txt'
+        $job=Start-Job -ArgumentList $ready,$dataset,$dataId -ScriptBlock {
+            param($Ready,$Dataset,$DataId)
+            $ErrorActionPreference='Stop'
+            $listener=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
+            $original=''
+            try{
+                $listener.Start()
+                [IO.File]::WriteAllText($Ready,[string]$listener.LocalEndpoint.Port)
+                foreach($expected in @('GET /api/v1/users/me','POST /api/v1/remember',
+                    'GET /api/v1/users/me',"GET /api/v1/datasets/$Dataset/data?limit=1000",
+                    "GET /api/v1/datasets/$Dataset/data/$DataId/raw",
+                    "GET /api/v1/datasets/status?dataset=$Dataset&pipeline=add_pipeline&pipeline=cognify_pipeline",
+                    'GET /api/v1/users/me','POST /api/v1/remember')){
+                    $peer=$listener.AcceptTcpClient()
+                    $peer.ReceiveTimeout=10000
+                    try{
+                        $stream=$peer.GetStream()
+                        $reader=[IO.StreamReader]::new($stream,[Text.Encoding]::UTF8,$false,1024,$true)
+                        $request=$reader.ReadLine()
+                        if($request -cne "$expected HTTP/1.1"){throw "Unexpected fixture request: $request"}
+                        $length=0
+                        while($header=$reader.ReadLine()){
+                            if($header -match '^Content-Length: (\d+)$'){$length=[int]$Matches[1]}
+                            if($header -match '^Expect: 100-continue$'){
+                                $ack=[Text.Encoding]::ASCII.GetBytes("HTTP/1.1 100 Continue`r`n`r`n")
+                                $stream.Write($ack,0,$ack.Length)
+                            }
+                        }
+                        $status='200 OK'
+                        $json=switch -Wildcard ($expected){
+                            'GET /api/v1/users/me' {'{"id":"ordinary-user","is_superuser":false}'}
+                            'POST /api/v1/remember' {
+                                # The fixture sends an ASCII note, so the byte count is also the char count.
+                                $body=[char[]]::new($length)
+                                if($reader.ReadBlock($body,0,$length) -ne $length){throw 'Incomplete POST body'}
+                                if($original){$status='403 Forbidden'}
+                                else{
+                                    $original=[regex]::Match((-join $body),'(?s)\r\n\r\n(\{"format":"itl-memory-v1".*?)\r\n--itl_').Groups[1].Value
+                                    if(-not $original){throw 'Missing original in multipart body'}
+                                    $status='503 Service Unavailable'
+                                }
+                                '{}'
+                            }
+                            '*?limit=1000' {ConvertTo-Json -InputObject @(@{id=$DataId;name='memory'}) -Compress}
+                            '*/raw' {$original}
+                            'GET /api/v1/datasets/status*' {'{}'}
+                        }
+                        $bytes=[Text.Encoding]::UTF8.GetBytes($json)
+                        $prefix=[Text.Encoding]::ASCII.GetBytes("HTTP/1.1 $status`r`nContent-Type: application/json; charset=utf-8`r`nContent-Length: $($bytes.Length)`r`nConnection: close`r`n`r`n")
+                        $stream.Write($prefix,0,$prefix.Length)
+                        $stream.Write($bytes,0,$bytes.Length)
+                        $expected
+                    }finally{$peer.Dispose()}
+                }
+            }finally{$listener.Stop()}
+        }
+        try{
+            $until=[DateTime]::UtcNow.AddSeconds(10)
+            while(-not (Test-Path -LiteralPath $ready) -and [DateTime]::UtcNow -lt $until){Start-Sleep -Milliseconds 25}
+            Test-Path -LiteralPath $ready | Should -BeTrue
+            $b.provider.url='http://127.0.0.1:'+([IO.File]::ReadAllText($ready))+'/'
+            $b.provider.credentialFile=Join-Path $env:VIBECODING1C_MCP_LOCAL_HOME 'credential.json'
+            Write-Utf8TextAtomic $b.provider.credentialFile '{"apiKey":"fixture"}'
+            $path=Get-ItlMemoryPath binding $b.projectRoot
+            $null=Update-ItlMemoryJson $path {param($old) return $b}
+            $server=Start-MemoryServer $path
+            try{
+                $wire=Invoke-MemoryServerCall $server remember @{data='Fixture fact';dataset_name='project';note_id='no-ack'} -AsEnvelope
+                $wire.result.isError | Should -BeFalse
+                $pending=$wire.result.content[0].text | ConvertFrom-Json
+                $pending.state | Should -BeExactly unconfirmed
+                $pending.pending | Should -BeTrue
+                $pending.noteId | Should -BeExactly 'no-ack'
+                $pending.continuation | Should -Match 'memory_status'
+
+                $status=Invoke-MemoryServerCall $server memory_status @{dataset_name=$pending.datasetName;note_id=$pending.noteId}
+                $status.state | Should -BeExactly durable
+                $status.dataId | Should -BeExactly $dataId
+                $status.note.fact | Should -BeExactly 'Fixture fact'
+                (Invoke-MemoryServerCall $server memory_status @{local_only=$true}).pending.Count | Should -Be 0
+
+                $wire=Invoke-MemoryServerCall $server remember @{data='Denied fact';dataset_name='project';note_id='denied-write'} -AsEnvelope
+                $wire.result.isError | Should -BeTrue
+                $denied=$wire.result.content[0].text | ConvertFrom-Json
+                $denied.state | Should -BeExactly rejected
+                $denied.httpStatus | Should -Be 403
+            }finally{$serverErrors=Stop-MemoryServer $server}
+            $serverErrors | Should -BeNullOrEmpty
+            $job | Wait-Job -Timeout 10 | Should -Not -BeNullOrEmpty
+            $calls=@(Receive-Job $job -ErrorAction Stop)
+            @($calls[0..5] | Where-Object {$_ -ceq 'POST /api/v1/remember'}).Count | Should -Be 1
+        }finally{$job | Stop-Job; $job | Remove-Job -Force}
+    }
+
     It 'extends a previous-workflow binding when the new server starts' {
         # update-workflow may leave the client configuration untouched; the
         # first server of the new workflow then extends the binding itself.

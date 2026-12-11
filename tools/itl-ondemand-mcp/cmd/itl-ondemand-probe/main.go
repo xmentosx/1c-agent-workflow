@@ -296,17 +296,27 @@ func run() error {
 			return fmt.Errorf("could not bind facade session to its runtime state")
 		}
 		initial = append(initial, *item.state)
-		timingsMs["backendOpenAndFirstCallMs"] += time.Since(openStarted).Milliseconds()
+		openMs := time.Since(openStarted).Milliseconds()
+		timingsMs["backendOpenAndFirstCallMs"] += openMs
 		if *vanessaSmoke {
 			if *family != "vanessa-ui" {
 				return fmt.Errorf("--vanessa-ui-smoke requires --family vanessa-ui")
 			}
-			outcome, calls, err := runVanessaSmoke(ctx, item.session, item.state.TestClientPort, *vanessaFeature, *vanessaSecondaryFeature, timingsMs, func(delta int) {
+			instancePrefix := fmt.Sprintf("instance%d.", index+1)
+			timingsMs[instancePrefix+"backendOpenAndFirstCallMs"] = openMs
+			instanceTimings := map[string]int64{}
+			outcome, calls, err := runVanessaSmoke(ctx, item.session, item.state.TestClientPort, *vanessaFeature, *vanessaSecondaryFeature, instanceTimings, func(delta int) {
 				connectedTestClients += delta
 				observeConcurrency()
 			})
 			if err != nil {
 				return err
+			}
+			for phase, elapsedMs := range instanceTimings {
+				timingsMs[instancePrefix+phase] = elapsedMs
+			}
+			for _, phase := range []string{"fileAuthoringAndScenariosMs", "testClientConnectMs"} {
+				timingsMs[phase] += instanceTimings[phase]
 			}
 			if err := validateVanessaScenarioEvidence(*projectRoot, item.state.InstanceID, *vanessaFeature, *vanessaSecondaryFeature); err != nil {
 				return err
@@ -808,7 +818,9 @@ func runVanessaSmoke(ctx context.Context, session *mcp.ClientSession, testClient
 		{name: "get_vanessa_automation_state", arguments: map[string]any{}, proof: "get_vanessa_automation_state:selected"},
 		{name: "get_test_results", arguments: map[string]any{}, proof: "get_test_results:selected"},
 	} {
+		callStarted := time.Now()
 		result, err := callInnerTool(ctx, session, call.name, call.arguments)
+		timingsMs["fileAuthoring."+call.proof] = time.Since(callStarted).Milliseconds()
 		if err != nil {
 			return "", nil, fmt.Errorf("Vanessa file smoke %s: %w", call.name, err)
 		}

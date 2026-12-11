@@ -9,6 +9,170 @@
     }
 }
 
+Describe 'Lifecycle merges after a confirmed repository transfer' {
+    BeforeAll {
+        function Set-TransferMergeModule {
+            param([string]$Path, [string]$Value)
+            $file = Join-Path $script:ProjectRoot $Path
+            [void][IO.Directory]::CreateDirectory((Split-Path -Parent $file))
+            [IO.File]::WriteAllText($file, "Function Sample()`r`n    Return $Value;`r`nEndFunction`r`n", [Text.UTF8Encoding]::new($true))
+            Invoke-Git @('--literal-pathspecs', 'add', '--', $Path)
+        }
+
+        function Start-TransferFixtureMerge {
+            Set-PendingDevBranchMergeTransaction -State $script:TransferMergeState -Operation refresh-dev-branch -Branch itldev/test -BranchCommit $branchCommit -TargetCommit $targetCommit -Stage prepared
+            try { Invoke-Git @('merge', '--no-ff', '--no-commit', $targetCommit) *> $null }
+            catch { if (-not (Test-GitMergeInProgress)) { throw } }
+        }
+    }
+
+    BeforeEach {
+        $root = Join-Path $TestDrive ('Перенос с пробелом ' + [guid]::NewGuid().ToString('N'))
+        [void][IO.Directory]::CreateDirectory($root)
+        . $script:PreservationHelper -ProjectRoot $root -Action help *> $null
+        $DevBranchName = 'test'
+        $module = 'src/cf/CommonModules/Модуль с пробелом/Ext/Module.bsl'
+        $excluded = 'src/cf/CommonModules/Не перенесён/Ext/Module.bsl'
+        Invoke-Git @('init', '--initial-branch=master') *> $null
+        Invoke-Git @('config', 'user.name', 'Merge Fixture')
+        Invoke-Git @('config', 'user.email', 'fixture@example.invalid')
+        Invoke-Git @('config', 'commit.gpgsign', 'false')
+        Invoke-Git @('config', 'core.autocrlf', 'false')
+        [IO.File]::WriteAllText((Join-Path $root '.gitattributes'), "src/cf/** -text`n")
+        Invoke-Git @('add', '.gitattributes')
+        Set-TransferMergeModule $module 0
+        Set-TransferMergeModule $excluded 0
+        Invoke-Git @('commit', '-qm', 'base')
+        $base = Get-CurrentCommit
+        Invoke-Git @('switch', '-qc', 'itldev/test')
+        Set-TransferMergeModule $module 1
+        Set-TransferMergeModule $excluded 1
+        Invoke-Git @('commit', '-qm', 'approved source')
+        $transferred = Get-CurrentCommit
+        Set-TransferMergeModule $module 2
+        Set-TransferMergeModule $excluded 2
+        Invoke-Git @('commit', '-qm', 'subsequent edit')
+        $branchCommit = Get-CurrentCommit
+        Invoke-Git @('switch', '-q', 'master')
+        Invoke-Git @('--literal-pathspecs', 'restore', "--source=$transferred", '--worktree', '--staged', '--', $module)
+        Invoke-Git @('commit', '-qm', 'capture deposited configuration')
+        $capture = Get-CurrentCommit
+        Set-TransferMergeModule 'src/cf/CommonModules/Только master/Ext/Module.bsl' 3
+        Invoke-Git @('commit', '-qm', 'independent repository version')
+        $targetCommit = Get-CurrentCommit
+        Invoke-Git @('switch', '-q', 'itldev/test')
+
+        $script:TransferMergeState = [pscustomobject]@{
+            devBranch='itldev/test'; devBranchName='test'; safeDevBranchName='test'
+            repositoryTransfer=[pscustomobject]@{
+                stage='completed'; head=$transferred; masterCommit=$capture; committedVersion=8973
+                exportPath=(Join-Path $root 'src\cf'); loadPaths=@((Join-Path $root $module))
+            }
+        }
+        Mock Read-DevBranchState { $script:TransferMergeState }
+        Mock Update-DevBranchState {
+            param($State, $Updates)
+            foreach ($key in $Updates.Keys) { $script:TransferMergeState | Add-Member -NotePropertyName $key -NotePropertyValue $Updates[$key] -Force }
+        }
+        Mock Assert-OneCConfigurationSourceIntegrity {}
+        Mock Sync-AiRules1cManagedIgnoredFilesFromMain {}
+        Mock Restart-Agent1cAfterDevBranchMerge { throw 'FIXTURE_HELPER_RESTART_AFTER_COMMIT' }
+        Mock Set-RunFailureContext {}
+    }
+
+    It 'finishes a refresh on the real Git graph using only the proven file from a legacy transfer record' {
+        (Get-GitOutput @('merge-base', $branchCommit, $targetCommit)).Trim() | Should -BeExactly $base
+        Start-TransferFixtureMerge
+        @(Get-DevBranchMergeUnmergedPaths) | Should -Be @($module)
+        Invoke-Git @('merge', '--abort')
+
+        { Invoke-NewDevBranchLifecycleMerge -State $script:TransferMergeState -Operation refresh-dev-branch -TargetCommit $targetCommit -ConflictStage merge-conflicts } |
+            Should -Throw '*FIXTURE_HELPER_RESTART_AFTER_COMMIT*'
+        $result = Get-CurrentCommit
+        Test-GitCommitHasExactMergeParents -Commit $result -FirstParent $branchCommit -SecondParent $targetCommit | Should -BeTrue
+        foreach ($path in @($module, $excluded)) {
+            (Get-GitOutput @('rev-parse', "HEAD:$path")).Trim() | Should -BeExactly (Get-GitOutput @('rev-parse', "$($branchCommit):$path")).Trim()
+        }
+        $masterOnly = 'src/cf/CommonModules/Только master/Ext/Module.bsl'
+        (Get-GitOutput @('rev-parse', "HEAD:$masterOnly")).Trim() | Should -BeExactly (Get-GitOutput @('rev-parse', "$($targetCommit):$masterOnly")).Trim()
+        (Get-GitOutput @('hash-object', '--no-filters', '--', $module)).Trim() | Should -BeExactly (Get-GitOutput @('rev-parse', "HEAD:$module")).Trim()
+        $script:TransferMergeState.pendingMergeStage | Should -BeExactly merged
+    }
+
+    It 'keeps a real conflict on an unapproved path even when its intermediate bytes match' {
+        Invoke-Git @('switch', '-q', 'master')
+        Set-TransferMergeModule $excluded 1
+        Invoke-Git @('commit', '-qm', 'independent edit with coincidentally matching content')
+        $targetCommit = Get-CurrentCommit
+        Invoke-Git @('switch', '-q', 'itldev/test')
+        { Invoke-NewDevBranchLifecycleMerge -State $script:TransferMergeState -Operation refresh-dev-branch -TargetCommit $targetCommit -ConflictStage merge-conflicts } |
+            Should -Throw '*LIFECYCLE_MERGE_CONFLICT*'
+        @(Get-DevBranchMergeUnmergedPaths) | Should -Be @($excluded)
+        (Get-GitOutput @('rev-parse', ":$module")).Trim() | Should -BeExactly (Get-GitOutput @('rev-parse', "$($branchCommit):$module")).Trim()
+
+        Set-TransferMergeModule $excluded '2 + 1'
+        { Resume-DevBranchLifecycleMergeIfPresent -State $script:TransferMergeState -Operation refresh-dev-branch -ConflictStage merge-conflicts } |
+            Should -Throw '*FIXTURE_HELPER_RESTART_AFTER_COMMIT*'
+        Test-GitCommitHasExactMergeParents -Commit (Get-CurrentCommit) -FirstParent $branchCommit -SecondParent $targetCommit | Should -BeTrue
+    }
+
+    It 'leaves the normal conflict when proof is inapplicable because of <caseName>' -ForEach @(
+        @{caseName='a newer master edit'}, @{caseName='an expired commit'}, @{caseName='a path outside the export'},
+        @{caseName='a changed file mode'}, @{caseName='a missing AUTO_MERGE'}
+    ) {
+        switch ($caseName) {
+            'a newer master edit' {
+                Invoke-Git @('switch', '-q', 'master')
+                Set-TransferMergeModule $module 4
+                Invoke-Git @('commit', '-qm', 'later master edit')
+                $targetCommit = Get-CurrentCommit
+                Invoke-Git @('switch', '-q', 'itldev/test')
+            }
+            'an expired commit' { $script:TransferMergeState.repositoryTransfer.masterCommit = 'f' * 40 }
+            'a path outside the export' { $script:TransferMergeState.repositoryTransfer.loadPaths = @((Join-Path $root 'elsewhere\Module.bsl')) }
+            'a changed file mode' {
+                Invoke-Git @('--literal-pathspecs', 'update-index', '--chmod=+x', '--', $module)
+                Invoke-Git @('commit', '-qm', 'branch changes file mode')
+                $branchCommit = Get-CurrentCommit
+            }
+        }
+        Start-TransferFixtureMerge
+        if ($caseName -eq 'a missing AUTO_MERGE') { Invoke-Git @('update-ref', '-d', 'AUTO_MERGE') }
+        { Resume-DevBranchLifecycleMergeIfPresent -State $script:TransferMergeState -Operation refresh-dev-branch -ConflictStage merge-conflicts } |
+            Should -Throw '*LIFECYCLE_MERGE_CONFLICT*'
+        @(Get-DevBranchMergeUnmergedPaths) | Should -Be @($module)
+        (Get-CurrentCommit) | Should -BeExactly $branchCommit
+    }
+
+    It 'resumes a merge with a <location> resolution' -ForEach @(
+        @{location='untouched'}, @{location='worktree'}, @{location='index'}, @{location='index with lost branch edit'}
+    ) {
+        Start-TransferFixtureMerge
+        if ($location -eq 'worktree') {
+            $fullPath = Join-Path $root $module
+            [IO.File]::AppendAllText($fullPath, "// manual`r`n", [Text.UTF8Encoding]::new($false))
+            $manual = (Get-GitOutput @('hash-object', '--no-filters', '--', $module)).Trim()
+            { Resume-DevBranchLifecycleMergeIfPresent -State $script:TransferMergeState -Operation refresh-dev-branch -ConflictStage merge-conflicts } |
+                Should -Throw '*LIFECYCLE_MERGE_CONFLICT*'
+            (Get-GitOutput @('hash-object', '--no-filters', '--', $module)).Trim() | Should -BeExactly $manual
+            return
+        }
+        if ($location -eq 'index with lost branch edit') {
+            Invoke-Git @('--literal-pathspecs', 'restore', "--source=$targetCommit", '--staged', '--worktree', '--', $module)
+            { Resume-DevBranchLifecycleMergeIfPresent -State $script:TransferMergeState -Operation refresh-dev-branch -ConflictStage merge-conflicts } |
+                Should -Throw '*LIFECYCLE_MERGE_PRESERVATION_REVIEW_REQUIRED*'
+            (Get-CurrentCommit) | Should -BeExactly $branchCommit
+            return
+        }
+        if ($location -eq 'index') { Set-TransferMergeModule $module '2 + 10' }
+        $expected = (Get-GitOutput @('hash-object', '--no-filters', '--', $module)).Trim()
+        if ($location -eq 'untouched') { $expected = (Get-GitOutput @('rev-parse', "$($branchCommit):$module")).Trim() }
+        { Resume-DevBranchLifecycleMergeIfPresent -State $script:TransferMergeState -Operation refresh-dev-branch -ConflictStage merge-conflicts } |
+            Should -Throw '*FIXTURE_HELPER_RESTART_AFTER_COMMIT*'
+        (Get-GitOutput @('rev-parse', "HEAD:$module")).Trim() | Should -BeExactly $expected
+    }
+}
+
 Describe 'Three-way merge preservation evidence' {
     BeforeEach {
         $root = Join-Path $TestDrive ('Слияние с пробелом ' + [guid]::NewGuid().ToString('N'))

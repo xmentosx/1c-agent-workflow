@@ -574,8 +574,13 @@ Describe "Vanessa readiness reconciliation" {
         Mock Install-VanessaMcp {}
     }
 
-    It "does not reinstall healthy runtime" {
-        Ensure-VanessaMcpInstalled $script:state | Out-Null
+    It "returns the qualified service base without reinstalling healthy runtime" {
+        $manager = $null
+        $state = Ensure-VanessaMcpInstalled $script:state -PreparedServiceInfoBase ([ref]$manager)
+        $state.devBranchName | Should -Be 'branch'
+        $manager.path | Should -Be 'service'
+        $manager.user | Should -Be 'service-user'
+        Should -Invoke Ensure-VanessaServiceInfoBase -Times 1 -Exactly
         Should -Invoke Install-VanessaMcp -Times 0 -Exactly
         Should -Invoke Get-ToolingRuntimeExtensions -Times 2 -Exactly
     }

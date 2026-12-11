@@ -2845,6 +2845,17 @@ function Switch-ItlClient {
 
     Assert-MasterWorktreeContext -Operation "itl-switch-client"
     Assert-WorkflowTrackedGitClean
+    if ((Get-ConfigValue -Path productProject -Default $null) -and $null -eq (Get-Variable -Name ItlMcpRegistryOperation -Scope Script -ErrorAction SilentlyContinue)) {
+        # The catalog owns its role entries for every client. Pin its context
+        # once for all nested reconciles and writes; an applied revision is
+        # reused without a refresh.
+        Invoke-Vibecoding1cMcpRegistryOperation {
+            . Import-ItlProductProject
+            $null = Get-ItlProductProjectSetupContext
+            Switch-ItlClient -Client $Client -Mode $Mode
+        }
+        return
+    }
     if ($Mode -eq 'reconcile') {
         $desiredClients = @(Get-AgentTargets)
         Update-AiRules1c

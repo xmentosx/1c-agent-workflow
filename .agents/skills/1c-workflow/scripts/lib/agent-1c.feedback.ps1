@@ -130,7 +130,8 @@ function Get-ItlFeedbackReport {
         $fix = $fixes[$key]
         $generation = if ($fix) { $fix.generation } else { 0 }
         $declared = Get-ItlIncidentValue $inputReport incidentGeneration
-        if ($null -eq $declared -or [string]$declared -cne [string]$generation) { throw 'feedback:handoff-build-generation-mismatch' }
+        if ($null -eq $declared) { throw 'feedback:handoff-generation-required' }
+        if ([string]$declared -cne [string]$generation) { throw 'feedback:handoff-build-generation-mismatch' }
         $report = [ordered]@{ code=$code; component=$component; report=$file.Name; ref=[string]$build.ref; commit=[string]$build.commit }
         foreach ($name in @('client','symptom','steps','expected','actual','workaround')) {
             $report[$name] = Get-ItlIncidentValue $inputReport $name ''
@@ -458,6 +459,15 @@ function Invoke-ItlFeedback {
     $envRows = @(Get-ItlFeedbackEnv $Context)
     if ($Action -notin @('Confirm','Pending')) { Assert-ItlFeedbackLocalPermission $envRows }
     $data = if ($DataPath) { Read-ItlFeedbackJson $DataPath }
+    if ($Action -eq 'Prepare' -and -not (Get-ItlIncidentValue $data capabilities) -and
+        (Get-ItlIncidentValue $data enabled) -is [bool]) {
+        return @{
+            status = 'local-only'
+            reason = 'capabilities-data-shape'
+            reportPath = $ReportPath
+            continuation = 'Put the exact workflow_feedback capabilities response under the capabilities key, preserve suggestion if present, and repeat Prepare with the corrected DataPath.'
+        }
+    }
     if (-not [IO.Directory]::Exists($Context.store)) {
         if ($Action -eq 'Pending') {
             Assert-ItlFeedbackLocalPermission $envRows
