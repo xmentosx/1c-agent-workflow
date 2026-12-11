@@ -336,6 +336,44 @@ Describe 'PM5 GitLab workspace' {
         Should -Invoke Invoke-WebRequest -Times 1 -Exactly -ParameterFilter { $Uri -like '*/17/artifact/local-update-17/configuration.cf' }
     }
 
+    It 'rejects publication without a chosen build or with an unrelated accepted deployment' {
+        $jenkinsfile = Read-Utf8Text (Join-Path $repository 'scripts/pm5-workspace/Jenkinsfile.local-update')
+        $publish = [scriptblock]::Create(($jenkinsfile -split "'''")[1])
+        $candidateReport = [pscustomobject]@{
+            status='passed'; reportBuild=17; cfBuild=16; cfBytes=1024; node='testserv02_s1'; platform='8.3.27.2342'
+            commit=('a'*40); sourceTree=('b'*40); workflowCommit=('c'*40); cfSha256=('d'*64)
+        }
+        $deploymentReport = [pscustomobject]@{
+            status='passed'; build='19'; sourceCommit=$candidateReport.commit; sourceTree=$candidateReport.sourceTree
+            appliedVersion='5.0.3.97'; platform=$candidateReport.platform; node=$candidateReport.node
+            workflowCommit=$candidateReport.workflowCommit; cfSha256=('e'*64); nativeReleased=$true
+            deployment=@{main='passed';deferred='passed'}; xunit=@{accepted=$true}
+        }
+        Mock Invoke-RestMethod {
+            if ($Uri -like '*/api/json?*') { return [pscustomobject]@{building=$false;result='SUCCESS'} }
+            if ($Uri -like '*/17/artifact/pm5-pilot-candidate-17.json') { return $candidateReport }
+            if ($Uri -like '*/19/artifact/pilot-server-deployment-19.json') { return $deploymentReport }
+            throw ('Unexpected Jenkins URL: ' + $Uri)
+        }
+        $priorVerified,$priorDeployment,$priorNode = $env:VERIFIED_BUILD,$env:ACCEPTED_DEPLOYMENT,$env:NODE_NAME
+        try {
+            $env:VERIFIED_BUILD = $null
+            $env:ACCEPTED_DEPLOYMENT = $null
+            { & $publish } | Should -Throw '*Enter the two completed Jenkins build numbers*'
+            Should -Invoke Invoke-RestMethod -Times 0 -Exactly
+
+            $env:VERIFIED_BUILD = '17'
+            $env:ACCEPTED_DEPLOYMENT = '19'
+            $env:NODE_NAME = $candidateReport.node
+            { & $publish } | Should -Throw '*verified candidate and the accepted deployment differ*'
+            Should -Invoke Invoke-RestMethod -Times 1 -Exactly -ParameterFilter { $Uri -like '*/19/artifact/pilot-server-deployment-19.json' }
+        } finally {
+            $env:VERIFIED_BUILD = $priorVerified
+            $env:ACCEPTED_DEPLOYMENT = $priorDeployment
+            $env:NODE_NAME = $priorNode
+        }
+    }
+
     It 'keeps the existing database and proceeds after its session lock has been released' {
         $base = Join-Path $TestDrive 'Занятая база аналитика'
         [void][IO.Directory]::CreateDirectory($base)
