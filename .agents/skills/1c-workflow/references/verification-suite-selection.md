@@ -159,6 +159,26 @@ explicit cadence and cannot remain in an acceptance file. New work must create
 or choose the narrow file first; never append a scenario to a convenient large
 feature and classify the whole file.
 
+## Retaining a behavior
+
+Before adding steps, name the regression and check whether this scenario
+must expose it on the same future edits. Keep state transitions together
+when their order is the contract. Separate unrelated outcomes even if they
+reuse setup. Prefer stable selectors. Retain required UI behavior (including
+permissions, defaults and required wording). Incidental formatting usually
+needs only current observation.
+
+Separate files **and suites** when ownership, cadence or retry must differ.
+Flat scenarios give separate JUnit cases. Only a whole suite earns a receipt
+and qualifies for independent continuation under the conditions above.
+Review `SUITE_SCENARIO_LONG` (over 30 body steps) and
+`SUITE_INLINE_BSL_LARGE` (over 100 nonblank lines in one recognized code block)
+during change preview or explicit classification. They sample changed
+acceptance scenarios when a comparison is available. Neither requires a split,
+alters selection nor blocks acceptance. See [shared setup](vanessa-recipes.md#shared-setup).
+
+## Classification after refresh
+
 After refresh, the helper inventories current branch files into ignored local
 state under `.agent-1c/verification-selection/inventory.json`. This deterministic
 file and catalog analysis does not run Vanessa or infer semantics. If tests exist

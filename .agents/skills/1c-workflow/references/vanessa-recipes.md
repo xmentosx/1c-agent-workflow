@@ -3,6 +3,28 @@
 > Read only the recipe selected by `vanessa-tests.md`. Companion files live in
 > `assets/vanessa-authoring-examples`; they are examples, not a runnable suite.
 
+## Shared setup
+
+For two independent checks, put reusable steps in a `Libraries` feature
+marked `@ExportScenarios`. Adapt these example calls to the project's vocabulary.
+
+```gherkin
+Сценарий: Проверка доступа
+    Дано подготовлен план с маркером "access"
+
+Сценарий: Запись изменений
+    Дано подготовлен план с маркером "save"
+    И подготовлена публикация плана с маркером "save"
+```
+
+Each scenario then performs and checks its own action. The first library
+step restores interrupted setup for its marker, creates just the required
+records and exposes a stable key. Resolve that key again in the publication
+step. Local BSL variables end with their block. Repeating a library call
+executes it again. Keep cleanup scoped to owned records. For global settings
+preserve the original value across interruptions and verify restoration
+before claiming independence. Try both orders and interrupt setup once.
+
 ## Contract
 
 Choose one recipe by the behavior to prove. Before copying a `@template` file,

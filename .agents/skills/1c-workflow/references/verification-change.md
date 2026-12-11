@@ -24,6 +24,15 @@ You choose the proof; the helper runs exactly what the plan selects. Helper prop
 - When no runtime observation is needed (a comment, a message text), give the path a one-off check with `admissibleProof: ["loaded-target"]` and say why. The check's own load, Enterprise update and event-log evidence prove it; `begin-one-off-proof` is not used for it.
 - A full acceptance run on request: list every acceptance suite as `run`.
 
+Read `draftHints` alongside the draft. It samples matching paths and effective
+input patterns (including the test itself), changed features, expected results
+and mandatory reasons. Consult the indicated catalog for full details. Counts
+do not establish impact. In a shared module, changing save success handling
+calls for the retained save test. For a separate rounding fix, justify
+`unaffected` for that test when allowed and cover the calculation with the
+appropriate unit group. When the expected result concerns visible UI, obtain
+a client observation even for a text change.
+
 The rest of this section and the next one explain the record and how to choose checks for uncovered paths.
 
 Use the existing helper action `begin-verification-change` without an evidence

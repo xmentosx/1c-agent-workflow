@@ -7,6 +7,26 @@ Describe "Branch-first verification suite selection" {
         $HelperPath = Join-Path $RepoRoot ".agents\skills\1c-workflow\scripts\agent-1c.ps1"
     }
 
+    It 'counts only executable scenario steps and recognizes multiline BSL at <steps>/<lines>' -TestCases @(
+        @{steps=30;lines=100},@{steps=31;lines=100},@{steps=30;lines=101},@{steps=31;lines=101}
+    ) {
+        $file = Join-Path $TestDrive 'Сценарий с пробелом.feature'
+        $body = @('Функционал: Пример','Контекст:','Дано подключение','Структура сценария: Пример',
+            'И я выполняю код встроенного языка на сервере (Расширение)','"""') +
+            (@('Если проверка Тогда') * $lines) + @('','"""','# Then comment','| Then fake |') +
+            (@('Then check') * ($steps-1)) + @('Примеры:','| test |','| 1 |','| 2 |')
+        [IO.File]::WriteAllLines($file,[string[]]$body,[Text.UTF8Encoding]::new($true))
+        $result = & {
+            . $ModulePath
+            . (Join-Path (Split-Path -Parent $ModulePath) 'agent-1c.vanessa.ps1')
+            $scenario = @(Get-VanessaFeatureScenarioDefinitions -FeatureFiles @($file))[0]
+            $scenario.steps[0] | Should -Be 'Дано подключение'
+            Get-VerificationScenarioAdvice -Scenario $scenario
+        }
+        ($result -join ' ') -match 'SUITE_SCENARIO_LONG' | Should -Be ($steps -gt 30)
+        ($result -join ' ') -match 'SUITE_INLINE_BSL_LARGE' | Should -Be ($lines -gt 100)
+    }
+
     It "requires classification instead of running every feature when no catalog exists" {
         $tempRoot = Join-Path ([IO.Path]::GetTempPath()) ("itl-selection-legacy-" + [guid]::NewGuid().ToString("N"))
         try {

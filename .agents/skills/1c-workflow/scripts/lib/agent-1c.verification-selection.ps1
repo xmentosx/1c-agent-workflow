@@ -2291,6 +2291,61 @@ function Assert-VerificationClassificationReady {
     return $inventory
 }
 
+function Get-VerificationScenarioAdvice {
+    # Never use the raw steps count: it includes background, comments, tables and multiline arguments.
+    param([object]$Scenario)
+    $steps = 0; $inside = $false; $bsl = $false; $lines = 0; $largest = 0
+    for ($i = $Scenario.backgroundStepCount; $i -lt $Scenario.steps.Count; $i++) {
+        $line = $Scenario.steps[$i].Trim()
+        if ($line -match '^"""') {
+            if ($inside -and $bsl) { $largest = [Math]::Max($largest, $lines) }
+            $inside = -not $inside
+            $lines = 0
+            continue
+        }
+        if ($inside) { if ($line) { $lines++ }; continue }
+        if ($line -match '^(?:Дано|Допустим|Пусть|Когда|Тогда|И|А|Но|Если|ИначеЕсли|Иначе|Затем|К тому же|Given|When|Then|And|But|If|ElseIf|Else)\s+') {
+            $steps++
+            $bsl = $line -match '(?:выполняю код встроенного языка|execute (?:the )?(?:built-in language|bsl) code)'
+        }
+    }
+    if ($steps -gt 30) { "SUITE_SCENARIO_LONG ($steps steps): split independent outcomes" }
+    if ($largest -gt 100) { "SUITE_INLINE_BSL_LARGE ($largest lines): consider reusable setup in Libraries" }
+}
+
+function Get-VerificationAuthoringAdvice {
+    param([object]$Catalog, [string[]]$ChangedPaths, [string]$BaseTree)
+
+    if (-not $BaseTree -or -not $ChangedPaths) { return }
+    $reported = 0
+    foreach ($entry in $Catalog.assignments) {
+        if ($entry.purpose -ne 'acceptance' -or $entry.path -cnotin $ChangedPaths) { continue }
+        $file = Resolve-ProjectPath $entry.path
+        $candidates = @(foreach ($scenario in @(Get-VanessaFeatureScenarioDefinitions -FeatureFiles @($file))) {
+            $hints = @(Get-VerificationScenarioAdvice -Scenario $scenario)
+            if ($hints.Count) { [pscustomobject]@{ scenario = $scenario; hints = $hints } }
+        })
+        if (-not $candidates.Count) { continue }
+        # Only read the base for a file with a potential warning. A new file has no old scenarios.
+        $old = Get-GitBlobTextAtCommit -Commit $BaseTree -RepoPath $entry.path
+        $known = @(if ($old) {
+            $source = @{ $file = ($old -split '\r?\n') }
+            foreach ($prior in @(Get-VanessaFeatureScenarioDefinitions -FeatureFiles @($file) -SourceLines $source)) {
+                Get-VerificationScenarioFingerprint -Scenario $prior
+            }
+        })
+        foreach ($candidate in $candidates) {
+            $scenario = $candidate.scenario
+            if ($known.Count -and (Get-VerificationScenarioFingerprint -Scenario $scenario) -in $known) { continue }
+            if ($reported -ge 5) { 'More authoring hints omitted. Review the remaining changed acceptance files.'; return }
+            $path = $entry.path -replace '[\x00-\x1f\x7f]', '?'
+            if ($path.Length -gt 240) { $path = '...' + $path.Substring($path.Length - 237) }
+            "${path}:$($scenario.sourceLine) $($candidate.hints -join '; ')"
+            $reported++
+        }
+    }
+}
+
 function Test-VerificationClassification {
     Set-RunStage -Stage "verification.classification" -Detail "Validating Vanessa and YAxUnit test classification without starting 1C."
     $inventory = Assert-VerificationClassificationReady -Reason "explicit classification validation" -RequireVanessa -RequireYAxUnit
@@ -2303,6 +2358,16 @@ function Test-VerificationClassification {
         verificationClassificationCheckedAt = (Get-Date).ToString("o")
     }
     Write-VerificationClassificationRunUserReport -State $state -Inventory $inventory
+    # Explicit validation only. No advisory changes the persisted inventory or readiness.
+    try {
+        $base = Get-VerificationChangeBaseTree -State $state -Previous (Read-VerificationChange)
+        $features = Get-VanessaVerificationFeaturesPath
+        $delta = @(Get-GitPathList -Arguments @('diff','--name-only','-z','--no-renames',$base,'--',$features))
+        $delta += @(Get-GitPathList -Arguments @('ls-files','--others','--exclude-standard','-z','--',$features))
+        foreach ($tip in @(Get-VerificationAuthoringAdvice -Catalog $inventory -ChangedPaths $delta -BaseTree $base)) {
+            Write-Host "[INFO] $tip"
+        }
+    } catch { Write-Verbose "Authoring hints unavailable: $($_.Exception.Message)" }
     Write-Host "Test classification is complete: Vanessa=$($inventory.featureCount) feature file(s); YAxUnit=$($inventory.yaxunit.moduleCount) module(s)."
     Write-Host "Inventory: $(Get-VerificationClassificationInventoryPath)"
     return $inventory
