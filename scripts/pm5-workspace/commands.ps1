@@ -87,11 +87,16 @@ function Get-Pm5NativeTree {
     param([string]$Root)
     $prefix = [IO.Path]::GetFullPath($Root).TrimEnd('\') + '\'
     $fileHashes = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::OrdinalIgnoreCase)
-    foreach ($file in Get-ChildItem -LiteralPath $Root -File -Recurse -Force) {
-        $relative = $file.FullName.Substring($prefix.Length)
-        if ($relative -ceq 'ConfigDumpInfo.xml') { continue }
-        $fileHashes.Add($relative,(Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash)
-    }
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        foreach ($file in Get-ChildItem -LiteralPath $Root -File -Recurse -Force) {
+            $relative = $file.FullName.Substring($prefix.Length)
+            if ($relative -ceq 'ConfigDumpInfo.xml') { continue }
+            $stream = [IO.File]::OpenRead($file.FullName)
+            try { $fileHashes.Add($relative,[BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-','')) }
+            finally { $stream.Dispose() }
+        }
+    } finally { $sha.Dispose() }
     ,$fileHashes
 }
 
