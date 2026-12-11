@@ -159,9 +159,9 @@ function Assert-Pm5Repository {
 }
 
 function Invoke-Pm5Designer {
-    param([object]$Workspace,[string[]]$Arguments,[string]$Result)
+    param([object]$Workspace,[string[]]$Arguments,[string]$Result,[string]$Password)
     if ($Result) { $Arguments += @('/DumpResult',$Result) }
-    Invoke-Designer -InfoBasePath (Join-Path $Workspace.path 'ib') -InfoBaseKind file -User $Workspace.userName -Password '' -DesignerArgs $Arguments | Out-Null
+    Invoke-Designer -InfoBasePath (Join-Path $Workspace.path 'ib') -InfoBaseKind file -User $Workspace.userName -Password $Password -DesignerArgs $Arguments | Out-Null
     if ($Result -and ((Get-Content -Raw -LiteralPath $Result).Trim() -cne '0')) {
         throw ('Конфигуратор вернул ошибку на шаге ' + $Arguments[0] + '. См. ' + $Result)
     }

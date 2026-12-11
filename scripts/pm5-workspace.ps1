@@ -1,6 +1,6 @@
 ﻿[CmdletBinding()]
 param(
-    [ValidateSet('Gui','List','Status','Setup','Migrate','ReviewMigration','ApplyMigration','Receive','Load','Export','Commit','Push','Diff','Recover','Designer','UiSmoke')]
+    [ValidateSet('Gui','List','Status','Setup','Migrate','ReviewMigration','ApplyMigration','Receive','Load','Export','Commit','Push','Diff','Recover','Designer','UpdateFile','UiSmoke')]
     [string]$WorkspaceAction='Gui',
     [string]$WorkspaceRoot=(Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile)) 'PM5'),
     [string]$WorkspaceId,
@@ -15,7 +15,11 @@ param(
     [string]$PlatformPath='C:\Program Files\1cv8\8.3.27.2342\bin\1cv8.exe',
     [string]$InfoBaseUser='Администратор',
     [string]$Message,
-    [string]$BaselineSha
+    [string]$BaselineSha,
+    [string]$DatabasePath,
+    [string]$ConfigurationPath,
+    [string]$ProgressPath,
+    [switch]$ReadUpdatePassword
 )
 $ErrorActionPreference='Stop'
 if (-not $WorkflowRoot) { $WorkflowRoot = Split-Path -Parent $PSScriptRoot }
@@ -23,6 +27,20 @@ if (-not $WorkflowRoot) { $WorkflowRoot = Split-Path -Parent $PSScriptRoot }
 $OutputEncoding=[Text.UTF8Encoding]::new($false)
 . (Join-Path $PSScriptRoot 'pm5-workspace/commands.ps1')
 . (Join-Path $PSScriptRoot 'pm5-workspace/migration.ps1')
+
+if ($WorkspaceAction -in @('Gui','UiSmoke','UpdateFile')) {
+    . (Join-Path $PSScriptRoot 'pm5-workspace/file-update.ps1')
+}
+if ($WorkspaceAction -eq 'UpdateFile') {
+    $user = if ($PSBoundParameters.ContainsKey('InfoBaseUser')) { $InfoBaseUser } else { '' }
+    $password = if ($ReadUpdatePassword) {
+        [Console]::InputEncoding = [Text.UTF8Encoding]::new($false)
+        [Console]::ReadLine()
+    } else { '' }
+    Invoke-Pm5FileUpdate $DatabasePath $ConfigurationPath $WorkflowRoot $PlatformPath $user $ProgressPath -Password $password |
+        ConvertTo-Json -Compress
+    return
+}
 
 if ($WorkspaceAction -in @('Gui','UiSmoke')) {
     . (Join-Path $PSScriptRoot 'pm5-workspace/window.ps1')
