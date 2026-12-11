@@ -239,6 +239,90 @@ function Get-RepositoryTransferRecord {
     return $record
 }
 
+function Get-RepositoryTransferMergeTreeFiles {
+    param([string]$Tree, [string[]]$Paths)
+
+    $files = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
+    foreach ($entry in @(Get-WorkflowGitLiteralPathRecords -Arguments @('--literal-pathspecs', 'ls-tree', '-z', $Tree) -LiteralPaths $Paths)) {
+        if ($entry -cmatch '^100644 blob ([a-f0-9]{40,64})\t(.*)$') {
+            $files[$Matches[2]] = $Matches[1]
+        }
+    }
+    return ,$files
+}
+
+function Get-RepositoryTransferMergeProof {
+    param([object]$State, [string]$BranchCommit, [string]$TargetCommit)
+
+    $proof = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
+    $record = Get-RepositoryTransferRecord -State $State
+    if ((Get-RepositoryTransferValue $record stage) -cnotin @('master-updated', 'completed') -or
+        [string](Get-RepositoryTransferValue $record committedVersion) -cnotmatch '^[1-9][0-9]*$') { return ,$proof }
+
+    $transferred = [string](Get-RepositoryTransferValue $record head)
+    $capture = [string](Get-RepositoryTransferValue $record masterCommit)
+    foreach ($commit in @($transferred, $capture)) {
+        if ($commit -cnotmatch '^(?:[a-f0-9]{40}|[a-f0-9]{64})$' -or
+            -not (Test-GitCommitExists $commit)) { return ,$proof }
+    }
+    if (-not (Test-GitCommitIsAncestor -Ancestor $transferred -Descendant $BranchCommit) -or
+        -not (Test-GitCommitIsAncestor -Ancestor $capture -Descendant $TargetCommit) -or
+        (Test-GitCommitIsAncestor -Ancestor $capture -Descendant $BranchCommit)) { return ,$proof }
+
+    $export = Get-ExportPath
+    $expectedRoot = [IO.Path]::GetFullPath((Join-Path $script:ProjectRoot $export))
+    $recordedRoot = [string](Get-RepositoryTransferValue $record exportPath)
+    if ($recordedRoot -ine $expectedRoot) { return ,$proof }
+
+    $prefix = $expectedRoot + [IO.Path]::DirectorySeparatorChar
+    $paths = @(foreach ($path in @(Get-RepositoryTransferValue $record loadPaths @())) {
+        if ($path -isnot [string] -or -not $path.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) { continue }
+        try { $fullPath = [IO.Path]::GetFullPath($path) } catch { continue }
+        if (-not $fullPath.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) { continue }
+        $relative = $fullPath.Substring($prefix.Length).Replace('\', '/')
+        $repoPath = "$export/$relative"
+        if ($relative -match '\.(bsl|xml)$' -and (ConvertTo-ConfigLoadRelativePath -RepoPath $repoPath -ExportPath $export)) {
+            $repoPath
+        }
+    })
+    if ($paths.Count -eq 0) { return ,$proof }
+
+    $bases = @(Get-GitOutput @('merge-base', '--all', $BranchCommit, $TargetCommit))
+    if ($bases.Count -ne 1) { return ,$proof }
+    $base = $bases[0].Trim()
+    $trees = @{}
+    foreach ($commit in @($base, $transferred, $capture, $BranchCommit, $TargetCommit) | Select-Object -Unique) {
+        $trees[$commit] = Get-RepositoryTransferMergeTreeFiles -Tree $commit -Paths $paths
+    }
+    foreach ($path in $paths) {
+        $before = $trees[$base][$path]
+        $placed = $trees[$transferred][$path]
+        $branch = $trees[$BranchCommit][$path]
+        if ($before -and $placed -and $branch -and $placed -cne $before -and $branch -cne $placed -and
+            $trees[$capture][$path] -ceq $placed -and $trees[$TargetCommit][$path] -ceq $placed) {
+            $proof[$path] = [pscustomobject]@{ base = $base; baseBlob = $before; branchBlob = $branch; targetBlob = $placed }
+        }
+    }
+    if ($proof.Count -eq 0) { return ,$proof }
+
+    $ids = @($proof.Values | ForEach-Object { $_.baseBlob; $_.branchBlob; $_.targetBlob } | Select-Object -Unique)
+    $blobs = Get-GitBlobBytesBatch -ObjectIds $ids
+    $utf8 = [Text.UTF8Encoding]::new($false, $true)
+    $textIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($id in $ids) {
+        if (-not $blobs.ContainsKey($id) -or [Array]::IndexOf([byte[]]$blobs[$id], [byte]0) -ge 0) { continue }
+        try { [void]$utf8.GetCharCount([byte[]]$blobs[$id]) } catch [Text.DecoderFallbackException] { continue }
+        [void]$textIds.Add($id)
+    }
+    foreach ($path in @($proof.Keys)) {
+        $file = $proof[$path]
+        if (-not ($textIds.Contains($file.baseBlob) -and $textIds.Contains($file.branchBlob) -and $textIds.Contains($file.targetBlob))) {
+            [void]$proof.Remove($path)
+        }
+    }
+    return ,$proof
+}
+
 function Save-RepositoryTransferRecord {
     param([object]$State, [Collections.IDictionary]$Record)
     $Record['updatedAt'] = (Get-Date).ToString('o')
