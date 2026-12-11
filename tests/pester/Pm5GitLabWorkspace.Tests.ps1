@@ -3,6 +3,7 @@
     . (Join-Path $repository 'scripts/pm5-workspace/commands.ps1')
     . (Join-Path $repository 'scripts/pm5-workspace/migration.ps1')
     . (Join-Path $repository 'scripts/pm5-workspace/file-update.ps1')
+    . (Join-Path $repository 'scripts/pm5-workspace/file-update-preferences.ps1')
     . (Join-Path $repository '.agents/skills/1c-workflow/scripts/lib/agent-1c.sessions.ps1')
 }
 
@@ -163,7 +164,7 @@ Describe 'PM5 GitLab workspace' {
         $panel.developmentGroups | Should -Contain 'Обновить рабочую базу'
         $panel.developmentGroups | Should -Contain 'Сохранить свои правки'
         $panel.fileUpdate.action | Should -BeExactly 'Обновить базу'
-        $panel.fileUpdate.actionEnabled | Should -BeFalse
+        $panel.fileUpdate.actionEnabled | Should -Be ([bool]$panel.fileUpdate.selectedPath)
     }
 
 
@@ -256,6 +257,61 @@ Describe 'PM5 GitLab workspace' {
         $bases.Count | Should -Be 1
         $bases[0].name | Should -BeExactly 'Локальная ИБ'
         $bases[0].path | Should -BeExactly $base
+    }
+
+    It 'restores the last manually chosen database and saves a changed selection' {
+        Add-Type -AssemblyName System.Windows.Forms,System.Drawing
+        . (Join-Path $repository 'scripts/pm5-workspace/window.ps1')
+        . (Join-Path $repository 'scripts/pm5-workspace/file-update-window.ps1')
+        $preferences = Join-Path $TestDrive 'Параметры панели'
+        $remembered = Join-Path $TestDrive 'Последняя файловая база'
+        $next = Join-Path $TestDrive 'Другая файловая база'
+        foreach ($folder in $remembered,$next) {
+            [void][IO.Directory]::CreateDirectory($folder)
+            [IO.File]::WriteAllText((Join-Path $folder '1Cv8.1CD'),'fixture')
+        }
+        Mock Get-Pm5RegisteredFileBases { [pscustomobject]@{name='Другая база';path=$next} }
+        $selectionFile = Join-Path $preferences 'last-file-base.txt'
+        Write-Utf8TextAtomic -Path $selectionFile -Value $remembered
+        $form = [Windows.Forms.Form]::new()
+        try {
+            $page = [Windows.Forms.TabPage]::new()
+            $view = New-Pm5FileUpdatePage -Page $page -Owner $form -PreferencesRoot $preferences
+            $view.selectedPath | Should -BeExactly $remembered
+            $view.actionEnabled | Should -BeTrue
+
+            $baseSelector = $page.Controls[0].GetControlFromPosition(0,1).GetControlFromPosition(1,0)
+            $baseSelector.SelectedIndex = 0
+            Read-Utf8Text $selectionFile | Should -BeExactly $next
+            $page.Dispose()
+        } finally { $form.Dispose() }
+    }
+
+    It 'stores an encrypted login per database and replaces it when cleared' {
+        $preferences = Join-Path $TestDrive 'Параметры входа'
+        $first = Join-Path $TestDrive 'Одинаковое имя/База'
+        $second = Join-Path $TestDrive 'Другая папка/База'
+        $secretText = 'Пробный пароль 42!'
+        $secret = ConvertTo-SecureString $secretText -AsPlainText -Force
+        try { Save-Pm5FileUpdateLogin $preferences $first 'Пользователь 1С' $secret }
+        finally { $secret.Dispose() }
+
+        $path = Get-Pm5FileUpdateLoginPath $preferences $first
+        Read-Utf8Text $path | Should -Not -Match ([regex]::Escape($secretText))
+        $login = Read-Pm5FileUpdateLogin $preferences ($first.ToUpperInvariant() + '\')
+        try {
+            $login.user | Should -BeExactly 'Пользователь 1С'
+            [Net.NetworkCredential]::new('', $login.password).Password | Should -BeExactly $secretText
+        } finally { $login.password.Dispose() }
+        (Read-Pm5FileUpdateLogin $preferences $second).user | Should -BeNullOrEmpty
+        (Read-Pm5FileUpdateLogin $preferences $second).password | Should -BeNullOrEmpty
+
+        Save-Pm5FileUpdateLogin $preferences $first 'Пользователь без пароля' $null
+        $login = Read-Pm5FileUpdateLogin $preferences $first
+        $login.user | Should -BeExactly 'Пользователь без пароля'
+        $login.password | Should -BeNullOrEmpty
+        Save-Pm5FileUpdateLogin $preferences $first '' $null
+        (Read-Pm5FileUpdateLogin $preferences $first).user | Should -BeNullOrEmpty
     }
 
     It 'pins a Jenkins build and rejects changed artifact bytes before applying the package' {
