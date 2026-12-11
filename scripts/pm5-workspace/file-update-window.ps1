@@ -1,8 +1,13 @@
 ﻿function New-Pm5FileUpdatePage {
-    param([Windows.Forms.TabPage]$Page,[Windows.Forms.Form]$Owner,[string]$EntryPoint,[string]$RuntimeRoot,[string]$Platform)
-    $state = @{ child=$null; progress=''; backup=''; user=''; password='' }
+    param([Windows.Forms.TabPage]$Page,[Windows.Forms.Form]$Owner,[string]$EntryPoint,[string]$RuntimeRoot,[string]$Platform,
+        [string]$PreferencesRoot = (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'ITL/1C-Panel'))
+    $state = @{ child=$null; progress=''; backup=''; restoring=$false }
+    $lastBasePath = Join-Path $PreferencesRoot 'last-file-base.txt'
     $startChild = ${function:Start-Pm5WorkspaceChild}
     $showLogin = ${function:Show-Pm5FileUpdateLogin}
+    $readLogin = ${function:Read-Pm5FileUpdateLogin}
+    $saveLogin = ${function:Save-Pm5FileUpdateLogin}
+    $saveSelection = ${function:Write-Utf8TextAtomic}
     $layout = [Windows.Forms.TableLayoutPanel]::new()
     $layout.Dock = 'Fill'
     $layout.Padding = [Windows.Forms.Padding]::new(26)
@@ -34,6 +39,7 @@
     $base.Dock = 'Fill'
     $base.DropDownStyle = 'DropDownList'
     $base.DisplayMember = 'name'
+    $base.AccessibleName = 'Файловая база'
     foreach ($item in (Get-Pm5RegisteredFileBases | Sort-Object name)) { $null = $base.Items.Add($item) }
     $browseBase = New-Pm5Button 'Выбрать папку…' 'SelectBase'
     $basePath = [Windows.Forms.TextBox]::new()
@@ -100,15 +106,31 @@
         $browseCf.Visible = $manual
         $cfPath.Visible = $manual
         $update.Enabled = -not $state.child -and $base.SelectedIndex -ge 0 -and (-not $manual -or [bool]$cfPath.Text)
+        $settings.Enabled = -not $state.child -and $base.SelectedIndex -ge 0
         $basePath.Text = if ($base.SelectedItem) { $base.SelectedItem.path } else { '' }
     }.GetNewClosure()
+    $selectBase = {
+        param([string]$Folder)
+        $path = [IO.Path]::GetFullPath($Folder)
+        for ($i = 0; $i -lt $base.Items.Count; $i++) {
+            if ($base.Items[$i].path.TrimEnd([char[]]'\/') -ieq $path.TrimEnd([char[]]'\/')) {
+                $base.SelectedIndex = $i
+                return
+            }
+        }
+        $name = Split-Path $path -Leaf
+        if (-not $name) { $name = $path }
+        $base.SelectedIndex = $base.Items.Add([pscustomobject]@{name=$name;path=$path})
+    }.GetNewClosure()
     $base.Add_SelectedIndexChanged({
-        $state.user = ''
-        $state.password = ''
         $backup.Visible = $false
         $status.Text = if ($base.SelectedIndex -ge 0) { 'Выберите источник обновления или сразу нажмите «Обновить базу».' }
             else { 'Выберите базу из списка 1С или укажите её папку.' }
         & $refresh
+        if ($base.SelectedItem -and -not $state.restoring) {
+            try { & $saveSelection -Path $lastBasePath -Value $base.SelectedItem.path }
+            catch { $status.Text = 'Не удалось запомнить выбранную базу. Обновление по-прежнему доступно.' }
+        }
     }.GetNewClosure())
     $source.Add_SelectedIndexChanged($refresh)
     $browseBase.Add_Click({
@@ -119,7 +141,7 @@
                 $status.Text = 'В этой папке нет 1Cv8.1CD. Выберите папку существующей файловой базы.'
                 return
             }
-            $base.SelectedIndex = $base.Items.Add([pscustomobject]@{name=(Split-Path $dialog.SelectedPath -Leaf);path=$dialog.SelectedPath})
+            & $selectBase $dialog.SelectedPath
         } finally { $dialog.Dispose() }
     }.GetNewClosure())
     $browseCf.Add_Click({
@@ -130,20 +152,37 @@
         } finally { $dialog.Dispose() }
     }.GetNewClosure())
     $settings.Add_LinkClicked({
-        $login = & $showLogin $Owner $state.user
-        if ($login) { $state.user = $login.user; $state.password = $login.password }
+        $selectedPath = $base.SelectedItem.path
+        $saved = $null
+        $login = $null
+        try {
+            $saved = & $readLogin $PreferencesRoot $selectedPath
+            $login = & $showLogin $Owner $saved
+            if ($login) {
+                & $saveLogin $PreferencesRoot $selectedPath $login.user $login.password
+                $status.Text = 'Данные входа для этой базы сохранены.'
+            }
+        } catch { $status.Text = 'Не удалось сохранить данные входа для этой базы. Откройте «Вход в базу…» и повторите.' }
+        finally {
+            if ($saved -and $saved.password) { $saved.password.Dispose() }
+            if ($login -and $login.password) { $login.password.Dispose() }
+        }
     }.GetNewClosure())
     $backup.Add_LinkClicked({
         if ($state.backup) { Start-Process explorer.exe -ArgumentList ('/select,"' + $state.backup + '"') }
     }.GetNewClosure())
     $update.Add_Click({
+        $login = $null
+        $state.progress = ''
         try {
+            $login = & $readLogin $PreferencesRoot $base.SelectedItem.path
+            if ($login.needsReset) { throw 'Сохранённые данные входа недоступны. Откройте «Вход в базу…» и сохраните их заново.' }
             $state.progress = [IO.Path]::GetTempFileName()
-            $parameters = @{ WorkspaceAction='UpdateFile'; DatabasePath=$base.SelectedItem.path; InfoBaseUser=$state.user
+            $parameters = @{ WorkspaceAction='UpdateFile'; DatabasePath=$base.SelectedItem.path; InfoBaseUser=$login.user
                 WorkflowRoot=$RuntimeRoot; PlatformPath=$Platform; ProgressPath=$state.progress }
             if ($source.SelectedIndex -eq 1) { $parameters.ConfigurationPath = $cfPath.Text }
-            $state.child = & $startChild $EntryPoint $parameters -UpdatePassword $state.password
-            $state.password = ''
+            $password = if ($login.password) { [Net.NetworkCredential]::new('', $login.password).Password } else { '' }
+            $state.child = & $startChild $EntryPoint $parameters -UpdatePassword $password
             foreach ($control in $base,$browseBase,$source,$browseCf,$settings,$update) { $control.Enabled = $false }
             $backup.Visible = $false
             $status.Text = 'Подготавливаю обновление…'
@@ -151,6 +190,8 @@
         } catch {
             if ($state.progress) { [IO.File]::Delete($state.progress) }
             $status.Text = $_.Exception.Message
+        } finally {
+            if ($login -and $login.password) { $login.password.Dispose() }
         }
     }.GetNewClosure())
     $timer.Add_Tick({
@@ -187,16 +228,27 @@
         if ($state.child) { $eventArgs.Cancel = $true; $status.Text = 'Дождитесь завершения обновления перед закрытием панели.' }
     }.GetNewClosure())
     $Owner.Add_Disposed({ $timer.Dispose() }.GetNewClosure())
+    if ([IO.File]::Exists($lastBasePath)) {
+        try {
+            $lastFolder = Read-Utf8Text $lastBasePath
+            $state.restoring = $true
+            if ($lastFolder -match '^[a-zA-Z]:[\\/]' -and [IO.File]::Exists((Join-Path $lastFolder '1Cv8.1CD'))) {
+                & $selectBase $lastFolder
+            }
+        } catch { $status.Text = 'Не удалось восстановить выбор. Выберите файловую базу.' }
+        finally { $state.restoring = $false }
+    }
     & $refresh
-    [pscustomobject]@{ sources=@($source.Items); action=$update.Text; actionEnabled=$update.Enabled; registered=$base.Items.Count }
+    [pscustomobject]@{ sources=@($source.Items); action=$update.Text; actionEnabled=$update.Enabled
+        registered=$base.Items.Count; selectedPath=$basePath.Text }
 }
 
 function Show-Pm5FileUpdateLogin {
-    param([Windows.Forms.Form]$Owner,[string]$User)
+    param([Windows.Forms.Form]$Owner,[hashtable]$Login)
     $dialog = [Windows.Forms.Form]::new()
     $dialog.Text = 'Вход в файловую базу'
     $dialog.StartPosition = 'CenterParent'
-    $dialog.ClientSize = [Drawing.Size]::new(450,183)
+    $dialog.ClientSize = [Drawing.Size]::new(450,202)
     $dialog.FormBorderStyle = 'FixedDialog'
     $dialog.MinimizeBox = $false
     $dialog.MaximizeBox = $false
@@ -209,15 +261,17 @@ function Show-Pm5FileUpdateLogin {
     $null = $layout.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Percent',100))
     $dialog.Controls.Add($layout)
     $hint = [Windows.Forms.Label]::new()
-    $hint.Text = 'Оставьте поля пустыми для штатного входа 1С.'
+    $hint.Text = 'Данные сохраняются для выбранной базы. Очистите поля для штатного входа 1С.'
     $hint.AutoSize = $true
+    $hint.MaximumSize = [Drawing.Size]::new(410,0)
     $hint.Margin = [Windows.Forms.Padding]::new(3,3,3,12)
     $layout.Controls.Add($hint,0,0)
     $layout.SetColumnSpan($hint,2)
     $name = [Windows.Forms.TextBox]::new()
-    $name.Text = $User
+    $name.Text = $Login.user
     $password = [Windows.Forms.TextBox]::new()
     $password.UseSystemPasswordChar = $true
+    if ($Login.password) { $password.Text = [Net.NetworkCredential]::new('', $Login.password).Password }
     foreach ($field in @(@('Пользователь 1С',$name,1),@('Пароль',$password,2))) {
         $label = [Windows.Forms.Label]::new()
         $label.AutoSize = $true
@@ -234,12 +288,15 @@ function Show-Pm5FileUpdateLogin {
     $layout.SetColumnSpan($buttons,2)
     $cancel = New-Pm5Button 'Отмена' ''
     $cancel.DialogResult = 'Cancel'
-    $ok = New-Pm5Button 'Применить' ''
+    $ok = New-Pm5Button 'Сохранить' ''
     $ok.DialogResult = 'OK'
     $buttons.Controls.AddRange(@($cancel,$ok))
     $dialog.AcceptButton = $ok
     $dialog.CancelButton = $cancel
     try {
-        if ($dialog.ShowDialog($Owner) -eq 'OK') { @{user=$name.Text.Trim();password=$password.Text} }
+        if ($dialog.ShowDialog($Owner) -eq 'OK') {
+            $secret = if ($password.TextLength) { ConvertTo-SecureString $password.Text -AsPlainText -Force }
+            @{user=$name.Text.Trim();password=$secret}
+        }
     } finally { $dialog.Dispose() }
 }

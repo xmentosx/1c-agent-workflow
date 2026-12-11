@@ -171,6 +171,7 @@ function Show-Pm5WorkspaceWindow {
     $form.ClientSize = [Drawing.Size]::new(980,690)
     $form.MinimumSize = [Drawing.Size]::new(860,640)
     $form.Font = [Drawing.Font]::new('Segoe UI',10)
+    . (Join-Path $PSScriptRoot 'file-update-preferences.ps1')
     . (Join-Path $PSScriptRoot 'file-update-window.ps1')
     $tabs = [Windows.Forms.TabControl]::new()
     $tabs.Dock = 'Fill'
