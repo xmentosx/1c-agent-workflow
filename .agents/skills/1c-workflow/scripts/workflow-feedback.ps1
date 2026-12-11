@@ -24,5 +24,8 @@ try {
     $message = [string]$_.Exception.Message
     $reason = if ($message -cmatch '^feedback:[a-zA-Z0-9.-]+$') { $message.Substring(9) } else { 'local-input-or-storage-error' }
     $result = @{ status = 'local-only'; reason = $reason; receipt = $ReceiptId; reportPath = $ReportPath }
+    if ($reason -eq 'handoff-generation-required') {
+        $result.continuation = 'Add incidentGeneration to the itl-feedback JSON block using the installed known-defects.json generation, then repeat Prepare.'
+    }
 }
 ConvertTo-Json -InputObject $result -Depth 30
