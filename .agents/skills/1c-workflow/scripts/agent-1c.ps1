@@ -503,6 +503,7 @@ $script:ActiveVerificationSelectionPlan = $null
 
 $script:Agent1cScriptRoot = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
 $script:Agent1cLibRoot = Join-Path $script:Agent1cScriptRoot "lib"
+$onDemandPlanOnly = $InternalOnDemandOperation -eq 'execution-plan' -and $Action -eq 'help' -and -not $MemoryAction -and -not $CatalogAction
 $script:Agent1cModuleFiles = @(
     "agent-1c.immutable-download.ps1",
     "agent-1c.core.ps1",
@@ -541,7 +542,19 @@ $script:Agent1cModuleFiles = @(
     "agent-1c.legacy-bridges.ps1",
     "agent-1c.ai-rules-migration.ps1"
 )
+# Plan through the same broker without loading unrelated helper modules.
+$onDemandPlanModules = @(
+    "agent-1c.immutable-download.ps1",
+    "agent-1c.core.ps1",
+    "agent-1c.sessions.ps1",
+    "agent-1c.vanessa.ps1",
+    "agent-1c.roctup-mcp.ps1",
+    "agent-1c.lifecycle.ps1",
+    "agent-1c.ondemand-mcp.ps1",
+    "agent-1c.auxiliary.ps1"
+)
 foreach ($moduleFile in $script:Agent1cModuleFiles) {
+    if ($onDemandPlanOnly -and $moduleFile -notin $onDemandPlanModules) { continue }
     $modulePath = Join-Path $script:Agent1cLibRoot $moduleFile
     if (-not (Test-Path -LiteralPath $modulePath -PathType Leaf)) {
         throw "ITL helper module was not found: $modulePath"
@@ -599,7 +612,8 @@ try {
     # All action preconditions run with the current configuration. Exact
     # database execution is admitted only at the native phase boundary.
     Read-ProjectConfig
-    Initialize-GitIndexLockTracking
+    # The planning broker has no index writer and cannot own an index lock.
+    if (-not $onDemandPlanOnly) { Initialize-GitIndexLockTracking }
     $catalogStartupDisposition = ''
     $initializeProductProjectForAction = {
         if(-not $InternalOnDemandOperation -and -not $CatalogAction -and -not $WorkflowUpdateRecovery -and

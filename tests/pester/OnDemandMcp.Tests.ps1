@@ -1226,9 +1226,12 @@ Describe "ITL on-demand MCP facade" {
                 function Read-ItlOnDemandRuntimeState { $null }
                 function Read-CurrentDevBranchStateForRoctupMcp { [pscustomobject]@{ devBranchInfoBasePath = (Join-Path $root 'База ветки'); infoBaseKind = 'file'; unsafeActionProtectionConfirmed = $true } }
                 function Assert-DevBranchApplicationReady { param($State) $State }
-                function Ensure-VanessaMcpInstalled { param($State) $State }
+                function Ensure-VanessaMcpInstalled {
+                    param($State, $ServiceAdmissionPlan, [ref]$PreparedServiceInfoBase)
+                    $PreparedServiceInfoBase.Value = [pscustomobject]@{ path = $serviceBase; kind = 'file'; user = 'manager'; password = 'пароль-secret' }
+                    $State
+                }
                 function Ensure-ProjectTestsReady { param($State) $State }
-                function Ensure-VanessaServiceInfoBase { [pscustomobject]@{ path = $serviceBase; kind = 'file'; user = 'manager'; password = 'пароль-secret' } }
                 function Ensure-VanessaAutomationReady { [pscustomobject]@{ version = '1.2.3'; epfPath = 'vanessa.epf'; downstreamRevision = 'r1'; archiveSha256 = 'a'; epfSha256 = 'e' } }
                 function Get-ItlOnDemandPortFamily { 'vanessa-mcp' }
                 function Get-ItlOnDemandPortKey { 'vanessa-key' }
@@ -1371,13 +1374,19 @@ Describe "ITL on-demand MCP facade" {
             function Get-ItlOnDemandPortFamily { return "vanessa-mcp" }
             function Get-ItlOnDemandPortKey { return "vanessa-key" }
             function New-ItlManagedPortLeaseToken { return "lease-token" }
-            function Ensure-VanessaMcpInstalled { $script:mcpOrder.Add('vanessa-tooling'); return $state }
+            function Ensure-VanessaMcpInstalled {
+                param($State, $ServiceAdmissionPlan, [ref]$PreparedServiceInfoBase)
+                $script:mcpOrder.Add('vanessa-tooling')
+                $PreparedServiceInfoBase.Value = [pscustomobject]@{ path = 'service-base'; kind = 'file' }
+                return $State
+            }
             function Ensure-ProjectTestsReady {
                 param([object]$State, [switch]$TrustCurrentProof)
                 $script:mcpOrder.Add("project-tests:trust=$([bool]$TrustCurrentProof)")
                 return $State
             }
-            function Ensure-VanessaServiceInfoBase { throw "stop-after-test-preparation" }
+            function Ensure-VanessaServiceInfoBase { throw 'service base must not be ensured twice' }
+            function Ensure-VanessaAutomationReady { throw "stop-after-test-preparation" }
 
             $message = ""
             try {
@@ -1425,8 +1434,12 @@ Describe "ITL on-demand MCP facade" {
                 $script:leaseIndex++
                 return [pscustomobject]@{ port = (48000 + $script:leaseIndex); leaseToken = "lease-token" }
             }
-            function Ensure-VanessaMcpInstalled { return $freshState }
-            function Ensure-VanessaServiceInfoBase { return [pscustomobject]@{ kind = "file"; path = "service-base"; user = "itl_vanessa_service"; password = "" } }
+            function Ensure-VanessaMcpInstalled {
+                param($State, $ServiceAdmissionPlan, [ref]$PreparedServiceInfoBase)
+                $PreparedServiceInfoBase.Value = [pscustomobject]@{ kind = "file"; path = "service-base"; user = "itl_vanessa_service"; password = "" }
+                return $freshState
+            }
+            function Ensure-VanessaServiceInfoBase { throw 'service base must not be ensured twice' }
             function Get-VanessaAutomationState {
                 return [pscustomobject]@{
                     ready = $true
@@ -1464,6 +1477,7 @@ Describe "ITL on-demand MCP facade" {
         }
 
         $result.message | Should -Match "stop-after-runtime-state"
+        $result.state.ownershipMarkers | Should -Contain "service-base"
         $result.state.backendVersion | Should -Match "clientMcp=fresh-client;vaExtension=fresh-va"
         $result.state.clientMcpSafeMode | Should -BeFalse
         $result.state.vaExtensionSafeMode | Should -BeFalse
@@ -2442,6 +2456,43 @@ Describe 'On-demand execution guard plan' {
             }
             Should -Invoke Start-ItlOnDemandBackendInstance -Times 0
         } finally { $env:ITL_EXECUTION_INVOCATION = $savedInvocation }
+    }
+
+    It 'revalidates an exact <Family> plan through the helper entry point' -ForEach @(
+        @{Family = 'roctup'}, @{Family = 'vanessa-ui'}
+    ) {
+        $stateDirectory = Join-Path $root '.agent-1c/dev-branches'
+        New-Item -ItemType Directory -Force -Path $stateDirectory | Out-Null
+        git -C $root init -q -b itldev/test
+        $LASTEXITCODE | Should -Be 0
+        $configuration = @{ auxiliaryContours = @{ fixture = @{ baseMode = 'managed-file' } } }
+        $configuration | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $root '.agent-1c/project.json') -Encoding UTF8
+        $primary | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $stateDirectory 'test.json') -Encoding UTF8
+        $generation = 'c' * 32
+        $invocation = @{ schemaVersion = 2; context = @{ id = 'test' }; plan = @{
+                schemaVersion = 2; family = $Family; projectRoot = $root; auxiliaryContour = 'fixture'
+                python = 'admitted-python.exe'; servicePlan = @{ generation = $generation }
+            } }
+        $previousInvocation = $env:ITL_EXECUTION_INVOCATION
+        try {
+            $env:ITL_EXECUTION_INVOCATION = $invocation | ConvertTo-Json -Depth 6 -Compress
+            $result = & (Join-Path $PSHOME 'powershell.exe') -NoProfile -File $helper -ProjectRoot $root `
+                -InternalOnDemandOperation execution-plan -InternalOnDemandFamily $Family `
+                -InternalOnDemandInstanceId $instanceId -InternalOnDemandAuxiliaryContour fixture
+            $LASTEXITCODE | Should -Be 0
+            $line = $result | Where-Object { $_ -like 'ITL_ONDEMAND_RESULT=*' }
+            $plan = ($line.Substring('ITL_ONDEMAND_RESULT='.Length) | ConvertFrom-Json).executionGuard
+            $plan.python | Should -Be 'admitted-python.exe'
+            $plan.targetBase.path | Should -Match '[\\/]auxiliary[\\/].+[\\/]fixture$'
+            if ($Family -eq 'vanessa-ui') {
+                $plan.bases.path | Should -Contain $primary.devBranchInfoBasePath
+                $plan.servicePlan.generation | Should -Be $generation
+                $plan.bases.path | Should -Contain $plan.servicePlan.path
+            } else {
+                @($plan.bases).Count | Should -Be 1
+            }
+            (Test-Path -LiteralPath (Join-Path $root '.agent-1c/locks/ondemand-start.lock')) | Should -BeFalse
+        } finally { $env:ITL_EXECUTION_INVOCATION = $previousInvocation }
     }
 
     It 'emits the primary CFE failure and Unicode log on the existing broker channel' {

@@ -2181,10 +2181,11 @@ function Start-ItlOnDemandBackendInstanceCore {
             if (-not [bool](Get-StateValue -State $primaryState -Name "unsafeActionProtectionConfirmed" -Default $false)) {
                 throw "ITL_VANESSA_UNSAFE_ACTION_PROTECTION_UNCONFIRMED: run configure-dev-branch-unsafe-action-protection for this worktree."
             }
-            $serviceState = Ensure-VanessaMcpInstalled -State $primaryState -ServiceAdmissionPlan $ServiceAdmissionPlan
-            # The TestClient executes project test-extension code in the primary base.
+            $serviceInfoBase = $null
+            $serviceState = Ensure-VanessaMcpInstalled -State $primaryState -ServiceAdmissionPlan $ServiceAdmissionPlan -PreparedServiceInfoBase ([ref]$serviceInfoBase)
+            # Project test readiness can update the primary base only. Launch
+            # the manager in the same service generation the installer verified.
             if (-not $AuxiliaryContour) { $serviceState = Ensure-ProjectTestsReady -State $serviceState -TrustCurrentProof }
-            $serviceInfoBase = Ensure-VanessaServiceInfoBase -State $serviceState
             $vanessa = Ensure-VanessaAutomationReady
             $range = Get-VanessaMcpPortRange
             $portLease = Resolve-ItlManagedPortLease -Family $portFamily -Key $key -Start $range.start -End $range.end -State $state -Subject "Vanessa on-demand MCP port" -LeaseToken $portLeaseToken

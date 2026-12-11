@@ -454,6 +454,11 @@ func TestRunVanessaSmokeCoversColdHotAndSelectedScenarioPathsBeforeUI(t *testing
 	if outcome != "passed" || strings.Join(authoringCalls, ",") != wantProofs {
 		t.Fatalf("outcome=%q authoringCalls=%#v", outcome, authoringCalls)
 	}
+	for _, proof := range strings.Split(wantProofs, ",") {
+		if duration, ok := timingsMs["fileAuthoring."+proof]; !ok || duration < 0 {
+			t.Fatalf("missing or invalid timing for %s: %v", proof, timingsMs)
+		}
+	}
 	if len(calls) < 21 {
 		t.Fatalf("calls=%#v", calls)
 	}

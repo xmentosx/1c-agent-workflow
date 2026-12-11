@@ -9603,10 +9603,11 @@ function Install-VanessaMcp {
 }
 
 function Ensure-VanessaMcpInstalled {
-    param([object]$State, [object]$ServiceAdmissionPlan = $null)
+    param([object]$State, [object]$ServiceAdmissionPlan = $null, [ref]$PreparedServiceInfoBase)
 
     $State = Ensure-DevBranchToolingGeneration -State $State
     $serviceInfoBase = Ensure-VanessaServiceInfoBase -State $State -AdmissionPlan $ServiceAdmissionPlan
+    if ($null -ne $PreparedServiceInfoBase) { $PreparedServiceInfoBase.Value = $serviceInfoBase }
     $State = Read-DevBranchState -Name (Get-StateValue -State $State -Name "devBranchName" -Default "")
 
     $pinned = @{}
