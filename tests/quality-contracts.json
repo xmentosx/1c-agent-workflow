@@ -136,6 +136,7 @@
       "scripts/build-client-mcp-patched.ps1",
       "scripts/client-mcp-build.ps1",
       "scripts/invoke-release-e2e.ps1",
+      "scripts/invoke-release-prerun.ps1",
       "scripts/release-artifact-paths.ps1",
       "scripts/test-release-readiness.ps1",
       ".agents/skills/1c-workflow/scripts/lib/agent-1c.ondemand-mcp.ps1",
@@ -826,6 +827,7 @@
       "paths": [
         ".agents/skills/1c-workflow/scripts/lib/agent-1c.package-content.ps1",
         "scripts/check.ps1",
+        "scripts/invoke-release-prerun.ps1",
         "scripts/quality-contracts.ps1",
         "scripts/resolve-targeted-tests.ps1",
         "scripts/invoke-pester-*.ps1",

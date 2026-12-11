@@ -68,6 +68,12 @@ done
                 $payload.developPublished | Should -BeTrue
                 $payload.masterReleased | Should -BeTrue
                 $payload.developQualificationCommit | Should -Be $candidate
+                $timing = $payload.qualificationTiming
+                $timing.beforeDevelopGateMs | Should -BeGreaterOrEqual 0
+                $timing.channels.develop.elapsedMs | Should -BeGreaterThan $timing.beforeDevelopGateMs
+                $timing.channels.master.elapsedMs | Should -BeGreaterOrEqual $timing.channels.develop.elapsedMs
+                $timing.operationDurationMs | Should -BeGreaterOrEqual $timing.channels.master.elapsedMs
+                $timing.operationDurationMs | Should -BeGreaterOrEqual $timing.gateDurationMs
                 @((Get-Content -LiteralPath $fixture.modeLog -Encoding UTF8)) | Should -Be @("Develop", "Release")
                 (& git --git-dir=$($fixture.remote) rev-parse refs/heads/develop).Trim() | Should -Be $candidate
                 (& git --git-dir=$($fixture.remote) rev-parse refs/heads/master).Trim() | Should -Be $candidate

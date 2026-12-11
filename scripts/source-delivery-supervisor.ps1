@@ -145,6 +145,7 @@ if ($StatusDetail -ne "Summary" -and $Action -ne "Status") { throw "-StatusDetai
 if ($CleanupChannel -ne "Auto" -and $Action -ne "Cleanup") { throw "-CleanupChannel is valid only with -Action Cleanup." }
 
 $script:ActiveOperation = $null
+$result = $null
 try {
     $queuedBeforeLock = @(if ($Action -eq "PublishDevelop") { Get-QueueEntries })
     if ($Action -in @("Cleanup", "PublishDevelop", "PromoteRelease", "ReleaseMaster")) {
@@ -223,8 +224,8 @@ try {
         "PromoteRelease" { Promote-AccumulatedDevelopToMaster -WithChannelCleanup:(-not $script:DeliveryCustomGateBoundary) }
         "ReleaseMaster" { if ($script:DeliveryCustomGateBoundary) { Release-DevelopToMaster } else { Invoke-ReleaseMasterWithCleanup } }
     }
-    $result | ConvertTo-Json -Depth 16
 } finally {
     Remove-DeliveryPreparedAiRulesWorktree
-    Exit-DeliveryOperation
+    Exit-DeliveryOperation -Result $result
 }
+$result | ConvertTo-Json -Depth 16

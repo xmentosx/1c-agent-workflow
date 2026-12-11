@@ -111,6 +111,45 @@ It "persists compact gate and release stage timing for the publication result" {
         $summary.Extent.Text | Should -Match 'gateDurationMs'
     }
 
+It 'reports the full promotion trace and distinguishes recovered confirmations' {
+        $definitions = @(Get-DeliveryFunctionDefinitions -Names @(
+            'ConvertTo-DeliveryUtcDateTime', 'Get-DeliveryQualificationTimingSummary'))
+        . ([scriptblock]::Create(($definitions.Extent.Text -join "`n")))
+        $tree = 'a' * 40
+        $start = [DateTime]::UtcNow.AddMinutes(-60)
+        $script:ActiveOperation = [pscustomobject]@{
+            startedAt = $start.AddMinutes(58)
+            publication = [pscustomobject]@{
+                trace = [pscustomobject]@{startedAt=$start}
+                channels = [pscustomobject]@{
+                    develop = [pscustomobject]@{commit=('b'*40);at=$start.AddMinutes(59);recovered=$true}
+                    master = [pscustomobject]@{commit=('c'*40);at=$start.AddMinutes(59);recovered=$false}
+                }
+            }
+        }
+        function Get-DeliveryRunHistory {
+            [pscustomobject]@{indexStatus='ready';truncated=$false;lastRuns=@(
+                [pscustomobject]@{tree=$tree;mode='Develop';status='passed';startedAt=$start.AddMinutes(15);durationMs=120000;stages=@()}
+            )}
+        }
+        $script:DeliveryRunHotIndexCapacity = 24
+        $preparation = [pscustomobject]@{durationMs=8000;steps=@([pscustomobject]@{name='stand-capture';status='passed';durationMs=8000})}
+        try {
+            $summary = Get-DeliveryQualificationTimingSummary -Tree $tree -NotBefore $start -OperationStartedAt $start.AddMinutes(59) -StandPreparation $preparation
+            $summary.operationDurationMs | Should -BeGreaterOrEqual 3600000
+            $summary.invocationDurationMs | Should -BeLessThan 180000
+            $summary.beforeDevelopGateMs | Should -Be 900000
+            $summary.channels.master.elapsedMs | Should -Be 3540000
+            $summary.channels.develop.elapsedMs | Should -BeNullOrEmpty
+            $summary.channels.develop.recovered | Should -BeTrue
+            $summary.standPreparationSteps[0].durationMs | Should -Be 8000
+            $script:ActiveOperation.publication.trace.startedAt = $null
+            (Get-DeliveryQualificationTimingSummary -Tree $tree -NotBefore $start).operationDurationMs | Should -BeNullOrEmpty
+        } finally {
+            Remove-Variable -Name ActiveOperation -Scope Script -ErrorAction SilentlyContinue
+        }
+    }
+
 It "fails fast below Windows 10 or Windows Server 2016 before using atomic job-list launch" {
         $startDefinition = Get-DeliveryFunctionDefinitions -Names @('Start-DeliveryProcess') | Select-Object -First 1
         $startDefinition.Extent.Text | Should -Match 'AssertAtomicJobListSupport\(\);\s*IntPtr job = CreateJobObject'

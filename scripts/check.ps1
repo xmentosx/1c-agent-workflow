@@ -494,7 +494,9 @@ function Wait-PowerShellChildProcess {
         $now = [DateTime]::UtcNow
         $length = 0L
         $latestWriteTicks = 0L
-        foreach ($path in @($Child.stdoutPath, $Child.stderrPath) + @($ProgressPaths)) {
+        $progress = @($ProgressPaths)
+        if ($Child.PSObject.Properties['getProgressPaths']) { $progress += @(& $Child.getProgressPaths) }
+        foreach ($path in @($Child.stdoutPath, $Child.stderrPath) + $progress) {
             if (Test-Path -LiteralPath $path -PathType Leaf -ErrorAction SilentlyContinue) {
                 $item = Get-Item -LiteralPath $path
                 $length += $item.Length
@@ -651,6 +653,10 @@ function Start-ReleaseStagePrerun {
     param([string[]]$Capabilities)
     # The Release gate still runs after Develop. Its own checkpoint admission
     # reuses a passed stage of this exact fixture identity or executes again.
+    # Export requires fresh evidence in the final run. Keep ordinary child
+    # cleanup and the remaining native checkpoint workload in the prerun.
+    $Capabilities = @($Capabilities | Where-Object { $_ -ne 'result-cleanup' })
+    if (-not $Capabilities.Count) { return }
     Update-GateMemoryTelemetry
     if (-not (Test-GateParallelStageAdmission -Running $script:stagePreruns.Count -Snapshot (Get-GateMemorySnapshot))) {
         Write-Host "Release E2E $($Capabilities -join ','): memory admission leaves the stage to the Release gate."
@@ -658,19 +664,27 @@ function Start-ReleaseStagePrerun {
     }
     $startedAt = [DateTime]::UtcNow
     try {
-        Invoke-ReleaseFixtureCandidatePreparation
         $budget = Get-ReleaseE2EBudgetProjection -StageCatalog (Get-QualityReleaseStageCatalog -RepositoryRoot $repoRoot) -QualityCatalog $qualityCatalog -ReleaseCapability $Capabilities
-        $rulesSource = if ($forkSourceRoot) { $forkSourceRoot } elseif ($aiRulesRelease) { [string]$aiRulesRelease.sourceRoot } else { $resolvedAiRulesSource }
+        $rulesSource = if ($aiRulesRelease) { [string]$aiRulesRelease.sourceRoot } elseif ($forkSourceRoot) { $forkSourceRoot } else { $resolvedAiRulesSource }
+        $fixturePath = Join-Path $outputRoot 'release-fixture.json'
         $reportPath = Join-Path $outputRoot 'release-e2e-prerun-summary.json'
         $stopPath = Join-Path $outputRoot ("release-e2e-prerun-stop-$([guid]::NewGuid().ToString('N'))")
-        $arguments = @('-ProjectRoot', ([IO.Path]::GetFullPath($releaseFixtureRoot)), '-AiRulesSource', $rulesSource,
-            '-HelperPath', (Join-Path $repoRoot '.agents\skills\1c-workflow\scripts\agent-1c.ps1'), '-OutputPath', $reportPath,
-            '-ResumeMode', 'Auto', '-Capabilities', ($Capabilities -join ','), '-QualificationContextPath', $releaseContextPath,
-            '-PrerunStopPath', $stopPath)
+        $arguments = @('-ProjectRoot', $E2EProjectRoot, '-AiRulesSource', $rulesSource, '-FreshProjectsRoot', $FreshProjectsRoot,
+            '-FixtureReceiptPath', $fixturePath, '-OutputPath', $reportPath, '-Capabilities', ($Capabilities -join ','),
+            '-QualificationContextPath', $releaseContextPath, '-PrerunStopPath', $stopPath)
         if ($AgentTarget) { $arguments += @('-AgentTarget', $AgentTarget) }
-        $child = Start-PowerShellChildProcess -ScriptPath (Join-Path $repoRoot 'scripts\invoke-release-e2e.ps1') -Arguments $arguments -LogName 'release-e2e-prerun'
-        $script:stagePreruns['release-e2e-prerun'] = [pscustomobject]@{ child = $child; blocking = $false; timeoutSeconds = [int]$budget.e2eHardSeconds
-            progressPaths = @(Get-ReleaseE2EProgressPaths -ProjectRoot $releaseFixtureRoot)
+        $child = Start-PowerShellChildProcess -ScriptPath (Join-Path $repoRoot 'scripts/invoke-release-prerun.ps1') -Arguments $arguments -LogName 'release-e2e-prerun'
+        $progressReader = ${function:Get-ReleaseE2EProgressPaths}
+        $child | Add-Member -NotePropertyName getProgressPaths -NotePropertyValue ({
+            if (Test-Path -LiteralPath $fixturePath -PathType Leaf) {
+                try {
+                    $fixture = Get-Content -LiteralPath $fixturePath -Raw -Encoding UTF8 | ConvertFrom-Json
+                    if ([string]$fixture.claim.status -ceq 'ready') { & $progressReader -ProjectRoot ([string]$fixture.projectRoot) }
+                } catch { } # The fixture owner's report and exit code decide admission.
+            }
+        }.GetNewClosure())
+        $script:stagePreruns['release-e2e-prerun'] = [pscustomobject]@{ child = $child; blocking = $false; timeoutSeconds = (16800 + [int]$budget.e2eHardSeconds)
+            progressPaths = @($outputRoot)
             reason = "speculative Release stages for the Release gate checkpoint: $($Capabilities -join ', ')"; detail = $reportPath; stopPath = $stopPath }
     } catch {
         # Speculation never decides Develop; the Release gate prepares again.
@@ -1252,11 +1266,14 @@ try {
                 $fixtureScript = Join-Path $repoRoot 'scripts/source-e2e-fixture.ps1'
                 # Develop captures both descriptors before establishing its identity.
                 # In Release, Prepare already validates the Release capsule and the live seed.
-                $capturePhases = if ($effectiveMode -eq 'Release') { 'Develop' } else { 'Release', 'Develop' }
-                foreach ($phase in $capturePhases) {
-                    $arguments = @('-Action','Capture','-Phase',$phase,'-ProjectRoot',$E2EProjectRoot,'-AgentTarget',$AgentTarget,
-                        '-OutputPath',(Join-Path $outputRoot ('fixture-'+$phase.ToLowerInvariant()+'-capsule.json')))
-                    Invoke-PowerShellChild -ScriptPath $fixtureScript -Arguments $arguments -TimeoutSeconds 7800 -NoProgressSeconds 900 -LogName ('fixture-capture-'+$phase.ToLowerInvariant())
+                $arguments = @('-Action','Capture','-ProjectRoot',$E2EProjectRoot,'-AgentTarget',$AgentTarget)
+                $developCapsule = Join-Path $outputRoot 'fixture-develop-capsule.json'
+                if ($effectiveMode -eq 'Release') {
+                    $arguments += @('-Phase','Develop','-OutputPath',$developCapsule)
+                    Invoke-PowerShellChild -ScriptPath $fixtureScript -Arguments $arguments -TimeoutSeconds 7800 -NoProgressSeconds 900 -LogName 'fixture-capture-develop'
+                } else {
+                    $arguments += @('-Phase','Release','-OutputPath',(Join-Path $outputRoot 'fixture-release-capsule.json'),'-NextPhaseOutputPath',$developCapsule)
+                    Invoke-PowerShellChild -ScriptPath $fixtureScript -Arguments $arguments -TimeoutSeconds 15600 -NoProgressSeconds 900 -LogName 'fixture-capture-baselines'
                 }
                 $config = Get-Content -LiteralPath (Join-Path $E2EProjectRoot '.agent-1c/release-e2e.json') -Raw -Encoding UTF8 | ConvertFrom-Json
                 $positiveRoot = Get-DevelopPositiveStandRoot -ProjectRoot $E2EProjectRoot -Config $config

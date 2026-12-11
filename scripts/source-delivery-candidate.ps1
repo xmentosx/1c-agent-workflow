@@ -1081,7 +1081,7 @@ function Publish-AccumulatedDevelop {
             releaseQualified = [bool]$RequireRelease; releaseCapabilities = @($deliveryPlan.releaseCapabilities); fullReleaseQualified = [bool]$fullReleaseRequested; componentPublication = $componentPublication
             planId = [string]$deliveryPlan.planId; planPath = $deliveryPlanPath
             qualificationStartedAt = [string]$attempt.startedAt
-            qualificationTiming = Get-DeliveryQualificationTimingSummary -Tree $candidateTree -NotBefore (ConvertTo-DeliveryUtcDateTime -Value $attempt.startedAt) -OperationStartedAt $operationStartedAt
+            qualificationTiming = Get-DeliveryQualificationTimingSummary -Tree $candidateTree -NotBefore (ConvertTo-DeliveryUtcDateTime -Value $attempt.startedAt) -OperationStartedAt $operationStartedAt -StandPreparation $(if ($attempt.PSObject.Properties['standPreparation']) { $attempt.standPreparation })
         }
     } catch {
         if ($originalAttemptBytes -and -not $replacementAccepted) {
@@ -1567,7 +1567,7 @@ function Release-DevelopToMaster {
             qualificationReused = [bool]$FrozenAttempt
             publishedDevelopRunId = $publishedDevelopRunId; publishedDevelopValidationMs = $publishedDevelopValidationMs
             planId = [string]$deliveryPlan.planId; planPath = $deliveryPlanPath
-            qualificationTiming = Get-DeliveryQualificationTimingSummary -Tree $candidateTree -NotBefore $(if ($FrozenAttempt) { ConvertTo-DeliveryUtcDateTime -Value $FrozenAttempt.startedAt } else { $operationStartedAt }) -OperationStartedAt $operationStartedAt
+            qualificationTiming = Get-DeliveryQualificationTimingSummary -Tree $candidateTree -NotBefore $(if ($FrozenAttempt) { ConvertTo-DeliveryUtcDateTime -Value $FrozenAttempt.startedAt } else { $operationStartedAt }) -OperationStartedAt $operationStartedAt -StandPreparation $(if ($FrozenAttempt -and $FrozenAttempt.PSObject.Properties['standPreparation']) { $FrozenAttempt.standPreparation })
         }
     } finally {
         if (-not $FrozenAttempt -and -not $deliverySucceeded -and $deliveryPlan -and $worktree) {

@@ -1572,7 +1572,7 @@ function Get-DeliveryUnstableTests {
 }
 
 function Get-DeliveryQualificationTimingSummary {
-    param([Parameter(Mandatory = $true)][string]$Tree, [Parameter(Mandatory = $true)][datetime]$NotBefore, [datetime]$OperationStartedAt = $NotBefore)
+    param([Parameter(Mandatory = $true)][string]$Tree, [Parameter(Mandatory = $true)][datetime]$NotBefore, [datetime]$OperationStartedAt = $NotBefore, [object]$StandPreparation)
     $history = Get-DeliveryRunHistory -Limit $script:DeliveryRunHotIndexCapacity -IncludeDetails
     $runs = @($history.lastRuns | Where-Object {
         [string]$_.tree -ceq $Tree -and (ConvertTo-DeliveryUtcDateTime -Value $_.startedAt) -ge $NotBefore.AddSeconds(-2)
@@ -1583,8 +1583,35 @@ function Get-DeliveryQualificationTimingSummary {
         ($earliestHot.Count -gt 0 -and (ConvertTo-DeliveryUtcDateTime -Value $earliestHot[0].startedAt) -le $NotBefore.AddSeconds(-2)))
     $gateDurationMs = [int64]0
     foreach ($run in $runs) { $gateDurationMs += [int64]$run.durationMs }
+    $operation = Get-Variable -Name ActiveOperation -Scope Script -ValueOnly -ErrorAction SilentlyContinue
+    $publication = if ($operation -and $operation.PSObject.Properties['publication']) { $operation.publication }
+    $startedAt = if ($publication -and $publication.trace.startedAt) {
+        ConvertTo-DeliveryUtcDateTime $publication.trace.startedAt
+    } elseif (-not $publication) { $OperationStartedAt }
+    $invocationStart = if ($operation) { ConvertTo-DeliveryUtcDateTime $operation.startedAt } else { $OperationStartedAt }
+    $firstDevelop = $runs | Where-Object mode -eq 'Develop' | Select-Object -First 1
+    $beforeDevelopMs = if ($startedAt -and $firstDevelop -and $historyComplete) {
+        [int64]((ConvertTo-DeliveryUtcDateTime $firstDevelop.startedAt) - $startedAt).TotalMilliseconds
+    }
+    $channels = [ordered]@{}
+    if ($publication) {
+        foreach ($entry in $publication.channels.PSObject.Properties) {
+            $observation = $entry.Value
+            $confirmedAt = ConvertTo-DeliveryUtcDateTime $observation.at
+            $channels[$entry.Name] = [ordered]@{
+                commit = [string]$observation.commit; confirmedAt = $confirmedAt.ToString('o')
+                recovered = [bool]$observation.recovered
+                elapsedMs = $(if ($startedAt -and -not $observation.recovered) { [int64]($confirmedAt - $startedAt).TotalMilliseconds })
+            }
+        }
+    }
     return [pscustomobject]@{
-        operationDurationMs = [int64]($finishedAt - $OperationStartedAt).TotalMilliseconds
+        operationDurationMs = $(if ($startedAt) { [int64]($finishedAt - $startedAt).TotalMilliseconds })
+        invocationDurationMs = [int64]($finishedAt - $invocationStart).TotalMilliseconds
+        beforeDevelopGateMs = $beforeDevelopMs
+        standPreparationDurationMs = $(if ($StandPreparation -and $StandPreparation.PSObject.Properties['durationMs']) { [int64]$StandPreparation.durationMs })
+        standPreparationSteps = @(if ($StandPreparation -and $StandPreparation.PSObject.Properties['steps']) { $StandPreparation.steps | Select-Object name,durationMs,ownerContinuation })
+        channels = $channels
         gateDurationMs = $gateDurationMs
         historyStatus = [string]$history.indexStatus
         historyComplete = $historyComplete
@@ -1792,13 +1819,23 @@ function Update-DeliveryOperation {
 }
 
 function Exit-DeliveryOperation {
+    param([object]$Result)
     if (-not $script:ActiveOperation) { return }
     $current = Read-DeliveryOperation
     if ($current -and [string]$current.id -eq [string]$script:ActiveOperation.id) {
         if ($script:ActiveOperation.PSObject.Properties['publication']) {
             try {
-                $script:ActiveOperation | Add-Member -NotePropertyName finishedAt -NotePropertyValue ([DateTime]::UtcNow.ToString('o')) -Force
+                $finishedAt = [DateTime]::UtcNow
+                $script:ActiveOperation | Add-Member -NotePropertyName finishedAt -NotePropertyValue ($finishedAt.ToString('o')) -Force
                 Save-DeliveryOperationArchive -Operation $script:ActiveOperation
+                if ($Result -and $Result.PSObject.Properties['qualificationTiming'] -and $Result.qualificationTiming) {
+                    $timing = $Result.qualificationTiming
+                    $trace = $script:ActiveOperation.publication.trace
+                    $timing.operationDurationMs = if ($trace.startedAt) {
+                        [int64]($finishedAt - (ConvertTo-DeliveryUtcDateTime $trace.startedAt)).TotalMilliseconds
+                    }
+                    $timing.invocationDurationMs = [int64]($finishedAt - (ConvertTo-DeliveryUtcDateTime $script:ActiveOperation.startedAt)).TotalMilliseconds
+                }
             } catch { Write-Warning "Publication timing could not be archived: $($_.Exception.Message)" }
         }
         Remove-Item -LiteralPath (Get-DeliveryOperationLockPath) -Recurse -Force

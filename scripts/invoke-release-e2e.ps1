@@ -2755,6 +2755,8 @@ try {
             throw "Release E2E dependency lock is missing: $e2eDependencyLockPath"
         }
         $e2eDependencyLockBytes = [IO.File]::ReadAllBytes($e2eDependencyLockPath)
+        $onDemandTimings = [ordered]@{}
+        $onDemandPhase = [Diagnostics.Stopwatch]::StartNew()
         try {
             # Candidate promotion restores the rollback baseline before importing
             # passed capabilities. MCP needs the paired applied configuration,
@@ -2764,6 +2766,7 @@ try {
                 Restore-E2EInfobaseSnapshot -Snapshot $checkpoint["snapshots"]["postConfig"] -StateFiles $checkpoint["stateFiles"]["postConfig"]
             }
             Invoke-E2EHelper -Action "release-e2e-prepare-ondemand" -TimeoutSeconds 1800 | Out-Null
+            $onDemandTimings['prepareDatabaseMs'] = $onDemandPhase.ElapsedMilliseconds
             $utf8 = [System.Text.Encoding]::UTF8
             $vanessaSmokeEvidenceRoot = Join-Path $worktreePath "build\test-results\release-e2e"
             $vanessaSmokeDirectory = Join-Path $vanessaSmokeEvidenceRoot $utf8.GetString([Convert]::FromBase64String("VmFuZXNzYSDQv9GD0YLRjCDRgSDQv9GA0L7QsdC10LvQsNC80Lg="))
@@ -2787,7 +2790,9 @@ try {
                     capturedAt = [DateTime]::UtcNow.ToString("o")
                 }
             } else {
+                $onDemandPhase.Restart()
                 $facadeBuild = & (Join-Path $workflowRoot "scripts\Build-ItlOnDemandMcp.ps1")
+                $onDemandTimings['buildFacadeMs'] = $onDemandPhase.ElapsedMilliseconds
                 # A pinned relay is the client command of every on-demand entry, so the
                 # live probe reaches both families through the exact pinned relay bytes.
                 $relayLock = (Get-Content -LiteralPath (Join-Path $workflowRoot "templates\dependency-lock.json") -Raw -Encoding UTF8 | ConvertFrom-Json).dependencies.PSObject.Properties["itlOndemandRelay"]
@@ -2826,8 +2831,10 @@ try {
                         )
                         if ($relayPath) { $probeArguments += @("-relay", $relayPath) }
                         if ([bool]$spec.vanessaSmoke) { $probeArguments += @("-vanessa-ui-smoke", "-vanessa-feature", $vanessaSmokeFeature, "-vanessa-secondary-feature", $vanessaSecondarySmokeFeature, "-verify-missing-state-recovery") }
+                        $onDemandPhase.Restart()
                         & go @probeArguments
                         if ($LASTEXITCODE -ne 0) { throw "On-demand MCP live probe failed for $($spec.family)." }
+                        $onDemandTimings["$($spec.family)ProbeMs"] = $onDemandPhase.ElapsedMilliseconds
                     } finally {
                         Pop-Location
                     }
@@ -2902,6 +2909,7 @@ try {
                     capturedAt = [DateTime]::UtcNow.ToString("o")
                 }
             }
+            $onDemandMcpEvidence['timingsMs'] = $onDemandTimings
             [System.IO.File]::WriteAllText($onDemandMcpEvidencePath, (($onDemandMcpEvidence | ConvertTo-Json -Depth 12) + "`n"), (New-Object System.Text.UTF8Encoding($false)))
             Set-E2EStageStatus -Name "ondemand-mcp" -Status "passed" -EvidencePath $onDemandMcpEvidencePath
         } catch {
