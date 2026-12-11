@@ -1,6 +1,8 @@
 ﻿BeforeAll {
     $repository = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
     . (Join-Path $repository 'scripts/pm5-workspace/commands.ps1')
+    . (Join-Path $repository 'scripts/pm5-workspace/migration.ps1')
+    . (Join-Path $repository '.agents/skills/1c-workflow/scripts/lib/agent-1c.sessions.ps1')
 }
 
 Describe 'PM5 GitLab workspace' {
@@ -48,6 +50,8 @@ Describe 'PM5 GitLab workspace' {
         $status.branch | Should -BeExactly 'codex/pilot'
         $status.phase | Should -BeExactly 'preparing'
         $status.head | Should -BeNullOrEmpty
+        $status.migrationBaseline | Should -BeNullOrEmpty
+        $status.migrationBackup | Should -BeNullOrEmpty
         $status.lastError | Should -BeExactly $record.lastError
         $status.busy | Should -BeFalse
 
@@ -152,6 +156,80 @@ Describe 'PM5 GitLab workspace' {
         $panel.setup.projectName | Should -BeNullOrEmpty
         $panel.setup.origin | Should -BeNullOrEmpty
         $panel.childTransport | Should -BeTrue
+    }
+
+
+    It 'previews the legacy delta without editing Git and retries an interrupted application from its original data' {
+        $path = Join-Path $TestDrive 'Перенос старой базы'
+        $repo = Join-Path $path 'src'
+        $target = Join-Path $repo 'src/cf'
+        $legacy = Join-Path $path 'legacy-xml'
+        $base = Join-Path $path 'ib'
+        $backup = Join-Path $path 'legacy-backup'
+        foreach ($directory in $target,$legacy,$base,$backup) { [void][IO.Directory]::CreateDirectory($directory) }
+        $file = 'Мой модуль.bsl'
+        [IO.File]::WriteAllText((Join-Path $target $file),'old')
+        [IO.File]::WriteAllText((Join-Path $target 'Другой.xml'),'old master')
+        [IO.File]::WriteAllText((Join-Path $target 'AUTHORS'),'project-owned file')
+        [IO.File]::WriteAllText((Join-Path $legacy $file),'unfinished')
+        [IO.File]::WriteAllText((Join-Path $legacy 'Другой.xml'),'old master')
+        [IO.File]::WriteAllText((Join-Path $base '1Cv8.1CD'),'original data')
+        [IO.File]::WriteAllText((Join-Path $backup '1Cv8.1CD'),'original data')
+        Invoke-Pm5Git $repo @('init','--initial-branch=dev/legacy','--quiet')
+        Invoke-Pm5Git $repo @('remote','add','origin','https://gitlab.example.test/pilot/corp.git')
+        Invoke-Pm5Git $repo @('config','user.name','Workspace test')
+        Invoke-Pm5Git $repo @('config','user.email','workspace@example.test')
+        Invoke-Pm5Git $repo @('add','--','src/cf')
+        Invoke-Pm5Git $repo @('commit','--quiet','-m','Storage version 7')
+        $old = Invoke-Pm5Git $repo @('rev-parse','HEAD')
+        [IO.File]::WriteAllText((Join-Path $target 'Другой.xml'),'new master')
+        Invoke-Pm5Git $repo @('commit','--quiet','-am','Master moved independently')
+        $master = Invoke-Pm5Git $repo @('rev-parse','HEAD')
+        Invoke-Pm5Git $repo @('update-ref','refs/remotes/origin/master',$master)
+        $workspace = [pscustomobject]@{
+            schema=1; id='46a3befa4567'; path=$path; branch='dev/legacy'
+            origin='https://gitlab.example.test/pilot/corp.git'; phase='migration-review'; migrationReview=$null
+            pending=''; loadedSha=''; baseline=''; lastError=''; migrationBackup='legacy-backup/1Cv8.1CD'
+            exportedFingerprint=''; exportedBaseline=''; updateHandler=''; deferredHandler=''
+        }
+        Mock Export-Pm5MigrationBaseline {
+            param($Workspace,$Run,$GitTree)
+            $reference = Join-Path $Run 'native-baseline'
+            Copy-Item -LiteralPath $GitTree -Destination $reference -Recurse
+            [IO.File]::Delete((Join-Path $reference 'AUTHORS'))
+            $reference
+        }
+
+        ((Compare-Pm5LegacyConfiguration $workspace '') -join [Environment]::NewLine) | Should -Match 'Storage version 7'
+        { Complete-Pm5LegacyMigration $workspace 'Reviewed migration' } | Should -Throw '*Сначала сравните*'
+        $workspace.migrationReview | Should -BeNullOrEmpty
+        $preview = (Compare-Pm5LegacyConfiguration $workspace $old) -join "`n"
+        $preview | Should -Match '\+unfinished'
+        $preview | Should -Not -Match 'new master'
+        $preview | Should -Not -Match 'AUTHORS'
+        Invoke-Pm5Git $repo @('status','--porcelain') | Should -BeNullOrEmpty
+        Invoke-Pm5Git $repo @('rev-parse','HEAD') | Should -BeExactly $master
+        Mock Invoke-Pm5Designer { throw 'injected interruption' }
+        [IO.File]::WriteAllText((Join-Path $target 'Configuration.xml'),'configuration')
+        Invoke-Pm5Git $repo @('add','--','src/cf/Configuration.xml')
+        Invoke-Pm5Git $repo @('commit','--quiet','-m','Configuration descriptor')
+        Compare-Pm5LegacyConfiguration $workspace $old | Out-Null
+        { Complete-Pm5LegacyMigration $workspace 'Reviewed migration' } | Should -Throw '*injected interruption*'
+        $commit = $workspace.migrationReview.commit
+        $workspace.phase | Should -BeExactly 'loading'
+        [IO.File]::WriteAllText((Join-Path $base '1Cv8.1CD'),'partly updated')
+        Restore-Pm5Workspace $workspace
+        $workspace.phase | Should -BeExactly 'migration-review'
+        [IO.File]::ReadAllText((Join-Path $base '1Cv8.1CD')) | Should -BeExactly 'original data'
+        Mock Invoke-Pm5Designer { }
+        Mock Export-Pm5NativeTree { }
+        $script:OneCNativeOperationJournal = New-OneCNativeOperationJournal
+        Complete-Pm5LegacyMigration $workspace 'Reviewed migration'
+        $workspace.phase | Should -BeExactly 'ready'
+        $workspace.loadedSha | Should -BeExactly $commit
+        Invoke-Pm5Git $repo @('rev-parse','HEAD') | Should -BeExactly $commit
+        [IO.File]::ReadAllText((Join-Path $target $file)) | Should -BeExactly 'unfinished'
+        [IO.File]::ReadAllText((Join-Path $target 'Другой.xml')) | Should -BeExactly 'new master'
     }
 
     It 'captures Windows PowerShell host and warning output without CLIXML' {
