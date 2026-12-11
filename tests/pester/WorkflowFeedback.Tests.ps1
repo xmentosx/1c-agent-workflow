@@ -237,6 +237,39 @@ Describe 'Installed workflow feedback' {
         (Invoke-FeedbackFixture $Root Pending $null).receipts.Count | Should -Be 0
     }
 
+    It 'repairs unwrapped capabilities and reaches target search without a second capability read' {
+        $suggestion = @{title='Improve diagnostics'; description='Describe the local input error.'}
+        (Invoke-FeedbackFixture $Root Prepare @{suggestion=$suggestion}).status | Should -Be 'read-capabilities'
+        $raw = $Caps.Clone()
+        $raw.suggestion = $suggestion
+        $wrong = Invoke-FeedbackFixture $Root Prepare $raw
+        $wrong.status | Should -Be 'local-only'
+        $wrong.reason | Should -Be 'capabilities-data-shape'
+        $wrong.continuation | Should -Not -BeNullOrEmpty
+        (Invoke-FeedbackFixture $Root Pending $null).receipts.Count | Should -Be 0
+
+        $report = New-FeedbackHandoff $Root
+        $disabled = @{enabled=$false; reason='organization-disabled'}
+        (Invoke-FeedbackFixture $Root Prepare $disabled $report).reason | Should -Be 'capabilities-data-shape'
+        (Invoke-FeedbackFixture $Root Prepare @{capabilities=$disabled} $report).reason | Should -Be 'organization-route-unavailable'
+        (Invoke-FeedbackFixture $Root Prepare @{capabilities=$Caps; suggestion=$suggestion}).status | Should -Be 'read-target'
+    }
+
+    It 'distinguishes a missing handoff generation from a mismatched one and accepts generation zero' {
+        $report = New-FeedbackHandoff $Root
+        $original = [IO.File]::ReadAllText($report)
+        Write-FeedbackFixture $report ($original -replace '"incidentGeneration":0,|,"incidentGeneration":0', '')
+        $missing = Invoke-FeedbackFixture $Root Prepare @{capabilities=$Caps} $report
+        $missing.status | Should -Be 'local-only'
+        $missing.reason | Should -Be 'handoff-generation-required'
+        $missing.continuation | Should -Not -BeNullOrEmpty
+
+        $wrong = New-FeedbackHandoff $Root -Generation 1
+        (Invoke-FeedbackFixture $Root Prepare @{capabilities=$Caps} $wrong).reason | Should -Be 'handoff-build-generation-mismatch'
+        Write-FeedbackFixture $report $original
+        (Invoke-FeedbackFixture $Root Prepare @{capabilities=$Caps} $report).status | Should -Be 'read-target'
+    }
+
     It 'keeps the receipt pending until the empty search page proves project coverage' {
         $prepared = Invoke-FeedbackFixture $Root Prepare @{capabilities=$Caps} (New-FeedbackHandoff $Root)
         $prepared.status | Should -Be 'read-target'

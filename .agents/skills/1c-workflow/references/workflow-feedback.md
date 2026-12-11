@@ -32,6 +32,10 @@ JSON. Copy MCP replies from their exact `structuredContent`.
    organization authorization, continue with duplicate search and deliver through
    `workflow_feedback` without separate user confirmation. Return a local result
    when the tool is missing or disabled.
+   On `capabilities-data-shape`, wrap the response in `capabilities`, keep any
+   `suggestion` alongside it and repeat `Prepare` with that file. On
+   `handoff-generation-required`, add `incidentGeneration` to the JSON block
+   using the installed generation and repeat `Prepare`.
 2. For `read-target`, run the returned searches. In `searchPages` and
    `previousSearchPages`, save each page as an object with the input `cursor`
    (empty for the first page) and the complete search `structuredContent` as
