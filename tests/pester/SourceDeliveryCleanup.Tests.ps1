@@ -16,6 +16,108 @@ BeforeAll {
 }
 
 Describe 'Source delivery post-success cleanup' {
+    It 'retires only enrolled, idle source stands across registered worktrees and retries busy files' {
+        . (Join-Path $RepoRoot 'scripts/source-delivery-cleanup.ps1')
+        . (Join-Path $RepoRoot 'scripts/source-delivery-evidence.ps1')
+        . (Join-Path $RepoRoot '.agents/skills/1c-workflow/scripts/lib/agent-1c.artifact-retention.ps1')
+        $main = Join-Path $TestDrive ('source ' + [char]0x0416)
+        $branch = Join-Path $TestDrive ('linked ' + [char]0x0416)
+        New-CleanupRepository -Root $main
+        & git -C $main worktree add --quiet -b cleanup-test $branch
+        $LASTEXITCODE | Should -Be 0
+        [void][IO.Directory]::CreateDirectory((Join-Path $branch '.agent-1c'))
+        [IO.File]::WriteAllText((Join-Path $branch '.gitignore'), 'build/')
+        $task = 'build/agent-artifacts/transfer ' + [char]0x0416
+        $receipt = "$task/completion.json"
+        $proof = "$task/evidence.txt"
+        $path = Join-Path $branch $receipt
+        $stand = Join-Path $branch "$task/tmp/stand-test"
+        $db = Join-Path $stand ('database ' + [char]0x0416 + '/1Cv8.1CD')
+        $other = Join-Path $branch "$task/tmp/stand-keep"
+        $kept = "$task/tmp/stand-keep/required.txt"
+        [void][IO.Directory]::CreateDirectory((Split-Path -Parent $db))
+        [void][IO.Directory]::CreateDirectory($other)
+        [IO.File]::WriteAllText($db, 'test')
+        [IO.File]::WriteAllText((Join-Path $stand 'a.txt'), 'abc')
+        [IO.File]::WriteAllText((Join-Path $branch $kept), 'required')
+        [IO.File]::WriteAllText((Join-Path $branch $proof), 'evidence')
+        $completion = [ordered]@{
+            producer='agent-task'; kind='agent-task-temp'; status='completed'; cleanupConfirmed=$true
+            taskRoot=$task; disposablePaths=@(); retainedPaths=@($proof)
+            rebuildableDirectories=@('stand-test','stand-keep','../../escape')
+        }
+        [IO.File]::WriteAllText($path, ($completion | ConvertTo-Json))
+        $old = [datetime]::UtcNow.AddDays(-10)
+        foreach ($item in Get-ChildItem -LiteralPath (Join-Path $branch "$task/tmp") -Recurse -Force) {
+            $item.LastWriteTimeUtc = $old
+        }
+        $priorDays = $env:ITL_SOURCE_STAND_RETENTION_DAYS
+        $oldRoot = Get-Variable Root -Scope Script -ValueOnly -ErrorAction SilentlyContinue
+        $script:Root = $main
+        function Get-DeliveryCommonGitDirectory { Get-RepositoryCommonGitDirectory -RepositoryRoot $script:Root }
+        try {
+            $env:ITL_SOURCE_STAND_RETENTION_DAYS = '7'
+            [IO.File]::SetLastWriteTimeUtc($path, $old.AddHours(1))
+            (Remove-SourceDeliveryTaskTrees -RepositoryRoot $main).removedDirectories | Should -Be 0
+            $null = Complete-ItlDiagnosticArtifacts -ProjectRoot $branch -CompletionPath $receipt
+            $another = Join-Path $branch 'build/agent-artifacts/new task'
+            [void][IO.Directory]::CreateDirectory($another)
+            [IO.File]::WriteAllText((Join-Path $another 'completion.json'), (@{retainedPaths=@($kept)} | ConvertTo-Json))
+            $preview = Remove-SourceDeliveryTaskTrees -RepositoryRoot $main -DryRun
+            $preview.warnings | Should -BeNullOrEmpty
+            $preview.eligibleBytes | Should -Be 7
+            $preview.removedDirectories | Should -Be 0
+            [IO.File]::SetLastWriteTimeUtc($path, [datetime]::UtcNow)
+            (Remove-SourceDeliveryTaskTrees -RepositoryRoot $main -DryRun).eligible | Should -Be 0
+            $saved = [IO.File]::ReadAllBytes($path)
+            [IO.File]::AppendAllText($path, ' ')
+            [IO.File]::SetLastWriteTimeUtc($path, $old.AddHours(1))
+            (Remove-SourceDeliveryTaskTrees -RepositoryRoot $main -DryRun).eligible | Should -Be 0
+            [IO.File]::WriteAllBytes($path, $saved)
+            [IO.File]::SetLastWriteTimeUtc($path, $old.AddHours(1))
+            & git -C $branch add -f -- "$task/tmp/stand-test/a.txt"
+            $LASTEXITCODE | Should -Be 0
+            (Remove-SourceDeliveryTaskTrees -RepositoryRoot $main -DryRun).eligible | Should -Be 0
+            & git -C $branch reset --quiet HEAD -- "$task/tmp/stand-test/a.txt"
+            $LASTEXITCODE | Should -Be 0
+            $link = Join-Path $stand 'external'
+            [void](New-Item -ItemType Junction -Path $link -Target $other)
+            try {
+                [IO.Directory]::SetLastWriteTimeUtc($stand, $old)
+                (Remove-SourceDeliveryTaskTrees -RepositoryRoot $main).removedDirectories | Should -Be 0
+                Test-Path -LiteralPath (Join-Path $branch $kept) | Should -BeTrue
+            } finally {
+                [IO.Directory]::Delete($link)
+                [IO.Directory]::SetLastWriteTimeUtc($stand, $old)
+            }
+            (Remove-SourceDeliveryTaskTrees -RepositoryRoot $main -PreservePaths @($db)).eligible | Should -Be 0
+            $env:ITL_SOURCE_STAND_RETENTION_DAYS = '0'
+            (Remove-SourceDeliveryTaskTrees -RepositoryRoot $main).removedDirectories | Should -Be 0
+            $env:ITL_SOURCE_STAND_RETENTION_DAYS = '7'
+            $reader = [IO.File]::OpenRead($db)
+            try {
+                $busy = Remove-SourceDeliveryTaskTrees -RepositoryRoot $main
+                $busy.deferred | Should -Be 1
+                $busy.freedBytes | Should -Be 0
+                Test-Path -LiteralPath (Join-Path $stand 'a.txt') | Should -BeTrue
+            } finally { $reader.Dispose() }
+            [IO.File]::SetLastWriteTimeUtc($db, [datetime]::UtcNow)
+            (Remove-SourceDeliveryTaskTrees -RepositoryRoot $main).removedDirectories | Should -Be 0
+            [IO.File]::SetLastWriteTimeUtc($db, $old)
+            $done = Remove-SourceDeliveryTaskTrees -RepositoryRoot $main
+            $done.warnings | Should -BeNullOrEmpty
+            $done.freedBytes | Should -Be 7
+            $done.removedDirectories | Should -Be 1
+            Test-Path -LiteralPath $stand | Should -BeFalse
+            Test-Path -LiteralPath (Join-Path $branch $kept) | Should -BeTrue
+            Test-Path -LiteralPath (Join-Path $branch $proof) | Should -BeTrue
+            (Remove-SourceDeliveryTaskTrees -RepositoryRoot $main).removedDirectories | Should -Be 0
+        } finally {
+            $script:Root = $oldRoot
+            $env:ITL_SOURCE_STAND_RETENTION_DAYS = $priorDays
+        }
+    }
+
     It 'preserves Git metadata and launcher bytes with locked <LockedRelativePath>, then completes cleanup after release' -TestCases @(
         @{ LockedRelativePath='1Cv8.1CD' },
         @{ LockedRelativePath='1Cv8Log/1Cv8.lgf' }
@@ -547,6 +649,8 @@ Describe 'Source delivery post-success cleanup' {
 
     It 'reports cleanup failures as warnings instead of changing publication success' {
         . (Join-Path $RepoRoot 'scripts\source-delivery-cleanup.ps1')
+        $script:Root = $TestDrive
+        Mock Remove-SourceDeliveryTaskTrees { [pscustomobject]@{ warnings=@(); freedBytes=123L } }
         Mock Remove-SourceDeliveryStaleCandidateWorktrees { throw 'candidate cleanup unavailable' }
         Mock Remove-SourceDeliveryStaleOperationWorktrees { [pscustomobject]@{ removedDirectories=0; retained=0; freedBytes=0 } }
         Mock Remove-SourceDeliverySupersededGateStands { [pscustomobject]@{ removedStands=0; retained=0; freedBytes=0 } }
@@ -561,12 +665,16 @@ Describe 'Source delivery post-success cleanup' {
         Mock Remove-DevelopE2ELauncherListBackups { [pscustomobject]@{ retained=1; removed=0 } }
         Mock Get-DevelopE2ELauncherListPath { Join-Path $TestDrive 'ibases.v8i' }
         $result = Invoke-SourceDeliveryPostSuccessCleanup -FreshProjectsRoot $TestDrive
+        $result.taskStands.freedBytes | Should -Be 123
+        Should -Invoke Remove-SourceDeliveryTaskTrees -Times 1 -Exactly -ParameterFilter { $RepositoryRoot -eq $TestDrive }
         $result.status | Should -Be 'completed-with-warnings'; @($result.warnings).Count | Should -Be 1; $result.warnings[0] | Should -Match 'candidate cleanup unavailable'
         Should -Invoke Remove-SourceDeliveryCompletedFixtureCopies -Times 1 -Exactly -ParameterFilter {$FreshProjectsRoot -eq $TestDrive}
         foreach ($step in @('Remove-SourceDeliveryStaleOperationWorktrees', 'Remove-SourceDeliverySupersededGateStands')) {
             Should -Invoke $step -Times 1 -Exactly -ParameterFilter {$MinimumAgeHours -eq 168}
         }
         Should -Invoke Remove-SourceDeliveryInterruptedTestArtifacts -Times 1 -Exactly -ParameterFilter {$MinimumAgeHours -eq 1}
+        $null = Invoke-SourceDeliveryPostSuccessCleanup -FreshProjectsRoot $TestDrive -Phase pre-operation
+        Should -Invoke Remove-SourceDeliveryTaskTrees -Times 1 -Exactly
     }
 
     It 'resolves develop and master cleanup executors from their exact remote channel commits' {
