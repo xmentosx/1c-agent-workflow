@@ -1103,6 +1103,8 @@ function Invoke-YAxUnitVerification {
 
     # A module filter makes this run diagnostic: it records no YAxUnit evidence;
     # a one-off JUnit receipt is the only way its result can close a criterion.
+    $itlSampleClock = if ($env:ITL_CHECK_PROFILE -eq '1' -and (Test-Path variable:script:ItlCheckProfile) -and $script:ItlCheckProfile) { [Diagnostics.Stopwatch]::StartNew() }
+    try {
     $moduleFilter = @(Get-YAxUnitModuleFilter)
     $diagnostic = $moduleFilter.Count -gt 0
     if (-not (Test-YAxUnitSuitePresent)) {
@@ -1227,6 +1229,7 @@ function Invoke-YAxUnitVerification {
         if ($diagnostic -and $script:RunRequiredAction -ceq '/itl-verify-fix') { $script:RunRequiredAction = 'fix-and-repeat-original-check' }
         throw $failure
     }
+    } finally { if ($itlSampleClock) { Add-ItlCheckSample -Name 'Invoke-YAxUnitVerification' -Timer $itlSampleClock } }
 }
 
 function Write-YAxUnitStatusLines {

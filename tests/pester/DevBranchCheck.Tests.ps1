@@ -6,6 +6,31 @@
 }
 
 Describe 'Check lifecycle and cursor ownership' {
+    It 'keeps timing opt-in, bounded and independent of a failed Git call' {
+        $priorProfile = $env:ITL_CHECK_PROFILE
+        $RunStatusPath = Join-Path $TestDrive 'Отчёт запуска/status.json'
+        $file = Join-Path (Split-Path $RunStatusPath) 'check-profile.json'
+        New-Item -ItemType Directory -Force -Path (Split-Path $RunStatusPath) | Out-Null
+        try {
+            $env:ITL_CHECK_PROFILE = '0'
+            Start-ItlCheckTiming
+            Save-ItlCheckProfile
+            Test-Path $file | Should -BeFalse
+            $env:ITL_CHECK_PROFILE = '1'
+            Start-ItlCheckTiming
+            { Invoke-GitCommand -Root $TestDrive -Arguments @('private-invalid-command','private-argument') } | Should -Throw
+            Get-GitOutputAt -Root $RepoRoot -Arguments @('rev-parse','HEAD') | Should -Match '^[a-f0-9]{40}$'
+            Save-ItlCheckProfile
+            $raw = Get-Content -LiteralPath $file -Encoding UTF8 -Raw
+            $raw | Should -Not -Match 'private-|[a-f0-9]{40}|TestDrive|Отчёт'
+            $record = $raw | ConvertFrom-Json
+            $record.samples.'git.other'.calls | Should -Be 1
+            $record.samples.'git.rev-parse'.calls | Should -Be 1
+            $record.samples.'git.rev-parse'.ms | Should -BeGreaterOrEqual 0
+            $script:ItlCheckProfile | Should -BeNullOrEmpty
+        } finally { $env:ITL_CHECK_PROFILE = $priorProfile }
+    }
+
     It 'rejects a selected missing profile through the public check before any load' {
         $root = Join-Path $TestDrive 'Public check проект с пробелом'
         foreach ($relative in @('.agent-1c/dev-branches', 'tests/features')) {
@@ -124,6 +149,11 @@ Describe 'Check lifecycle and cursor ownership' {
 
         $result.loadChangedCursor | Should -BeTrue
         $result.verificationCursors.Count | Should -BeGreaterThan 0
+        if ($operation -eq 'check') {
+            # One runner cycle and one independent post-restore assessment
+            # shared by the final report and history.
+            $result.verificationCursors.Count | Should -Be 2
+        }
         foreach ($cursor in $result.verificationCursors) { $cursor | Should -BeExactly $originalBase64 }
         $result.targetBytes | Should -BeExactly $originalBase64
         $result.callerBytes | Should -BeExactly $foreignBase64

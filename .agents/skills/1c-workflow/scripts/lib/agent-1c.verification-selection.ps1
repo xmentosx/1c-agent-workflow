@@ -351,7 +351,7 @@ function Get-VerificationOneOffCheckerIdentity {
         $names += @('Assert-VerificationOneOffJUnitEvidence', 'Assert-VerificationArtifactReferences')
     }
     if ($ProofType -in @('vanessa-junit', 'yaxunit-junit')) { $names += 'Test-VerificationDiagnosticInputsCurrent' }
-    if ($ProofType -eq 'yaxunit-junit') { $names += 'Get-YAxUnitJunitSummary' }
+    if ($ProofType -eq 'yaxunit-junit') { $names += @('Get-YAxUnitJunitSummary', 'Test-YAxUnitIndependentFeatureEdit') }
     if ($ProofType -eq 'event-log') {
         $names += @('Test-DevBranchEventLogAfterVanessa', 'Read-DevBranchEventLogErrors',
             'Read-DevBranchEventLogCursorInfo', 'Get-DevBranchEventLogDeltaSelection',
@@ -748,6 +748,8 @@ function Get-VerificationScenarioAnalysis {
 function Read-VerificationSuiteCatalog {
     param([string[]]$ApplicationFeatureFiles)
 
+    $itlSampleClock = if ($env:ITL_CHECK_PROFILE -eq '1' -and (Test-Path variable:script:ItlCheckProfile) -and $script:ItlCheckProfile) { [Diagnostics.Stopwatch]::StartNew() }
+    try {
     $catalogPaths = @(Get-VerificationSuiteCatalogPaths | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })
     if ($catalogPaths.Count -eq 0) {
         $issues = @()
@@ -927,6 +929,7 @@ function Read-VerificationSuiteCatalog {
             catalogPaths = @($catalogPaths)
         }
     }
+    } finally { if ($itlSampleClock) { Add-ItlCheckSample -Name 'Read-VerificationSuiteCatalog' -Timer $itlSampleClock } }
 }
 
 function Get-IndependentVanessaRemainderPlan {
@@ -965,13 +968,34 @@ function Get-IndependentVanessaRemainderPlan {
 }
 
 function Get-VerificationSelectionEffectiveTree {
-    $changedPaths = @(Get-VerificationWorkingTreeChangePaths -PathSpec @(Get-VerificationFingerprintScopePaths))
+    param([string[]]$ScopePaths = @(Get-VerificationFingerprintScopePaths), [switch]$Fresh)
+
+    # Read-only callers opt in with a function-local table. PowerShell child
+    # scopes see that table only for this call chain. No script-wide live tree.
+    $read = Get-Variable -Name ItlVerificationTreeRead -ValueOnly -ErrorAction SilentlyContinue
+    if ($null -ne $read) {
+        $key = (@($script:ProjectRoot) + $ScopePaths) -join [char]0
+        if (-not $Fresh -and $read.ContainsKey('tree') -and [string]::Equals($read.key, $key, [StringComparison]::Ordinal)) {
+            return $read.tree
+        }
+    }
+    $itlSampleClock = if ($env:ITL_CHECK_PROFILE -eq '1' -and (Test-Path variable:script:ItlCheckProfile) -and $script:ItlCheckProfile) { [Diagnostics.Stopwatch]::StartNew() }
+    try {
+    $changedPaths = @(Get-VerificationWorkingTreeChangePaths -PathSpec $ScopePaths)
     $treeish = New-VerificationEffectiveTree -ChangedPaths $changedPaths
     $tree = ([string](Get-GitOutput @("rev-parse", "$treeish^{tree}"))).Trim()
     if ($tree -notmatch '^[a-f0-9]{40}$') {
         throw "VERIFICATION_SELECTION_TREE_INVALID: $tree"
     }
+    if ($null -ne $read -and -not $Fresh) {
+        if ($read.ContainsKey('key') -and -not [string]::Equals($read.key, $key, [StringComparison]::Ordinal)) {
+            throw 'Verification scope changed during inspection. Repeat the original command on stable inputs.'
+        }
+        $read.key = $key
+        $read.tree = $tree
+    }
     return $tree
+    } finally { if ($itlSampleClock) { Add-ItlCheckSample -Name 'Get-VerificationSelectionEffectiveTree' -Timer $itlSampleClock } }
 }
 
 function Read-VerificationSelectionProof {
@@ -1206,7 +1230,10 @@ function New-VerificationSelectionPlan {
 
 function New-VerificationCumulativeSelectionPlan {
     param([string[]]$ApplicationFeatureFiles, [switch]$YAxUnitVerificationPlanned, [switch]$RequireObservedReceipts)
+    $itlSampleClock = if ($env:ITL_CHECK_PROFILE -eq '1' -and (Test-Path variable:script:ItlCheckProfile) -and $script:ItlCheckProfile) { [Diagnostics.Stopwatch]::StartNew() }
+    try {
     return (Remove-VerificationAttestedSuitesFromPlan -Plan (New-VerificationCumulativeSelectionPlanCore @PSBoundParameters))
+    } finally { if ($itlSampleClock) { Add-ItlCheckSample -Name 'New-VerificationCumulativeSelectionPlan' -Timer $itlSampleClock } }
 }
 
 function Test-VerificationSuiteReceiptSettled {
@@ -1714,7 +1741,8 @@ function Assert-VerificationArtifactReferences {
 
 function Add-VerificationComponentEvidenceUpdates {
     param([hashtable]$Updates, [object]$State, [string]$Component, [string]$Status,
-        [string[]]$ArtifactPaths = @(), [object]$EventLogObservation = $null, [string]$RunDirectory = '')
+        [string[]]$ArtifactPaths = @(), [object]$EventLogObservation = $null, [string]$RunDirectory = '',
+        [string]$EventLogFingerprint = '')
 
     $receipts = [ordered]@{}
     $existing = Get-StateValue -State $State -Name 'lastVerificationComponentEvidence' -Default $null
@@ -1729,7 +1757,8 @@ function Add-VerificationComponentEvidenceUpdates {
     $proofType = if ($Component -eq 'event-log') { 'event-log' } else { 'yaxunit-junit' }
     $receipts[$Component] = [pscustomobject]@{
         schemaVersion = 1; component = $Component; status = $Status
-        inputFingerprint = Get-VerificationFingerprint
+        # Bind the receipt to the exact input the event-log debt owner saw.
+        inputFingerprint = if ($Component -eq 'event-log' -and $EventLogFingerprint) { $EventLogFingerprint } else { Get-VerificationFingerprint }
         loadedBaseIdentity = Get-VerificationLoadedBaseIdentity -State $State
         checkerIdentity = Get-VerificationOneOffCheckerIdentity -ProofType $proofType
         artifacts = @(if ($Status -eq 'passed') { New-VerificationArtifactReferences -Paths $ArtifactPaths })
@@ -1739,16 +1768,74 @@ function Add-VerificationComponentEvidenceUpdates {
     $Updates['lastVerificationComponentEvidence'] = [pscustomobject]$receipts
 }
 
+function Test-YAxUnitIndependentFeatureEdit {
+    param([string]$Previous, [string]$Current)
+
+    # Keep the complete v5 receipt. The only permitted difference is the
+    # object id of one Vanessa directory. Both immutable trees must exist.
+    $root = ((Get-VanessaVerificationFeaturesPath) -replace '\\', '/').Trim('/')
+    if (-not $root -or $root -match '[|=:*?\[]|(^|/)\.\.?(/|$)') { return $false }
+    $old = $Previous.Split('|')
+    $new = $Current.Split('|')
+    if ($old.Count -ne $new.Count -or $new[0] -cne 'v5') { return $false }
+    $field = '^' + [regex]::Escape($root) + '=([a-f0-9]{40})$'
+    $before = ''
+    for ($i = 1; $i -lt $new.Count; $i++) {
+        if ($new[$i] -cmatch $field) {
+            if ($before) { return $false }
+            $after = $Matches[1]
+            if ($old[$i] -cnotmatch $field) { return $false }
+            $before = $Matches[1]
+        } elseif (-not [string]::Equals($old[$i], $new[$i], [StringComparison]::Ordinal)) { return $false }
+    }
+    if (-not $before -or $before -ceq $after) { return $false }
+    $changes = @(Get-GitPathList -Arguments @('diff', '--raw', '-z', '--no-renames', '--no-abbrev', $before, $after, '--'))
+    if ($changes.Count -eq 0 -or $changes.Count % 2) { return $false }
+    $features = Read-VerificationSuiteCatalog -ApplicationFeatureFiles @(Get-VanessaApplicationFeatureFiles -FeaturePath $root)
+    $units = Read-YAxUnitSuiteCatalog -ModuleFiles @(Get-YAxUnitModuleFiles)
+    foreach ($catalog in @($features, $units)) {
+        if (-not $catalog.available -or -not $catalog.valid -or -not $catalog.classificationComplete) { return $false }
+    }
+    $inputs = @($units.registrationPaths) + @($units.groups | ForEach-Object { $_.ownerPaths; $_.modulePaths }) +
+        @($units.obligations | ForEach-Object { $_.inputPaths }) +
+        @(Get-VerificationOneOffObligations | ForEach-Object { $_.inputPaths })
+    for ($i = 0; $i -lt $changes.Count; $i += 2) {
+        # Reject additions, deletions, renames, mode changes and symlinks.
+        if ($changes[$i] -cnotmatch '^:100644 100644 [a-f0-9]{40} [a-f0-9]{40} M$') { return $false }
+        $relative = $changes[$i + 1]
+        if ($relative -notmatch '\.feature$' -or $relative -match '^Libraries/|\\') { return $false }
+        $path = "$root/$relative"
+        $assigned = @($features.assignments | Where-Object { [string]::Equals($_.path, $path, [StringComparison]::Ordinal) })
+        if ($assigned.Count -ne 1 -or $assigned[0].purpose -cne 'acceptance' -or $assigned[0].suiteId -eq '__unclassified__') { return $false }
+        foreach ($inputPath in $inputs) {
+            $pattern = ([string]$inputPath -replace '\\', '/').Trim('/')
+            if (-not $pattern -or $path.StartsWith("$pattern/", [StringComparison]::OrdinalIgnoreCase) -or
+                (Test-VerificationRepoPathPattern -Path $path -Pattern $pattern)) { return $false }
+        }
+    }
+    return $true
+}
+
 function Assert-VerificationComponentEvidence {
     param([object]$State, [string]$Component, [string]$Fingerprint)
     $receipts = Get-StateValue -State $State -Name 'lastVerificationComponentEvidence' -Default $null
     $receipt = Get-VerificationCatalogValue -Value $receipts -Name $Component -Default $null
     $proofType = if ($Component -eq 'event-log') { 'event-log' } else { 'yaxunit-junit' }
     if ($null -eq $receipt -or [int]$receipt.schemaVersion -ne 1 -or [string]$receipt.status -cne 'passed' -or
-        [string]$receipt.component -cne $Component -or [string]$receipt.inputFingerprint -cne $Fingerprint -or
+        [string]$receipt.component -cne $Component -or
         [string]$receipt.loadedBaseIdentity -cne (Get-VerificationLoadedBaseIdentity -State $State) -or
         [string]$receipt.checkerIdentity -cne (Get-VerificationOneOffCheckerIdentity -ProofType $proofType)) {
         throw "VERIFICATION_COMPONENT_PROOF_PENDING: '$Component' needs current evidence for the exact loaded target."
+    }
+    if (-not [string]::Equals([string]$receipt.inputFingerprint, $Fingerprint, [StringComparison]::Ordinal)) {
+        $independent = $false
+        if ($Component -ceq 'yaxunit') {
+            try { $independent = Test-YAxUnitIndependentFeatureEdit -Previous $receipt.inputFingerprint -Current $Fingerprint }
+            catch { $independent = $false }
+        }
+        if (-not $independent) {
+            throw "VERIFICATION_COMPONENT_PROOF_PENDING: '$Component' needs current evidence for the exact loaded target."
+        }
     }
     Assert-VerificationArtifactReferences -Artifacts @($receipt.artifacts)
     if ($Component -eq 'yaxunit') {
@@ -1771,6 +1858,8 @@ function Test-VerificationComponentEvidenceReusable {
     # checker has nothing new to observe: the whole-result assessment accepts
     # it through the same assertion. Any mismatch or read error runs the tool.
     param([object]$State, [string]$Component)
+    $itlSampleClock = if ($env:ITL_CHECK_PROFILE -eq '1' -and (Test-Path variable:script:ItlCheckProfile) -and $script:ItlCheckProfile) { [Diagnostics.Stopwatch]::StartNew() }
+    try {
     $receipts = Get-StateValue -State $State -Name 'lastVerificationComponentEvidence' -Default $null
     $receipt = Get-VerificationCatalogValue -Value $receipts -Name $Component -Default $null
     if ($null -eq $receipt -or [string](Get-VerificationCatalogValue -Value $receipt -Name 'status' -Default '') -cne 'passed') { return $false }
@@ -1780,6 +1869,7 @@ function Test-VerificationComponentEvidenceReusable {
     } catch {
         return $false
     }
+    } finally { if ($itlSampleClock) { Add-ItlCheckSample -Name 'Test-VerificationComponentEvidenceReusable' -Timer $itlSampleClock } }
 }
 
 function Get-VerificationCurrentProofAssessment {
@@ -1986,6 +2076,8 @@ function Complete-VerificationSelectionProof {
 function Get-YAxUnitProductionApplicability {
     param([object]$Catalog, [object]$State = $null, [switch]$ReadOnly, [object[]]$OneOffObligations = @())
 
+    $itlSampleClock = if ($env:ITL_CHECK_PROFILE -eq '1' -and (Test-Path variable:script:ItlCheckProfile) -and $script:ItlCheckProfile) { [Diagnostics.Stopwatch]::StartNew() }
+    try {
     $state = if ($null -ne $State) { $State } else { Read-DevBranchState -Name $DevBranchName }
     $baseline = Get-StateValue -State $state -Name "yaxunitApplicabilityBaseline" -Default $null
     $roots = Get-VerificationConfigurationMetadataRoots
@@ -2119,6 +2211,7 @@ function Get-YAxUnitProductionApplicability {
         baselineCommit = $baselineCommit
         currentTree = $currentTree
     }
+    } finally { if ($itlSampleClock) { Add-ItlCheckSample -Name 'Get-YAxUnitProductionApplicability' -Timer $itlSampleClock } }
 }
 
 function Update-VerificationSuiteInventory {
@@ -2269,6 +2362,8 @@ function Assert-VerificationClassificationReady {
         [switch]$RequireYAxUnit
     )
 
+    $itlSampleClock = if ($env:ITL_CHECK_PROFILE -eq '1' -and (Test-Path variable:script:ItlCheckProfile) -and $script:ItlCheckProfile) { [Diagnostics.Stopwatch]::StartNew() }
+    try {
     $inventory = Update-VerificationSuiteInventory -Reason $Reason -EvaluateApplicability
     $ready = (-not $RequireVanessa -or [bool]$inventory.vanessaClassificationComplete) -and
         (-not $RequireYAxUnit -or [bool]$inventory.yaxunit.classificationComplete)
@@ -2289,6 +2384,7 @@ function Assert-VerificationClassificationReady {
         throw "ITL_TEST_CLASSIFICATION_REQUIRED: $detail Inventory: $(Get-VerificationClassificationInventoryPath)"
     }
     return $inventory
+    } finally { if ($itlSampleClock) { Add-ItlCheckSample -Name 'Assert-VerificationClassificationReady' -Timer $itlSampleClock } }
 }
 
 function Get-VerificationScenarioAdvice {
