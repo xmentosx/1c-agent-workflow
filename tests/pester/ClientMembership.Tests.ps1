@@ -228,6 +228,59 @@ Describe 'ITL client membership planning' {
         $result.detectedProcessCalls | Should -Be 2
     }
 
+    Context 'Reading legacy model ids from dotenv' {
+        BeforeEach {
+            $savedModelEnvironment = @{}
+            foreach ($key in @('SUBAGENT_MODEL_CODING', 'SUBAGENT_MODEL_ANALYSIS', 'SUBAGENT_MODEL_LIGHT', 'ITL_ROUTINE_MODE')) {
+                $savedModelEnvironment[$key] = [Environment]::GetEnvironmentVariable($key, 'Process')
+            }
+        }
+        AfterEach {
+            foreach ($key in $savedModelEnvironment.Keys) {
+                [Environment]::SetEnvironmentVariable($key, $savedModelEnvironment[$key], 'Process')
+            }
+        }
+
+        It 'keeps blank legacy model tiers on their own lines with <Ending> and never imports the following setting' -TestCases @(
+            @{ Ending = 'CRLF'; Eol = "`r`n" }
+            @{ Ending = 'LF'; Eol = "`n" }
+        ) {
+            param($Ending, $Eol)
+            $root = Join-Path $TestDrive "Пустые модели $Ending"
+            $utf8 = [Text.UTF8Encoding]::new($false)
+            New-Item -ItemType Directory -Force -Path (Join-Path $root '.agent-1c') | Out-Null
+            $projectFile = Join-Path $root '.agent-1c\project.json'
+            [IO.File]::WriteAllText($projectFile, '{"aiRules":{"tools":["codex"]}}', $utf8)
+            $lines = @('SUBAGENT_MODEL_CODING=', " SUBAGENT_MODEL_ANALYSIS = `t", 'SUBAGENT_MODEL_LIGHT=', '# off (default)', 'ITL_ROUTINE_MODE=off')
+            [IO.File]::WriteAllText((Join-Path $root '.dev.env'), ($lines -join $Eol), $utf8)
+            & {
+                . $helperPath -ProjectRoot $root -Action help *> $null
+                Initialize-ItlClientModelTiers | Should -BeTrue
+                $map = Get-ConfigValue -Path 'aiRules.modelTiersByClient.codex'
+                $map.coding | Should -BeExactly ''
+                $map.analysis | Should -BeExactly ''
+                $map.light | Should -BeExactly ''
+                Initialize-ItlClientModelTiers | Should -BeFalse
+            }
+        }
+
+        It 'distinguishes an explicitly empty analysis model from a missing tier and preserves the light model variant' {
+            $root = Join-Path $TestDrive 'Клиент с моделью'
+            $utf8 = [Text.UTF8Encoding]::new($false)
+            New-Item -ItemType Directory -Force -Path (Join-Path $root '.agent-1c') | Out-Null
+            [IO.File]::WriteAllText((Join-Path $root '.agent-1c\project.json'), '{"aiRules":{"tools":["opencode"]}}', $utf8)
+            [IO.File]::WriteAllText((Join-Path $root '.dev.env'), "SUBAGENT_MODEL_CODING=provider/original`nSUBAGENT_MODEL_ANALYSIS=`nSUBAGENT_MODEL_LIGHT=provider/light#high`n", $utf8)
+            & {
+                . $helperPath -ProjectRoot $root -Action help *> $null
+                Initialize-ItlClientModelTiers | Should -BeTrue
+                $map = Get-ConfigValue -Path 'aiRules.modelTiersByClient.opencode'
+                $map.coding | Should -BeExactly 'provider/original'
+                $map.analysis | Should -BeExactly ''
+                $map.light | Should -BeExactly 'provider/light#high'
+            }
+        }
+    }
+
     It 'binds legacy model tiers to the original client before attach' {
         $root = Join-Path $TestDrive ('Исходная модель ' + [guid]::NewGuid().ToString('N'))
         New-Item -ItemType Directory -Force -Path (Join-Path $root '.agent-1c') | Out-Null
