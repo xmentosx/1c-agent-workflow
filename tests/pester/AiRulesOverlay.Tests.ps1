@@ -266,6 +266,9 @@ Describe "controlled ai_rules_1c release overlay" {
         $userRules = Get-Content -LiteralPath (Join-Path $RepoRoot 'templates/USER-RULES.append.md') -Raw -Encoding UTF8
         $agentsText | Should -Match ([regex]::Escape('executionPath=quick-fix|full-cycle'))
         $agentsText | Should -Match 'helper-owned evidence assessment'
+        $agentsText | Should -Match 'verification-policy\.md'
+        $providers = [regex]::Matches($agentsText, '`(check_1c_[a-z]+)`') | ForEach-Object { $_.Groups[1].Value }
+        $providers | Should -Be @('check_1c_logic', 'check_1c_code')
         $userRules | Should -Match ([regex]::Escape('Quick-fix obeys `QUICKFIX_MAX_LINES`'))
         $userRules | Should -Match 'sufficient current evidence'
         $userRules | Should -Match 'retaining a regression and its cadence are separate risk-based decisions'
@@ -354,16 +357,20 @@ Describe "controlled ai_rules_1c release overlay" {
         New-Item -ItemType Directory -Force -Path (Split-Path -Parent $trackedPath) | Out-Null
         [IO.File]::WriteAllText((Join-Path $rulesRoot '.gitattributes'), "* -text`n", [Text.UTF8Encoding]::new($false))
         [IO.File]::WriteAllText($trackedPath, "exact fork bytes`n", [Text.UTF8Encoding]::new($false))
+        $asset = "content/$cyrillicFile.png"
+        $assetPath = Join-Path $rulesRoot $asset
+        [IO.File]::WriteAllBytes($assetPath, [byte[]](137,80,78,71,13,10,26,10,0,254,128))
         & git -C $rulesRoot init --quiet
         & git -C $rulesRoot config user.email tests@example.com
         & git -C $rulesRoot config user.name Tests
-        & git -C $rulesRoot add -- .gitattributes $trackedRelative
+        & git -C $rulesRoot add -- .gitattributes $trackedRelative $asset
         & git -C $rulesRoot commit --quiet -m fixture
         $expected = Get-NormalizedTextSha256 ([IO.File]::ReadAllText($trackedPath, [Text.UTF8Encoding]::new($false)))
         $ledger = [ordered]@{
             schemaVersion = 3
             pathDecisions = @(
                 [ordered]@{ path = $trackedRelative; requirementId = "ITL-LOCK-001"; disposition = "resolved"; reason = "fixture"; resultSha256 = $expected },
+                [ordered]@{ path = $asset; hashMode = 'raw'; resultSha256 = (Get-FileHash -LiteralPath $assetPath).Hash.ToLowerInvariant() },
                 [ordered]@{ path = "content/absent.md"; requirementId = "ITL-LOCK-001"; disposition = "downstream-only"; reason = "fixture"; resultSha256 = "<absent>" }
             )
         }
@@ -371,7 +378,14 @@ Describe "controlled ai_rules_1c release overlay" {
         $check = Join-Path $RepoRoot "scripts\test-ai-rules-overlay-lock.ps1"
         $result = & $check -AiRulesRoot $rulesRoot -OverlayPath $overlayPath
         $result.status | Should -Be "passed"
-        $result.decisions | Should -Be 2
+        $result.decisions | Should -Be 3
+
+        # Two invalid UTF-8 bytes can decode to the same replacement character.
+        [IO.File]::WriteAllBytes($assetPath, [byte[]](137,80,78,71,13,10,26,10,0,255,128))
+        & git -C $rulesRoot add -- $asset
+        & git -C $rulesRoot commit --quiet -m binary
+        { & $check -AiRulesRoot $rulesRoot -OverlayPath $overlayPath } | Should -Throw "*does not match overlay result for $asset*"
+        $ledger.pathDecisions[1].resultSha256 = (Get-FileHash -LiteralPath $assetPath).Hash.ToLowerInvariant()
 
         $ledger.pathDecisions[0].resultSha256 = "0" * 64
         [IO.File]::WriteAllText($overlayPath, (($ledger | ConvertTo-Json -Depth 8) + "`n"), [Text.UTF8Encoding]::new($false))

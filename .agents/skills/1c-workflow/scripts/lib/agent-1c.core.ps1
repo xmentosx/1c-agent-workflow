@@ -5393,7 +5393,7 @@ function Assert-InitAnswers {
     if ($clients.Count -eq 0 -or @($clients | Where-Object { $_ -notin (Get-SupportedAgentTargets) }).Count -gt 0 -or $Answers.agentTarget -notin $clients) {
         $missing += "agentTargets(non-empty supported client set containing agentTarget)"
     }
-    if ($Answers.agentModel -and $Answers.agentModel -notin @("opus5", "sonnet5", "fable5", "gpt56")) { $missing += "agentModel(opus5|sonnet5|fable5|gpt56|empty)" }
+    if ($Answers.agentModel -and $Answers.agentModel -notin @("opus5", "sonnet5", "fable5", "gpt56", "gpt6", "off")) { $missing += "agentModel(opus5|sonnet5|fable5|gpt56|gpt6|off|empty)" }
     if (-not $Answers.platformPath) { $missing += "platformPath" }
     if ($Answers.infoBaseKind -ne "file" -and $Answers.infoBaseKind -ne "server") { $missing += "infoBaseKind(file|server)" }
     if ($Answers.infoBaseKind -eq "server") {

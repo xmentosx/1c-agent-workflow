@@ -2748,7 +2748,13 @@ exit 0
     It "passes an explicit head-agent model profile without asking or inferring it from the client" {
         $installer = Get-Content -LiteralPath $InstallerPath -Raw -Encoding UTF8
         $entrypoint = Get-Content -LiteralPath $HelperPath -Raw -Encoding UTF8
-        $installer | Should -Match '\[ValidateSet\("", "opus5", "sonnet5", "fable5", "gpt56"\)\]\s*\[string\]\$AgentModel'
+        foreach ($scriptPath in $InstallerPath,$HelperPath) {
+            $modelParameter = (Get-Command -Name $scriptPath -CommandType ExternalScript).Parameters['AgentModel']
+            $modelParameter.ParameterType | Should -Be ([string])
+            $modelSet = @($modelParameter.Attributes | Where-Object { $_ -is [Management.Automation.ValidateSetAttribute] })
+            $modelSet.Count | Should -Be 1
+            @($modelSet[0].ValidValues) | Should -Be @('', 'opus5', 'sonnet5', 'fable5', 'gpt56', 'gpt6', 'off')
+        }
         $installer | Should -Match '\$initArgs \+= @\("-AgentModel", \$AgentModel\)'
         $entrypoint | Should -Match 'Add-Agent1cReexecArgument -Arguments \$arguments -Name "AgentModel" -Value \$AgentModel'
         $HelperText | Should -Match 'agentModel = \$AgentModel\.Trim\(\)\.ToLowerInvariant\(\)'
@@ -2764,11 +2770,15 @@ exit 0
             $valid = $base | Select-Object *
             $valid | Add-Member -NotePropertyName agentModel -NotePropertyValue "gpt56"
             Assert-InitAnswers -Answers $valid
+            foreach ($profile in 'opus5','sonnet5','fable5','gpt6','off','') {
+                $valid.agentModel = $profile
+                Assert-InitAnswers -Answers $valid
+            }
             $invalid = $base | Select-Object *
             $invalid | Add-Member -NotePropertyName agentModel -NotePropertyValue "codex"
             try { Assert-InitAnswers -Answers $invalid; "unexpected" } catch { $_.Exception.Message }
         }
-        $validation | Should -Match 'agentModel\(opus5\|sonnet5\|fable5\|gpt56\|empty\)'
+        $validation | Should -Match 'agentModel\(opus5\|sonnet5\|fable5\|gpt56\|gpt6\|off\|empty\)'
     }
 
     It "restarts init wizard answers when the summary is rejected" {

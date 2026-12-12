@@ -4,6 +4,7 @@ param(
     [string]$SourceRoot = (Split-Path -Parent $PSScriptRoot),
     [ValidateSet('update', 'status', 'restore', 'reconcile', 'abandon', 'legacy-status', 'legacy-copy')][string]$Recovery = 'update',
     [string]$AgentTarget = '',
+    [string]$AiRulesPacks = '',
     [string]$CatalogProjectId = '',
     [string]$CatalogProfileId = '',
     [ValidateSet('','keep-local','registry','defer')][string]$CatalogDecision = '',
@@ -77,6 +78,7 @@ try {
     $global:LASTEXITCODE = 0
     $arguments = @{ ProjectRoot=$project; Action='update-workflow' }
     if ($AgentTarget) { $arguments.AgentTarget = $AgentTarget }
+    if ($AiRulesPacks) { $arguments.AiRulesPacks = $AiRulesPacks }
     if ($CatalogProjectId) { $arguments.CatalogProjectId = $CatalogProjectId }
     if ($CatalogProfileId) { $arguments.CatalogProfileId = $CatalogProfileId }
     if ($CatalogDecision) { $arguments.CatalogDecision = $CatalogDecision }

@@ -783,6 +783,43 @@ function Assert-AiRulesMigrationCandidateScope {
     }
 }
 
+function Get-ItlRulePackSelection {
+    param([string]$Requested = (Get-Variable AiRulesPacks -ValueOnly -ErrorAction SilentlyContinue))
+    # No key on legacy projects. A recorded "none" also clears previously
+    # selected packs on a branch which was busy during the original removal.
+    if (-not $Requested) { $Requested = [string](Get-ConfigValue -Path 'aiRules.packs' -Default '') }
+    if (-not $Requested) { return '' }
+    if ($Requested.Trim() -eq 'none') { return 'none' }
+    $ids = @($Requested.Split(',') | ForEach-Object { $_.Trim().ToLowerInvariant() } | Sort-Object -Unique)
+    if (@($ids | Where-Object { $_ -notin @('zup-hr','data-exchange','1c-compatible') }).Count) {
+        throw 'ITL_RULE_PACK_UNKNOWN: repeat update-workflow -AiRulesPacks with zup-hr, data-exchange, 1c-compatible (comma separated), or none.'
+    }
+    return ($ids -join ',')
+}
+
+function Test-ItlRulePackSet {
+    param([object]$Manifest, [string]$Selection)
+    if (-not $Selection) { return $true }
+    $packs = @(Get-ConfigValueFromObject $Manifest 'packs' @() | Sort-Object)
+    if ($Selection -eq 'none') { return $packs.Count -eq 0 }
+    return ($packs -join ',') -ceq $Selection
+}
+
+function Save-ItlRulePackSelection {
+    param([string]$Selection)
+    if (-not $Selection) { return }
+    if (@(Get-AgentTargets).Count -and -not (Test-ItlRulePackSet -Manifest (Get-AiRules1cProjectManifest) -Selection $Selection)) {
+        throw "ITL_RULE_PACK_INCOMPLETE: preserve the update snapshot and repeat update-workflow to finish '$Selection' with the pinned installer."
+    }
+    if ($Selection -ceq [string](Get-ConfigValue -Path 'aiRules.packs' -Default '')) { return }
+    $config = ConvertTo-Agent1cHashtable -Object (Read-Utf8Text -Path $script:ConfigPath | ConvertFrom-Json)
+    $rules = ConvertTo-Agent1cHashtable -Object $config['aiRules']
+    $rules['packs'] = $Selection
+    $config['aiRules'] = $rules
+    Write-Utf8TextAtomic -Path $script:ConfigPath -Value (($config | ConvertTo-Json -Depth 12) + [Environment]::NewLine)
+    [void](Read-ProjectConfig)
+}
+
 function Get-AiRulesCandidateInstallInventory {
     param([Parameter(Mandatory = $true)][object]$Checkout, [Parameter(Mandatory = $true)][string[]]$Tools)
 
@@ -793,7 +830,7 @@ function Get-AiRulesCandidateInstallInventory {
         return @(Get-AiRulesCandidateInstallInventoryCore -Checkout $Checkout -Tools $Tools)
     }
     $step =Invoke-WorkflowUpdateRunSharedStep -Kind 'ai-rules-candidate-inventory' -Identity ([ordered]@{
-        root = [string]$Checkout.root; commit = [string]$Checkout.commit; tools = @($Tools) }) -Prepare {
+        root = [string]$Checkout.root; commit = [string]$Checkout.commit; tools = @($Tools); packs = Get-ItlRulePackSelection }) -Prepare {
         , @(Get-AiRulesCandidateInstallInventoryCore -Checkout $Checkout -Tools $Tools)
     }
     if ($step.reused) { Write-Host "Fork candidate preflight reused for $($Tools -join ', ') in this update run." }
@@ -810,8 +847,11 @@ function Get-AiRulesCandidateInstallInventoryCore {
         # Plan with the same delegated MCP mode as the real install: the fork
         # omits its MCP/update commands there, and post-copy requires every
         # planned path to exist.
+        $selection = Get-ItlRulePackSelection
+        $packArgs = @()
+        if ($selection) { $packArgs = @('-Packs', $selection) }
         $installerOutput = @(& powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $installScript init `
-            -ProjectRoot $preflightRoot -Source $Checkout.root -Tools ($Tools -join ",") -McpMode delegated -NonInteractive -AssumeYes 2>&1)
+            -ProjectRoot $preflightRoot -Source $Checkout.root -Tools ($Tools -join ",") -McpMode delegated -NonInteractive -AssumeYes @packArgs 2>&1)
         $installerExitCode = $LASTEXITCODE
         if ($installerExitCode -ne 0) {
             throw "AI_RULES_CANDIDATE_PREFLIGHT_FAILED: exact fork installer exited $installerExitCode before any project file was copied. Repair or qualify the pinned fork candidate, then repeat update-workflow.`n$($installerOutput -join [Environment]::NewLine)"
@@ -821,6 +861,9 @@ function Get-AiRulesCandidateInstallInventoryCore {
             throw "AI_RULES_CANDIDATE_PREFLIGHT_FAILED: exact fork installer did not create .ai-rules.json in isolation. Repair the pinned fork installer, then repeat update-workflow; project files were not copied."
         }
         $manifest = Read-Utf8Text -Path $manifestPath | ConvertFrom-Json -ErrorAction Stop
+        if (-not (Test-ItlRulePackSet -Manifest $manifest -Selection $selection)) {
+            throw 'ITL_RULE_PACK_UNAVAILABLE: use the supported packs of the exact pinned rules release and repeat update-workflow.'
+        }
         if ($null -eq $manifest.files) { throw "AI_RULES_CANDIDATE_PREFLIGHT_FAILED: isolated fork manifest has no file inventory. Repair the pinned fork installer, then repeat update-workflow; project files were not copied." }
         $paths = [System.Collections.Generic.List[string]]::new()
         foreach ($entry in @($manifest.files.PSObject.Properties)) {

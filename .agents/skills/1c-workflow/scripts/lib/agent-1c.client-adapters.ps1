@@ -120,7 +120,7 @@
         kimi = [ordered]@{
             id = "kimi"
             rulesPath = ".kimi-code/rules-1c"
-            agentsPath = ".kimi-code/rules-1c/agents"
+            agentsPath = ".kimi-code/agents"
             commandsPath = ".kimi-code/skills"
             skillsPath = ".kimi-code/skills"
             mcpPath = ".kimi-code/mcp.json"
@@ -175,7 +175,7 @@
         cline = [ordered]@{
             id = "cline"
             rulesPath = ".cline/rules-1c"
-            agentsPath = ".cline/rules-1c/agents"
+            agentsPath = ".cline/agents"
             commandsPath = ".cline/skills"
             skillsPath = ".cline/skills"
             mcpPath = ".cline/mcp.json"
@@ -309,7 +309,7 @@ function Get-ItlClientCapabilityReport {
         runtimeVariant = $variant
         discovery = $discovery
         mcp = $mcp
-        roles = $(if ($adapter.nativeAgents) { "project $($adapter.agentsPath); native restrictions not executed" } else { "reference-only at $($adapter.agentsPath) unless this runtime proves native agents" })
+        roles = $(if ($adapter.nativeAgents) { "project $($adapter.agentsPath); native restrictions not executed" } elseif ($adapter.id -eq 'pi') { "reference-only in .pi/rules-1c/subagents.md" } else { "reference-only at $($adapter.agentsPath) unless this runtime proves native agents" })
         model = 'per-client settings rendered; actual provider/model selection unverified'
         openSpec = $(if ($Client -in @('codex','kilocode','claude-code','cursor','opencode')) { 'native bundle rendered; invocation unverified' } else { 'intentional natural route; CLI/store execution unverified' })
         nativeCommand = "format=$($adapter.commandFormat); client discovery and invocation unverified"
@@ -465,7 +465,8 @@ function Get-AiRules1cInstalledSkillRoot {
     param(
         [Parameter(Mandatory = $true)]
         [string]$SkillName,
-        [string]$Client = ""
+        [string]$Client = "",
+        [AllowNull()][object]$Manifest
     )
 
     if ($SkillName -notmatch '^[a-z0-9][a-z0-9-]*$') {
@@ -476,6 +477,19 @@ function Get-AiRules1cInstalledSkillRoot {
     }
     $adapter = Get-ItlClientAdapter -Client $Client
     $skillsPath = [string]$adapter.skillsPath
+    # Native paths remain valid on older releases. A shared file is eligible
+    # only if the installer assigned this exact bundled skill to the client.
+    if ($skillsPath -ne '.agents/skills') {
+        if (-not $PSBoundParameters.ContainsKey('Manifest')) { $Manifest = Get-AiRules1cProjectManifest }
+        $files = Get-ConfigValueFromObject $Manifest 'files' $null
+        if ($null -ne $files) {
+            $shared = $files.PSObject.Properties[".agents/skills/$SkillName/SKILL.md"]
+            if ($shared -and (Get-ConfigValueFromObject $shared.Value 'source' '') -ceq "content/skills/$SkillName" -and
+                $Client -in @(Get-ConfigValueFromObject $shared.Value 'owners' @())) {
+                $skillsPath = '.agents/skills'
+            }
+        }
+    }
     if ([string]::IsNullOrWhiteSpace($skillsPath)) {
         throw "ITL client '$Client' does not define an ai_rules_1c skills path."
     }
