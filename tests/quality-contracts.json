@@ -2527,7 +2527,7 @@
       "budgetSeconds": 120,
       "primaryTest": "tests/pester/AdaptiveDelegation.Tests.ps1",
       "paths": [".agents/skills/1c-workflow/scripts/adaptive-delegation.ps1", ".agents/skills/1c-workflow/scripts/delegation/*", "scripts/compare-delegation-catalog.ps1", "scripts/measure-adaptive-delegation.ps1", "tests/pester/fixtures/adaptive-delegation/*", ".agents/skills/1c-workflow/references/adaptive-delegation.md"],
-      "reuseInputPaths": [".agents/skills/1c-workflow/scripts/lib/agent-1c.core.ps1", ".agents/skills/1c-workflow/scripts/lib/agent-1c.lifecycle.ps1", ".agents/skills/1c-workflow/scripts/lib/agent-1c.runtime-values.ps1", ".agents/skills/1c-workflow/scripts/lib/agent-1c.client-adapters.ps1", ".agents/skills/1c-workflow/scripts/lib/agent-1c.ai-rules-migration.ps1"],
+      "reuseInputPaths": ["scripts/test-ai-rules-compatibility.ps1", ".agents/skills/1c-workflow/scripts/lib/agent-1c.core.ps1", ".agents/skills/1c-workflow/scripts/lib/agent-1c.lifecycle.ps1", ".agents/skills/1c-workflow/scripts/lib/agent-1c.runtime-values.ps1", ".agents/skills/1c-workflow/scripts/lib/agent-1c.client-adapters.ps1", ".agents/skills/1c-workflow/scripts/lib/agent-1c.ai-rules-migration.ps1"],
       "tests": ["tests/pester/AdaptiveDelegation.Tests.ps1", "tests/pester/DelegationMeasurement.Tests.ps1"]
     },
     {

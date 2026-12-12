@@ -107,6 +107,13 @@ foreach ($variant in $variants) {
         median=$(if ($timed) { Get-MedianSeconds $rows } else { $null })
     }
 }
+# The declared worker defines the study before observations. A same-model
+# plan has no model substitution to measure. Never infer it from missing rows.
+$completePlan = $seen.Count -eq ($variants.Count * $plan.Count) -and -not @(
+    $totals.Values | Where-Object {
+        -not $_.comparable -or -not $_.meterComplete -or -not $_.median -or $_.accepted -ne $_.pairs
+    }
+).Count
 $base = $totals.A
 $report = foreach ($variant in $variants) {
     $s = $totals[$variant]
@@ -123,7 +130,7 @@ $report = foreach ($variant in $variants) {
         elseif (-not $s.median -or -not $s.baseMedian -or $s.median -gt $s.baseMedian) { 'time' }
         elseif (-not (Test-ItlDelegationThreshold $s)) { 'saving' }
         elseif ($variant -like '*C') { 'comparison-only' }
-        elseif ($sameModelOnly -or $seen.Count -ne ($variants.Count * $plan.Count)) { 'partial-study' }
+        elseif (-not $completePlan) { 'partial-study' }
         elseif ($variant -eq 'D-B' -and (-not $totals.B.comparable -or $p.launch -ne 'call')) { 'no-model-control' }
         elseif ($study.origin -ne 'live' -or $study.selection -ne 'controlled') { 'observation-only' }
         elseif (-not $CatalogPath) { 'no-catalog' }
