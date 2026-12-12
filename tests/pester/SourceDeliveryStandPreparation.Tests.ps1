@@ -7,7 +7,7 @@
     # defines are its substitutes, so a new real callee needs no fixture edit.
     $lib='.agents/skills/1c-workflow/scripts/lib/'
     $null=Import-TestFunctionClosure -Path @(Join-Path $RepoRoot ($lib+'agent-1c.client-adapters.ps1')) -Root @('Get-ItlClientAdapter','Register-ItlClientMcpSemanticChange','Get-ItlClientMcpSemanticChanges') -StubSource $PSCommandPath
-    $null=Import-TestFunctionClosure -Path @((Join-Path $RepoRoot ($lib+'agent-1c.core.ps1')),(Join-Path $RepoRoot ($lib+'agent-1c.lifecycle.ps1'))) -Root @('Resolve-WorkflowUpdateRolloutScope','Invoke-WorkflowDevelopmentBranchRollout','Assert-WorkflowDevelopmentBranchRolloutComplete') -StubSource $PSCommandPath
+    $null=Import-TestFunctionClosure -Path @((Join-Path $RepoRoot ($lib+'agent-1c.core.ps1')),(Join-Path $RepoRoot ($lib+'agent-1c.lifecycle.ps1')),(Join-Path $RepoRoot ($lib+'agent-1c.ai-rules-migration.ps1'))) -Root @('Resolve-WorkflowUpdateRolloutScope','Invoke-WorkflowDevelopmentBranchRollout','Assert-WorkflowDevelopmentBranchRolloutComplete') -StubSource $PSCommandPath
     $null=Import-TestFunctionClosure -Path @(Join-Path $RepoRoot 'scripts/source-delivery-component.ps1') -Root @('ConvertTo-DeliveryNativeArgument') -StubSource $PSCommandPath
     $null=Import-TestFunctionClosure -Path @(Join-Path $RepoRoot 'scripts/source-delivery-cleanup.ps1') -Root @('Invoke-PublishDevelopWithCleanup') -StubSource $PSCommandPath
     $tokens=$null;$errors=$null
@@ -58,6 +58,7 @@ Describe 'Selected workflow rollout remains with the lifecycle owner' {
             [void][IO.Directory]::CreateDirectory((Join-Path $root '.agent-1c'))
             [IO.File]::WriteAllText((Join-Path $root '.agent-1c/project.json'), '{"aiRules":{"tools":[]}}', [Text.UTF8Encoding]::new($false))
         }
+        $script:Config = [IO.File]::ReadAllText((Join-Path $script:ProjectRoot '.agent-1c/project.json')) | ConvertFrom-Json
         function Get-AgentTargets { @() }
         $script:selectionScope=[pscustomobject]@{schemaVersion=1;projectRoot=$script:ProjectRoot;sourceCommit='exact';roots=@($script:selectedRoot)}
         function Get-GitWorktrees { @(@{path=$script:ProjectRoot;branch='master'},@{path=$script:selectedRoot;branch='itldev/selected'},@{path=$script:otherRoot;branch='itldev/other'}) }

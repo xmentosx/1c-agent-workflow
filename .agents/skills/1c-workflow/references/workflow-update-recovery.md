@@ -7,6 +7,16 @@ receipt, reset the project, run an old installer over new client membership, or
 delete the only before snapshot. No infobase load or test run is part of these
 file/settings recovery operations.
 
+## Optional rules packs
+
+For an explicit selection run `update-workflow -AiRulesPacks zup-hr,data-exchange,1c-compatible`
+with only the desired ids, or `-AiRulesPacks none` to turn them off. The source launcher
+accepts the same option. Omission preserves project selection. ITL records the target
+in the existing snapshot, plans files with the pinned installer and saves the
+confirmed set in `aiRules.packs`. A busy root catches up on the next ordinary update.
+Finish pending work without a new selection first. Preserve conflicting user files,
+resolve the exact named contribution, then repeat the command. Do not edit the manifest.
+
 ## Long development-branch rollout
 
 The parent helper publishes its PID-owned heartbeat throughout development-branch

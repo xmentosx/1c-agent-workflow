@@ -43,7 +43,17 @@ runs had median preparation times of 0.40 s before and 0.99 s after these checks
 This is local filesystem/Git evidence, not a remote fetch estimate. No always-on
 client instructions or tool schemas are added.
 
-## Current candidate: scoped memory, local r64
+## Current candidate — 4469d29f intake, local r66
+
+The [r65 change](../openspec/changes/upgrade-ai-rules-r65/evidence/qualification.md)
+retains its original name. Its corrected local candidate `itl-main-4469d29f-r66`
+uses the same approved upstream and r64 baseline. The first immutable local
+r65 remains at `1d76d3b5007c27c6fea34535ec74bc70819a68fd`. The correction restores
+standalone symbol scope, repeat review and retries and makes the managed
+text-validation override explicit. The ITL lock remains pending publication
+qualification. See [pack selection and recovery](../.agents/skills/1c-workflow/references/workflow-update-recovery.md#optional-rules-packs).
+
+## Earlier candidate: scoped memory, local r64
 
 The r64 fork at 9bbba3b0b19f5758be113e978562fa26ca48bbd6 applies scoped recall before the first related edit, distinguishes expectations from verified knowledge and routes reusable decisions by lifetime and audience. The memory section replaces generic correction capture when scoped Cognee is qualified. The root grows by 157 UTF-8 bytes, the full-cycle load set by 261.
 
@@ -379,6 +389,12 @@ Historical r39 (`9ec86f75343ba4eded66e2085f097ff4baab7d67`) and r40 (`25b603215b
 Fork `main` mirrors upstream. Installed projects consume immutable controlled release refs, never fork `main`. Do not patch installed rules copies. The source root `AGENTS.md` is maintainer guidance and must not enter managed-copy lists.
 
 ## Intake and semantic ledger
+
+For binary assets schema 3 accepts `hashMode: "raw"` per path. All three SHA-256
+values then cover the exact Git blobs. Verify reads the binary stream and
+overlay-lock hashes the archived file. Omit the field for existing normalized
+text identities. Windows PowerShell 5.1 and PowerShell 7 replaced invalid UTF-8
+in the same PNG differently, so a text checksum cannot bind a binary payload.
 
 Before a new intake, resolve `git ls-remote upstream refs/heads/main`. A changed upstream SHA requires an incremental audit before rebuilding. Start the upgrade branch directly from the audited upstream commit; do not merge or rebase the old downstream release into it.
 

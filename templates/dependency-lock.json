@@ -32,14 +32,14 @@
     },
     "aiRules1c": {
       "repo": "https://github.com/xmentosx/itl_ai_rules_1c.git",
-      "ref": "itl-main-2f640143-r64",
-      "commit": "9bbba3b0b19f5758be113e978562fa26ca48bbd6",
+      "ref": "itl-main-4469d29f-r66",
+      "commit": "61171be8137e33c4e10aedeaf098b2354fd2ef90",
       "upstreamRepo": "https://github.com/comol/ai_rules_1c.git",
       "upstreamRef": "refs/heads/main",
-      "upstreamCommit": "2f640143756ecd01fed42100e412632aa9082385",
-      "downstreamRevision": 64,
-      "compatibilityStatus": "passed",
-      "compatibilityCheckedAt": "2026-11-24T22:21:53Z"
+      "upstreamCommit": "4469d29f430fe8cbf75079d2b64dbed0650e310a",
+      "downstreamRevision": 66,
+      "compatibilityStatus": "pending",
+      "compatibilityCheckedAt": ""
     },
     "openSpecCli": {
       "version": "1.13.1",

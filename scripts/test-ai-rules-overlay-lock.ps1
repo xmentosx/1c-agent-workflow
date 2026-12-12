@@ -78,9 +78,11 @@ try {
         }
         if ($expected -notmatch '^[a-f0-9]{64}$') { throw "Overlay resultSha256 is invalid for $path`: $expected" }
         if (-not (Test-Path -LiteralPath $candidatePath -PathType Leaf)) { throw "Locked ai_rules_1c is missing overlay result path: $path" }
-        # sections.json uses the same UTF-8 + LF-normalized text identity as
-        # build-ai-rules-release.ps1, independent of checkout line endings.
-        $actual = Get-NormalizedTextSha256 -Path $candidatePath
+        # Match the schema-3 Git blob identity without decoding binary assets.
+        if ($decision.PSObject.Properties['hashMode']) {
+            if ($decision.hashMode -cne 'raw') { throw "Unknown hashMode for '$path'. Use raw for binary content or omit it for text." }
+            $actual = (Get-FileHash -LiteralPath $candidatePath -Algorithm SHA256).Hash.ToLowerInvariant()
+        } else { $actual = Get-NormalizedTextSha256 -Path $candidatePath }
         if ($actual -cne $expected) {
             throw "Locked ai_rules_1c does not match overlay result for $path. expected='$expected'; actual='$actual'; commit='$head'."
         }

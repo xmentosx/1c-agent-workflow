@@ -1,18 +1,16 @@
 ## ITL managed-project ownership
 
-When `.agent-1c/project.json` exists, read the managed block of project-root
-`USER-RULES.md` before acting. It owns the project-specific lifecycle and
-verification boundaries; this appendix routes those boundaries without
-replacing the upstream process, coding, MCP, memory, or OpenSpec rules.
+When `.agent-1c/project.json` exists, first read project-root `USER-RULES.md`.
+It takes precedence for managed operations. ITL owns bootstrap, branch
+infobases, repository sync, MCP configuration, verification, export and
+recovery. Use the matching installed `/itl*` command or helper. Refuse any
+managed mutation a generic tool cannot delegate. Never fetch external skills
+or activate standalone hooks. Explicit `AGENT_MODEL` wins in ITL (see
+`model-adaptation.md`), `CODE_OWNER=agent` applies only within the assignment.
 
-- ITL owns bootstrap, branch infobases, configuration repository sync, MCP
-  client configuration, executable verification, export, and recovery. Use the
-  matching installed `/itl*` command or project helper for those operations.
-  A generic bundled tool must refuse a managed mutation it cannot delegate.
 - Decide `executionPath=quick-fix|full-cycle` and
-  `planningMode=direct|OpenSpec` independently. Full-cycle does not by itself
-  start OpenSpec. Verification depth, retention of a regression, and permission
-  for a named test invocation are separate decisions.
+  `planningMode=direct|OpenSpec` independently per `USER-RULES.md`.
+  Full-cycle does not by itself start OpenSpec.
 - When substantial uncertainty remains, offer the installed `grill-me` or
   `grill-with-docs` route and OpenSpec where useful; the user selects a route.
   A request to analyze or document alone does not authorize implementation.
@@ -27,16 +25,14 @@ replacing the upstream process, coding, MCP, memory, or OpenSpec rules.
   helper action `get-review-scope` (see
   `.agents/skills/1c-workflow/references/verification-result.md#review-scope`),
   not from the local delta above, and pass it as the explicit scope.
-- An installed ITL project's completion and export status come from its
-  helper-owned evidence assessment. A syntax result or a file preview alone
-  cannot establish loaded infobase behavior. Preserve exact raw findings and
-  use the helper's continuation when a dependent check is unavailable.
-- For the upstream validation route above, obtain standalone `syntaxcheck` / `syntaxcheck_file` evidence first; Gate 1 remains mandatory;
-  Gate 2 prefers `check_1c_logic` when exposed and otherwise uses
-  `check_1c_code`. `verification-policy.md` selects which gates run. A Code
-  Checker syntax section never substitutes for standalone `syntaxcheck` /
-  `syntaxcheck_file` evidence.
-- ITL MCP hosts cannot validate by path (`syntaxcheck_file`, `files`); pass text.
+- The ITL helper-owned evidence assessment determines completion and export. Preserve raw
+  findings and follow its continuation. Static success cannot prove loaded
+  behaviour. Follow `verification-policy.md` for selection and retries.
+  This ITL order overrides the generic saved-BSL chain above.
+  For Gate 1 obtain standalone `syntaxcheck` / `syntaxcheck_file` evidence first.
+  ITL MCP hosts cannot validate by path (`syntaxcheck_file`, `files`); pass text.
+  The Code Checker syntax section never replaces Gate 1.
+  Gate 2 prefers `check_1c_logic`, falling back to `check_1c_code`.
 
 ## Completion and repeated obstacles
 

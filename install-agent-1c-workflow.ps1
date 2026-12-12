@@ -11,7 +11,7 @@ param(
     [string]$AgentTarget = "",
     [string]$CatalogProjectId = '',
     [string]$CatalogProfileId = '',
-    [ValidateSet("", "opus5", "sonnet5", "fable5", "gpt56")]
+    [ValidateSet("", "opus5", "sonnet5", "fable5", "gpt56", "gpt6", "off")]
     [string]$AgentModel = "",
     [Nullable[int]]$InitMaxWaitSeconds = $null,
     [switch]$KeepWindowOnFailure,

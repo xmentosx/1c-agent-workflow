@@ -35,7 +35,7 @@
   "serverBaseCopyScript": "",
   "aiRules": {
     "repo": "https://github.com/xmentosx/itl_ai_rules_1c.git",
-    "ref": "itl-main-2f640143-r64",
+    "ref": "itl-main-4469d29f-r66",
     "tools": []
   },
   "openSpec": {

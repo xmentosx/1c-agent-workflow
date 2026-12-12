@@ -25,7 +25,7 @@ function ConvertTo-NativeArgument {
 }
 
 function Invoke-GitProcess {
-    param([string[]]$Arguments, [switch]$AllowFailure)
+    param([string[]]$Arguments, [switch]$AllowFailure, [switch]$HashBytes)
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = "git"
     $psi.Arguments = (@($Arguments) | ForEach-Object { ConvertTo-NativeArgument -Value ([string]$_) }) -join " "
@@ -38,8 +38,14 @@ function Invoke-GitProcess {
     $process = New-Object System.Diagnostics.Process
     $process.StartInfo = $psi
     [void]$process.Start()
-    $stdout = $process.StandardOutput.ReadToEnd()
-    $stderr = $process.StandardError.ReadToEnd()
+    $readError = $process.StandardError.ReadToEndAsync()
+    if ($HashBytes) {
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try {
+            $stdout = [BitConverter]::ToString($sha.ComputeHash($process.StandardOutput.BaseStream)).Replace("-", "").ToLowerInvariant()
+        } finally { $sha.Dispose() }
+    } else { $stdout = $process.StandardOutput.ReadToEnd() }
+    $stderr = $readError.GetAwaiter().GetResult()
     $process.WaitForExit()
     $result = [pscustomobject]@{ exitCode = $process.ExitCode; stdout = $stdout; stderr = $stderr }
     if (-not $AllowFailure -and $result.exitCode -ne 0) {
@@ -49,8 +55,8 @@ function Invoke-GitProcess {
 }
 
 function Invoke-AiRulesGit {
-    param([string[]]$Arguments, [switch]$AllowFailure)
-    return Invoke-GitProcess -Arguments (@("-C", $script:AiRulesRootFull) + @($Arguments)) -AllowFailure:$AllowFailure
+    param([string[]]$Arguments, [switch]$AllowFailure, [switch]$HashBytes)
+    return Invoke-GitProcess -Arguments (@("-C", $script:AiRulesRootFull) + @($Arguments)) -AllowFailure:$AllowFailure -HashBytes:$HashBytes
 }
 
 function Get-GitPathList {
@@ -74,10 +80,11 @@ function Get-TextSha256 {
     }
 }
 
-function Get-GitTextSha256 {
-    param([string]$Commit, [string]$Path)
-    $result = Invoke-AiRulesGit -Arguments @("show", "$Commit`:$Path") -AllowFailure
+function Get-GitOverlaySha256 {
+    param([string]$Commit, [string]$Path, [switch]$HashBytes)
+    $result = Invoke-AiRulesGit -Arguments @("cat-file", "blob", "$Commit`:$Path") -AllowFailure -HashBytes:$HashBytes
     if ($result.exitCode -ne 0) { return "<absent>" }
+    if ($HashBytes) { return $result.stdout }
     return Get-TextSha256 -Text $result.stdout
 }
 
@@ -356,9 +363,11 @@ if ($Mode -eq "Verify" -and $script:Blockers.Count -eq 0) {
 
     foreach ($decision in @($manifest.pathDecisions)) {
         $path = [string]$decision.path
-        $upstreamSha = Get-GitTextSha256 -Commit $UpstreamCommit -Path $path
-        $resultSha = Get-GitTextSha256 -Commit "HEAD" -Path $path
-        $baselineSha = Get-GitTextSha256 -Commit $baselineRelease -Path $path
+        $raw = $null -ne $decision.PSObject.Properties['hashMode']
+        if ($raw -and $decision.hashMode -cne 'raw') { throw "Unknown hashMode for '$path'. Use raw for binary content or omit it for text." }
+        $upstreamSha = Get-GitOverlaySha256 -Commit $UpstreamCommit -Path $path -HashBytes:$raw
+        $resultSha = Get-GitOverlaySha256 -Commit "HEAD" -Path $path -HashBytes:$raw
+        $baselineSha = Get-GitOverlaySha256 -Commit $baselineRelease -Path $path -HashBytes:$raw
         if ([string]$decision.upstreamSha256 -ne $upstreamSha) {
             Add-Blocker "Upstream SHA-256 mismatch for '$path'."
         }
@@ -389,7 +398,7 @@ if ($Mode -eq "Verify" -and $script:Blockers.Count -eq 0) {
 
     foreach ($target in $managedTargets) {
         $expected = Get-TextSha256 -Text (Get-ManagedTargetText -Target $target)
-        $actual = Get-GitTextSha256 -Commit "HEAD" -Path $target.path
+        $actual = Get-GitOverlaySha256 -Commit "HEAD" -Path $target.path
         if ($actual -ne $expected) { Add-Blocker "Managed target differs from template: $($target.path)" }
     }
     if ($script:Blockers.Count -eq 0) { $report.status = "verified" }

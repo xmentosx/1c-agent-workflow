@@ -5475,7 +5475,7 @@ function Assert-AiRules1cInstallation {
 
     foreach ($activeClient in $DesiredTools) {
       foreach ($skillName in @("grill-me", "grill-with-docs")) {
-        $skillRoot = Get-AiRules1cInstalledSkillRoot -SkillName $skillName -Client $activeClient
+        $skillRoot = Get-AiRules1cInstalledSkillRoot -SkillName $skillName -Client $activeClient -Manifest $manifest
         $skillPath = Join-Path $skillRoot "SKILL.md"
         if (-not (Test-Path -LiteralPath $skillPath -PathType Leaf)) {
             throw "ai_rules_1c installation is missing required skill '$skillName': $skillPath"
@@ -6233,6 +6233,7 @@ function Invoke-AiRules1cInstaller {
 
     $checkout = Sync-AiRules1cCheckout
     $rulesDir = Resolve-Agent1cFullPath -Path ([string]$checkout.root)
+    $packSelection = Get-ItlRulePackSelection
     $desiredTools = @(Get-AiRules1cTools)
     Assert-AiRules1cToolAdapters -RulesDir $rulesDir -Tools $desiredTools
     if ($desiredTools.Count -gt 0) { Invoke-AiRules1cManagedMcpConfigReconcile -Operation "ai_rules_1c $Command preflight" -PlanOnly | Out-Null }
@@ -6291,6 +6292,7 @@ function Invoke-AiRules1cInstaller {
         "-McpMode", "delegated",
         "-AssumeYes"
     )
+    if ($packSelection) { $installArgs += @('-Packs', $packSelection) }
     if ($effectiveCommand -eq "init") {
         # powershell.exe -File binds one value to -Tools; the installer splits it on commas.
         $installArgs += @("-Tools", ($desiredTools -join ","))
@@ -8652,6 +8654,7 @@ function Test-WorkflowUpdateCurrentRules {
 
         Assert-WorkflowUpdateWriteSetPathNoReparse -RelativePath '.ai-rules.json'
         $manifest = Assert-AiRules1cInstallation -RulesDir ([string]$Checkout.root) -DesiredTools $Clients
+        if (-not (Test-ItlRulePackSet -Manifest $manifest -Selection (Get-ItlRulePackSelection))) { return $false }
         if ([string](Get-ConfigValueFromObject $manifest 'version' '') -cne [string]$Target.ref) { return $false }
 
         # An absent per-client map still needs the installer's legacy model
@@ -10908,6 +10911,9 @@ function Invoke-WorkflowPackageFilePostCopyCore {
         $script:ItlWorkflowPostCopyDefersClientSurfaces = $true
         Remove-Variable -Name ItlProductProjectPostCopyVerification -Scope Script -ErrorAction SilentlyContinue
         $policyPending = Get-WorkflowUpdatePendingSnapshot
+        # Post-copy runs in a fresh process. Only this root's recorded
+        # selection may determine the write set admitted before the copy.
+        $AiRulesPacks = [string](Get-ConfigValueFromObject $policyPending 'receipt.aiRulesPacks' '')
         . Import-ItlProductProjectSetup
         $catalogTransition=$null
         $script:ItlOpenCodeOperationConfigPathsMode = if ($null -eq $policyPending -or (Test-WorkflowSourceLayeredOpenCodeConfig -SourceRoot ([string]$policyPending.receipt.sourceRoot))) { 'layered' } else { 'legacy-root' }
@@ -10976,6 +10982,7 @@ function Invoke-WorkflowPackageFilePostCopyCore {
                 Update-AiRules1c
             }
         }
+        if (-not $SkipAiRules) { Save-ItlRulePackSelection -Selection $AiRulesPacks }
         # ai_rules_1c owns the installed root. A pre-installer bridge edit would
         # invalidate its recorded hash and prevent new upstream AGENTS.md install.
         Update-AgentGuidanceBridge
@@ -11144,7 +11151,8 @@ function Invoke-WorkflowDevelopmentBranchUpdate {
     Read-ProjectConfig
     $current = @(Get-AgentTargets)
     $target = @(ConvertTo-AgentToolList -Value @($current + $MasterClients))
-    if ($null -ne $recovered -and @($target | Where-Object { $_ -notin $current }).Count -eq 0) { return $recovered }
+    if ($null -ne $recovered -and @($target | Where-Object { $_ -notin $current }).Count -eq 0 -and
+        (Get-ItlRulePackSelection) -ceq [string](Get-ConfigValue -Path 'aiRules.packs' -Default '')) { return $recovered }
     if ($SkipAiRules -and @($target | Where-Object { $_ -notin $current }).Count) {
         throw 'WORKFLOW_UPDATE_CLIENTS_REQUIRE_RULES: preserve the completed package and repeat update-workflow without -SkipAiRules to install the added clients completely.'
     }
@@ -11181,6 +11189,7 @@ function Invoke-WorkflowDevelopmentBranchUpdateCore {
     $pending = Get-WorkflowUpdatePendingSnapshot
     $recordClientMembership = $PSBoundParameters.ContainsKey('TargetClients')
     if ($null -ne $pending) {
+        $AiRulesPacks = [string](Get-ConfigValueFromObject $pending.receipt 'aiRulesPacks' '')
         $recordedMembership = Get-ConfigValueFromObject $pending.receipt 'clientMembership' $null
         if ($null -ne $recordedMembership) {
             $TargetClients = @(Get-WorkflowUpdateRecordedClientTarget -Membership $recordedMembership)
@@ -11280,6 +11289,7 @@ function Invoke-WorkflowDevelopmentBranchUpdateCore {
         } finally { Write-RunStepMarker 'workflow-update.branch-snapshot' -End }
         try {
             $snapshotDetails = @{ dependencyPlan=$dependencyPlan }
+            if (-not $SkipAiRules) { $snapshotDetails.aiRulesPacks = Get-ItlRulePackSelection }
             if ($narrowRulesSnapshot) { $snapshotDetails.rulesSnapshotNarrowed = $true }
             if ($recordClientMembership) {
                 $snapshotDetails.clientMembership = [ordered]@{ schemaVersion=1; before=@(Get-AgentTargets); target=@($TargetClients)
@@ -11537,6 +11547,7 @@ function Test-WorkflowRolloutClients {
         if ($actual.Count -eq 0) { return $true }
         return Invoke-InProjectContext -Root $Root -ScriptBlock {
             $manifest = Read-Utf8Text -Path (Join-Path $script:ProjectRoot '.ai-rules.json') | ConvertFrom-Json -ErrorAction Stop
+            if (-not (Test-ItlRulePackSet -Manifest $manifest -Selection (Get-ItlRulePackSelection))) { return $false }
             if (@(Get-AiRulesManifestUserModifiedPaths).Count) { return $false }
             if ((@(ConvertTo-AgentToolList -Value $manifest.tools | Sort-Object) -join ',') -cne (@($Clients | Sort-Object) -join ',')) { return $false }
             $entries = @(Get-AiRules1cManifestFileEntries -Manifest $manifest)
@@ -11711,7 +11722,7 @@ function Start-WorkflowDevelopmentBranchChild {
         '-Action', 'update-workflow-branch', '-WorkflowBranchRequestPath', $requestPath)
     # The child must decide exactly like the in-process rollout: same client,
     # rules, catalog decision, dependency selection and MCP selection inputs.
-    foreach ($name in @('AgentTarget', 'CatalogDecision', 'DependencyMode', 'DependencySelectionFile', 'McpScope', 'McpServerId', 'McpProvider', 'McpConfigId', 'McpHostId', 'McpLocalScope')) {
+    foreach ($name in @('AgentTarget', 'AiRulesPacks', 'CatalogDecision', 'DependencyMode', 'DependencySelectionFile', 'McpScope', 'McpServerId', 'McpProvider', 'McpConfigId', 'McpHostId', 'McpLocalScope')) {
         $value = [string](Get-Variable -Name $name -ValueOnly -ErrorAction SilentlyContinue)
         if (-not [string]::IsNullOrWhiteSpace($value)) { $arguments += @("-$name", $value.Trim()) }
     }
@@ -11865,6 +11876,7 @@ function Invoke-WorkflowDevelopmentBranchRollout {
     return Invoke-WithRunStatusHeartbeat {
     $mainRoot = [string]$script:ProjectRoot
     $masterClients = @(Get-AgentTargets)
+    $AiRulesPacks = Get-ItlRulePackSelection -Requested ''
     $reportPath = Join-Path $mainRoot '.agent-1c/snapshots/workflow-update-rollout.json'
     $prior = $null
     if (Test-Path -LiteralPath $reportPath -PathType Leaf) {
@@ -12350,6 +12362,9 @@ function Update-WorkflowPackage {
     if ($LifecyclePhase -notin @("", "pre-copy", "post-copy")) {
         throw "update-workflow does not support LifecyclePhase '$LifecyclePhase'."
     }
+    $requestedPacks = [string](Get-Variable AiRulesPacks -ValueOnly -ErrorAction SilentlyContinue)
+    if ($requestedPacks -and $SkipAiRules) { throw 'ITL_RULE_PACK_SKIPPED: repeat update-workflow without -SkipAiRules to apply a pack selection.' }
+    $AiRulesPacks = Get-ItlRulePackSelection -Requested $requestedPacks
     if ($LifecyclePhase -ne 'post-copy' -and $DependencySelectionFile) {
         $selectionRoots = @(Get-GitWorktrees | Where-Object { $_.branch -eq (Get-MasterBranch) -or $_.branch -like 'itldev/*' } | ForEach-Object { $_.path })
         Assert-WorkflowDependencySelectionScopes -Roots $selectionRoots
@@ -12385,6 +12400,11 @@ function Update-WorkflowPackage {
         }
         $pending = Get-WorkflowUpdatePendingSnapshot
         if ($null -ne $pending) {
+            $recordedPacks = [string](Get-ConfigValueFromObject $pending.receipt 'aiRulesPacks' '')
+            if ($requestedPacks -and $AiRulesPacks -cne $recordedPacks) {
+                throw 'ITL_RULE_PACK_PENDING: repeat update-workflow without -AiRulesPacks to finish the recorded selection, then apply the new selection.'
+            }
+            $AiRulesPacks = $recordedPacks
             $rolloutScope = Resolve-WorkflowUpdateRolloutScope -SourceCommit ([string]$pending.receipt.sourceCommit) -RecordedScope (Get-ConfigValueFromObject $pending.receipt 'rolloutScope' $null) -InputFile $scopeInput
             if ($scopeInput -and $null -eq (Get-ConfigValueFromObject $pending.receipt 'rolloutScope' $null)) { throw 'WORKFLOW_UPDATE_SCOPE_CHANGED: an existing ordinary transaction cannot become scoped.' }
             if ([string]$pending.receipt.phase -notin @('prepared', 'post-copy-complete')) {
@@ -12462,6 +12482,7 @@ function Update-WorkflowPackage {
             catch { throw "WORKFLOW_UPDATE_BRANCH_REPORT_INVALID: preserve '$previousRolloutPath' and reconcile its exact update. $($_.Exception.Message)" }
             $installedPin = [string](Get-ConfigValueFromObject -Object (Get-DependencyLockEntry -Name 'workflowPackage') -Path 'commit' -Default '')
             if ([int]$previousRollout.schemaVersion -eq 1 -and
+                $AiRulesPacks -ceq [string](Get-ConfigValue -Path 'aiRules.packs' -Default '') -and
                 $null -eq (Get-WorkflowDependencySelectionInput) -and
                 [string]$previousRollout.sourceCommit -ceq [string]$source.commit -and
                 [string]$previousRollout.sourceRoot -ceq [string]$source.root -and
@@ -12498,6 +12519,7 @@ function Update-WorkflowPackage {
                 -SnapshotParent (Join-Path $script:ProjectRoot '.agent-1c/snapshots/workflow-update')
             try {
                 $details = @{dependencyPlan=$dependencyPlan;rolloutScope=$rolloutScope}
+                if (-not $SkipAiRules -and $AiRulesPacks) { $details.aiRulesPacks = $AiRulesPacks }
                 if($catalogSelection){$details.catalogSelection=$catalogSelection}
                 if ($null -ne $legacyExecutor) {
                     $details.recoveryExecutorRoot = [string]$legacyExecutor.root
