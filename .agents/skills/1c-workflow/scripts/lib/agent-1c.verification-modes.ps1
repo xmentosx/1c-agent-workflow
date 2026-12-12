@@ -201,7 +201,7 @@ function Test-ItlEventLogCurrent {
         $boundaryUpdates = Complete-DevBranchEventLogObservation -State $stateWithBaseline -Status $verification.status -Fingerprint $fingerprint -ReportPath $verification.reportPath
         foreach ($key in $boundaryUpdates.Keys) { $updates[$key] = $boundaryUpdates[$key] }
     }
-    Add-VerificationComponentEvidenceUpdates -Updates $updates -State $stateWithBaseline -Component 'event-log' -Status $verification.status -EventLogObservation $verification -RunDirectory $runDirectory
+    Add-VerificationComponentEvidenceUpdates -Updates $updates -State $stateWithBaseline -Component 'event-log' -Status $verification.status -EventLogObservation $verification -RunDirectory $runDirectory -EventLogFingerprint $fingerprint
     Update-DevBranchState -State $stateWithBaseline -Updates $updates
     Write-Host "Event-log verification: $($verification.status). $($verification.reason)"
     if ($verification.status -ne "passed") {
@@ -932,6 +932,8 @@ function Publish-ItlVerificationRepairRun {
 function Get-ItlVanessaVerificationSelectionPlan {
     param([switch]$YAxUnitVerificationPlanned)
 
+    $itlSampleClock = if ($env:ITL_CHECK_PROFILE -eq '1' -and (Test-Path variable:script:ItlCheckProfile) -and $script:ItlCheckProfile) { [Diagnostics.Stopwatch]::StartNew() }
+    try {
     if ($script:ActiveAuxiliaryVanessaContext -or (Test-ItlDiagnosticVerificationScope)) { return $null }
     $featuresPath = Get-VanessaFeaturesPath
     $applicationFeatureFiles = @(Get-VanessaApplicationFeatureFiles -FeaturePath $featuresPath)
@@ -944,6 +946,7 @@ function Get-ItlVanessaVerificationSelectionPlan {
         throw "ITL_TEST_CLASSIFICATION_REQUIRED: $($plan.reason) Inventory: $(Get-VerificationClassificationInventoryPath)"
     }
     return $plan
+    } finally { if ($itlSampleClock) { Add-ItlCheckSample -Name 'Get-ItlVanessaVerificationSelectionPlan' -Timer $itlSampleClock } }
 }
 
 function Invoke-VanessaSelectionBatches {
@@ -1014,6 +1017,9 @@ function Invoke-ItlVerificationCycle {
     foreach ($decision in $decisions) { Write-Host "Verification component $($decision.component): $(if ($decision.run) { 'RUN' } else { 'SKIP' }) ($($decision.reason))" }
 
     $recordFullProof = Test-ItlFullVerificationProofEligible -Trigger $Trigger -ExplicitComponents $ExplicitComponents
+    # Classification, selection and component eligibility read one source
+    # snapshot. Do not let a runner or its evidence writer inherit it.
+    $ItlVerificationTreeRead = @{}
     $selectionPlan = $null
     if (-not $script:ActiveAuxiliaryVanessaContext -and ($vanessa.run -or $yaxunit.run)) {
         Assert-VerificationClassificationReady -Reason "check-dev-branch preflight" -RequireVanessa:$vanessa.run -RequireYAxUnit:$yaxunit.run | Out-Null
@@ -1037,6 +1043,7 @@ function Invoke-ItlVerificationCycle {
         Set-ItlCheckTimingValue -Name yaxunitReused -Value $true
         Write-Host "Verification component yaxunit: REUSE ($($yaxunit.reason)); YAxUnit was not started."
     }
+    $ItlVerificationTreeRead = $null
     if ($yaxunit.run) {
         $componentStarted = Get-Date
         try { Invoke-YAxUnitVerification -State $state | Out-Null }
@@ -1151,7 +1158,44 @@ function Invoke-ItlVerificationCycle {
 # check-dev-branch visible across branches; it never blocks a check. Since the
 # 2026-11-19 checkpoint its per-feature Vanessa durations also set the default
 # budget of the next Vanessa run (Get-VanessaRunTimeoutBudget).
+# Only internal, fixed operation names are recorded. Child times overlap their callers.
+function Add-ItlCheckSample {
+    param([string]$Name, [Diagnostics.Stopwatch]$Timer)
+    try {
+        $Timer.Stop()
+        $samples = $script:ItlCheckProfile.samples
+        if (-not $samples.Contains($Name)) {
+            if ($samples.Count -ge 48) { return }
+            $samples[$Name] = [ordered]@{ calls = 0; ms = 0L; maxMs = 0L }
+        }
+        $entry = $samples[$Name]
+        $entry.calls++
+        $entry.ms += $Timer.ElapsedMilliseconds
+        $entry.maxMs = [Math]::Max($entry.maxMs, $Timer.ElapsedMilliseconds)
+    } catch { Write-Verbose 'Check profiling sample unavailable.' }
+}
+
+function Save-ItlCheckProfile {
+    if (-not (Test-Path variable:script:ItlCheckProfile)) { return }
+    try {
+        if (-not $script:ItlCheckProfile -or -not $RunStatusPath) { return }
+        $folder = Split-Path -Parent (Resolve-RunFilePath -Path $RunStatusPath)
+        $payload = $script:ItlCheckProfile | ConvertTo-Json -Depth 5
+        Write-Utf8TextAtomic -Path (Join-Path $folder 'check-profile.json') -Value ($payload + [Environment]::NewLine)
+    } catch { Write-Verbose 'Check profile could not be saved.' }
+    finally { $script:ItlCheckProfile = $null }
+}
+
+function Get-ItlGitSampleName {
+    param([string]$Verb)
+    if ($Verb -cin @('rev-parse','ls-files','diff','ls-tree','show','read-tree','write-tree','add','status','cat-file','merge-base')) { return "git.$Verb" }
+    return 'git.other'
+}
+
 function Start-ItlCheckTiming {
+    $script:ItlCheckProfile = if ($env:ITL_CHECK_PROFILE -eq '1') {
+        [ordered]@{ schemaVersion = 1; samples = [ordered]@{} }
+    }
     $script:ItlCheckTiming = [ordered]@{
         startedAt = Get-Date; platformMs = $null; yaxunitMs = $null; vanessaMs = $null
         selectionMode = ''; selectionReason = ''; yaxunitReused = $false
@@ -1185,6 +1229,8 @@ function Get-ItlCheckHistoryPath {
 
 function Add-ItlCheckHistoryRecord {
     param([AllowNull()][object]$State, [string]$Status, [string]$Trigger)
+    $itlSampleClock = if ($env:ITL_CHECK_PROFILE -eq '1' -and (Test-Path variable:script:ItlCheckProfile) -and $script:ItlCheckProfile) { [Diagnostics.Stopwatch]::StartNew() }
+    try {
     try {
         if (-not (Test-Path Variable:script:ItlCheckTiming) -or $null -eq $script:ItlCheckTiming) { return }
         $timing = $script:ItlCheckTiming
@@ -1227,6 +1273,7 @@ function Add-ItlCheckHistoryRecord {
     } catch {
         Write-Warning "Could not record the check duration: $($_.Exception.Message)" -WarningAction Continue
     }
+    } finally { if ($itlSampleClock) { Add-ItlCheckSample -Name 'Add-ItlCheckHistoryRecord' -Timer $itlSampleClock } }
 }
 
 # Recorded seconds per Vanessa feature title across the project, newest last,

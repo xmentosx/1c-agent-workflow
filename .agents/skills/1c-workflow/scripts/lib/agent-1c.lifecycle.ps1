@@ -265,6 +265,8 @@ function Get-GitPathListAt {
         [string[]]$Arguments
     )
 
+    $itlSampleClock = if ($env:ITL_CHECK_PROFILE -eq '1' -and (Test-Path variable:script:ItlCheckProfile) -and $script:ItlCheckProfile) { [Diagnostics.Stopwatch]::StartNew() }
+    try {
     $callerDirectory = $ExecutionContext.SessionState.Path.CurrentFileSystemLocation.Path
     # Match PowerShell native invocation: a vanished provider location inherits
     # process CWD; -C still selects the authoritative target repository.
@@ -311,17 +313,43 @@ Stderr:
 $($capture.stderr)
 "@
     }
+    # A clean tree can take several minutes to classify before a runner starts.
+    # Publish only completed scans. A stalled Git process still trips the watchdog.
+    if ($Arguments[0] -eq 'ls-files' -and
+        (Get-Variable -Name Action -Scope Script -ValueOnly -ErrorAction SilentlyContinue) -in @('check-dev-branch','verify-dev-branch') -and
+        (Get-Variable -Name RunStatusPath -Scope Script -ValueOnly -ErrorAction SilentlyContinue)) {
+        $lastScan = Get-Variable -Name LastCheckScanUtc -Scope Script -ValueOnly -ErrorAction SilentlyContinue
+        if (-not $lastScan -or ([DateTime]::UtcNow - $lastScan).TotalSeconds -ge 15) {
+            Write-RunStatus -Status running
+            $script:LastCheckScanUtc = [DateTime]::UtcNow
+        }
+    }
     $text = [string]$capture.stdout
     if (-not $text) {
         return
     }
 
     return @($text -split ([string][char]0) | Where-Object { $_ })
+    } finally { if ($itlSampleClock) { Add-ItlCheckSample -Name (Get-ItlGitSampleName -Verb $Arguments[0]) -Timer $itlSampleClock } }
 }
 
 function Get-GitPathList {
     param([string[]]$Arguments)
 
+    if ($Arguments.Count -eq 7 -and $Arguments[0] -ceq 'ls-tree' -and
+        $Arguments[1] -ceq '-r' -and $Arguments[2] -ceq '-z' -and $Arguments[3] -ceq '--name-only' -and
+        $Arguments[4] -cmatch '^[0-9a-f]{40}$' -and $Arguments[5] -ceq '--') {
+        if (-not (Test-Path variable:script:VerificationTreeListings)) {
+            $script:VerificationTreeListings = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
+        }
+        $key = @($script:ProjectRoot, $Arguments[4], $Arguments[6]) -join [char]0
+        if ($script:VerificationTreeListings.ContainsKey($key)) { return $script:VerificationTreeListings[$key] }
+        $names = @(Get-GitPathListAt -Root $script:ProjectRoot -Arguments $Arguments)
+        if ($names.Count -le 1024 -and $script:VerificationTreeListings.Count -lt 256) {
+            $script:VerificationTreeListings[$key] = $names
+        }
+        return $names
+    }
     return @(Get-GitPathListAt -Root $script:ProjectRoot -Arguments $Arguments)
 }
 
@@ -483,6 +511,8 @@ function Repair-OneCSourceLineEndings {
         [switch]$StageChanges
     )
 
+    $itlSampleClock = if ($env:ITL_CHECK_PROFILE -eq '1' -and (Test-Path variable:script:ItlCheckProfile) -and $script:ItlCheckProfile) { [Diagnostics.Stopwatch]::StartNew() }
+    try {
     if ($PSBoundParameters.ContainsKey('CandidatePaths') -and -not $CandidatePaths) { return @() }
     try {
         if (-not $PSBoundParameters.ContainsKey('ReferenceCommit')) {
@@ -585,6 +615,7 @@ function Repair-OneCSourceLineEndings {
         Write-Host "Normalized line endings in $($repaired.Count) changed 1C source file(s) to match reference commit $shortReference."
     }
     return @($repaired)
+    } finally { if ($itlSampleClock) { Add-ItlCheckSample -Name 'Repair-OneCSourceLineEndings' -Timer $itlSampleClock } }
 }
 
 function Test-GitPathHasChangesSince {
@@ -1078,6 +1109,8 @@ function New-AuthoritativeConfigSourceTree {
 function Get-ConfigSourceFingerprint {
     param([string]$ExportPath, [switch]$AuthoritativeExport)
 
+    $itlSampleClock = if ($env:ITL_CHECK_PROFILE -eq '1' -and (Test-Path variable:script:ItlCheckProfile) -and $script:ItlCheckProfile) { [Diagnostics.Stopwatch]::StartNew() }
+    try {
     $absoluteExportPath = Assert-ExportPathInsideProject $ExportPath
     if (-not (Test-Path -LiteralPath $absoluteExportPath -PathType Container)) {
         throw "Config source path was not found: $absoluteExportPath"
@@ -1090,35 +1123,38 @@ function Get-ConfigSourceFingerprint {
     $treeish = if ($AuthoritativeExport) {
         New-AuthoritativeConfigSourceTree -RepoExportPath $normalizedExportPath
     } else {
-        $changedPaths = @(Get-VerificationWorkingTreeChangePaths -PathSpec @($normalizedExportPath))
-        $ignoredPaths = @(Get-GitPathList -Arguments @(
-            "ls-files",
-            "-z",
-            "--others",
-            "--ignored",
-            "--exclude-standard",
-            "--",
-            $normalizedExportPath
-        ))
-
-        $pathSet = New-Object "System.Collections.Generic.HashSet[string]" ([System.StringComparer]::Ordinal)
-        foreach ($repoPath in @($changedPaths) + @($ignoredPaths)) {
-            if (-not [string]::IsNullOrWhiteSpace([string]$repoPath)) {
-                [void]$pathSet.Add((([string]$repoPath -replace "\\", "/").TrimStart("/")))
-            }
-        }
-        [string[]]$effectivePaths = @($pathSet)
-        [System.Array]::Sort($effectivePaths, [System.StringComparer]::Ordinal)
-
-        New-VerificationEffectiveTree -ChangedPaths $effectivePaths
+        # The load includes ignored files. With no exclusion rules Git returns
+        # both classes of untracked files in a single traversal.
+        $paths = @(Get-VerificationWorkingTreeChangePaths -PathSpec @($normalizedExportPath) -IncludeIgnored)
+        New-VerificationEffectiveTree -ChangedPaths $paths
     }
     $treeObjectId = Get-GitObjectIdForTreePath -Treeish $treeish -RepoPath $normalizedExportPath
+    # Always enumerate live changes above. Only the v2 digest and count are
+    # functions of an immutable subtree. Never key by HEAD or path alone.
+    if (-not (Test-Path variable:script:ConfigTreeDigests)) { $script:ConfigTreeDigests = @{} }
+    $digest = $script:ConfigTreeDigests[$treeObjectId]
+    if ($null -eq $digest) {
+        $digest = Get-ConfigTreeDigest -ObjectId $treeObjectId -RepoPath $normalizedExportPath
+        if ($treeObjectId -match '^[a-f0-9]{40,64}$') { $script:ConfigTreeDigests[$treeObjectId] = $digest }
+    }
+    return [pscustomobject]@{
+        fingerprint = $digest.fingerprint
+        fileCount = $digest.fileCount
+        absoluteExportPath = $absoluteExportPath
+        repoPath = $normalizedExportPath
+        treeObjectId = $treeObjectId
+    }
+    } finally { if ($itlSampleClock) { Add-ItlCheckSample -Name 'Get-ConfigSourceFingerprint' -Timer $itlSampleClock } }
+}
+
+function Get-ConfigTreeDigest {
+    param([string]$ObjectId, [string]$RepoPath)
     $entries = New-Object System.Collections.Generic.List[string]
-    if ($treeObjectId -ne "<missing>") {
-        foreach ($entry in @(Get-GitPathList -Arguments @("ls-tree", "-r", "-z", "${treeish}:$normalizedExportPath"))) {
+    if ($ObjectId -ne "<missing>") {
+        foreach ($entry in @(Get-GitPathList -Arguments @("ls-tree", "-r", "-z", $ObjectId))) {
             $separator = $entry.IndexOf("`t")
             if ($separator -lt 0) {
-                throw "Git returned an invalid source tree entry for '$normalizedExportPath'."
+                throw "Git returned an invalid source tree entry for '$RepoPath'."
             }
             $relative = $entry.Substring($separator + 1).Replace("\\", "/")
             $leafName = ($relative -split "/")[-1]
@@ -1137,9 +1173,6 @@ function Get-ConfigSourceFingerprint {
     return [pscustomobject]@{
         fingerprint = "v2|git-tree-sha256|$treeHash"
         fileCount = $entries.Count
-        absoluteExportPath = $absoluteExportPath
-        repoPath = $normalizedExportPath
-        treeObjectId = $treeObjectId
     }
 }
 
@@ -13514,9 +13547,11 @@ function Add-PlatformPreparationRunUserReportLines {
 }
 
 function Write-DevBranchVerificationRunUserReport {
-    param([object]$State, [AllowNull()][object]$PlatformPreparation, [AllowNull()][object]$Failure = $null)
+    param([object]$State, [AllowNull()][object]$PlatformPreparation, [AllowNull()][object]$Failure = $null, [object]$Verification = $null)
 
-    $verification = if ($null -eq $Failure) { Get-VerificationState -State $State } else { $null }
+    $itlSampleClock = if ($env:ITL_CHECK_PROFILE -eq '1' -and (Test-Path variable:script:ItlCheckProfile) -and $script:ItlCheckProfile) { [Diagnostics.Stopwatch]::StartNew() }
+    try {
+    if ($null -eq $Failure -and $null -eq $Verification) { $Verification = Get-VerificationState -State $State }
     $lines = [System.Collections.Generic.List[string]]::new()
     $lines.Add('## Проверка доработок')
     Add-RunUserReportLine -Lines $lines -Label 'Ветка' -Value (Get-StateValue -State $State -Name 'devBranch' -Default '')
@@ -13547,6 +13582,7 @@ function Write-DevBranchVerificationRunUserReport {
     if ($duration) { Add-RunUserReportLine -Lines $lines -Label 'Длительность' -Value $duration }
     if ($null -ne $timing -and $timing.selectionReason) { Add-RunUserReportLine -Lines $lines -Label 'Выбор наборов Vanessa' -Value $timing.selectionReason }
     Write-AndSetRunUserReport -Lines $lines -PlatformPreparation $PlatformPreparation
+    } finally { if ($itlSampleClock) { Add-ItlCheckSample -Name 'Write-DevBranchVerificationRunUserReport' -Timer $itlSampleClock } }
 }
 
 function Format-DevBranchCheckDurationText {
@@ -23270,6 +23306,7 @@ function Invoke-DevBranchCheck {
             # An edit within the recorded plan repeats its registration here;
             # any other staleness still stops in the assertion below.
             Update-VerificationChangeForCurrentTree -State $state -RepairedPaths $lineEndingRepairs | Out-Null
+            $ItlVerificationTreeRead = @{}
             Assert-VerificationChangeReady -State $state | Out-Null
         }
         if ($classificationYaxunit.run -or $classificationVanessa.run) {
@@ -23280,6 +23317,7 @@ function Invoke-DevBranchCheck {
             $state = Read-DevBranchState -Name $DevBranchName
         }
     }
+    $ItlVerificationTreeRead = $null
     Invoke-DevBranchVanessaRuntimeRelease -State $state -Reason "check-dev-branch preflight" | Out-Null
     # PM5 2026-11-27 (itldev/branch4): after a refresh merged a large master
     # delta, selecting Vanessa scenarios here stayed silent for over 100 s at
@@ -23357,9 +23395,9 @@ function Invoke-DevBranchCheck {
     # runner watchdog does not discard a completed check; locals that later
     # recovery reads stay outside the heartbeat body.
     Set-RunStage -Stage 'verification.report' -Detail 'Writing the verification report and check history.'
+    if ($trigger -eq "repair") { $verifiedState = Read-DevBranchState -Name $DevBranchName }
+    $verification = Invoke-WithRunStatusHeartbeat { Get-VerificationState -State $verifiedState }
     if ($trigger -eq "repair") {
-        $verifiedState = Read-DevBranchState -Name $DevBranchName
-        $verification = Invoke-WithRunStatusHeartbeat { Get-VerificationState -State $verifiedState }
         $evidenceKind = [string](Get-StateValue -State $verifiedState -Name "lastVerificationEvidenceKind" -Default "")
         if (($verification.isFreshPassed -and $evidenceKind -in @('full', 'complete/current-obligations', 'complete/current-change')) -or
             ((Get-VerificationModel) -eq 'change' -and [bool](Get-StateValue $verification 'changeFreshPassed' $false) -and $evidenceKind -eq 'change/task-pending')) {
@@ -23370,10 +23408,9 @@ function Invoke-DevBranchCheck {
         }
     }
     Invoke-WithRunStatusHeartbeat {
-        Write-DevBranchVerificationRunUserReport -State $verifiedState -PlatformPreparation $platformPreparation
+        Write-DevBranchVerificationRunUserReport -State $verifiedState -PlatformPreparation $platformPreparation -Verification $verification
         Write-DevBranchMemoryUsageNote
-        $historyVerification = Get-VerificationState -State $verifiedState
-        $historyStatus = if ($historyVerification.isFreshPassed -or [bool](Get-StateValue $historyVerification 'changeFreshPassed' $false)) { 'passed' } else { 'partial' }
+        $historyStatus = if ($verification.isFreshPassed -or [bool](Get-StateValue $verification 'changeFreshPassed' $false)) { 'passed' } else { 'partial' }
         Add-ItlCheckHistoryRecord -State $verifiedState -Status $historyStatus -Trigger $trigger
     }
     if ($canonicalRepair) {
@@ -23404,6 +23441,8 @@ function Invoke-DevBranchCheck {
             Complete-ItlVerificationRepairFailure -Failure $checkFailure -AttemptTicket $repairAttemptTicket
         }
         throw $checkFailure
+    } finally {
+        if ($env:ITL_CHECK_PROFILE -eq '1') { Save-ItlCheckProfile }
     }
 }
 

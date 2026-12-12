@@ -54,6 +54,8 @@ function Get-ToolingRuntimeExtensions {
         [string]$User = (Get-EnvValue -Name "IB_USER"),
         [string]$Password = (Get-EnvValue -Name "IB_PASSWORD")
     )
+    $itlSampleClock = if ($env:ITL_CHECK_PROFILE -eq '1' -and (Test-Path variable:script:ItlCheckProfile) -and $script:ItlCheckProfile) { [Diagnostics.Stopwatch]::StartNew() }
+    try {
     $epf = Ensure-ToolingProbeEpf -State $State -User $User -Password $Password
     $run = Resolve-ProjectPath ("build/test-results/tooling-probe/" + [guid]::NewGuid().ToString("N"))
     New-Item -ItemType Directory -Path $run -Force | Out-Null
@@ -81,6 +83,7 @@ function Get-ToolingRuntimeExtensions {
         Set-RunFailureContext -Category "runner" -RequiredAction "repair-dev-branch-tooling"
         throw "ITL_TOOLING_PROBE_FAILED: report='$output'; $($_.Exception.Message)"
     }
+    } finally { if ($itlSampleClock) { Add-ItlCheckSample -Name 'Get-ToolingRuntimeExtensions' -Timer $itlSampleClock } }
 }
 
 function Test-ToolingRuntimeExtensionReady {

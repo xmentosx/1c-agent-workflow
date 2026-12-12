@@ -2675,6 +2675,8 @@ function Invoke-GitCommand {
         [switch]$PassThru
     )
 
+    $itlSampleClock = if ($env:ITL_CHECK_PROFILE -eq '1' -and (Test-Path variable:script:ItlCheckProfile) -and $script:ItlCheckProfile) { [Diagnostics.Stopwatch]::StartNew() }
+    try {
     $resolvedRoot = Resolve-Agent1cFullPath -Path $Root
     $gitArgs = @("-C", $resolvedRoot) + @($Arguments)
     $exitCode = 1
@@ -2727,6 +2729,7 @@ function Invoke-GitCommand {
     if ($PassThru) {
         return $standardOutput
     }
+    } finally { if ($itlSampleClock) { Add-ItlCheckSample -Name (Get-ItlGitSampleName -Verb $Arguments[0]) -Timer $itlSampleClock } }
 }
 
 function Test-GitBenignSuccessfulOutputLine {
@@ -8414,6 +8417,8 @@ function Invoke-Designer {
 
     # Only a license refusal repeats the same command: it never reached the
     # infobase. Every other failure, and the last refusal, propagate unchanged.
+    $itlSampleClock = if ($env:ITL_CHECK_PROFILE -eq '1' -and (Test-Path variable:script:ItlCheckProfile) -and $script:ItlCheckProfile) { [Diagnostics.Stopwatch]::StartNew() }
+    try {
     $policy = Get-DesignerLicenseRetryPolicy
     for ($retry = 0; ; $retry++) {
         try {
@@ -8425,6 +8430,7 @@ function Invoke-Designer {
             Start-Sleep -Seconds ([int]$policy.delaySeconds)
         }
     }
+    } finally { if ($itlSampleClock) { Add-ItlCheckSample -Name 'Invoke-Designer' -Timer $itlSampleClock } }
 }
 
 function Invoke-DesignerAttempt {
@@ -9096,6 +9102,8 @@ function Invoke-Enterprise {
         [scriptblock]$OwnedProcessCleanup = $null
     )
 
+    $itlSampleClock = if ($env:ITL_CHECK_PROFILE -eq '1' -and (Test-Path variable:script:ItlCheckProfile) -and $script:ItlCheckProfile) { [Diagnostics.Stopwatch]::StartNew() }
+    try {
     $platformPath = Resolve-EnterpriseClientExecutablePath -ClientType $ClientType
 
     Assert-InfoBaseAvailable -Kind $InfoBaseKind -Path $InfoBasePath -SettingName "infobase path"
@@ -9263,4 +9271,5 @@ function Invoke-Enterprise {
     }
 
     return $logPath
+    } finally { if ($itlSampleClock) { Add-ItlCheckSample -Name 'Invoke-Enterprise' -Timer $itlSampleClock } }
 }

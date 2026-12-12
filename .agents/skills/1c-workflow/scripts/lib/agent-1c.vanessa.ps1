@@ -1661,6 +1661,7 @@ function Sync-ItlVanessaLibraries {
 
 function Assert-VanessaVerificationPreflight {
     param([ValidateSet("implicit", "command", "repair", "explicit")][string]$Trigger = "command", [string[]]$ExplicitComponents = @())
+    $ItlVerificationTreeRead = @{}
 
     $decision = Get-ItlVerificationExecutionDecision -Component "vanessa" -Trigger $Trigger -ExplicitComponents $ExplicitComponents
     if (-not $decision.run) { return }
@@ -5832,8 +5833,10 @@ function Get-VerificationRelevantDependencyLockFingerprint {
 }
 
 function Get-VerificationWorkingTreeChangePaths {
-    param([string[]]$PathSpec)
+    param([string[]]$PathSpec, [switch]$IncludeIgnored)
 
+    $itlSampleClock = if ($env:ITL_CHECK_PROFILE -eq '1' -and (Test-Path variable:script:ItlCheckProfile) -and $script:ItlCheckProfile) { [Diagnostics.Stopwatch]::StartNew() }
+    try {
     if (Test-GitHasAnyCommit) {
         $tracked = @(Get-GitPathList -Arguments (@(
             "diff",
@@ -5852,13 +5855,9 @@ function Get-VerificationWorkingTreeChangePaths {
             "--"
         ) + @($PathSpec)))
     }
-    $untracked = @(Get-GitPathList -Arguments (@(
-        "ls-files",
-        "-z",
-        "--others",
-        "--exclude-standard",
-        "--"
-    ) + @($PathSpec)))
+    $options = @('ls-files', '-z', '--others')
+    if (-not $IncludeIgnored) { $options += '--exclude-standard' }
+    $untracked = @(Get-GitPathList -Arguments ($options + @('--') + @($PathSpec)))
 
     $pathSet = New-Object "System.Collections.Generic.HashSet[string]" ([System.StringComparer]::Ordinal)
     foreach ($repoPath in @($tracked) + @($untracked)) {
@@ -5872,11 +5871,14 @@ function Get-VerificationWorkingTreeChangePaths {
     [string[]]$sorted = @($pathSet)
     [System.Array]::Sort($sorted, [System.StringComparer]::Ordinal)
     return @($sorted)
+    } finally { if ($itlSampleClock) { Add-ItlCheckSample -Name 'Get-VerificationWorkingTreeChangePaths' -Timer $itlSampleClock } }
 }
 
 function New-VerificationEffectiveTree {
     param([string[]]$ChangedPaths)
 
+    $itlSampleClock = if ($env:ITL_CHECK_PROFILE -eq '1' -and (Test-Path variable:script:ItlCheckProfile) -and $script:ItlCheckProfile) { [Diagnostics.Stopwatch]::StartNew() }
+    try {
     $paths = @($ChangedPaths | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
     $hasHead = Test-GitHasAnyCommit
     if ($hasHead -and $paths.Count -eq 0) {
@@ -5924,12 +5926,14 @@ function New-VerificationEffectiveTree {
             }
         }
     }
+    } finally { if ($itlSampleClock) { Add-ItlCheckSample -Name 'New-VerificationEffectiveTree' -Timer $itlSampleClock } }
 }
 
 function Get-VerificationFingerprint {
+    $itlSampleClock = if ($env:ITL_CHECK_PROFILE -eq '1' -and (Test-Path variable:script:ItlCheckProfile) -and $script:ItlCheckProfile) { [Diagnostics.Stopwatch]::StartNew() }
+    try {
     $paths = @(Get-VerificationFingerprintScopePaths)
-    $changedPaths = @(Get-VerificationWorkingTreeChangePaths -PathSpec $paths)
-    $treeish = New-VerificationEffectiveTree -ChangedPaths $changedPaths
+    $treeish = Get-VerificationSelectionEffectiveTree -ScopePaths $paths
     $parts = @("v5")
     foreach ($path in $paths) {
         $normalized = ($path -replace "\\", "/").Trim("/")
@@ -5943,6 +5947,7 @@ function Get-VerificationFingerprint {
         }
     }
     return ($parts -join "|")
+    } finally { if ($itlSampleClock) { Add-ItlCheckSample -Name 'Get-VerificationFingerprint' -Timer $itlSampleClock } }
 }
 
 function Get-VerificationLoadedBaseIdentity {
@@ -5976,6 +5981,11 @@ function Get-VerificationState {
         [string]$CurrentFingerprint = ""
     )
 
+    $itlSampleClock = if ($env:ITL_CHECK_PROFILE -eq '1' -and (Test-Path variable:script:ItlCheckProfile) -and $script:ItlCheckProfile) { [Diagnostics.Stopwatch]::StartNew() }
+    try {
+    # Fingerprint, plan, applicability and proof assessment must describe
+    # one tree. A second, independent read below fences a prospective pass.
+    $ItlVerificationTreeRead = @{}
     $status = [string](Get-StateValue -State $State -Name "lastVerificationStatus" -Default "missing")
     $commit = [string](Get-StateValue -State $State -Name "lastVerifiedCommit" -Default "")
     $fingerprint = [string](Get-StateValue -State $State -Name "lastVerifiedFingerprint" -Default "")
@@ -6050,6 +6060,16 @@ function Get-VerificationState {
         }
     }
 
+    if ($isFresh -and $ItlVerificationTreeRead.ContainsKey('tree')) {
+        try {
+            if ($ItlVerificationTreeRead.tree -cne (Get-VerificationSelectionEffectiveTree -Fresh)) {
+                throw 'Verification inputs changed during assessment. Repeat the original check on stable inputs.'
+            }
+        } catch {
+            $isFresh = $false
+            $assessmentIssues += $_.Exception.Message
+        }
+    }
     $changeFreshPassed = $isFresh
     if (-not $taskAccepted) { $isFresh = $false }
 
@@ -6082,6 +6102,7 @@ function Get-VerificationState {
         attestedSuiteIds = @($attestedSuiteIds)
         assessmentKind = $(if ($verificationModel -eq 'change') { 'current-change' } elseif ($hasCurrentProofReceipts) { 'current-obligations' } else { 'legacy-full' })
     }
+    } finally { if ($itlSampleClock) { Add-ItlCheckSample -Name 'Get-VerificationState' -Timer $itlSampleClock } }
 }
 
 function Add-VerificationStaleIfNeeded {
@@ -6093,9 +6114,19 @@ function Add-VerificationStaleIfNeeded {
         [switch]$Force
     )
 
-    $verification = Get-VerificationState -State $State
-    $currentFingerprint = $verification.currentFingerprint
-    if ($verification.status -eq "passed" -and ($Force -or $verification.verifiedFingerprint -ne $currentFingerprint)) {
+    $status = [string](Get-StateValue $State 'lastVerificationStatus' 'missing')
+    $stored = [string](Get-StateValue $State 'lastVerifiedFingerprint' '')
+    if ($status -eq 'passed') {
+        # The assessment can promote an older status, but never demotes this
+        # raw status. Stale marking only compares the two fingerprints.
+        try { $currentFingerprint = if (-not $Force) { Get-VerificationFingerprint } else { '' } }
+        catch { $currentFingerprint = '' }
+    } else {
+        $verification = Get-VerificationState -State $State
+        $currentFingerprint = $verification.currentFingerprint
+        $status = $verification.status
+    }
+    if ($status -eq "passed" -and ($Force -or $stored -ne $currentFingerprint)) {
         $Updates["lastVerificationStatus"] = "stale"
         $Updates["lastVerificationStaleAt"] = (Get-Date).ToString("o")
         $Updates["lastVerificationStaleReason"] = $Reason
@@ -6266,6 +6297,8 @@ function Run-DevBranchTests {
         [string]$EventLogCursorScope = "vanessa-only"
     )
 
+    $itlSampleClock = if ($env:ITL_CHECK_PROFILE -eq '1' -and (Test-Path variable:script:ItlCheckProfile) -and $script:ItlCheckProfile) { [Diagnostics.Stopwatch]::StartNew() }
+    try {
     if ($VerificationTrigger -eq "repair") {
         Get-ItlMatchingVerificationRepairSession | Out-Null
     }
@@ -6803,6 +6836,7 @@ function Run-DevBranchTests {
         throw (New-VanessaScenarioFailure $verification $failureRoute $eventLogVerification $selectionPlan $runDirectory)
     }
     Set-RunStage -Stage "vanessa.complete" -Detail "Vanessa Automation verification passed."
+    } finally { if ($itlSampleClock) { Add-ItlCheckSample -Name 'Run-DevBranchTests' -Timer $itlSampleClock } }
 }
 
 function ConvertTo-IntOrDefault {
