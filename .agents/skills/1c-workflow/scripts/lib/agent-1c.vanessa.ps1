@@ -5837,7 +5837,11 @@ function Get-VerificationWorkingTreeChangePaths {
 
     $itlSampleClock = if ($env:ITL_CHECK_PROFILE -eq '1' -and (Test-Path variable:script:ItlCheckProfile) -and $script:ItlCheckProfile) { [Diagnostics.Stopwatch]::StartNew() }
     try {
-    if (Test-GitHasAnyCommit) {
+    $hasHead = Test-GitHasAnyCommit
+    $clean = $false
+    $untracked = @(Get-VerificationUntrackedPaths -PathSpec $PathSpec -IncludeIgnored:$IncludeIgnored -CleanStatus ([ref]$clean))
+    if ($hasHead -and $clean) { return @() }
+    if ($hasHead) {
         $tracked = @(Get-GitPathList -Arguments (@(
             "diff",
             "--name-only",
@@ -5855,9 +5859,6 @@ function Get-VerificationWorkingTreeChangePaths {
             "--"
         ) + @($PathSpec)))
     }
-    $options = @('ls-files', '-z', '--others')
-    if (-not $IncludeIgnored) { $options += '--exclude-standard' }
-    $untracked = @(Get-GitPathList -Arguments ($options + @('--') + @($PathSpec)))
 
     $pathSet = New-Object "System.Collections.Generic.HashSet[string]" ([System.StringComparer]::Ordinal)
     foreach ($repoPath in @($tracked) + @($untracked)) {

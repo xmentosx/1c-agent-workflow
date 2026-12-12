@@ -259,10 +259,35 @@ function ConvertTo-ConfigLoadRelativePath {
     return ($relative -replace "/", [System.IO.Path]::DirectorySeparatorChar)
 }
 
+function Add-ItlGitScanSample {
+    param([Diagnostics.Stopwatch]$Timer, [string]$Verb)
+    # Store only fixed operation names. Never persist stack text, arguments or paths.
+    try {
+        $profile = $script:ItlCheckProfile
+        if (-not $profile.Contains('fileScans')) { $profile.fileScans = [Collections.Generic.List[object]]::new() }
+        if ($profile.fileScans.Count -ge 64) { return }
+        $allowed = @(
+            'Repair-OneCSourceLineEndings', 'Get-ConfigSourceFingerprint', 'Get-VerificationFingerprint',
+            'Get-VerificationSelectionEffectiveTree', 'Get-VerificationChangeRebindAssessment',
+            'Assert-VerificationChangeReady', 'Get-YAxUnitProductionApplicability',
+            'Assert-VerificationClassificationReady', 'Get-ItlVanessaVerificationSelectionPlan',
+            'New-VerificationCumulativeSelectionPlan', 'Assert-VanessaVerificationPreflight',
+            'Get-VerificationState', 'Get-VerificationCumulativeProofAssessment',
+            'Get-VerificationChangeAssessment', 'Get-VerificationChangeSelectionPlan',
+            'Add-VerificationStaleIfNeeded', 'Test-VerificationComponentEvidenceReusable',
+            'Test-ItlEventLogCurrent', 'Add-VerificationComponentEvidenceUpdates',
+            'Invoke-ItlVerificationCycle', 'Update-DevBranchBase', 'Invoke-DevBranchCheck'
+        )
+        $owners = @(Get-PSCallStack | ForEach-Object { if ($_.Command -cin $allowed) { $_.Command } } | Select-Object -First 8)
+        $profile.fileScans.Add([ordered]@{ verb = $Verb; ms = $Timer.ElapsedMilliseconds; owners = $owners })
+    } catch { Write-Verbose 'Git scan profiling unavailable.' }
+}
+
 function Get-GitPathListAt {
     param(
         [string]$Root,
-        [string[]]$Arguments
+        [string[]]$Arguments,
+        [switch]$CheckFileScan
     )
 
     $itlSampleClock = if ($env:ITL_CHECK_PROFILE -eq '1' -and (Test-Path variable:script:ItlCheckProfile) -and $script:ItlCheckProfile) { [Diagnostics.Stopwatch]::StartNew() }
@@ -271,7 +296,13 @@ function Get-GitPathListAt {
     # Match PowerShell native invocation: a vanished provider location inherits
     # process CWD; -C still selects the authoritative target repository.
     $workingDirectory = if ([IO.Directory]::Exists($callerDirectory)) { $callerDirectory } else { '' }
-    $nativeArguments = @('-C', $Root, '-c', 'core.quotepath=false') + @($Arguments)
+    $nativeArguments = @('-C', $Root, '-c', 'core.quotepath=false')
+    if ($CheckFileScan) {
+        # Read only this worktree, without refreshing the user's index or
+        # trusting directory mtimes or a long-lived monitor.
+        $nativeArguments += @('--no-optional-locks', '-c', 'core.untrackedCache=false', '-c', 'core.fsmonitor=false')
+    }
+    $nativeArguments += @($Arguments)
     $phaseVariable = Get-Variable -Name LifecyclePhase -ErrorAction SilentlyContinue
     $phase = if ($null -ne $phaseVariable -and $phaseVariable.Value) { $phaseVariable.Value } else { '<none>' }
     $executable = 'git'
@@ -313,9 +344,14 @@ Stderr:
 $($capture.stderr)
 "@
     }
+    # Compare NUL as a character. Some .NET cultures ignore it in EndsWith.
+    if ($CheckFileScan -and ($capture.stderr -or ($capture.stdout -and
+        ($capture.stdout[-1] -ne [char]0 -or $capture.stdout[0] -eq [char]0 -or $capture.stdout.Contains("`0`0"))))) {
+        throw 'Incomplete or ambiguous Git status output.'
+    }
     # A clean tree can take several minutes to classify before a runner starts.
     # Publish only completed scans. A stalled Git process still trips the watchdog.
-    if ($Arguments[0] -eq 'ls-files' -and
+    if (($CheckFileScan -or $Arguments[0] -eq 'ls-files') -and
         (Get-Variable -Name Action -Scope Script -ValueOnly -ErrorAction SilentlyContinue) -in @('check-dev-branch','verify-dev-branch') -and
         (Get-Variable -Name RunStatusPath -Scope Script -ValueOnly -ErrorAction SilentlyContinue)) {
         $lastScan = Get-Variable -Name LastCheckScanUtc -Scope Script -ValueOnly -ErrorAction SilentlyContinue
@@ -330,7 +366,14 @@ $($capture.stderr)
     }
 
     return @($text -split ([string][char]0) | Where-Object { $_ })
-    } finally { if ($itlSampleClock) { Add-ItlCheckSample -Name (Get-ItlGitSampleName -Verb $Arguments[0]) -Timer $itlSampleClock } }
+    } finally {
+        if ($itlSampleClock) {
+            Add-ItlCheckSample -Name (Get-ItlGitSampleName -Verb $Arguments[0]) -Timer $itlSampleClock
+            if ($Arguments[0] -ceq 'ls-files' -or ($CheckFileScan -and $Arguments[0] -ceq 'status')) {
+                Add-ItlGitScanSample -Timer $itlSampleClock -Verb $Arguments[0]
+            }
+        }
+    }
 }
 
 function Get-GitPathList {
@@ -351,6 +394,41 @@ function Get-GitPathList {
         return $names
     }
     return @(Get-GitPathListAt -Root $script:ProjectRoot -Arguments $Arguments)
+}
+
+function Get-VerificationUntrackedPaths {
+    param([string[]]$PathSpec, [switch]$IncludeIgnored, [ref]$CleanStatus)
+
+    if ($null -ne $CleanStatus) { $CleanStatus.Value = $false }
+
+    # Only an empty response can rule out both staged and unstaged changes.
+    # Otherwise their net delta must still be computed against the reference.
+    $actionName = Get-Variable -Name Action -Scope Script -ValueOnly -ErrorAction SilentlyContinue
+    if ($actionName -in @('check-dev-branch', 'verify-dev-branch') -and $PathSpec -contains (Get-ExportPath)) {
+        $options = @('status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=all', '--ignore-submodules=none')
+        if ($IncludeIgnored) { $options += '--ignored=traditional' }
+        try {
+            $records = @(Get-GitPathListAt -Root $script:ProjectRoot -Arguments ($options + @('--') + $PathSpec) -CheckFileScan)
+            if ($records.Count -eq 0 -and $null -ne $CleanStatus) { $CleanStatus.Value = $true }
+            $paths = [Collections.Generic.List[string]]::new()
+            foreach ($record in $records) {
+                if ($record.Length -lt 4 -or $record[2] -ne ' ' -or $record.EndsWith('/')) { throw 'Ambiguous status record' }
+                $xy = $record.Substring(0, 2)
+                if ($xy -ceq '??' -or ($IncludeIgnored -and $xy -ceq '!!')) {
+                    $paths.Add($record.Substring(3))
+                } elseif ($xy -cnotmatch '^[ MADTU]{2}$' -or $xy -eq '  ') {
+                    # Never consume a second rename path as a status record.
+                    throw 'Unknown status code'
+                }
+            }
+            return $paths.ToArray()
+        } catch {
+            Write-Verbose 'Using the original untracked-file query after an unsupported or ambiguous Git status.'
+        }
+    }
+    $options = @('ls-files', '-z', '--others')
+    if (-not $IncludeIgnored) { $options += '--exclude-standard' }
+    return @(Get-GitPathList -Arguments ($options + @('--') + @($PathSpec)))
 }
 
 function Get-GitBlobBytesBatch {
@@ -542,7 +620,7 @@ function Repair-OneCSourceLineEndings {
     } else {
         @(
             @(Get-GitPathList -Arguments (@("diff", "--name-only", "-z", "--diff-filter=ACMRTUXBD", $ReferenceCommit, "--") + $normalizedSourcePaths))
-            @(Get-GitPathList -Arguments (@("ls-files", "-z", "--others", "--exclude-standard", "--") + $normalizedSourcePaths))
+            @(Get-VerificationUntrackedPaths -PathSpec $normalizedSourcePaths)
         )
     }
     $paths = @(
