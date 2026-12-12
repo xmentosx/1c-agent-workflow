@@ -2069,6 +2069,7 @@
       "budgetSeconds": 120,
       "primaryTest": "tests/pester/DiagnosticArtifactRetention.Tests.ps1",
       "paths": [
+        "templates/gitignore.append",
         ".agents/skills/1c-workflow/scripts/lib/agent-1c.artifact-retention.ps1",
         ".agents/skills/1c-workflow/scripts/lib/agent-1c.diagnostic-retention.ps1",
         ".agents/skills/1c-workflow/references/artifact-retention.md",

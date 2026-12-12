@@ -62,6 +62,44 @@ Describe 'Completed agent task artifact cleanup' {
         Mock Get-ItlArtifactProtectedPaths { return @() }
     }
 
+    It 'keeps real completion receipts and task files out of installed Git without hiding adjacent edits' {
+        foreach ($template in 'current','legacy','absent') {
+            $f = New-AgentTaskFixture "Квитанция $template"
+            $path = Join-Path $f.root 'templates/gitignore.append'
+            if ($template -ne 'absent') {
+                New-Item -ItemType Directory -Force -Path (Split-Path -Parent $path) | Out-Null
+                if ($template -eq 'current') {
+                    Copy-Item -LiteralPath (Join-Path $context.RepoRoot 'templates/gitignore.append') -Destination $path
+                } else {
+                    [IO.File]::WriteAllText($path, ".dev.env`n", [Text.UTF8Encoding]::new($false))
+                }
+            }
+            & git -C $f.root init --quiet
+            $LASTEXITCODE | Should -Be 0
+            & {
+                . $context.HelperPath -ProjectRoot $f.root -Action help *> $null
+                $receipts = Get-ItlDiagnosticArtifactReceiptRoot
+                Complete-ItlDiagnosticArtifacts -ProjectRoot $f.root -CompletionPath $f.completion | Out-Null
+                $stored = @(Get-ChildItem -LiteralPath (Join-Path $f.root $receipts) -Filter '*.json' -File)
+                $stored.Count | Should -Be 1
+                $before = (Get-FileHash -LiteralPath $stored[0].FullName).Hash
+                if ($template -eq 'current') {
+                    Copy-Item -LiteralPath $path -Destination (Join-Path $f.root '.gitignore')
+                    @(Get-GitPathList -Arguments @('ls-files','--others','--exclude-standard','-z','--',$receipts)) | Should -HaveCount 0
+                }
+                $neighbor = '.agent-1c/diagnostic-artifacts-user.json'
+                [IO.File]::WriteAllText((Join-Path $f.root $neighbor), '{}')
+                Ensure-GitIgnore
+                $first = (Get-FileHash -LiteralPath (Join-Path $f.root '.gitignore')).Hash
+                Ensure-GitIgnore
+                (Get-FileHash -LiteralPath (Join-Path $f.root '.gitignore')).Hash | Should -BeExactly $first
+                @(Get-GitPathList -Arguments @('ls-files','--others','--exclude-standard','-z','--',$receipts,$f.taskRoot)) | Should -HaveCount 0
+                @(Get-GitPathList -Arguments @('ls-files','--others','--exclude-standard','-z','--',$neighbor)) | Should -Contain $neighbor
+                (Get-FileHash -LiteralPath $stored[0].FullName).Hash | Should -BeExactly $before
+            }
+        }
+    }
+
     It 'completes and retries a task through clean-artifacts without deleting its proof, recovery or unknown files' {
         $f = New-AgentTaskFixture 'Общий helper'
         & git -C $f.root init --quiet
