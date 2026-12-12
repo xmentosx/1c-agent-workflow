@@ -2,6 +2,8 @@
 
 Use this reference after upstream `AGENTS.md` and `verification-policy.md` have set `executionPath=full-cycle` and the boundaries, solution and acceptance criteria are clear enough for `planningMode=direct`. A promotion trigger or a high verification risk strengthens the checks, but by itself it does not require OpenSpec.
 
+At a full-cycle delegation decision, use [adaptive-delegation.md](adaptive-delegation.md) with the active project rules.
+
 ## Readiness rule
 
 Here `itldev/*` means the current Git branch name (`git branch --show-current`), not a directory or a file glob. In such a branch a change under `exportPath`/`extensionsPath` passes the assessment of applicable obligations and a fresh passed `/itl-check`; `testsPath` stores retained tests, and sufficient one-off proof needs no placeholder test file. A started runner with zero tests, invalid JUnit or a failure remains an error. On `master` a source edit remains a branch-safety blocker.

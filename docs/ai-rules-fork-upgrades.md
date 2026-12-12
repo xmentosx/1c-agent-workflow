@@ -428,6 +428,11 @@ For an interrupted legacy update whose parent snapshot did not capture the new p
 
 ## Qualification and delivery
 
+During intake compare [delegation inputs](adaptive-delegation.md) on the disposable
+client installs and retain the role and scenario differences. Resolve mandatory
+role, permission and ordinary execution failures under the existing upgrade gates.
+Missing savings evidence only withdraws the affected automatic choices.
+
 Exact fork `9ec86f75343ba4eded66e2085f097ff4baab7d67` (tree `165a89a220820efa5d231c36c9d0d94a698b8b47`) passed Full 137/137 Pester and 18/18 stages, clean reusable qualification and its read-only reuse probe, plus schema-3 Verify/overlay-lock for 472 paths. Local r39 records this exact commit without moving earlier refs. The actual Git CRLF-to-LF regression failed before the repair and passed afterward; unchanged legacy aliases retire while semantic user edits, unowned notes, unknown hashes and invalid UTF-8 survive. Exact artifacts and the final-candidate acceptance boundary are in [alias EOL fork qualification](../openspec/changes/upgrade-ai-rules-upstream-20a083e5/evidence/fork-alias-eol-qualification.md).
 
 The preceding fork `015cf9856c37fcecdf03df2faa8b8546f84849b4` (tree `a151392df2dcba4e8411359919b3ec2fb5b8d067`) passed Full 137/137 Pester and 18/18 stages, clean reusable qualification and its read-only reuse probe, plus schema-3 Verify/overlay-lock for 472 paths. Its local r38 canary retains its original identity. PL3 exposes a real ensure failure through typed numeric exit status and bounded diagnostics; PowerShell emission and incremental Node decoding preserve exact Unicode paths. This owner proof does not establish native OpenCode/Kilo hook handling, or requalify the earlier native client sessions on that commit. Exact artifacts and the remaining host-rejection limitation are in [PL3 fork qualification](../openspec/changes/upgrade-ai-rules-upstream-20a083e5/evidence/fork-pl3-qualification.md).
