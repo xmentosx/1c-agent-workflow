@@ -1,0 +1,180 @@
+﻿[CmdletBinding()]
+param([Parameter(Mandatory)][string]$InputPath, [string]$CatalogPath,
+    [ValidateSet('B','D-B')][string]$CandidateVariant)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+. (Join-Path (Split-Path -Parent $PSScriptRoot) '.agents/skills/1c-workflow/scripts/delegation/contract.ps1')
+
+function Read-Study {
+    param($Path)
+    try { Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json }
+    catch { throw 'invalid-study-json' }
+}
+
+function Assert-StudyFields {
+    param($Record, [string[]]$Fields)
+    if ($Record -isnot [pscustomobject] -or @($Record.PSObject.Properties).Count -ne $Fields.Count -or
+        ($Record.PSObject.Properties.Name | Where-Object { $_ -cnotin $Fields })) { throw 'invalid-study-fields' }
+}
+
+function Test-Quantity {
+    param($Value)
+    return ($Value -is [int] -or $Value -is [long] -or $Value -is [double] -or $Value -is [decimal]) -and
+        $Value -ge 0 -and $Value -le 1000000000
+}
+
+function Get-MedianSeconds {
+    param($Rows)
+    $times = @($Rows | ForEach-Object { [decimal]$_.seconds } | Sort-Object)
+    $middle = [int][math]::Floor($times.Count / 2)
+    if ($times.Count % 2) { return $times[$middle] }
+    return ($times[$middle-1] + $times[$middle]) / 2
+}
+
+$study = Read-Study $InputPath
+Assert-StudyFields $study schema,origin,selection,profile,meter,plan,observations
+$p = $study.profile
+Assert-StudyFields $p client,version,route,boundary,leader,leaderEffort,worker,workerEffort,access,launch,work,role
+$profileId = Get-ItlDelegationProfileId $p
+if ($study.origin -isnot [string] -or $study.selection -isnot [string] -or $study.meter -isnot [string] -or
+    $study.schema -ne 1 -or $study.origin -cnotin 'live','synthetic' -or
+    $study.selection -cnotin 'controlled','natural' -or $study.meter -cnotin 'attributed','isolated','unknown' -or
+    $study.plan -isnot [array] -or $study.observations -isnot [array] -or $study.plan.Count -lt 2 -or
+    ($p.worker -ceq $p.leader -and $p.workerEffort -cne $p.leaderEffort)) { throw 'invalid-study-plan' }
+$plan = @{}
+foreach ($pair in $study.plan) {
+    Assert-StudyFields $pair pair,conditions
+    if ($pair.pair -isnot [string] -or $pair.pair -cnotmatch '^p[0-9]{1,6}\z' -or $plan.ContainsKey($pair.pair) -or
+        $pair.conditions -isnot [string] -or $pair.conditions -cnotmatch '^[a-f0-9]{64}\z') { throw 'invalid-pair' }
+    $plan[$pair.pair] = $pair.conditions
+}
+$variants = if ($p.work -eq 'search') { 'A','B','D-B' } else { 'A','B','C','D-B','D-C' }
+$sameModelOnly = $p.worker -ceq $p.leader
+if ($sameModelOnly) { $variants = @($variants | Where-Object { $_ -notlike 'D-*' }) }
+$seen = @{}
+foreach ($row in $study.observations) {
+    if (-not $row.PSObject.Properties['parentTokens']) { Add-Member -InputObject $row -NotePropertyName parentTokens -NotePropertyValue $null }
+    Assert-StudyFields $row pair,variant,conditions,role,worker,effort,confirmed,seconds,spend,error,completeMeter,retries,accepted,checks,equivalent,parentTokens
+    $key = "$($row.pair)/$($row.variant)"
+    if ($row.pair -isnot [string] -or -not $plan.ContainsKey($row.pair) -or $row.variant -isnot [string] -or
+        $row.variant -cnotin $variants -or $seen.ContainsKey($key)) { throw 'unplanned-or-duplicate-observation' }
+    $seen[$key] = $true
+    foreach ($flag in 'confirmed','completeMeter','accepted','checks','equivalent') {
+        if ($row.$flag -isnot [bool]) { throw 'invalid-study-flag' }
+    }
+    if (($row.retries -isnot [int] -and $row.retries -isnot [long]) -or $row.retries -lt 0) { throw 'invalid-retries' }
+    foreach ($field in 'conditions','role','worker','effort') {
+        if ($null -ne $row.$field -and $row.$field -isnot [string]) { throw 'invalid-observation' }
+    }
+}
+
+$totals = @{}
+foreach ($variant in $variants) {
+    $rows = @($study.observations | Where-Object variant -CEQ $variant)
+    $complete = $rows.Count -eq $plan.Count
+    $reliable = $complete -and $study.meter -ne 'unknown'
+    $comparable = $complete
+    $equivalent = $complete
+    $timed = $complete
+    $contextKnown = $complete
+    [decimal]$tokens = 0
+    $accepted = $retries = 0
+    [decimal]$spend = [decimal]$uncertainty = 0
+    $alternate = $variant -like 'D-*'
+    $worker = if ($alternate) { $p.worker } else { $p.leader }
+    $effort = if ($alternate) { $p.workerEffort } else { $p.leaderEffort }
+    $role = if ($variant -eq 'A') { 'parent' } elseif ($variant -like '*C') { 'general' } else { $p.role }
+    foreach ($row in $rows) {
+        if ($row.accepted) { $accepted++ }
+        $retries += $row.retries
+        if (Test-Quantity $row.parentTokens) { $tokens += $row.parentTokens } else { $contextKnown = $false }
+        if (-not $row.confirmed -or $row.conditions -cne $plan[$row.pair] -or $row.role -cne $role -or
+            $row.worker -cne $worker -or $row.effort -cne $effort) { $comparable = $false }
+        if (-not $row.accepted -or -not $row.equivalent -or -not $row.checks) { $equivalent = $false }
+        if (-not (Test-Quantity $row.seconds) -or $row.seconds -le 0) { $timed = $false }
+        if ($row.completeMeter -and (Test-Quantity $row.spend) -and (Test-Quantity $row.error)) {
+            $spend += [decimal]$row.spend
+            $uncertainty += [decimal]$row.error
+        } else { $reliable = $false }
+    }
+    $totals[$variant] = [ordered]@{
+        variant=$variant; pairs=$plan.Count; observed=$rows.Count; accepted=$accepted; retries=$retries
+        comparable=$comparable; checksAndAcceptance=$equivalent; meterComplete=$reliable
+        spend=$(if ($reliable) { $spend } else { $null }); error=$(if ($reliable) { $uncertainty } else { $null })
+        cost=$(if ($reliable -and $accepted) { $spend / $accepted } else { $null })
+        meanParentTokens=$(if ($contextKnown) { $tokens / $plan.Count } else { $null })
+        median=$(if ($timed) { Get-MedianSeconds $rows } else { $null })
+    }
+}
+$base = $totals.A
+$report = foreach ($variant in $variants) {
+    $s = $totals[$variant]
+    $s.equivalent = $s.checksAndAcceptance -and $base.checksAndAcceptance -and $s.comparable -and $base.comparable
+    $s.reliable = $s.meterComplete -and $base.meterComplete
+    $s.baseLower = if ($s.reliable) { $base.spend - $base.error } else { $null }
+    $s.upper = if ($s.reliable) { $s.spend + $s.error } else { $null }
+    $s.baseMedian = $base.median
+    $s.savingLower = if ($s.equivalent -and $s.baseLower -gt 0) { 1 - $s.upper / $s.baseLower } else { $null }
+    $s.reason = if ($variant -eq 'A') { 'baseline' }
+        elseif (-not $s.comparable -or -not $base.comparable) { 'incomplete-or-incomparable' }
+        elseif (-not $s.equivalent) { 'acceptance' }
+        elseif (-not $s.reliable -or $s.baseLower -le 0) { 'unknown-cost' }
+        elseif (-not $s.median -or -not $s.baseMedian -or $s.median -gt $s.baseMedian) { 'time' }
+        elseif (-not (Test-ItlDelegationThreshold $s)) { 'saving' }
+        elseif ($variant -like '*C') { 'comparison-only' }
+        elseif ($sameModelOnly -or $seen.Count -ne ($variants.Count * $plan.Count)) { 'partial-study' }
+        elseif ($variant -eq 'D-B' -and (-not $totals.B.comparable -or $p.launch -ne 'call')) { 'no-model-control' }
+        elseif ($study.origin -ne 'live' -or $study.selection -ne 'controlled') { 'observation-only' }
+        elseif (-not $CatalogPath) { 'no-catalog' }
+        else { 'candidate' }
+    [pscustomobject]$s
+}
+$binding = if ($CatalogPath) {
+    $catalog = Read-Study $CatalogPath
+    $role = @($catalog.roles | Where-Object name -CEQ $p.role)
+    if ($catalog.client -cne $p.client -or $role.Count -ne 1 -or $role[0].tier -cnotin 'light','coding' -or
+        $catalog.inputs -cnotmatch '^[a-f0-9]{64}$' -or $catalog.commit -cnotmatch '^[a-f0-9]{40}$') { throw 'catalog-mismatch' }
+    foreach ($hash in $role[0].hash,$role[0].sourceHash) {
+        if ($hash -isnot [string] -or $hash -notmatch '^[a-f0-9]{64}$') { throw 'catalog-mismatch' }
+    }
+    [pscustomobject]@{commit=$catalog.commit; inputs=$catalog.inputs; roleHash=$role[0].hash; sourceHash=$role[0].sourceHash}
+} else { $null }
+# Context growth is a proxy for parent load only. It never enters the subscription gate.
+$contrasts = @(foreach ($pair in 'A/B','A/C','B/C','B/D-B','C/D-C') {
+    $left,$right = $pair.Split('/')
+    if (-not $totals.ContainsKey($right)) { continue }
+    $a = $totals[$left]
+    $b = $totals[$right]
+    $comparable = $a.comparable -and $b.comparable
+    $equal = $comparable -and $a.checksAndAcceptance -and $b.checksAndAcceptance
+    [pscustomobject]@{
+        comparison=$pair; comparable=$comparable; equalAcceptance=$equal
+        acceptedDelta=$(if ($comparable) { $b.accepted - $a.accepted } else { $null })
+        retryDelta=$(if ($comparable) { $b.retries - $a.retries } else { $null })
+        medianSecondsDelta=$(if ($comparable -and $a.median -and $b.median) { $b.median - $a.median } else { $null })
+        meanParentTokensDelta=$(if ($comparable -and $null -ne $a.meanParentTokens -and $null -ne $b.meanParentTokens) {
+            $b.meanParentTokens - $a.meanParentTokens
+        } else { $null })
+        savingLower=$(if ($equal -and $a.meterComplete -and $b.meterComplete -and $a.spend -gt $a.error) {
+            1 - ($b.spend + $b.error) / ($a.spend - $a.error)
+        } else { $null })
+    }
+})
+$result = [pscustomobject]@{
+    schema=1; client=$p.client; work=$p.work; profileId=$profileId; binding=$binding
+    origin=[string]$study.origin; selection=[string]$study.selection; meter=[string]$study.meter
+    planId=(Get-ItlDelegationDigest @($study.plan | ForEach-Object { "$($_.pair)=$($_.conditions)" }))
+    variants=@($report); contrasts=$contrasts
+}
+if (-not $CandidateVariant) { return $result }
+if (-not $binding -or -not $totals.ContainsKey($CandidateVariant) -or $totals[$CandidateVariant].reason -ne 'candidate') {
+    throw 'not-qualified'
+}
+# A separate explicit export for review. The report itself never enables a route.
+if ($CandidateVariant -eq 'B') { $p.worker = $p.leader; $p.workerEffort = $p.leaderEffort }
+[pscustomobject]@{
+    profile=$p; profileId=(Get-ItlDelegationProfileId $p); commit=$binding.commit; inputs=$binding.inputs
+    role=$role[0]; summary=$totals[$CandidateVariant]
+    evidence=(Get-ItlDelegationDigest ($result | ConvertTo-Json -Depth 8 -Compress))
+}
