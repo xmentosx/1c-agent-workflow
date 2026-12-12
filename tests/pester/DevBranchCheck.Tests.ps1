@@ -20,15 +20,148 @@ Describe 'Check lifecycle and cursor ownership' {
             Start-ItlCheckTiming
             { Invoke-GitCommand -Root $TestDrive -Arguments @('private-invalid-command','private-argument') } | Should -Throw
             Get-GitOutputAt -Root $RepoRoot -Arguments @('rev-parse','HEAD') | Should -Match '^[a-f0-9]{40}$'
+            Get-GitPathListAt -Root $RepoRoot -Arguments @('ls-files', '-z', '--others', '--', 'private-argument') | Out-Null
             Save-ItlCheckProfile
             $raw = Get-Content -LiteralPath $file -Encoding UTF8 -Raw
             $raw | Should -Not -Match 'private-|[a-f0-9]{40}|TestDrive|Отчёт'
             $record = $raw | ConvertFrom-Json
             $record.samples.'git.other'.calls | Should -Be 1
+            $record.samples.'git.ls-files'.calls | Should -Be 1
+            $record.fileScans.Count | Should -Be 1
+            $record.fileScans[0].ms | Should -Be $record.samples.'git.ls-files'.ms
+            @($record.fileScans[0].owners).Count | Should -Be 0
             $record.samples.'git.rev-parse'.calls | Should -Be 1
             $record.samples.'git.rev-parse'.ms | Should -BeGreaterOrEqual 0
             $script:ItlCheckProfile | Should -BeNullOrEmpty
         } finally { $env:ITL_CHECK_PROFILE = $priorProfile }
+    }
+
+    It 'preserves tracked and ignored scope, sees late files and leaves the index alone during real check scans' {
+        $root = Join-Path $TestDrive 'Контроль Git с пробелами'
+        New-Item -ItemType Directory -Force -Path "$root/.agent-1c","$root/src/cf","$root/tests" | Out-Null
+        [IO.File]::WriteAllText("$root/.agent-1c/project.json", '{}')
+        [IO.File]::WriteAllText("$root/.gitignore", "tmp/`n*.ignored`n")
+        $file = "$root/src/cf/Первый файл.bsl"
+        [IO.File]::WriteAllText($file, 'initial')
+        [IO.File]::WriteAllText("$root/src/cf/Удалить.xml", 'initial')
+        & git -C $root init --quiet
+        & git -C $root add -- src/cf
+        & git -C $root -c user.email=test@example.invalid -c user.name=test commit --quiet -m initial
+        [IO.File]::WriteAllText($file, 'staged')
+        & git -C $root add -- src/cf
+        [IO.File]::WriteAllText($file, 'initial')
+        Remove-Item -LiteralPath "$root/src/cf/Удалить.xml"
+        [IO.File]::WriteAllText("$root/tests/Вне области.bsl", 'outside')
+        $nested = 'src/cf/tmp/Вложен/Скрытый.bsl'
+        New-Item -ItemType Directory -Force -Path (Split-Path "$root/$nested") | Out-Null
+        [IO.File]::WriteAllText("$root/$nested", 'hidden')
+        $newFile = 'src/cf/[Новый] файл.xml'
+        [IO.File]::WriteAllText("$root/$newFile", 'new')
+        $index = (Get-FileHash "$root/.git/index").Hash
+        $priorProfile = $env:ITL_CHECK_PROFILE
+        $oldAction = Get-Variable -Name Action -Scope Script -ValueOnly -ErrorAction SilentlyContinue
+        $oldProjectRoot = Get-Variable -Name ProjectRoot -Scope Script -ValueOnly -ErrorAction SilentlyContinue
+        try {
+            $script:Action = 'check-dev-branch'
+            $script:ProjectRoot = $root
+            $env:ITL_CHECK_PROFILE = '1'
+            Start-ItlCheckTiming
+            $paths = @(Get-VerificationWorkingTreeChangePaths -PathSpec @('src/cf'))
+            $paths.Count | Should -Be 2
+            $paths | Should -Contain $newFile
+            $paths | Should -Contain 'src/cf/Удалить.xml'
+            $all = @(Get-VerificationWorkingTreeChangePaths -PathSpec @('src/cf') -IncludeIgnored)
+            $all.Count | Should -Be 3
+            $all | Should -Contain $nested
+            [IO.File]::WriteAllText("$root/src/cf/Поздний.xml", 'late')
+            $script:Action = 'verify-dev-branch'
+            @(Get-VerificationUntrackedPaths -PathSpec @('src/cf')) | Should -Contain 'src/cf/Поздний.xml'
+            $script:ItlCheckProfile.fileScans.Count | Should -Be 3
+            @($script:ItlCheckProfile.fileScans | Where-Object verb -ne 'status').Count | Should -Be 0
+            (Get-FileHash "$root/.git/index").Hash | Should -BeExactly $index
+            $script:Action = 'help'
+            @(Get-VerificationUntrackedPaths -PathSpec @('src/cf')) | Should -Contain $newFile
+            $script:ItlCheckProfile.fileScans[3].verb | Should -Be 'ls-files'
+            $script:Action = 'check-dev-branch'
+            @(Get-VerificationUntrackedPaths -PathSpec @('tests')) | Should -Contain 'tests/Вне области.bsl'
+            $script:ItlCheckProfile.fileScans[4].verb | Should -Be 'ls-files'
+        } finally {
+            $env:ITL_CHECK_PROFILE = $priorProfile
+            $script:ItlCheckProfile = $null
+            $script:Action = $oldAction
+            $script:ProjectRoot = $oldProjectRoot
+        }
+    }
+
+    It 'omits only a clean HEAD diff and still observes a dirty embedded repository' {
+        $root = Join-Path $TestDrive 'Чистая проверка'
+        $child = "$root/src/cf/Связанный проект"
+        New-Item -ItemType Directory -Force -Path $child | Out-Null
+        foreach ($repo in @($child, $root)) {
+            & git -C $repo init --quiet
+            [IO.File]::WriteAllText("$repo/file.bsl", 'original')
+            & git -C $repo -c advice.addEmbeddedRepo=false add -A
+            & git -C $repo -c user.email=test@example.invalid -c user.name=test commit --quiet -m initial
+            $LASTEXITCODE | Should -Be 0
+        }
+        $oldAction = Get-Variable -Name Action -Scope Script -ValueOnly -ErrorAction SilentlyContinue
+        $oldRoot = Get-Variable -Name ProjectRoot -Scope Script -ValueOnly -ErrorAction SilentlyContinue
+        $oldProfile = $env:ITL_CHECK_PROFILE
+        try {
+            $script:ProjectRoot = $root
+            $script:Action = 'check-dev-branch'
+            $env:ITL_CHECK_PROFILE = '1'
+            Start-ItlCheckTiming
+            @(Get-VerificationWorkingTreeChangePaths -PathSpec @('src/cf')).Count | Should -Be 0
+            $script:ItlCheckProfile.samples.Contains('git.diff') | Should -BeFalse
+            $script:ItlCheckProfile.fileScans[0].verb | Should -Be 'status'
+            [IO.File]::WriteAllText("$child/file.bsl", 'changed')
+            @(Get-VerificationWorkingTreeChangePaths -PathSpec @('src/cf')) | Should -Contain 'src/cf/Связанный проект'
+            $script:ItlCheckProfile.samples['git.diff'].calls | Should -Be 1
+        } finally {
+            $script:Action = $oldAction
+            $script:ProjectRoot = $oldRoot
+            $env:ITL_CHECK_PROFILE = $oldProfile
+            $script:ItlCheckProfile = $null
+        }
+    }
+
+    It 'requires a clean, complete status transport before omitting any comparison' {
+        Mock Invoke-ItlNativeProcessCapture { [pscustomobject]@{exitCode=0;stdout='';stderr='unreadable directory'} }
+        { Get-GitPathListAt -Root $RepoRoot -Arguments @('status','-z') -CheckFileScan } | Should -Throw '*ambiguous*'
+        foreach ($invalidOutput in @('?? unfinished', "`0", "?? partial`0`0")) {
+            Mock Invoke-ItlNativeProcessCapture { [pscustomobject]@{exitCode=0;stdout=$invalidOutput;stderr=''} }
+            { Get-GitPathListAt -Root $RepoRoot -Arguments @('status','-z') -CheckFileScan } | Should -Throw '*ambiguous*'
+        }
+    }
+
+    It 'falls back without leaking partial paths or hiding Git failure for <case>' -TestCases @(
+        @{case='error'}, @{case='rename'}, @{case='directory'}, @{case='malformed'}
+    ) {
+        $previousAction = Get-Variable -Name Action -Scope Script -ValueOnly -ErrorAction SilentlyContinue
+        try {
+            $script:Action = 'check-dev-branch'
+            Mock Get-GitPathListAt {
+                if ($case -eq 'error') { throw 'unsupported option' }
+                '?? src/cf/partial.xml'
+                switch ($case) {
+                    rename { 'R  src/cf/to.xml'; 'src/cf/from.xml' }
+                    directory { '?? src/cf/nested/' }
+                    malformed { 'unknown' }
+                }
+            }
+            Mock Get-GitPathList {
+                if ($Arguments -contains '--exclude-standard') { return 'src/cf/ordinary.xml' }
+                throw 'load enumeration failed'
+            }
+            $clean = $true
+            $result = @(Get-VerificationUntrackedPaths -PathSpec @('src/cf') -CleanStatus ([ref]$clean))
+            $clean | Should -BeFalse
+            $result.Count | Should -Be 1
+            $result[0] | Should -BeExactly 'src/cf/ordinary.xml'
+            { Get-VerificationUntrackedPaths -PathSpec @('src/cf') -IncludeIgnored } | Should -Throw '*load enumeration failed*'
+            Should -Invoke Get-GitPathListAt -Exactly -Times 2 -ParameterFilter { $CheckFileScan -and $Arguments[0] -eq 'status' }
+        } finally { $script:Action = $previousAction }
     }
 
     It 'rejects a selected missing profile through the public check before any load' {

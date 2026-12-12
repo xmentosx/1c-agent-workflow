@@ -29,7 +29,9 @@ Do not run a separate base update first. `/deploy-and-test` and `verify-dev-bran
 
 For one invocation set `ITL_CHECK_PROFILE=1` in the process environment.
 The optional `check-profile.json` beside the compact log records call counts,
-total and maximum milliseconds by operation. Timings include nested work.
+total and maximum milliseconds by operation. Its optional `fileScans` list
+shows the Git verb, elapsed milliseconds and known callers for up to 64 scans.
+A fallback can record both status and ls-files. Timings include nested work.
 Use the run total for wall time. A profile carries no proof of acceptance.
 
 An ordinary check may reuse passed YAxUnit evidence across an edit confined
