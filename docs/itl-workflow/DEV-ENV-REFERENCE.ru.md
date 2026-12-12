@@ -95,6 +95,10 @@ Workflow-managed Vanessa Automation, ROCTUP, Vanessa UI MCP и YAxUnit binaries 
 
 `SUPPORT_GUARD` не заменяет lifecycle-защиту ITL. `deny` отказывает при заблокированном объекте, нечитаемом состоянии поддержки и удалении объекта на поддержке; `warn` продолжает с предупреждением, `off` отключает только этот upstream-гейт. Нормальный путь — изменение через расширение. `support-edit` применяют только для осознанного изменения `Ext/ParentConfigurations.bin`; ручной обход редактированием XML не предлагается.
 
+### Пустые модели субагентов
+
+При переносе `SUBAGENT_MODEL_*` пустая строка после `=` означает наследование модели клиента. Если в ранее созданной карте `aiRules.modelTiersByClient` вместо модели оказались соседнее присваивание или комментарий, обновление сохранит эту карту как пользовательскую. Через `/economymode models` восстановите выбор затронутого клиента, оставив наследуемые уровни пустыми. Затем выполните штатный `update-ai-rules` из master и начните новый сеанс. Сгенерированные файлы агентов вручную не меняйте.
+
 ## UI-инструменты
 
 Workflow фиксирует версии `agent-browser` и Windows-MCP в `.agent-1c/dependency-lock.json`, best-effort готовит их при init/update и регистрирует напрямую как `stdio`. Они не используют on-demand facade, port registry или desktop lock. `agent-browser` получает отдельный `AGENT_BROWSER_SESSION` для каждого worktree и core skill profile; Windows-MCP запускается клиентом через `uvx ... serve` со штатным набором tools, без autostart и без изменения telemetry.

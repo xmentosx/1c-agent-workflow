@@ -5884,12 +5884,16 @@ function Initialize-ItlClientModelTiers {
     $envPath = Join-Path $script:ProjectRoot '.dev.env'
     if (Test-Path -LiteralPath $envPath -PathType Leaf) {
         $envText = Read-Utf8Text -Path $envPath
+        # A blank assignment selects inheritance. Never consume a newline
+        # (or the next setting) as whitespace after the equals sign.
+        $analysisAssigned = $false
         foreach ($tier in @($models.Keys)) {
             $key = 'SUBAGENT_MODEL_' + $tier.ToUpperInvariant()
-            $match = [regex]::Match($envText, '(?m)^\s*' + [regex]::Escape($key) + '\s*=\s*([^\r\n]*)')
+            $match = [regex]::Match($envText, '(?m)^[ \t]*' + [regex]::Escape($key) + '[ \t]*=([^\r\n]*)')
             if ($match.Success) { $models[$tier] = $match.Groups[1].Value.Trim() }
+            if ($tier -eq 'analysis') { $analysisAssigned = $match.Success }
         }
-        if ($models['coding'] -and -not [regex]::IsMatch($envText, '(?m)^\s*SUBAGENT_MODEL_ANALYSIS\s*=')) {
+        if ($models['coding'] -and -not $analysisAssigned) {
             $models['analysis'] = $models['coding']
             $models['analysisExplicit'] = $false
         }
