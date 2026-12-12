@@ -38,6 +38,11 @@
         }
         (Get-Content -Raw -Encoding UTF8 $policy | ConvertFrom-Json).entries.Count | Should -Be 0
         Add-ManifestFile 'AGENTS.md' 'shared' 'AGENTS.md' $clients
+        $files['AGENTS.md'].rulesDir='.claude/rules-1c'
+        Add-ManifestFile 'CLAUDE.md' 'Claude client' 'adapters/claude-code.yaml#entry' 'claude-code'
+        Add-ManifestFile 'USER-RULES.md' 'initial' 'USER-RULES.md' $clients
+        $files['USER-RULES.md'].template=$true
+        Write-FixtureText (Join-Path $root 'USER-RULES.md') 'installed user block'
         $front = '---','name: 1c-explorer','modelTier: light','tools: ["Read","MCP"]','---','read only'
         $roleFile=Join-Path $source 'content/agents/explorer.md'
         Write-FixtureText $roleFile ($front -join [Environment]::NewLine)
@@ -92,7 +97,7 @@
         foreach ($case in @(
             @{choice='direct'},@{path='quick-fix'},@{path='docs-fix'},@{hostAllowed=$false},@{hostAllowed='false'},
             @{available=$false},@{routeConfirmed=$false},@{version='later'},@{offers=@('worker-1@medium')},
-            @{granted=@('Read')},@{risk='high'},@{role='explore'},@{role='1c-cold-reader'},@{perCall=$false},
+            @{granted=@('Read')},@{granted=@('Read','MCP','Write')},@{risk='high'},@{role='explore'},@{role='1c-cold-reader'},@{perCall=$false},
             @{route='claude-subscription'},@{boundary='pool-1'},@{required=@('Write')},@{suppressAutomatic=$true}
         )) {
             $inputContext=$contexts[0].Clone()
@@ -208,6 +213,93 @@
         }
     }
 
+    It 'limits adapter drift to the actual reader and invalidates shared user overrides across clients' {
+        foreach ($name in 'CLAUDE.md','.claude/rules-1c/subagents.md','USER-RULES.md','AGENTS.md') {
+            $file=Join-Path $root $name
+            $saved=[IO.File]::ReadAllText($file)
+            try {
+                Write-FixtureText $file 'new instruction'
+                foreach ($i in 0..2) {
+                    $expected = if ($i -eq 1 -or $name -in 'USER-RULES.md','AGENTS.md') { 'direct' } else { 'delegate' }
+                    (& $helper -Context $contexts[$i]).action | Should -Be $expected -Because "$name / $i"
+                }
+            } finally { Write-FixtureText $file $saved }
+        }
+    }
+
+    It 'uses a qualified B via role inheritance without a per-call model override' {
+        $case=Get-Content -Raw -Encoding UTF8 -LiteralPath $studyPath | ConvertFrom-Json
+        $path=Join-Path $TestDrive 'same.json'
+        $case.profile.worker=$case.profile.leader
+        $case.profile.workerEffort=$case.profile.leaderEffort
+        $case.profile.launch='role'
+        $case.observations=@($case.observations | Where-Object variant -NE D-B)
+        $case.observations | Where-Object variant -EQ B | ForEach-Object { $_.spend=80 }
+        Write-FixtureJson $path $case
+        $entry=& $measure -InputPath $path -CatalogPath $catalogPath -CandidateVariant B
+        Write-FixtureJson $policy @{schema=1;entries=@($entry)}
+        $local=$contexts[2].Clone()
+        $local.perCall=$false
+        $local.offers=@('large@high')
+        $answer=& $helper -Context $local
+        $answer.action | Should -Be 'delegate'
+        $answer.launch | Should -Be 'role'
+        $answer.model | Should -Be $local.leader
+        $local.leaderEffort='low'
+        (& $helper -Context $local).action | Should -Be 'direct'
+    }
+
+    It 'reinstates a scoped candidate only after repeat measurement with the same threshold' {
+        $case=Get-Content -Raw -Encoding UTF8 -LiteralPath $studyPath | ConvertFrom-Json
+        $path=Join-Path $TestDrive 'повтор.json'
+        $case.profile.version='test-2'
+        $newContext=$contexts[2].Clone()
+        $newContext.version=$case.profile.version
+        (& $helper -Context $newContext).action | Should -Be 'direct'
+        $row=$case.observations | Where-Object variant -EQ D-B | Select-Object -First 1
+        foreach ($key in 'spend','seconds','checks','completeMeter') {
+            $saved=$row.$key
+            $row.$key=if ($key -in 'spend','seconds') { $saved + 1 } else { $false }
+            Write-FixtureJson $path $case
+            { & $measure -InputPath $path -CatalogPath $catalogPath -CandidateVariant D-B } | Should -Throw '*not-qualified*'
+            $row.$key=$saved
+        }
+        Write-FixtureJson $path $case
+        $new=& $measure -InputPath $path -CatalogPath $catalogPath -CandidateVariant D-B
+        Write-FixtureJson $policy @{schema=1;entries=@($new)}
+        (& $helper -Context $newContext).action | Should -Be 'delegate'
+        (& $helper -Context $contexts[2]).action | Should -Be 'direct'
+    }
+
+    It 'uses the retained compatibility install for optional comparison and reasons without a baseline' {
+        $compatibility=Join-Path $repo 'scripts/test-ai-rules-compatibility.ps1'
+        $ast=[Management.Automation.Language.Parser]::ParseFile($compatibility,[ref]$null,[ref]$null)
+        $definition=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Save-DelegationCompatibility'},$true)
+        . ([scriptblock]::Create($definition.Extent.Text))
+        $work=Join-Path $TestDrive 'проверка'
+        $seed=Join-Path $work 'project-kilocode'
+        [void][IO.Directory]::CreateDirectory($seed)
+        foreach ($name in '.ai-rules.json','AGENTS.md','USER-RULES.md','.kilo') {
+            Copy-Item -Recurse -Force -LiteralPath (Join-Path $root $name) -Destination $seed
+        }
+        $opt=@{ScriptPath=$compare;WorkRoot=$work;RulesRoot=$source;Commit=$commit;Client='kilocode'}
+        Save-DelegationCompatibility @opt
+        $target=Join-Path $work 'delegation/kilocode.json'
+        $r=Get-Content -Raw -Encoding UTF8 -LiteralPath $target | ConvertFrom-Json
+        $r.impact[0].reason | Should -Be 'no-baseline'
+        $previous=Join-Path $work 'previous'
+        [void][IO.Directory]::CreateDirectory($previous)
+        Copy-Item -LiteralPath $catalogPath -Destination (Join-Path $previous 'kilocode.json')
+        $conditions=Join-Path $work 'conditions.json'
+        Write-FixtureJson $conditions @{kilocode=('b'*64)}
+        Save-DelegationCompatibility @opt -BaselineDirectory $previous -ConditionsPath $conditions
+        $r=Get-Content -Raw -Encoding UTF8 -LiteralPath $target | ConvertFrom-Json
+        $r.impact[0].repeat | Should -BeFalse
+        Save-DelegationCompatibility @opt -BaselineDirectory $previous
+        $r=Get-Content -Raw -Encoding UTF8 -LiteralPath $target | ConvertFrom-Json
+        $r.impact[0].repeat | Should -BeTrue
+    }
+
     It 'reports removal and addition separately on a rename without granting the old authority' {
         $other=Join-Path $TestDrive 'новый каталог'
         $renamed=[IO.File]::ReadAllText($roleFile).Replace('1c-explorer','1c-new-reader')
@@ -238,7 +330,9 @@
         $original=[IO.File]::ReadAllText($roleFile)
         try {
             Write-FixtureText $roleFile ($original.Replace('"Read"','"Edit"'))
-            (& $compare @argsForCatalog).impact[0].reason | Should -Be 'role-changed'
+            $changed=(& $compare @argsForCatalog).impact[0]
+            $changed.reason | Should -Be 'role-changed'
+            $changed.changes | Should -Contain 'permissions'
         } finally { Write-FixtureText $roleFile $original }
     }
 }

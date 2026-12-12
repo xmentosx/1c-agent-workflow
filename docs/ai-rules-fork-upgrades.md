@@ -428,8 +428,9 @@ For an interrupted legacy update whose parent snapshot did not capture the new p
 
 ## Qualification and delivery
 
-During intake compare [delegation inputs](adaptive-delegation.md) on the disposable
-client installs and retain the role and scenario differences. Resolve mandatory
+During intake use `scripts/test-ai-rules-compatibility.ps1 -KeepArtifacts` to
+compare [delegation inputs](adaptive-delegation.md) on the disposable installs.
+Retain the role and scenario differences and resolve mandatory
 role, permission and ordinary execution failures under the existing upgrade gates.
 Missing savings evidence only withdraws the affected automatic choices.
 

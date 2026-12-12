@@ -7,7 +7,9 @@ param(
     [string]$TransitionProofPath = '',
     [string]$E2EProjectRoot = '',
     [string]$AgentTarget = '',
-    [string]$FreshProjectsRoot = 'C:\itlj'
+    [string]$FreshProjectsRoot = 'C:\itlj',
+    [string]$DelegationBaselineDirectory = '',
+    [string]$DelegationConditionsPath = ''
 )
 
 Set-StrictMode -Version Latest
@@ -150,6 +152,36 @@ function Assert-InstalledMemoryRoute {
     }
 }
 
+function Save-DelegationCompatibility {
+    param([string]$ScriptPath, [string]$WorkRoot, [string]$RulesRoot, [string]$Commit,
+        [string]$Client, [string]$BaselineDirectory, [string]$ConditionsPath)
+
+    # This advisory runs only on retained, already verified installs. Missing
+    # measurements revoke reuse, never the existing installation/doctor gates.
+    try {
+        $options = @{
+            RulesRoot=$RulesRoot; ProjectRoot=(Join-Path $WorkRoot "project-$Client")
+            Commit=$Commit; Client=$Client
+        }
+        if ($BaselineDirectory) {
+            $previous = Join-Path $BaselineDirectory "$Client.json"
+            if (Test-Path -LiteralPath $previous -PathType Leaf) { $options.PreviousPath = $previous }
+        }
+        if ($ConditionsPath) {
+            $conditions = Get-Content -LiteralPath $ConditionsPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($conditions.PSObject.Properties[$Client]) { $options.Conditions = $conditions.$Client }
+        }
+        $catalog = & $ScriptPath @options
+        $destination = Join-Path $WorkRoot 'delegation'
+        [void][IO.Directory]::CreateDirectory($destination)
+        [IO.File]::WriteAllText((Join-Path $destination "$Client.json"), ($catalog | ConvertTo-Json -Depth 10), [Text.UTF8Encoding]::new($false))
+        $repeat = @($catalog.impact | Where-Object repeat).Count
+        Write-Host "Delegation $Client (advisory): $repeat of $($catalog.impact.Count) role comparisons need requalification."
+    } catch {
+        Write-Warning "Delegation evidence unavailable for $Client. Exclude all its automatic choices and repeat compare-delegation-catalog on the retained install."
+    }
+}
+
 function Get-ProjectFileDigest {
     param([string]$Root)
     $lines = @(Get-ChildItem -LiteralPath $Root -Recurse -File -Force | Sort-Object FullName | ForEach-Object {
@@ -243,6 +275,11 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "ai_rules_1c doctor failed for $client with exit code $LASTEXITCODE" }
     }
     Assert-CodexPromptSnapshotUnchanged -Before $promptBefore -After (Get-CodexPromptSnapshot -RulesRoot $rulesRoot)
+    if ($KeepArtifacts) {
+        foreach ($client in 'codex','claude-code','kilocode') {
+            Save-DelegationCompatibility -ScriptPath (Join-Path $PSScriptRoot 'compare-delegation-catalog.ps1') -WorkRoot $workRoot -RulesRoot $rulesRoot -Commit $actualCommit -Client $client -BaselineDirectory $DelegationBaselineDirectory -ConditionsPath $DelegationConditionsPath
+        }
+    }
     if($TransitionProofPath) {
         $receipt=[ordered]@{schemaVersion=1;kind='itl-fork-transition-proof';status='passed';commit=$actualCommit;
             tree=(Invoke-RepositoryGit $rulesRoot @('rev-parse','HEAD^{tree}')).stdout.Trim();

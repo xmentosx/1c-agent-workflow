@@ -54,23 +54,22 @@ function Get-ItlDelegationRole {
 
 function Get-ItlDelegationInputs {
     param($Manifest, [string]$Client)
-    # Include shared roots and redirected rule/skill directories as well as native ones.
+    # Shared AGENTS.md uses the active adapter's copy by name, even when a
+    # multi-client install renders its examples with another vendor's prefix.
     $adapter = Get-ItlClientAdapter -Client $Client
-    $roots = @('AGENTS.md','LLM-RULES.md','CLAUDE.md','USER-RULES.md')
-    $prefixes = @($adapter.rulesPath, $adapter.skillsPath)
-    foreach ($root in $roots) {
-        if (-not $Manifest.files.PSObject.Properties[$root]) { continue }
-        $dir = Get-ConfigValueFromObject $Manifest.files.$root 'rulesDir' ''
-        if ($dir) { $prefixes += $dir }
-    }
+    $roots = @('AGENTS.md','LLM-RULES.md','USER-RULES.md')
+    if ($Client -eq 'claude-code') { $roots += 'CLAUDE.md' }
     $parts = foreach ($property in @($Manifest.files.PSObject.Properties | Sort-Object Name)) {
         $name = $property.Name
         $item = $property.Value
         if ($name -notin $roots) {
             if ($item.source -notmatch '^content/(rules|skills)/') { continue }
             $owners = @(Get-ConfigValueFromObject $item 'owners' @())
-            if ($owners.Count -and $Client -notin $owners -and
-                -not ($prefixes | Where-Object { $name.StartsWith("$_/") })) { continue }
+            if ($owners.Count -and $Client -notin $owners) { continue }
+        } elseif (Test-AiRulesPlacedOnceProjectTemplate -Path $name -ManifestEntry $item) {
+            # Hash actual project overrides below. The installer hash covers only
+            # the original template before Update-UserRules and user edits.
+            continue
         }
         if ($name -match '(^|/)\.\.(/|$)|[:\\]|^/' -or
             -not (Test-AiRulesFileMatchesInstalledHash -Path (Join-Path $script:ProjectRoot $name) -InstalledHash $item.installedHash)) {

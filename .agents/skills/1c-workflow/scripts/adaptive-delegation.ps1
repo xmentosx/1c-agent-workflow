@@ -142,6 +142,7 @@ function Resolve-Delegation {
         if ($Context.work -ne 'search') { $required += 'Edit' }
         if ($Context.work -eq 'form') { $required += 'Write' }
         if ($required | Where-Object { $_ -cnotin $entry.role.tools -or $_ -cnotin $Context.granted }) { continue }
+        if ($Context.granted | Where-Object { $_ -cnotin $entry.role.tools }) { continue }
         if (-not $inputs) { $inputs = Get-ItlDelegationInputs $manifest $client }
         if ($inputs -cne $entry.inputs) { continue }
         return [pscustomobject]@{

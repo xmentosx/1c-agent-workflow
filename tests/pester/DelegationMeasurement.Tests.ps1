@@ -87,6 +87,52 @@
         $r.contrasts[0].meanParentTokensDelta | Should -BeNullOrEmpty
     }
 
+    It 'qualifies B on a complete <work> plan with the same model and rejects missing controls' -ForEach @(
+        @{work='search';role='1c-explorer';tier='light';count=2}
+        @{work='form';role='1c-metadata-manager';tier='coding';count=3}
+    ) {
+        $study.origin='live'
+        $study.profile.work=$work
+        $study.profile.launch='role'
+        $study.profile.role=$role
+        $study.profile.worker=$study.profile.leader
+        $study.profile.workerEffort=$study.profile.leaderEffort
+        $study.observations=@($study.observations | Where-Object variant -NE 'D-B')
+        foreach ($row in @($study.observations | Where-Object variant -EQ B)) {
+            $row.role=$role
+            $row.spend=80
+            if ($work -ne 'search') {
+                $control=$row.PSObject.Copy()
+                $control.variant='C'
+                $control.role='general'
+                $study.observations+=$control
+            }
+        }
+        $catalogPath=Join-Path $TestDrive 'profile.json'
+        @{client='codex';inputs=('d'*64);commit=('a'*40);roles=@(@{
+            name=$role;tier=$tier;hash=('b'*64);sourceHash=('c'*64);tools=@('Read','MCP')
+        })} | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $catalogPath -Encoding UTF8
+        $params=@{InputPath=$inputFile;CatalogPath=$catalogPath;CandidateVariant='B'}
+        (Measure-Study).variants.Count | Should -Be $count
+        $entry=& $measure @params
+        $entry.summary.savingLower | Should -Be 0.2
+        $entry.profile.worker | Should -Be $study.profile.leader
+        $entry.profile.launch | Should -Be 'role'
+        $study.observations[-1].completeMeter=$false
+        $null=Measure-Study
+        { & $measure @params } | Should -Throw '*not-qualified*'
+        $study.observations=$study.observations[0..($study.observations.Count-2)]
+        $null=Measure-Study
+        { & $measure @params } | Should -Throw '*not-qualified*'
+    }
+
+    It 'does not reinterpret absent D as a same-model plan' {
+        $study.origin='live'
+        $study.observations=@($study.observations | Where-Object variant -NE 'D-B')
+        $study.observations | Where-Object variant -EQ B | ForEach-Object { $_.spend=70 }
+        (Measure-Study).variants[1].reason | Should -Be 'partial-study'
+    }
+
     It 'rejects duplicate pairs, strings impersonating flags, and unexpected private fields' {
         $study.observations += $candidate[0]
         { Measure-Study } | Should -Throw '*duplicate*'

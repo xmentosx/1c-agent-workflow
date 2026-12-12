@@ -38,18 +38,27 @@ $roles = @(foreach ($file in Get-ChildItem -LiteralPath (Join-Path $RulesRoot 'c
 })
 if (-not $roles.Count) { throw 'empty-catalog' }
 $before = if ($PreviousPath) { Read-Utf8Text (Resolve-Path -LiteralPath $PreviousPath).Path | ConvertFrom-Json }
-$impact = @(if ($before) {
-    if ($before.client -cne $Client) { throw 'client-mismatch' }
-    foreach ($name in @(@($before.roles.name) + @($roles.name) | Sort-Object -Unique)) {
-        $old = $before.roles | Where-Object name -CEQ $name
-        $new = $roles | Where-Object name -CEQ $name
-        $reason = if (-not $new) { 'removed' } elseif (-not $old) { 'added' }
-            elseif ($Conditions -cnotmatch '^[a-f0-9]{64}$' -or $before.conditions -cne $Conditions) { 'unknown-or-changed-conditions' }
-            elseif ($before.inputs -cne $inputs) { 'shared-inputs-changed' }
-            elseif ($old.hash -cne $new.hash -or $old.sourceHash -cne $new.sourceHash) { 'role-changed' }
-            else { 'same-source-render-rules-and-conditions' }
-        [pscustomobject]@{role=$name; reason=$reason; repeat=($reason -ne 'same-source-render-rules-and-conditions')}
-    }
+if ($before -and $before.client -cne $Client) { throw 'client-mismatch' }
+$names = @($roles.name)
+if ($before) { $names += $before.roles.name }
+$impact = @(foreach ($name in ($names | Sort-Object -Unique)) {
+    $old = if ($before) { $before.roles | Where-Object name -CEQ $name }
+    $new = $roles | Where-Object name -CEQ $name
+    # Preserve structural differences even when host conditions are unknown.
+    $delta = @(if ($old -and $new) {
+        if ($old.sourceHash -cne $new.sourceHash) { 'source' }
+        if ($old.hash -cne $new.hash) { 'render' }
+        if ($old.tier -cne $new.tier) { 'tier' }
+        if (($old.tools -join ',') -cne ($new.tools -join ',')) { 'permissions' }
+        if ($before.inputs -cne $inputs) { 'instructions' }
+    })
+    $reason = if (-not $before) { 'no-baseline' }
+        elseif (-not $new) { 'removed' } elseif (-not $old) { 'added' }
+        elseif ($Conditions -cnotmatch '^[a-f0-9]{64}$' -or $before.conditions -cne $Conditions) { 'unknown-or-changed-conditions' }
+        elseif ($before.inputs -cne $inputs) { 'shared-inputs-changed' }
+        elseif ($delta.Count) { 'role-changed' }
+        else { 'same-source-render-rules-and-conditions' }
+    [pscustomobject]@{role=$name; changes=$delta; reason=$reason; repeat=($reason -ne 'same-source-render-rules-and-conditions')}
 })
 [pscustomobject]@{
     client=$Client; commit=$Commit; previous=$(if ($before) { $before.commit } else { $null })
