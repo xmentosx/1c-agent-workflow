@@ -10336,7 +10336,7 @@ function Get-WorkflowUpdateWorktreeInventory {
         $dotGit = Join-Path $mainRoot '.git'
         if ((Test-Path -LiteralPath $dotGit -PathType Container) -and
             -not ([IO.File]::GetAttributes($dotGit) -band [IO.FileAttributes]::ReparsePoint)) {
-            $actual = (Get-GitOutputAt -Root $mainRoot -Arguments @('rev-parse','--absolute-git-dir')).Trim()
+            $actual = (Get-GitOutputAt -Root $mainRoot -Arguments @('--git-dir=.git','rev-parse','--absolute-git-dir')).Trim()
             if ([IO.Path]::IsPathRooted($actual) -and [IO.Path]::GetFullPath($actual) -ieq (Join-Path $registeredMaster '.git')) {
                 $mainRoot = $registeredMaster
             }

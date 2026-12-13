@@ -230,7 +230,7 @@ continue from target files and metadata. No registry is required for local init.
 For Codex, run these from the worktree that should use the reference:
 
 ```powershell
-& .\.agents\skills\1c-workflow\scripts\agent-1c.ps1 -Action vibecoding1c-mcp-status -CatalogAction reference-list
+& .\.agents\skills\1c-workflow\scripts\agent-1c.ps1 -Action vibecoding1c-mcp-status -CatalogAction reference-list | Select-Object -ExpandProperty servers
 & .\.agents\skills\1c-workflow\scripts\agent-1c.ps1 -Action vibecoding1c-mcp-select -CatalogAction reference-enable -McpServerId <name-from-list>
 & .\.agents\skills\1c-workflow\scripts\agent-1c.ps1 -Action vibecoding1c-mcp-select -CatalogAction reference-disable -McpServerId <name-from-list>
 ```

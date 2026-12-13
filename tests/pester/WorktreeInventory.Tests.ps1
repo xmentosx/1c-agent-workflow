@@ -25,6 +25,11 @@ Describe 'Git worktree inventory for workflow rollout' {
             # lifecycle checks intact and exercise the real Git dir on rejection.
             $registered = $other
             {Get-WorkflowUpdateWorktreeInventory} | Should -Throw '*WORKFLOW_UPDATE_MASTER_INVENTORY_MISSING*'
+            $previousGitDir=[Environment]::GetEnvironmentVariable('GIT_DIR','Process')
+            try {
+                $env:GIT_DIR=Join-Path $other '.git'
+                {Get-WorkflowUpdateWorktreeInventory} | Should -Throw '*WORKFLOW_UPDATE_MASTER_INVENTORY_MISSING*'
+            } finally { [Environment]::SetEnvironmentVariable('GIT_DIR',$previousGitDir,'Process') }
             $registered = $root
             $script:ProjectRoot = $child
             {Get-WorkflowUpdateWorktreeInventory} | Should -Throw '*WORKFLOW_UPDATE_MASTER_INVENTORY_MISSING*'
@@ -32,7 +37,7 @@ Describe 'Git worktree inventory for workflow rollout' {
             $registered = $other
             function Get-GitOutputAt {
                 param($Root,$Arguments)
-                $Arguments -join ' ' | Should -BeExactly 'rev-parse --absolute-git-dir'
+                $Arguments -join ' ' | Should -BeExactly '--git-dir=.git rev-parse --absolute-git-dir'
                 return (Join-Path $registered '.git').Replace('\','/')
             }
             $items = @(Get-WorkflowUpdateWorktreeInventory)
