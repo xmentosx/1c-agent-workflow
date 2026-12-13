@@ -386,12 +386,20 @@ Route “Выполни полную проверку конфигурации C
 `check-dev-branch -ResultPurpose production`; it authorizes the full check in the
 development contour without installation into a working infobase or publication.
 
-Final check and branch-result reports render the existing platform preparation
-outcome. Only explicit `not-required-development` produces the skipped-check
-notice, explaining the extra checks, their possible cost, and that preparation
-for a working infobase or a direct request runs them. Completed and reused proof
-show its actual result and receipt; absent evidence never implies a skipped or
-passed check. The notice adds no native invocation or baseline storage.
+Only explicit `not-required-development` produces the one-line deferral.
+CheckConfig additionally examines logical integrity, invalid references, assigned
+handlers, and possible errors in properties, methods and some string arguments.
+Completed checks show their actual result and receipt. Absent evidence never
+implies a skip or success.
+
+Large configurations can exceed both one-hour defaults. For a known long
+explicit check, size the single Designer command and the encompassing action
+separately. For example, the measured two-hour preparation used process-only
+`DESIGNER_OPERATION_TIMEOUT_SECONDS=10800` and
+`ITL_RUNNER_CHECK_DEV_BRANCH_TIMEOUT_SECONDS=14400`. Allow extra time for a
+before-check when applicable, subsequent tests and the foreground client.
+Respect project overrides and keep the liveness watchdog unchanged.
+
 If a later verification fails, retain the platform outcome and receipt in the
 failure report with overall status `failed` and the original error. Do not present
 an earlier successful verification as the current result; rethrow the original
@@ -401,6 +409,10 @@ Preparation requires the complete `/CheckModules`, extension applicability when
 applicable, and `/CheckConfig -ConfigLogIntegrity -IncorrectReferences -ThinClient
 -Server -ExternalConnection -HandlersExistence -ExtendedModulesCheck` ladder.
 A fingerprint-matching no-load path still runs any missing full qualification.
+On explicit branch preparation without a load, a verified development compilation
+of this same normalized main configuration can supply the modules step. This
+never supplies CheckConfig, a legacy baseline, an extension check or a release
+check. Old or unmatched evidence falls back to native checking.
 Exact qualified proof may be reused only with matching source, loaded-base
 identity, target, layer, platform build, modes and intact native/assessment files.
 Missing proof causes checking; it is never inferred from a prior `passed` label.
