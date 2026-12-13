@@ -6670,7 +6670,7 @@ function Invoke-AiRules1cManagedMcpConfigReconcile {
 
     $managedServerIds = @(Get-AiRules1cManagedMcpServerIds)
     if (-not (Test-Vibecoding1cMcpLegacySelectionPresent)) {
-        if (-not (Get-ConfigValue -Path productProject -Default $null)) {
+        if (-not (Get-ConfigValue -Path productProject -Default $null) -and -not (Test-ItlLocalProject)) {
             Write-AiRules1cMcpPreservedWarning -Operation $Operation -Reasons @("legacy vibecoding1c MCP selection is missing; catalog-only preferences do not enable legacy setup")
         }
         return [pscustomobject]@{
@@ -13420,6 +13420,10 @@ function Add-Vibecoding1cRunUserReportLines {
     )
 
     try {
+        if (Test-ItlLocalReferenceOnly) {
+            Add-RunUserReportLine -Lines $Lines -Label 'Локальный проект' -Value 'Каталог не требуется. Справочные MCP не подтверждают состав целевой ИБ.'
+            return
+        }
         $summary = Get-Vibecoding1cMcpStatusSummary
         Add-RunUserReportLine -Lines $Lines -Label "Настроены в клиенте vibecoding1c" -Value (Format-Vibecoding1cRunUserReportList -Items $summary.active) -Default "<нет>"
         Add-RunUserReportLine -Lines $Lines -Label "Пропущенные vibecoding1c" -Value (Format-Vibecoding1cRunUserReportList -Items $summary.skipped) -Default "<нет>"
@@ -13633,7 +13637,7 @@ function Write-InitRunUserReport {
     if (-not $facadeExecutable -or -not (Test-Path -LiteralPath $facadeExecutable -PathType Leaf)) {
         $advice.Add("- Шлюз ITL on-demand MCP не найден. Перед использованием branch-local MCP проверьте журнал инициализации.")
     }
-    if ($VibecodingDeferred) {
+    if ($VibecodingDeferred -and -not (Test-ItlLocalProject)) {
         $advice.Add("- Настройка vibecoding1c MCP отложена. Попросите агента настроить её, когда она понадобится.")
     }
     if ($script:RunRequiredAction) {
@@ -15199,7 +15203,7 @@ function Initialize-ProjectCore {
         }
     }
 
-    $vibecodingRequested = $script:InitVibecoding1cMcpSetupRequested -or (ConvertTo-YesNoBool -Value (Get-EnvValue -Name "VIBECODING1C_MCP_SETUP_DURING_INIT" -Default $true) -Default $true)
+    $vibecodingRequested = -not (Test-ItlLocalProject) -and ($script:InitVibecoding1cMcpSetupRequested -or (ConvertTo-YesNoBool -Value (Get-EnvValue -Name "VIBECODING1C_MCP_SETUP_DURING_INIT" -Default $true) -Default $true))
     $vibecodingAlreadyCompleted = $InitMode -eq "resume" -and (Test-InitStageAtLeast -Stage $resumeStage -Expected "init.final-git-clean")
     if ($vibecodingRequested -and -not $vibecodingAlreadyCompleted) {
         Set-RunStage -Stage "init.mcp-selection" -Detail "Collecting vibecoding1c MCP choices before unattended initialization"
@@ -15322,6 +15326,8 @@ function Initialize-ProjectCore {
     if ($vibecodingRequested -and -not $vibecodingAlreadyCompleted) {
         Set-RunStage -Stage "init.vibecoding1c-mcp" -Detail "Setting up vibecoding1c MCP"
         Setup-Vibecoding1cMcp -AllowPrompt:$false
+    } elseif (Test-ItlLocalProject) {
+        Write-Host 'Local project. Remote MCP setup was not requested.'
     } elseif ($vibecodingAlreadyCompleted) {
         Write-Host "Resume confirmed that vibecoding1c MCP setup completed in the interrupted run."
     } else {

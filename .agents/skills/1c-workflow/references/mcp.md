@@ -218,6 +218,15 @@ continuations for complete stored relations and `read_sppr_object` for fields.
 
 ## Product and MCP source context
 
+For an explicitly local project without legacy selection, `sync-client-mcp
+-Client <client>` discovers optional published Code/Graph references without
+binding the project. New references start disabled. Use only a deliberately
+enabled reference and report its origin and known limitations. For example,
+when using standard PM CORP to understand customized PM PROF, confirm each
+relevant field and behavior in PROF. Absence from CORP proves nothing about
+PROF. A reference grants no permission to transmit customer data. If offline,
+continue from target files and metadata. No registry is required for local init.
+
 For Codex, run these from the worktree that should use the reference:
 
 ```powershell

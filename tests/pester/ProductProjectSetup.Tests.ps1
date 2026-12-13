@@ -24,6 +24,114 @@
         Mock Read-InitBaseConfigurationVersion {throw 'Unexpected PM4/PM5 question'}
     }
     AfterEach {Remove-Variable ItlMcpRegistryOperation -Scope Script -ErrorAction SilentlyContinue}
+    It 'prepares a local <AnswerMode> target before any registry, remote MCP or native work' -ForEach @(
+        @{AnswerMode='wizard'}
+        @{AnswerMode='json'}
+    ) {
+        $InitMode=$AnswerMode
+        $AgentTarget='codex'
+        $basePath=Join-Path $root 'Нетиповая база'
+        $platform='C:\Программы 1С\bin\1cv8.exe'
+        Mock Read-ItlProductProjectSnapshot {throw 'Network on local initialization'}
+        Mock Read-InitPlatformPath {return $platform}
+        Mock Read-InitYesNo {return $true}
+        Mock Read-InitInfoBaseKind {return 'file'}
+        Mock Read-InitWizardFileInfoBaseAnswers {[pscustomobject]@{sourceInfoBasePath=$basePath; sourceUsesRepository=$false}}
+        Mock Test-InteractiveInputAvailable {return $true}
+        Mock Confirm-InitWizardAnswers {return $true}
+        if($AnswerMode -eq 'json'){
+            $InitAnswersPath=Join-Path $root 'Ответы мастера.json'
+            $raw=@{catalogMode='local';agentTarget='codex';platformPath=$platform;infoBaseKind='file';sourceInfoBasePath=$basePath;sourceUsesRepository=$false;sourceInfoBaseUnsafeActionProtectionMode='manual-confirm'}
+            [IO.File]::WriteAllText($InitAnswersPath, ($raw | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
+        }
+        Prepare-InitProjectSettings
+        $script:PreparedInitProjectAnswers.catalogMode | Should -BeExactly 'local'
+        $script:PreparedInitProjectAnswers.vibecoding1cMcpSetupDuringInit | Should -BeFalse
+        $script:PreparedInitProjectAnswers.sourceInfoBasePath | Should -BeExactly $basePath
+        Read-ProjectConfig
+        Test-ItlLocalProject | Should -BeTrue
+        Get-BaseConfigurationVersion | Should -BeNullOrEmpty
+        Test-ProductDocsMcpAllowed | Should -BeFalse
+        Get-ItlProductProjectBinding | Should -BeNullOrEmpty
+        Get-ItlProductProjectTransitionSelection | Should -BeNullOrEmpty
+        (Invoke-ItlProductProjectCommand context).status | Should -BeExactly 'local'
+        Mock Get-Vibecoding1cMcpStatusSummary { throw 'Unexpected registry status' }
+        Write-Vibecoding1cMcpStatusLines
+        Should -Invoke Get-Vibecoding1cMcpStatusSummary -Times 0
+        Prepare-ConfiguredInitProjectSettings
+        Test-ItlLocalProject | Should -BeTrue
+        Get-SourceInfoBasePath | Should -BeExactly $basePath
+        Sync-ItlVanessaLibraries
+        $libs=Join-Path $root 'tests\features\Libraries\ITL'
+        Test-Path -LiteralPath (Join-Path $libs 'Core') | Should -BeTrue
+        foreach($family in 'PM4','PM5'){Test-Path -LiteralPath (Join-Path $libs $family) | Should -BeFalse}
+        Should -Invoke Read-ItlProductProjectSnapshot -Times 0
+    }
+    It 'does not let local answers erase an explicit catalog choice or binding' {
+        foreach($key in 'projectId','catalogProfileId'){
+            $answers=@{catalogMode='local'}
+            $answers[$key]='five'
+            {Resolve-ItlProductProjectInitAnswers ([pscustomobject]$answers)}|Should -Throw '*CATALOG_INIT_MODE_CONFLICT*'
+        }
+        $null=Invoke-ItlProductProjectAssociation (Select-ItlProductProjectCandidate five)
+        {Resolve-ItlProductProjectInitAnswers ([pscustomobject]@{catalogMode='local'})}|Should -Throw '*CATALOG_INIT_MODE_CONFLICT*'
+        (Get-ItlProductProjectBinding).projectId | Should -BeExactly 'five'
+    }
+    It 'resolves a voluntary later catalog binding while retaining the local project and the configured target' {
+        Set-ProjectBaseConfigurationVersion -Version '' -LocalProject
+        $target=Join-Path $root 'Нетиповая ИБ'
+        $config=Read-ItlProductProjectConfig
+        $config['sourceInfoBasePath']=$target
+        Write-Utf8Text $script:ConfigPath ($config | ConvertTo-Json -Depth 10)
+        Read-ProjectConfig
+        $null=Invoke-ItlProductProjectAssociation (Select-ItlProductProjectCandidate four)
+        Read-ProjectConfig
+        Test-ItlLocalProject | Should -BeFalse
+        Get-BaseConfigurationVersion | Should -BeExactly 'PM4'
+        (Get-ItlProductProjectBinding).projectId | Should -BeExactly 'four'
+        Get-ConfigValue -Path sourceInfoBasePath | Should -BeExactly $target
+    }
+    It 'discovers disabled references for an unregistered local target without changing its identity' {
+        Set-ProjectBaseConfigurationVersion -Version '' -LocalProject
+        $snapshot.registry.hosts=@(@{hostId='source';configurations=@(@{id='corp';configurationName='PM5 CORP'});servers=@(@{id='code';scope='project';configId='corp';family='vibecoding1c';url='http://source.invalid:22100/mcp'})})
+        $snapshot.catalog.sources=@(@{sourceId='corp-code';role='code';endpoint=@{hostId='source';serverId='code';configId='corp'};origin=@{productId='pm5'}})
+        $snapshot.catalog.products[1].roles=@{code=@{mode='own';sourceId='corp-code'}}
+        Mock Write-ItlOnDemandMcpClientConfig {}
+        Mock Sync-ItlUiToolsMcp {}
+        Mock Refresh-Vibecoding1cMcpRegistry {throw 'Must reuse pinned operation'}
+        Sync-ItlClientMcpConfig -Client codex
+        $names=@((Invoke-ItlCodexReferenceMcpSwitch reference-list).servers)
+        $names.Count | Should -Be 1
+        $names[0].name | Should -Match '^itl-ref-pm5-code-'
+        $names[0].enabled | Should -BeFalse
+        $null=Invoke-ItlCodexReferenceMcpSwitch reference-enable $names[0].name
+        $script:ItlMcpRegistryOperation.error=[InvalidOperationException]::new('registry offline')
+        $script:ItlMcpRegistryOperation.catalogError=[InvalidOperationException]::new('CATALOG_REFRESH_UNAVAILABLE: offline')
+        Sync-ItlClientMcpConfig -Client codex
+        (Invoke-ItlCodexReferenceMcpSwitch reference-list).servers[0].enabled | Should -BeTrue
+        Get-ItlProductProjectBinding | Should -BeNullOrEmpty
+        Test-Path -LiteralPath (Get-ItlProductProjectPath applied) | Should -BeFalse
+        Test-ProductDocsMcpAllowed | Should -BeFalse
+    }
+    It 'continues a bound checkout without private cache only on offline local startup' {
+        $candidate=Select-ItlProductProjectCandidate five
+        Set-ItlProductProjectBinding -Binding $candidate.binding -Expected $null
+        Read-ProjectConfig
+        $script:ItlMcpRegistryOperation.catalogError=[InvalidOperationException]::new('CATALOG_REFRESH_UNAVAILABLE: no snapshot')
+        $script:ItlMcpRegistryOperation.catalogSnapshot=$null
+        $script:ItlMcpRegistryOperation.snapshot=$null
+        {Initialize-ItlProductProjectContext -StartupAction check-dev-branch}|Should -Throw '*CATALOG_REFRESH_UNAVAILABLE*'
+        $script:ItlMcpRegistryOperation.catalogRefreshError=[TimeoutException]::new('fixture offline')
+        foreach($localAction in @('new-dev-branch','check-dev-branch','export-dev-branch-result')){
+            $observed=@(Initialize-ItlProductProjectContext -StartupAction $localAction 3>&1)
+            ($observed -join '') | Should -Match 'Catalog offline'
+        }
+        {Initialize-ItlProductProjectContext}|Should -Throw '*CATALOG_REFRESH_UNAVAILABLE*'
+        {Initialize-ItlProductProjectContext -StartupAction sync-client-mcp}|Should -Throw '*CATALOG_REFRESH_UNAVAILABLE*'
+        (Get-ItlProductProjectBinding).projectId | Should -BeExactly 'five'
+        Get-ItlProductProjectOperationContext | Should -BeNullOrEmpty
+        Test-Path -LiteralPath (Get-ItlProductProjectPath applied) | Should -BeFalse
+    }
     It 'exposes applied project and registry source differences without network or state writes' {
         $snapshot.registry.hosts=@(@{hostId='source';configurations=@(@{id='typical';configurationName='PM5 CORP';configurationVersion='5.0.3.59';indexedAt='2026-10-21T00:00:00Z';nightlyIndexStatus='succeeded'});servers=@(@{id='code';scope='project';configId='typical';family='vibecoding1c';url='http://source.invalid:22100/mcp'})})
         $snapshot.catalog.sources=@(@{sourceId='typical-code';role='code';endpoint=@{hostId='source';serverId='code';configId='typical'};origin=@{productId='pm5'}})

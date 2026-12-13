@@ -1,0 +1,25 @@
+{
+  "example": "plan-editor",
+  "inputs": {
+    "schedule": ["engine/core", "engine/native", "engine/Cargo.lock", "engine/VERSION"],
+    "wrapper": ["engine/component", "engine/build.ps1"],
+    "browserAdapter": ["tools/engine-js-probe"],
+    "screen": ["page/src", "page/index.html", "page/build.mjs", "package-lock.json"],
+    "binding": ["page/sync_extension.py"],
+    "form": ["extension/form"]
+  },
+  "outputs": {
+    "nativePackage": ["schedule", "wrapper"],
+    "browserEngine": ["schedule", "browserAdapter"],
+    "pageBundle": ["screen", "browserEngine"],
+    "templates": ["pageBundle", "binding"],
+    "extension": ["form", "templates", "nativePackage"]
+  },
+  "examples": [
+    {"changed": "screen", "affected": ["pageBundle", "templates", "extension"]},
+    {"changed": "wrapper", "affected": ["nativePackage", "extension"]},
+    {"changed": "schedule", "affected": ["nativePackage", "browserEngine", "pageBundle", "templates", "extension"]},
+    {"changed": "form", "affected": ["extension"]},
+    {"changed": "binding", "affected": ["templates", "extension"]}
+  ]
+}

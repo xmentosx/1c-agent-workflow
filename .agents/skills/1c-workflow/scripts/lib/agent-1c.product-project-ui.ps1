@@ -139,7 +139,15 @@ function Invoke-ItlProductProjectCommand {
     param([ValidateSet('list','preview','select','create','sync','context')][string]$Mode,[string]$ProjectId='', [string]$ProfileId='', [string]$RecordPath='', [string]$Decision='', [bool]$AllowPrompt=$false,[switch]$AsJson)
     if($Mode -eq 'context'){
         $applied=Read-ItlProductProjectRecord applied
-        if(-not $applied){$report=[pscustomobject]@{status='unbound';continuation='Use catalog select/preview explicitly.'}}
+        if(Test-ItlLocalProject){
+            $report=[pscustomobject]@{
+                status='local'
+                family=(Get-BaseConfigurationVersion)
+                sourceAuthority='target-configuration'
+                continuation='Use the target source and metadata. Optional Code/Graph references may differ. Use sync-client-mcp to discover published references, or catalog preview/select for a later explicit association.'
+            }
+        }
+        elseif(-not $applied){$report=[pscustomobject]@{status='unbound';continuation='Use catalog select/preview explicitly.'}}
         else {
             $context=$applied.context
             $sourceObservations=$null
@@ -179,6 +187,12 @@ function Invoke-ItlProductProjectCommand {
 }
 
 function Read-ItlProductProjectInitFamily {
+    if (-not $CatalogProjectId -and -not $CatalogProfileId -and -not $CatalogRecordPath -and -not (Get-ItlProductProjectBinding)) {
+        if (Read-InitYesNo -Prompt 'Работать локально без выбора проекта из каталога и настройки удалённых MCP?' -Default (Test-ItlLocalProject)) {
+            $script:PreparedCatalogCandidate=$null
+            return ''
+        }
+    }
     $script:PreparedCatalogCandidate=Select-ItlProductProjectCandidate -ProjectId $CatalogProjectId -ProfileId $CatalogProfileId -RecordPath $CatalogRecordPath -AllowPrompt:$true
     return $script:PreparedCatalogCandidate.context.baseConfigurationVersion
 }
@@ -189,6 +203,13 @@ function Resolve-ItlProductProjectInitAnswers {
     $mode=[string](Get-AnswerValue -Answers $Answers -Names @('catalogMode') -Default '')
     if($id -and $mode -eq 'legacy'){throw 'CATALOG_INIT_MODE_CONFLICT: legacy answers cannot also request a catalog project.'}
     $profile=[string](Get-AnswerValue -Answers $Answers -Names @('catalogProfileId','profileId') -Default '')
+    if ($mode -eq 'local') {
+        if ($id -or $profile -or $CatalogProjectId -or $CatalogProfileId -or $CatalogRecordPath -or (Get-ItlProductProjectBinding)) {
+            throw 'CATALOG_INIT_MODE_CONFLICT: local initialization cannot replace a binding or request a catalog project. Keep the existing binding or remove the conflicting catalog arguments.'
+        }
+        $script:PreparedCatalogCandidate=$null
+        return $null
+    }
     if(-not $id){
         $binding=Get-ItlProductProjectBinding
         if($binding){$id=$binding.projectId;$profile=[string](Get-ItlCatalogField $binding 'profileId' '')}
@@ -220,6 +241,7 @@ function Save-ItlProductProjectInitBinding {
 function Get-ItlProductProjectTransitionSelection {
     param([object]$RecordedSelection=$null)
     if(Get-ItlProductProjectBinding){return $null}
+    if(-not $RecordedSelection -and -not $CatalogProjectId -and -not $CatalogProfileId -and -not $CatalogRecordPath -and (Test-ItlLocalProject)){return $null}
     $select={
         $id=[string](Get-ItlCatalogField $RecordedSelection 'projectId' $CatalogProjectId)
         $profile=[string](Get-ItlCatalogField $RecordedSelection 'profileId' $CatalogProfileId)
@@ -265,7 +287,7 @@ function Invoke-ItlProductProjectPostUpdateOffer {
     # Compatibility entry for an older caller: this is now a required
     # association, never a swallowed warning or an accepted "later" outcome.
     if(Get-ItlProductProjectBinding){return}
-    $null=Get-ItlProductProjectTransitionSelection
+    if(-not (Get-ItlProductProjectTransitionSelection)){return}
     Invoke-Vibecoding1cMcpRegistryOperation {
         $apply={Invoke-ItlProductProjectAssociation $script:PreparedCatalogCandidate -Decision $CatalogDecision -AllowPrompt:(Test-InteractiveInputAvailable) -IncludeClientSurfaces}
         if($script:LifecycleOperationIsContinuation -and (Test-InteractiveInputAvailable)){

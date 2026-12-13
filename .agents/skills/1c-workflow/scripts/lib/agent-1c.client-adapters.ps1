@@ -2772,6 +2772,28 @@ function Sync-ItlClientMcpConfigCore {
     $adapter = Get-ItlClientAdapter -Client $target
 
     Write-Section "Sync ITL MCP config for $target"
+    if (Test-ItlLocalReferenceOnly) {
+        # Only an explicit sync discovers optional references. No project ID,
+        # product defaults, memory enrollment or promoted primary Code/Graph.
+        . Import-ItlProductProject
+        $snapshot = $null
+        try { $snapshot = Read-ItlProductProjectSnapshot }
+        catch {
+            if ($_.Exception.Message -notlike 'CATALOG_REFRESH_UNAVAILABLE:*') { throw }
+        }
+        $references = @()
+        if ($snapshot -and -not (Get-ItlCatalogField $snapshot 'stale' $false)) {
+            $references = @(Get-ItlProductProjectReferenceIntents -Snapshot $snapshot -Context @{productId='';endpointIntents=@{}})
+        } else {
+            Write-Warning 'Reference catalog unavailable. Existing MCP choices are retained. Continue with local sources and retry sync when needed.'
+        }
+        $set = @{allEndpoints=@();referenceIntents=$references}
+        Write-Vibecoding1cMcpClientConfig -Client $target -EndpointSet $set -IncludeClientSurfaces -PreserveUserChanges
+        foreach ($ref in $references) {
+            Write-Host ("Reference only: {0} ({1} {2}, indexed {3}). Check against the target configuration." -f $ref.name,$ref.registry.configurationName,$ref.registry.configurationVersion,$ref.registry.indexedAt)
+        }
+        return
+    }
     $selection = Read-Vibecoding1cMcpSelection
     $needsRegistry = @(Select-Vibecoding1cMcpManifestServers | Where-Object {
         (Test-Vibecoding1cMcpServerEnabled -Server $_ -Selection $selection) -and

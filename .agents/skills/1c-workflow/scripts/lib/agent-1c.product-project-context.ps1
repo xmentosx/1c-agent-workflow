@@ -606,7 +606,7 @@ function Set-ItlProductProjectMcpSelection {
 }
 
 function Initialize-ItlProductProjectContext {
-    param([ValidateSet('','keep-local','registry','defer')][string]$Decision='', [bool]$AllowPrompt=$false,[switch]$IncludeClientSurfaces)
+    param([ValidateSet('','keep-local','registry','defer')][string]$Decision='', [bool]$AllowPrompt=$false,[switch]$IncludeClientSurfaces,[string]$StartupAction='')
     Assert-ItlProductProjectOperationIdle
     $binding=Get-ItlProductProjectBinding
     if(-not $binding){return}
@@ -630,6 +630,20 @@ function Initialize-ItlProductProjectContext {
         }
     }catch{
         if($applied -and $applied.context.projectId -ceq $binding.projectId -and $applied.context.productId -ceq $binding.productId){Set-ItlProductProjectAppliedContext $applied ('Catalog refresh/validation failed; continuing with applied revision '+$applied.catalogRevision+'. Freshness and current native readiness are unverified.');return}
+        # A newly copied branch can have the tracked identity but no private
+        # snapshot. Only the optional startup refresh may be left unresolved.
+        # Explicit setup, pending recovery and validation errors remain strict.
+        if (-not $applied -and -not $Decision -and $_.Exception.Message -like 'CATALOG_REFRESH_UNAVAILABLE:*' -and
+            $StartupAction -in @('new-dev-branch','new-extension-dev-branch','fork-dev-branch','activate-dev-branch-context',
+                'init-dev-branch-extension','set-dev-branch-extension','dump-dev-branch-extension','update-dev-branch-base',
+                'begin-verification-change','complete-verification-change','begin-one-off-proof','complete-one-off-proof',
+                'check-dev-branch','verify-dev-branch','get-review-scope','export-dev-branch-result','close-dev-branch',
+                'refresh-dev-branch','refresh-dev-branch-lite','refresh-all-dev-branches','sync-dev-branches',
+                'reset-dev-branch','switch-dev-branch','switch-master','sync-master') -and
+            (Get-ItlCatalogField $script:ItlMcpRegistryOperation 'catalogRefreshError')) {
+            Write-Warning 'Catalog offline. Keeping the tracked binding without an applied MCP snapshot. Continue with local inputs. Retry catalog sync after connectivity returns.'
+            return
+        }
         throw
     }finally { Write-ItlWorkflowMcpStepMarker 'resolve-catalog' -End }
     if($publisherContext){

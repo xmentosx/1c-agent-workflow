@@ -38,20 +38,25 @@ request and its stable ID for review, not runtime association. `-CatalogRecordPa
 accepts a prepared business record for creation. These actions do not create SPPR/Mantis
 objects. `-CatalogAction sync` uses the same startup plan; `context` reports only
 the selected project, role intentions and integration defaults. Missing optional
-links remain deferred. Interactive init chooses the project before unattended
-work; JSON init requires `projectId` (an existing binding is retained on resume).
+links remain deferred. For catalog association JSON requires `projectId`.
+An explicit [local project](init-setup.md) needs no published ID. A later
+preview/select keeps the IB and requires a compatible declared family.
 Missing base-family metadata must be completed and published separately.
 
-Bound operations check the catalog once with a 10-second metadata deadline.
-A valid applied context continues offline with a freshness warning. Conflicts
+Bound operations check the catalog once with a bounded deadline.
+A valid applied context continues offline with a freshness warning. In a new
+checkout with the tracked binding but no private snapshot, an offline refresh
+can leave local branch work, checks and export available without applying
+catalog settings. Explicit setup and pending recovery retain their guards. Conflicts
 offer keep-local, registry or defer before writes; use `-CatalogDecision` for an
 explicit automated choice. Unattended ambiguity does not choose for the user.
 To install an older incompatible package, first use `-CatalogAction
 restore-compatible` with the current helper. It restores the proven initial
 owned settings/binding and preserves unrelated values; conflicts retain the
-current helper and need resolution. An unbound project must select a published
-project before update copies the package; old `later` preferences do not bypass
-this. Source-side `scripts/update-installed-workflow.ps1` accepts `-CatalogProjectId`
+current helper and need resolution. An unbound legacy project must select a
+published project before update copies the package. Old `later` preferences
+do not bypass this. Explicit local projects retain their local mode on update.
+Source-side `scripts/update-installed-workflow.ps1` accepts `-CatalogProjectId`
 and optional `-CatalogProfileId`/`-CatalogDecision` for unattended continuation.
 If an older caller already copied the package, the fresh child requires selection
 before file post-copy; failure retains the update snapshot for the same helper's
