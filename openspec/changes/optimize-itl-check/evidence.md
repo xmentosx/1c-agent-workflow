@@ -43,3 +43,62 @@ The SHA-256 values of the three restored files matched the original byte copies.
 The extra no-load exercise explicitly named all components and the tests/features directory. It executed 94 unit tests and six scenarios with a clean event-log result in 1311.356 s. The configuration was already current. This diagnostic measurement missed 720 s and has no paired time on the old version. A directory-filtered run cannot qualify ordinary completion.
 
 Regression coverage includes a real Git worktree with Unicode and spaces, ignored and ordinary new load files, real JUnit and Git feature changes, shared libraries, overlapping unit ownership, incomplete classification, artifact tampering, tool generation drift, named requests, partial results, repair and a mutation between selection and final assessment. The focused six-file batch passed 136 tests. A second overlapping batch covering the final event-log binding, tooling and diagnostics passed 266. The final package uses the same measured executable files and restores the normal r64 dependency through the selection owner. The validator candidate is local to this experiment. A future configuration reload against unmodified r64 can encounter the original validation failure again.
+
+## Checked load on vatest, analysed 2026-12-13
+
+Reconstructed from four 2026-12-12 compact runs on the same file infobase.
+All four partial lists identify the same single production BSL module.
+Only the first two rows are product-only trials. The other runs restored
+additional inputs and loaded the tests extension later. Only the initial
+configuration sequence appears below. Times in seconds.
+
+| Run suffix | Editable load to check | Check to apply | Apply to loaded | Enterprise to report | EPF result |
+| --- | ---: | ---: | ---: | ---: | --- |
+| 145233-425-24bd5d2e | 57.469 | 1155.005 | 52.752 | 485.239 | НеТребуется, title set |
+| 173341-863-1d9f4579 | 48.116 | 803.813 | 48.703 | 207.337 | НеТребуется, unchanged |
+| 161512-140-ae9fe484 | 45.353 | 820.188 | 59.743 | 166.414 | НеТребуется, unchanged |
+| 181637-424-69bd85a9 | 43.745 | 1122.824 | 101.587 | 452.921 | НеТребуется, unchanged |
+
+Use command timestamps through the next command or the indicated marker.
+These include orchestration, source checks and release waits. The interval
+from designer-running to designer-wait for /CheckModules alone was 1147.135
+and 795.801 s in the product trials. The longest Invoke-Designer sample in
+each of the four profiles matches the corresponding check interval to within
+0.5 s. Native logs report syntax success and a successful update, without
+an explicit restructuring message. The logs cannot prove the absence of
+internal storage work. The apply interval rules it out as the main delay.
+
+The Enterprise interval starts at /Execute and ends at the auto-update log
+report. The stop-owned-runtime stage label persists across this work.
+All four schema 2 receipts match their invocation IDs. In the product runs
+they were written 62.028 and 43.757 s before the report. That tail includes
+shutdown, release confirmation and subsequent workflow work. A receipt
+alone cannot authorize the next operation while processes are still active.
+
+### Decision
+
+- The syntax check accounts for 91.3% and 89.2% of the product Designer
+  intervals. The installed 8.3.27.2342 Designer help (1cv8_ru.hbk,
+  CheckModules) lists modes and extension selectors, with no BSL file
+  selector. Preserve ThinClient, Server and ExternalConnection. Removing
+  a mode can hide failures behind conditional compilation or in callers.
+- LoadConfigFromFiles already uses -listFile and -partial. LoadConfigFiles
+  -Module targets a different export contract and still needs validation.
+  Even eliminating all pre-check time would save at most 57.5 and 48.2 s.
+  A resident Designer would require evidence of equivalent diagnostics,
+  process release and recovery. The existing Vanessa agent manages safe
+  mode and provides no such checked-load contract. The pilot installation
+  has no ibcmd in the platform bin directory or on PATH. No equivalent
+  check or rollback was demonstrated through that route.
+- Keep the separate editable load, source identity check, native verdict
+  and UpdateDBCfg. Combining load and apply would bypass validation before
+  mutation. RollbackCfg can restore the editable configuration before a
+  successful apply. It cannot undo a completed database update.
+- The auto-update EPF calls the application update routine, records the
+  update legitimacy acknowledgement and handles the application title.
+  A code-only delta cannot predict that outcome. Keep the fresh per-run
+  result, title check and owned-process release. Do not reuse prior proof.
+- Use opt-in command samples for future comparisons. No speedup or fresh
+  live deployment is claimed for this instrumentation. If exploring earlier
+  feedback, first measure a separate preflight on deliberate mode-specific
+  errors and a broken caller. It cannot replace the final checked load.

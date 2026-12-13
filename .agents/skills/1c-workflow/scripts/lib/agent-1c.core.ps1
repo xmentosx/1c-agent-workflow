@@ -8438,7 +8438,7 @@ function Invoke-Designer {
             Start-Sleep -Seconds ([int]$policy.delaySeconds)
         }
     }
-    } finally { if ($itlSampleClock) { Add-ItlCheckSample -Name 'Invoke-Designer' -Timer $itlSampleClock } }
+    } finally { if ($itlSampleClock) { Add-ItlDesignerCheckSample -Arguments $DesignerArgs -Timer $itlSampleClock } }
 }
 
 function Invoke-DesignerAttempt {
