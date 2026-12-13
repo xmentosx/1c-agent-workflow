@@ -2142,6 +2142,93 @@ function Write-ItlGate6ProjectTestsFindingGroups {
     }
 }
 
+function Get-PlatformCheckRuntimeModes {
+    return @('-ThinClient','-Server','-ExternalConnection')
+}
+
+function Get-PlatformConfigurationCheckArguments {
+    param([string[]]$Modes=(Get-PlatformCheckRuntimeModes))
+    return @('/CheckConfig','-ConfigLogIntegrity','-IncorrectReferences') + $Modes + @('-HandlersExistence','-ExtendedModulesCheck')
+}
+
+function Get-PlatformCheckEnvironmentHash {
+    param([string]$Platform)
+    $build = [Diagnostics.FileVersionInfo]::GetVersionInfo($Platform).ProductVersion
+    $platformSha = Get-ItlPlatformEvidenceHash -Path $Platform
+    $owners = @('lifecycle','core','platform-diagnostics','platform-evidence','runtime-values','vanessa' | ForEach-Object {
+        Get-ItlPlatformEvidenceHash -Path (Join-Path $script:Agent1cScriptRoot "lib/agent-1c.$_.ps1")
+    })
+    return Get-DotEnvPolicyTextHash -Text ((@($Platform,$build,$platformSha) + $owners) -join '|')
+}
+
+function Get-DevBranchCompilationProof {
+    # The receipt is written before apply. Only the load owner can bind it to
+    # a subsequently applied, normalized main configuration. An unbound record
+    # (including one written by an older installation) always takes the full path.
+    param([object]$State,[string]$SourceFingerprint,[object]$IssuingLoad=$null)
+    try {
+        if ($null -eq $State -or $script:Action -notin @('check-dev-branch','verify-dev-branch','update-dev-branch-base','export-dev-branch-result','close-dev-branch') -or
+            $SourceFingerprint -cnotmatch '^v2\|git-tree-sha256\|[a-f0-9]{64}$' -or
+            (Get-DevBranchKind -State $State) -ne 'configuration' -or
+            $State.configLoadStatus -cne 'passed' -or $State.lastConfigDesignerFingerprint -cne $SourceFingerprint -or
+            -not $State.lastConfigDesignerLoadedAt -or -not (Test-DevBranchEnterpriseNormalizationProved $State) -or
+            -not $State.statePath -or $State.stateProjectRoot -cne $script:ProjectRoot -or $State.worktreePath -cne $script:ProjectRoot) { return }
+        $prior = $State.lastGate6Evidence
+        if ($null -eq $prior -or $prior.checkProfile -cne 'development' -or $prior.validationPurpose -cne 'configuration' -or
+            $prior.extensionName -or $prior.sourceFingerprint -cne $SourceFingerprint -or
+            $prior.infoBaseKind -cne $State.infoBaseKind -or $prior.infoBasePath -cne $State.devBranchInfoBasePath -or
+            $prior.evidenceSha256 -cnotmatch '^[a-f0-9]{64}$') { return }
+        if ($null -ne $IssuingLoad) {
+            if (-not $IssuingLoad.loaded -or -not $IssuingLoad.designerInvoked -or -not $IssuingLoad.enterpriseInvoked -or
+                $IssuingLoad.gate6Evidence.evidenceSha256 -cne $prior.evidenceSha256 -or
+                $IssuingLoad.gate6Evidence.evidencePath -cne $prior.evidencePath) { return }
+        } elseif (-not (Get-StateValue $prior 'compilationBinding' '')) { return }
+
+        $logs = Resolve-ProjectPath (Get-ConfigValue -Path 'logsPath' -Default 'logs/1c')
+        $path = Resolve-ItlPlatformEvidencePath -Path $prior.evidencePath -BaseRoot $logs -ContainedRoot $logs
+        $receipt = Read-ItlPlatformEvidenceJson -Path $path -ExpectedHash $prior.evidenceSha256
+        $stored = $prior | Select-Object * -ExcludeProperty evidencePath,evidenceSha256,compilationBinding
+        if (($stored | ConvertTo-Json -Depth 12 -Compress) -cne ($receipt | ConvertTo-Json -Depth 12 -Compress)) { return }
+        $platform = Get-PlatformPath
+        $expectedModes = @(Get-PlatformCheckRuntimeModes)
+        if ($receipt.platformPath -cne $platform -or $receipt.compilationEnvironment -cne (Get-PlatformCheckEnvironmentHash $platform) -or
+            $receipt.editableLoad.sourceFingerprint -cne $SourceFingerprint -or $receipt.editableLoad.snapshot -or
+            $receipt.editableLoad.rollbackPoint.kind -cne 'db-configuration' -or $receipt.editableLoad.rollbackPoint.extensionName -or
+            $receipt.legacyBaseline -or $receipt.artifactDiagnosticBaseline -or
+            ($receipt.runtimeModes -join '|') -cne ($expectedModes -join '|') -or
+            $receipt.steps.Count -ne 2 -or $receipt.steps[1].step -cne 'configuration' -or
+            $receipt.steps[1].status -cne 'not-required-development' -or $receipt.steps[1].nativePassed) { return }
+        $step = $receipt.steps[0]
+        if ($step.step -cne 'modules' -or $step.nativePassed -isnot [bool] -or -not $step.nativePassed -or
+            $step.diagnosticOnly -or $step.assessment -or [string]$step.exitCode -cne '0' -or [string]$step.dumpResult -cne '0' -or
+            ($step.arguments -join '|') -cne ((@('/CheckModules') + $expectedModes) -join '|')) { return }
+
+        $runRoot = Resolve-ProjectPath '.agent-1c/runs/auto-update'
+        $runPath = Resolve-ItlPlatformEvidencePath -Path $State.lastEnterpriseAutoUpdateResultPath -BaseRoot $runRoot -ContainedRoot $runRoot
+        $runHash = Get-ItlPlatformEvidenceHash -Path $runPath
+        $run = Read-ItlPlatformEvidenceJson -Path $runPath -ExpectedHash $runHash
+        if ($run.schemaVersion -ne 2 -or $run.status -cne 'passed' -or $run.updateResult -cnotin @('Успешно','НеТребуется') -or
+            -not $run.runId -or [IO.Path]::GetFileName($runPath) -cne ($run.runId + '.result.json')) { return }
+        $binding = Get-DotEnvPolicyTextHash -Text (@('compilation-v1',$prior.evidenceSha256,$runHash,
+            (Get-VerificationLoadedBaseIdentity -State $State),$State.lastConfigDesignerLoadedAt,$State.devBranchName) -join '|')
+        if ($null -ne $IssuingLoad) { return $binding }
+        if ($prior.compilationBinding -cne $binding) { return }
+
+        foreach ($part in @($receipt.editableLoad,$step)) {
+            $file = Resolve-ItlPlatformEvidencePath -Path $part.logPath -BaseRoot $logs -ContainedRoot $logs
+            if ((Get-ItlPlatformEvidenceHash -Path $file) -cne $part.logSha256) { return }
+        }
+        $result = Resolve-ItlPlatformEvidencePath -Path $step.resultPath -BaseRoot $logs -ContainedRoot $logs
+        if ((Get-ItlPlatformEvidenceHash -Path $result) -cne $step.resultSha256) { return }
+        $verdict = Get-DesignerBatchCheckVerdict -ExitCode $step.exitCode -LogPath $step.logPath -ResultPath $result
+        if (-not $verdict.passed) { return }
+        $step | Add-Member -NotePropertyName reusedFromDevelopment -NotePropertyValue ([pscustomobject]@{
+            receiptSha256=$prior.evidenceSha256; completedAt=$receipt.completedAt
+        })
+        return $step
+    } catch { Write-Verbose 'No matching development compilation evidence. Use the original checks.' }
+}
+
 function Invoke-DesignerGate6CheckLadder {
     param(
         [Parameter(Mandatory = $true)][string]$InfoBasePath,
@@ -2155,7 +2242,8 @@ function Invoke-DesignerGate6CheckLadder {
         [AllowNull()][object]$ArtifactDiagnosticBaseline = $null,
         [string]$User = (Get-EnvValue -Name 'IB_USER'),
         [string]$Password = (Get-EnvValue -Name 'IB_PASSWORD'),
-        [string[]]$RuntimeModes = @('-ThinClient', '-Server', '-ExternalConnection')
+        [AllowNull()][object]$CompilationState = $null,
+        [string[]]$RuntimeModes = (Get-PlatformCheckRuntimeModes)
     )
 
     $allowedModes = @('-ThinClient', '-WebClient', '-Server', '-ExternalConnection', '-ThickClientOrdinaryApplication')
@@ -2166,15 +2254,34 @@ function Invoke-DesignerGate6CheckLadder {
     $projectTests = $ValidationPurpose -ceq 'project-tests'
     $extensionArgs = if ($projectTests) { @('-AllExtensions') } elseif ($ExtensionName) { @('-Extension', $ExtensionName) } else { @() }
     $applicabilityArgs = if ($ExtensionName) { @('-Extension', $ExtensionName) } else { @() }
+    $compilationEnvironment = ''
+    if ($CheckProfile -eq 'development' -and -not $ExtensionName -and -not $projectTests -and
+        $null -ne $EditableLoad -and $SourceFingerprint -cmatch '^v2\|git-tree-sha256\|[a-f0-9]{64}$') {
+        try { $compilationEnvironment = Get-PlatformCheckEnvironmentHash -Platform (Get-PlatformPath) }
+        catch { Write-Verbose 'Cannot bind this compilation to its platform build.' }
+    }
     $steps = @(
         [pscustomobject]@{ name='modules'; args=@('/CheckModules') + $modes + $extensionArgs },
         $(if ($ExtensionName) { [pscustomobject]@{ name='applicability'; args=@('/CheckCanApplyConfigurationExtensions') + $applicabilityArgs } }),
-        $(if ($CheckProfile -eq 'production') { [pscustomobject]@{ name='configuration'; args=@('/CheckConfig', '-ConfigLogIntegrity', '-IncorrectReferences') + $modes + @('-HandlersExistence', '-ExtendedModulesCheck') + $extensionArgs } })
+        $(if ($CheckProfile -eq 'production') { [pscustomobject]@{ name='configuration'; args=@(Get-PlatformConfigurationCheckArguments -Modes $modes) + $extensionArgs } })
     ) | Where-Object { $null -ne $_ }
     $evidence = [System.Collections.Generic.List[object]]::new()
     $logsPath = Resolve-ProjectPath (Get-ConfigValue -Path 'logsPath' -Default 'logs/1c')
     New-Item -ItemType Directory -Force -Path $logsPath | Out-Null
     foreach ($step in $steps) {
+        # Never take a caller-supplied verdict. Only read-only preparation
+        # can ask the existing evidence owner to verify a prior compilation.
+        if ($step.name -eq 'modules' -and $null -ne $CompilationState -and
+            $CheckProfile -eq 'production' -and -not $projectTests -and -not $ExtensionName -and
+            $null -eq $EditableLoad -and $null -eq $LegacyBaseline -and $null -eq $ArtifactDiagnosticBaseline -and
+            $CompilationState.devBranchInfoBasePath -ceq $InfoBasePath -and $CompilationState.infoBaseKind -ceq $InfoBaseKind) {
+            $previous = Get-DevBranchCompilationProof -State $CompilationState -SourceFingerprint $SourceFingerprint
+            if ($null -ne $previous -and ($step.args -join '|') -ceq ($previous.arguments -join '|')) {
+                $evidence.Add($previous)
+                Write-Host 'CheckModules: verified the prior development compilation for the same loaded configuration. Running full CheckConfig.'
+                continue
+            }
+        }
         $resultPath = New-TimestampedFilePath -Directory $logsPath -Prefix "1c-gate6-$($step.name)-" -Extension '.result'
         if (Test-Path -LiteralPath $resultPath) { Remove-Item -LiteralPath $resultPath -Force }
         try {
@@ -2309,16 +2416,23 @@ function Invoke-DesignerGate6CheckLadder {
             exitCode=$LegacyBaseline.check.verdict.exitCode;dumpResult=$LegacyBaseline.check.verdict.resultCode} } else { $null })
         completedAt = (Get-Date).ToString('o')
     }
+    if ($compilationEnvironment) {
+        $receipt | Add-Member -NotePropertyName compilationEnvironment -NotePropertyValue $compilationEnvironment
+    }
     $receiptPath = New-TimestampedFilePath -Directory $logsPath -Prefix '1c-gate6-evidence-' -Extension '.json'
     Write-Utf8TextAtomic -Path $receiptPath -Value (($receipt | ConvertTo-Json -Depth 8) + [Environment]::NewLine)
     $receipt | Add-Member -NotePropertyName evidencePath -NotePropertyValue $receiptPath
+    if ($compilationEnvironment) {
+        try { $receipt | Add-Member -NotePropertyName evidenceSha256 -NotePropertyValue (Get-ItlPlatformEvidenceHash -Path $receiptPath) }
+        catch { Write-Verbose 'Compilation receipt unavailable for later reuse.' }
+    }
     return $receipt
 }
 
 function Confirm-ProductionPlatformCheck {
     param([string]$ExportPath,[string]$SourceFingerprint,[string]$InfoBaseKind,[string]$InfoBasePath,
         [string]$ExtensionName='', [string]$LoadedBaseIdentity='', [AllowNull()][object]$Evidence=$null,
-        [switch]$LoadedThisOperation,
+        [switch]$LoadedThisOperation,[AllowNull()][object]$DevelopmentState=$null,
         [string]$User=(Get-EnvValue -Name 'IB_USER'),[string]$Password=(Get-EnvValue -Name 'IB_PASSWORD'))
 
     if ((Get-PlatformCheckProfile) -ne 'production') {
@@ -2329,19 +2443,15 @@ function Confirm-ProductionPlatformCheck {
         throw 'PRODUCTION_PLATFORM_SOURCE_UNPROVEN: repeat the original branch preparation with matching loaded-source proof; intermediate development remains available.'
     }
     $platform = Get-PlatformPath
-    $build = [Diagnostics.FileVersionInfo]::GetVersionInfo($platform).ProductVersion
-    $platformSha = (Get-FileHash -LiteralPath $platform -Algorithm SHA256).Hash.ToLowerInvariant()
-    $ownerHashes = @('agent-1c.lifecycle.ps1','agent-1c.core.ps1','agent-1c.platform-diagnostics.ps1' | ForEach-Object {
-        (Get-FileHash -LiteralPath (Join-Path $script:Agent1cScriptRoot ('lib/' + $_)) -Algorithm SHA256).Hash.ToLowerInvariant()
-    })
-    $identity = Get-DotEnvPolicyTextHash -Text ($SourceFingerprint + '|' + $LoadedBaseIdentity + '|' + $InfoBaseKind + '|' + $InfoBasePath + '|' + $ExtensionName + '|' + $platform + '|' + $build + '|' + $platformSha + '|' + [string]::Join('|',[string[]]$ownerHashes))
+    $environment = Get-PlatformCheckEnvironmentHash -Platform $platform
+    $identity = Get-DotEnvPolicyTextHash -Text (@($SourceFingerprint,$LoadedBaseIdentity,$InfoBaseKind,$InfoBasePath,$ExtensionName,$environment) -join '|')
     $reuse = $false
     try {
         if ($null -eq $Evidence -or [string](Get-StateValue -State $Evidence -Name 'checkProfile' -Default '') -cne 'production' -or
             $Evidence.sourceFingerprint -cne $SourceFingerprint -or $Evidence.infoBaseKind -cne $InfoBaseKind -or
             -not (Test-ItlOnDemandInfoBaseMatch -First $Evidence.infoBasePath -Second $InfoBasePath) -or
             $Evidence.extensionName -cne $ExtensionName -or $Evidence.platformPath -cne $platform -or
-            [string]::Join('|',[string[]]$Evidence.runtimeModes) -cne '-ThinClient|-Server|-ExternalConnection') { throw 'different proof' }
+            ($Evidence.runtimeModes -join '|') -cne ((Get-PlatformCheckRuntimeModes) -join '|')) { throw 'different proof' }
         if (-not $LoadedThisOperation -and (
             [string](Get-StateValue -State $Evidence -Name 'qualificationFingerprint' -Default '') -cne $identity -or
             (Get-FileHash -LiteralPath $Evidence.evidencePath -Algorithm SHA256).Hash.ToLowerInvariant() -cne $Evidence.evidenceSha256)) { throw 'different qualification' }
@@ -2371,8 +2481,28 @@ function Confirm-ProductionPlatformCheck {
     if (-not $reuse) {
         # No synthetic before-check, historic snapshot restore or last-load baseline.
         # A clean native check needs no baseline. A failure leaves production unready.
-        $Evidence = Invoke-DesignerGate6CheckLadder -InfoBasePath $InfoBasePath -InfoBaseKind $InfoBaseKind `
-            -ExtensionName $ExtensionName -SourceFingerprint $SourceFingerprint -CheckProfile production -User $User -Password $Password
+        $inputs = @{InfoBasePath=$InfoBasePath;InfoBaseKind=$InfoBaseKind;ExtensionName=$ExtensionName
+            SourceFingerprint=$SourceFingerprint;CheckProfile='production';User=$User;Password=$Password}
+        if ($null -ne $DevelopmentState -and -not $LoadedThisOperation -and -not $ExtensionName -and
+            (Get-VerificationLoadedBaseIdentity -State $DevelopmentState) -ceq $LoadedBaseIdentity) {
+            $inputs.CompilationState = $DevelopmentState
+        }
+        $Evidence = Invoke-DesignerGate6CheckLadder @inputs
+        $origin = Get-StateValue $Evidence.steps[0] 'reusedFromDevelopment' $null
+        if ($null -ne $origin) {
+            # CheckConfig can run for hours. Do not seal a changed or removed proof.
+            try { $currentState = Read-DevBranchStateFile -Path $DevelopmentState.statePath }
+            catch { throw 'PRODUCTION_PLATFORM_SOURCE_UNPROVEN: re-read the branch state and repeat preparation on the current candidate.' }
+            if ((Get-VerificationLoadedBaseIdentity -State $currentState) -cne $LoadedBaseIdentity -or
+                (Get-PlatformCheckEnvironmentHash -Platform (Get-PlatformPath)) -cne $environment) {
+                throw 'PRODUCTION_PLATFORM_SOURCE_CHANGED: the loaded target or platform changed. Repeat preparation on the current candidate.'
+            }
+            $again = Get-DevBranchCompilationProof -State $currentState -SourceFingerprint $SourceFingerprint
+            if ($null -eq $again -or $again.reusedFromDevelopment.receiptSha256 -cne $origin.receiptSha256) {
+                $inputs.Remove('CompilationState')
+                $Evidence = Invoke-DesignerGate6CheckLadder @inputs
+            }
+        }
     }
     if ((Get-ConfigSourceFingerprint -ExportPath $ExportPath).fingerprint -cne $SourceFingerprint) {
         throw 'PRODUCTION_PLATFORM_SOURCE_CHANGED: preparation stopped; repeat it for the current candidate.'
@@ -2385,26 +2515,41 @@ function Confirm-ProductionPlatformCheck {
     $Evidence | Add-Member -NotePropertyName evidenceSha256 -NotePropertyValue $sha -Force
     $configuration = @($Evidence.steps | Where-Object step -ceq 'configuration')[0]
     $status = if ($configuration.nativePassed) { 'passed' } else { 'accepted-with-preexisting-findings' }
-    return [pscustomobject]@{purpose='production';status=$status;evidence=$Evidence;receiptPath=$path;receiptSha256=$sha}
+    $reused = $null -ne (Get-StateValue $Evidence.steps[0] 'reusedFromDevelopment' $null)
+    return [pscustomobject]@{purpose='production';status=$status;evidence=$Evidence;receiptPath=$path;receiptSha256=$sha;developmentCompilationReused=$reused}
 }
 
 function Confirm-DevBranchProductionPreparation {
     param([object]$State,[string]$ExportPath,[string]$ContentKind,[AllowNull()][object]$LoadResult=$null)
-    if ((Get-PlatformCheckProfile) -ne 'production') {
-        return [pscustomobject]@{purpose='development';status='not-required-development';receiptPath=$null;receiptSha256=$null}
-    }
     $field = Get-DesignerFingerprintFieldName -ContentKind $ContentKind
     $fingerprint = [string](Get-StateValue -State $State -Name $field -Default '')
+    $loaded = $null -ne $LoadResult -and [bool](Get-StateValue -State $LoadResult -Name 'loaded' -Default $false)
+    if ((Get-PlatformCheckProfile) -ne 'production') {
+        if ($loaded -and $ContentKind -eq 'configuration') {
+            $binding = Get-DevBranchCompilationProof -State $State -SourceFingerprint $fingerprint -IssuingLoad $LoadResult
+            if ($binding) {
+                # This extra binding is optional. The ordinary loaded state
+                # and normalization result have already been persisted.
+                $bound = $State.lastGate6Evidence | Select-Object *
+                $bound | Add-Member -NotePropertyName compilationBinding -NotePropertyValue $binding -Force
+                try {
+                    Update-DevBranchState -State $State -Updates @{lastGate6Evidence=$bound}
+                    $State.lastGate6Evidence = $bound
+                } catch { Write-Verbose 'Development evidence remains unbound. Full native preparation will be used.' }
+            }
+        }
+        return [pscustomobject]@{purpose='development';status='not-required-development';receiptPath=$null;receiptSha256=$null}
+    }
     $extension = if ($ContentKind -eq 'extension') { Require-DevBranchExtensionName -State $State } else { '' }
     $evidence = Get-StateValue -State $State -Name 'lastGate6Evidence' -Default $null
-    $loaded = $null -ne $LoadResult -and [bool](Get-StateValue -State $LoadResult -Name 'loaded' -Default $false)
     if ($loaded) { $evidence = Get-StateValue -State $LoadResult -Name 'gate6Evidence' -Default $null }
+    $development = if (-not $loaded -and $ContentKind -eq 'configuration' -and (Get-StateValue $evidence 'compilationBinding' '')) { $State }
     $result = Confirm-ProductionPlatformCheck -ExportPath $ExportPath -SourceFingerprint $fingerprint `
         -InfoBaseKind $State.infoBaseKind -InfoBasePath $State.devBranchInfoBasePath -ExtensionName $extension `
-        -LoadedBaseIdentity (Get-VerificationLoadedBaseIdentity -State $State) -Evidence $evidence -LoadedThisOperation:$loaded
+        -LoadedBaseIdentity (Get-VerificationLoadedBaseIdentity -State $State) -Evidence $evidence -LoadedThisOperation:$loaded -DevelopmentState $development
     Update-DevBranchState -State $State -Updates @{lastGate6Evidence=$result.evidence}
     $State | Add-Member -NotePropertyName lastGate6Evidence -NotePropertyValue $result.evidence -Force
-    return ($result | Select-Object purpose,status,receiptPath,receiptSha256)
+    return ($result | Select-Object purpose,status,receiptPath,receiptSha256,developmentCompilationReused)
 }
 
 function Test-MainConfigurationGate6Required {
@@ -2876,14 +3021,14 @@ function Invoke-ConfigLoadDesignerAttempt {
         New-Item -ItemType Directory -Force -Path $baselineLogsPath | Out-Null
         $baselineResultPath = New-TimestampedFilePath -Directory $baselineLogsPath -Prefix '1c-gate6-before-' -Extension '.result'
         $baseline = Invoke-PlatformGate6NativeCheck -InfoBasePath $InfoBasePath -InfoBaseKind $InfoBaseKind -User $User -Password $Password `
-            -Arguments @('/CheckConfig','-ConfigLogIntegrity','-IncorrectReferences','-ThinClient','-Server','-ExternalConnection','-HandlersExistence','-ExtendedModulesCheck') -ResultPath $baselineResultPath
+            -Arguments (Get-PlatformConfigurationCheckArguments) -ResultPath $baselineResultPath
         $baselineParsed = Get-ItlPlatformStructuralDiagnostics -LogPath $baseline.logPath
         $baselineLogSha256 = (Get-FileHash -LiteralPath $baseline.logPath -Algorithm SHA256).Hash.ToLowerInvariant()
         if ($baselineParsed.rawSha256 -cne $baselineLogSha256) {
             throw 'GATE6_BASELINE_CHANGED: the before-load diagnostic log changed while it was captured; no editable load was performed. Repeat the original operation with stable evidence.'
         }
         $legacyBaseline = [pscustomobject]@{context=$LegacyContext;snapshot=$snapshot;platformPath=(Get-PlatformPath);
-            runtimeModes=@('-ThinClient','-Server','-ExternalConnection');check=$baseline;parsedDiagnostics=$baselineParsed;
+            runtimeModes=@(Get-PlatformCheckRuntimeModes);check=$baseline;parsedDiagnostics=$baselineParsed;
             logSha256=$baselineLogSha256;resultSha256=(Get-FileHash -LiteralPath $baseline.resultPath -Algorithm SHA256).Hash.ToLowerInvariant()}
     }
     $loadArgs = @($DesignerArgs | Where-Object { $_ -cne '/UpdateDBCfg' })
@@ -13629,16 +13774,11 @@ function Add-PlatformPreparationRunUserReportLines {
     if (-not $status) { return }
     $Lines.Add('')
     if ($status -eq 'not-required-development') {
-        $Lines.Add('**Полная проверка конфигурации (`/CheckConfig`) не выполнялась.** В режиме разработки она отложена до подготовки к рабочей ИБ или прямого вызова, поскольку может занимать значительное время.')
-        $Lines.Add('')
-        $Lines.Add('Она дополнительно проверяет:')
-        $Lines.Add('- логическую целостность объектов конфигурации;')
-        $Lines.Add('- ссылки на отсутствующие объекты;')
-        $Lines.Add('- наличие обработчиков, назначенных формам и элементам интерфейса;')
-        $Lines.Add('- возможные ошибки обращения к свойствам, методам и некоторым объектам, указанным строкой в коде.')
-        $Lines.Add('')
-        $Lines.Add('Для запуска напишите: **«Выполни полную проверку конфигурации CheckConfig».**')
+        $Lines.Add('Проверка `/CheckConfig` отложена до подготовки к рабочей ИБ или прямого запроса.')
         return
+    }
+    if (Get-StateValue $Preparation 'developmentCompilationReused' $false) {
+        $Lines.Add('`/CheckModules` — использован подтверждённый результат предыдущей загрузки этой конфигурации.')
     }
     $display = switch ($status) {
         'passed' { 'пройдена' }

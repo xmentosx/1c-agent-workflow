@@ -3,7 +3,7 @@
     function Invoke-PlatformPurposeFixture {
         param([string]$Case,[string]$Extension='',[string]$Purpose='production',
             [ValidateSet('development','executed','reused','legacy')][string]$ReportPreparation='development',
-            [switch]$VerificationFails,[switch]$ReportFails,[switch]$FinalRestoreFails)
+            [switch]$VerificationFails,[switch]$ReportFails,[switch]$FinalRestoreFails,[string]$Drift='')
         $root = Join-Path $TestDrive ('Проверка с пробелом ' + [guid]::NewGuid().ToString('N'))
         [IO.Directory]::CreateDirectory($root) | Out-Null
         & {
@@ -27,6 +27,12 @@
                 $code = if ($script:problem -ceq $Arguments[0]) {101} else {0}
                 [IO.File]::WriteAllText($ResultPath,[string]$code)
                 [IO.File]::WriteAllText($log,$(if($code){'Ошибка проверки'}else{'Ошибок: 0; предупреждений: 0'}))
+                if ($script:problem -eq 'late-base' -and $Arguments[0] -eq '/CheckConfig') {
+                    Update-DevBranchState -State (Read-DevBranchStateFile $script:probeStatePath) -Updates @{ toolingInfoBaseGeneration='replaced' }
+                }
+                if ($script:problem -eq 'late-log' -and $Arguments[0] -eq '/CheckConfig') {
+                    [IO.File]::AppendAllText($script:moduleLog,'changed after validation')
+                }
                 if ($script:problem -eq 'mutate-source' -and $Arguments[0] -eq '/CheckConfig') {
                     [IO.File]::AppendAllText($script:sourceFile,' // changed during native check')
                 }
@@ -42,7 +48,7 @@
             function Invoke-Designer {
                 param($InfoBasePath,$InfoBaseKind,$User,$Password,$NativeEffectContract,$RestorationDuty,[string[]]$DesignerArgs)
                 $script:calls.Add($DesignerArgs[0])
-                $script:LastLogPath=Join-Path $root 'load.log';[IO.File]::WriteAllText($script:LastLogPath,'Loaded')
+                $script:LastLogPath=Join-Path $(if($Case -eq 'promotion'){$logRoot}else{$root}) 'load.log';[IO.File]::WriteAllText($script:LastLogPath,'Loaded')
                 $index=[Array]::IndexOf($DesignerArgs,'/DumpResult')
                 if($index -ge 0){[IO.File]::WriteAllText($DesignerArgs[$index+1],'0')}
             }
@@ -93,6 +99,68 @@
                     }
                     $script:Action='export-dev-branch-result';$script:ResultPurpose='production';$matrix.production=Get-PlatformCheckProfile
                     $proof=$matrix
+                }
+                'promotion' {
+                    $logRoot = Join-Path $root 'logs/1c'
+                    $runRoot = Join-Path $root '.agent-1c/runs/auto-update'
+                    [void][IO.Directory]::CreateDirectory($logRoot)
+                    [void][IO.Directory]::CreateDirectory($runRoot)
+                    $runId = [guid]::NewGuid().ToString('N')
+                    $runPath = Join-Path $runRoot "$runId.result.json"
+                    [IO.File]::WriteAllText($runPath,(@{schemaVersion=2;status='passed';updateResult='НеТребуется';runId=$runId}|ConvertTo-Json))
+                    $native = Invoke-ConfigLoadDesignerAttempt -InfoBasePath $target -InfoBaseKind file -SourceFingerprint $fp -RequireGate6 -CheckProfile development `
+                        -User '' -Password '' -DesignerArgs @('/LoadConfigFromFiles',$root,'/UpdateDBCfg')
+                    $path = Save-DevBranchState -SafeDevBranchName 'demo' -State @{
+                        devBranchName='demo';safeDevBranchName='demo';worktreePath=$root;infoBaseKind='file';devBranchInfoBasePath=$target
+                        lastConfigDesignerFingerprint=$fp;lastConfigDesignerLoadedAt='completed-load-1';configLoadStatus='passed'
+                        enterpriseNormalizationStatus='passed';enterpriseNormalizationProofVersion=1;lastEnterpriseAutoUpdateResultPath=$runPath
+                        lastGate6Evidence=$native
+                    }
+                    $script:probeStatePath=$path
+                    $loaded=[pscustomobject]@{loaded=$true;designerInvoked=$true;enterpriseInvoked=($Drift -ne 'no-normalization');gate6Evidence=$native}
+                    $development=Confirm-DevBranchProductionPreparation -State (Read-DevBranchStateFile $path) -ExportPath $root -ContentKind configuration -LoadResult $loaded
+                    $state=Read-DevBranchStateFile $path
+                    $prior=$state.lastGate6Evidence
+                    $script:moduleLog=$prior.steps[0].logPath
+                    $script:ResultPurpose='production'
+                    $load=[pscustomobject]@{loaded=$false}
+                    $layer='configuration'
+                    switch($Drift) {
+                        'old' { $prior.PSObject.Properties.Remove('compilationBinding') }
+                        'receipt' { [IO.File]::AppendAllText($prior.evidencePath,' ') }
+                        'log' { [IO.File]::AppendAllText($script:moduleLog,'warning') }
+                        'numeric' { [IO.File]::WriteAllText($prior.steps[0].resultPath,'101') }
+                        'load-log' { [IO.File]::AppendAllText($prior.editableLoad.logPath,'drift') }
+                        'modes' { $prior.runtimeModes=@('-ThinClient') }
+                        'untrusted' { $prior.steps[0].diagnosticOnly=$true }
+                        'tool' { function Get-PlatformCheckEnvironmentHash { return ('a'*64) } }
+                        'generation' { $state | Add-Member -NotePropertyName toolingInfoBaseGeneration -NotePropertyValue 'different' }
+                        'target' { $state.devBranchInfoBasePath+='.other' }
+                        'reload' { $state.lastConfigDesignerLoadedAt='completed-load-2' }
+                        'run-proof' { [IO.File]::AppendAllText($runPath,' ') }
+                        'normalization' { $state.enterpriseNormalizationStatus='failed' }
+                        'new-load' { $load=$loaded }
+                        'release' { $script:Action='release-e2e-extension-smoke' }
+                        'rejected' { $script:problem='/CheckConfig' }
+                        'late-log' { $script:problem='late-log' }
+                        'late-base' { $script:problem='late-base' }
+                        'foreign-scope' { $state.worktreePath+='.different' }
+                        'missing' { Remove-Item -LiteralPath $prior.steps[0].resultPath -Force }
+                        'extension' {
+                            $state | Add-Member -NotePropertyMembers @{devBranchKind='extension';extensionName='Расширение';lastExtensionDesignerFingerprint=$fp}
+                            $layer='extension'
+                        }
+                        'late-source' { $script:problem='mutate-source' }
+                        'current' { $state.lastConfigDesignerFingerprint='different' }
+                    }
+                    try {
+                        $proof=Confirm-DevBranchProductionPreparation -State $state -ExportPath $root -ContentKind $layer -LoadResult $load
+                        if (-not $Drift) {
+                            $stored=Read-DevBranchStateFile $path
+                            $second=Confirm-DevBranchProductionPreparation -State $stored -ExportPath $root -ContentKind configuration
+                        }
+                    } catch { $failure=$_.Exception.Message }
+                    $script:reportPreparation=(Read-DevBranchStateFile $path).lastGate6Evidence
                 }
                 'origin-rejection' {
                     $state=[pscustomobject]@{loadReason='source-load';lastConfigDesignerFingerprint='previous'}
@@ -184,6 +252,56 @@
 }
 
 Describe 'Development versus explicit production preparation' {
+    It 'qualifies the same normalized development CF with fresh CheckConfig and keeps native module provenance' {
+        $r=Invoke-PlatformPurposeFixture promotion
+        $r.failure | Should -BeNullOrEmpty
+        $r.calls | Should -Be @('rollback-point','/LoadConfigFromFiles','/CheckModules','/UpdateDBCfg','/CheckConfig')
+        $r.proof.status | Should -BeExactly 'passed'
+        $r.proof.developmentCompilationReused | Should -BeTrue
+        $r.second.status | Should -BeExactly 'passed'
+        $r.preparation.checkProfile | Should -BeExactly 'production'
+        $r.preparation.steps[0].reusedFromDevelopment.receiptSha256 | Should -Match '^[a-f0-9]{64}$'
+        $r.preparation.steps[0].nativePassed | Should -BeTrue
+        $r.preparation.steps[1].arguments | Should -Be @('/CheckConfig','-ConfigLogIntegrity','-IncorrectReferences','-ThinClient','-Server','-ExternalConnection','-HandlersExistence','-ExtendedModulesCheck')
+        ([regex]::Matches($r.report,'/CheckModules')).Count | Should -Be 1
+        $r.report | Should -Match 'CheckConfig: пройдена'
+        $r.report | Should -Not -Match 'отложена'
+    }
+    It 'runs both checks on <Drift> instead of using an ineligible development verdict' -ForEach @(
+        @{Drift='missing'},@{Drift='foreign-scope'},@{Drift='old'},@{Drift='no-normalization'},@{Drift='receipt'},@{Drift='log'},@{Drift='numeric'},
+        @{Drift='load-log'},@{Drift='modes'},@{Drift='untrusted'},@{Drift='tool'},@{Drift='generation'},
+        @{Drift='target'},@{Drift='reload'},@{Drift='run-proof'},@{Drift='normalization'},@{Drift='new-load'},@{Drift='release'}
+    ) {
+        $r=Invoke-PlatformPurposeFixture promotion -Drift $Drift
+        $r.failure | Should -BeNullOrEmpty
+        $r.calls | Should -Be @('rollback-point','/LoadConfigFromFiles','/CheckModules','/UpdateDBCfg','/CheckModules','/CheckConfig')
+        $r.proof.developmentCompilationReused | Should -BeFalse
+    }
+    It 'preserves the original refusal for <Drift> after a development check' -ForEach @(
+        @{Drift='rejected';Reason='GATE6_CHECK_FAILED: step=configuration';Checks=1}
+        @{Drift='late-source';Reason='PRODUCTION_PLATFORM_SOURCE_CHANGED';Checks=1}
+        @{Drift='late-base';Reason='PRODUCTION_PLATFORM_SOURCE_CHANGED';Checks=1}
+        @{Drift='current';Reason='PRODUCTION_PLATFORM_SOURCE_UNPROVEN';Checks=0}
+    ) {
+        $r=Invoke-PlatformPurposeFixture promotion -Drift $Drift
+        $r.failure | Should -Match $Reason
+        $r.preparation.checkProfile | Should -BeExactly 'development'
+        @($r.calls | Where-Object {$_ -eq '/CheckConfig'}).Count | Should -Be $Checks
+        @($r.calls | Where-Object {$_ -eq '/CheckModules'}).Count | Should -Be 1
+        $r.report | Should -Not -Match 'CheckConfig: пройдена|отложена'
+    }
+    It 'cannot reuse the main compilation for an extension with the same tree' {
+        $r=Invoke-PlatformPurposeFixture promotion -Drift extension
+        $r.failure | Should -BeNullOrEmpty
+        $r.calls | Should -Be @('rollback-point','/LoadConfigFromFiles','/CheckModules','/UpdateDBCfg','/CheckModules','/CheckCanApplyConfigurationExtensions','/CheckConfig')
+        $r.proof.developmentCompilationReused | Should -BeFalse
+    }
+    It 'rechecks both commands when the referenced log changes during the full check' {
+        $r=Invoke-PlatformPurposeFixture promotion -Drift late-log
+        $r.failure | Should -BeNullOrEmpty
+        $r.calls | Should -Be @('rollback-point','/LoadConfigFromFiles','/CheckModules','/UpdateDBCfg','/CheckConfig','/CheckModules','/CheckConfig')
+        $r.proof.developmentCompilationReused | Should -BeFalse
+    }
     It 'runs only modules for development CF and retains an explicit unselected configuration step' {
         $r=Invoke-PlatformPurposeFixture development
         $r.calls | Should -Be @('/CheckModules')
@@ -269,37 +387,44 @@ Describe 'Development versus explicit production preparation' {
     It 'cannot use the last unqualified development load as the legacy origin' {
         (Invoke-PlatformPurposeFixture origin-rejection).proof | Should -BeNullOrEmpty
     }
-    It 'explains a skipped configuration check once in the intermediate result report without running it' {
+    It 'keeps one development notice in the result and moves detailed instructions to the reference' {
         $r=Invoke-PlatformPurposeFixture development-export
         $r.calls.Count | Should -Be 0
-        ([regex]::Matches($r.report,'Полная проверка конфигурации .* не выполнялась')).Count | Should -Be 1
-        $r.report | Should -Match 'до подготовки к рабочей ИБ или прямого вызова'
-        $r.report | Should -Match 'логическую целостность|ссылки на отсутствующие объекты'
-        $r.report | Should -Match 'наличие обработчиков'
-        $r.report | Should -Match 'свойствам, методам'
-        $r.report | Should -Match 'Выполни полную проверку конфигурации CheckConfig'
+        $r.proof.status | Should -BeExactly 'not-required-development'
+        # This fixture starts with a single heading. The owner adds only one
+        # nonempty line for a deferral, with no request to run another action.
+        $lines=@($r.report -split '[\r\n]+' | Where-Object { $_.Trim() })
+        $lines.Count | Should -Be 2
+        ([regex]::Matches($lines[1],'/CheckConfig')).Count | Should -Be 1
+        $lines[1] | Should -Match 'отложена'
+        $lines[1] | Should -Not -Match 'пройдена|Для запуска напишите|check-dev-branch|ResultPurpose'
+        $doc=Get-Content -LiteralPath (Join-Path (Split-Path -Parent (Split-Path -Parent $helper)) 'references/verification-result.md') -Raw -Encoding utf8
+        $doc | Should -Match 'check-dev-branch -ResultPurpose production'
+        foreach ($flag in @('-ConfigLogIntegrity','-IncorrectReferences','-HandlersExistence','-ExtendedModulesCheck')) {
+            $doc | Should -Match ([regex]::Escape($flag))
+        }
     }
     It 'shows the completed check result and receipt without a skipped-check notice' {
         $r=Invoke-PlatformPurposeFixture purpose-variant
         $r.report | Should -Match 'CheckConfig: пройдена'
         $r.report | Should -Match ([regex]::Escape($r.proof.receiptPath))
-        $r.report | Should -Not -Match 'не выполнялась|Для запуска напишите'
+        $r.report | Should -Not -Match 'не выполнялась|отложена|Для запуска напишите'
     }
     It 'shows reused proof as a result without rerunning or claiming the check was skipped' {
         $r=Invoke-PlatformPurposeFixture reuse
         $r.calls | Should -Be @('/CheckModules','/CheckConfig')
         $r.report | Should -Match 'CheckConfig: пройдена'
         $r.report | Should -Match ([regex]::Escape($r.second.receiptPath))
-        $r.report | Should -Not -Match 'не выполнялась|Для запуска напишите'
+        $r.report | Should -Not -Match 'не выполнялась|отложена|Для запуска напишите'
     }
     It 'keeps accepted preexisting findings visible instead of reporting a clean check' {
         $r=Invoke-PlatformPurposeFixture legacy-report
         $r.report | Should -Match 'допущена с прежними замечаниями'
-        $r.report | Should -Not -Match 'CheckConfig: пройдена|не выполнялась'
+        $r.report | Should -Not -Match 'CheckConfig: пройдена|не выполнялась|отложена'
     }
     It 'does not infer a skipped or passed configuration check from missing evidence' {
         $r=Invoke-PlatformPurposeFixture origin-rejection
-        $r.report | Should -Not -Match 'CheckConfig|не выполнялась|Для запуска напишите'
+        $r.report | Should -Not -Match 'CheckConfig|не выполнялась|отложена|Для запуска напишите'
     }
     It 'includes the notice in the actual final development check report' {
         $r=Invoke-PlatformPurposeFixture check-report
@@ -307,7 +432,7 @@ Describe 'Development versus explicit production preparation' {
         $r.calls.Count | Should -Be 0
         $r.report | Should -Match '## Проверка доработок'
         $r.report | Should -Match 'Результат: fresh passed'
-        $r.report | Should -Match 'не выполнялась'
+        $r.report | Should -Match 'отложена'
     }
     It 'preserves partial verification and missing obligations alongside the notice' {
         $r=Invoke-PlatformPurposeFixture partial-check-report
@@ -329,7 +454,7 @@ Describe 'Development versus explicit production preparation' {
         $r.report | Should -Match ([regex]::Escape($r.failure))
         $r.report | Should -Match ('CheckConfig: ' + $Display)
         $r.report | Should -Match ([regex]::Escape($r.preparation.receiptPath))
-        $r.report | Should -Not -Match 'fresh passed|не выполнялась|Для запуска напишите|previous-verification.html'
+        $r.report | Should -Not -Match 'fresh passed|не выполнялась|отложена|Для запуска напишите|previous-verification.html'
         if ($Preparation -eq 'legacy') {
             $r.report | Should -Not -Match 'CheckConfig: пройдена'
             $r.calls.Count | Should -Be 0
@@ -339,7 +464,7 @@ Describe 'Development versus explicit production preparation' {
         $r=Invoke-PlatformPurposeFixture check-report -VerificationFails
         $r.failure | Should -BeExactly 'FOLLOWING_VERIFICATION_FAILED: YAxUnit regression failed.'
         $r.report | Should -Match 'Результат: failed'
-        ([regex]::Matches($r.report,'Полная проверка конфигурации .* не выполнялась')).Count | Should -Be 1
+        ([regex]::Matches($r.report,'/CheckConfig.*отложена')).Count | Should -Be 1
         $r.report | Should -Not -Match 'fresh passed|CheckConfig: пройдена|previous-verification.html'
         $r.calls.Count | Should -Be 0
     }
@@ -359,7 +484,7 @@ Describe 'Development versus explicit production preparation' {
         $r.report | Should -Match ([regex]::Escape($r.failure))
         $r.report | Should -Match ('CheckConfig: '+$Display)
         $r.report | Should -Match ([regex]::Escape($r.preparation.receiptPath))
-        $r.report | Should -Not -Match 'fresh passed|не выполнялась|previous-verification.html'
+        $r.report | Should -Not -Match 'fresh passed|не выполнялась|отложена|previous-verification.html'
         $r.snapshotRetained | Should -BeTrue
         $r.cursorRestored | Should -BeTrue
         $r.recoveryCompleted | Should -BeFalse
