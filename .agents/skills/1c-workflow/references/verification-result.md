@@ -32,7 +32,11 @@ The optional `check-profile.json` beside the compact log records call counts,
 total and maximum milliseconds by operation. Its optional `fileScans` list
 shows the Git verb, elapsed milliseconds and known callers for up to 64 scans.
 A fallback can record both status and ls-files. Timings include nested work.
-Use the run total for wall time. A profile carries no proof of acceptance.
+The Designer total includes load, checkModules, apply and rollback samples
+grouped by configuration, extension or allExtensions. Each call includes
+any license retries. The enterprise.autoUpdate interval wraps the Enterprise
+call and excludes proof parsing. Use the run total for wall time.
+A profile carries no proof of acceptance.
 
 An ordinary check may reuse passed YAxUnit evidence across an edit confined
 to existing independent Vanessa acceptance features. Shared steps, overlapping

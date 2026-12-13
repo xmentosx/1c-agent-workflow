@@ -1186,6 +1186,29 @@ function Save-ItlCheckProfile {
     finally { $script:ItlCheckProfile = $null }
 }
 
+function Add-ItlDesignerCheckSample {
+    param([string[]]$Arguments, [Diagnostics.Stopwatch]$Timer)
+    # The stopped timer is also the parent sample. Never persist free-form arguments.
+    Add-ItlCheckSample -Name 'Invoke-Designer' -Timer $Timer
+    try {
+        $operation = switch ($Arguments[0]) {
+            '/LoadConfigFromFiles' { if ($Arguments -contains '-partial') { 'loadPartial' } else { 'loadFull' } }
+            '/LoadCfg' { 'loadBinary' }
+            '/CheckModules' { 'checkModules' }
+            '/CheckConfig' { 'checkConfig' }
+            '/CheckCanApplyConfigurationExtensions' { 'checkApplicability' }
+            '/UpdateDBCfg' { 'apply' }
+            '/RollbackCfg' { 'rollback' }
+            '/DeleteCfg' { 'delete' }
+            default { 'other' }
+        }
+        $target = if ($Arguments -contains '-AllExtensions') { 'allExtensions' }
+            elseif ($Arguments -contains '-Extension') { 'extension' }
+            else { 'configuration' }
+        Add-ItlCheckSample -Name "designer.$target.$operation" -Timer $Timer
+    } catch { Write-Verbose 'Designer profiling sample unavailable.' }
+}
+
 function Get-ItlGitSampleName {
     param([string]$Verb)
     if ($Verb -cin @('rev-parse','ls-files','diff','ls-tree','show','read-tree','write-tree','add','status','cat-file','merge-base')) { return "git.$Verb" }

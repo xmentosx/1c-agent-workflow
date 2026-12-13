@@ -3455,6 +3455,7 @@ function Invoke-DevBranchEnterpriseAutoUpdate {
     Write-Host "Running development branch Enterprise auto-update: $epfPath"
     Write-Host "Development branch Enterprise auto-update timeout: $timeoutSeconds seconds"
     $nativeError = $null
+    $itlSampleClock = if ($env:ITL_CHECK_PROFILE -eq '1' -and (Test-Path variable:script:ItlCheckProfile) -and $script:ItlCheckProfile) { [Diagnostics.Stopwatch]::StartNew() }
     try {
         Invoke-Enterprise `
             -InfoBasePath $State.devBranchInfoBasePath `
@@ -3466,6 +3467,8 @@ function Invoke-DevBranchEnterpriseAutoUpdate {
             -TimeoutSeconds $timeoutSeconds | Out-Null
     } catch {
         $nativeError = $_.Exception.Message
+    } finally {
+        if ($itlSampleClock) { Add-ItlCheckSample -Name 'enterprise.autoUpdate' -Timer $itlSampleClock }
     }
 
     $proof = $null

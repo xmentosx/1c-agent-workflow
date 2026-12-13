@@ -13,6 +13,11 @@ The check SHALL allow explicit, run-local timing and count measurements. Profili
 - **WHEN** a profiled check finishes or fails
 - **THEN** the operator can distinguish the measured Git, selection, proof, tooling, test and reporting costs using the run artifacts
 
+#### Scenario: Checked load during a profiled run
+- **WHEN** Designer loads a configuration and checks extensions during the same check
+- **THEN** the profile separates editable load, module validation, apply, attempted rollback and Enterprise auto-update when invoked, with fixed labels for the configuration and extension scopes
+- **AND** timings provide no admission to apply, skip verification or mark a result passed
+
 #### Scenario: Default invocation
 - **WHEN** profiling is absent
 - **THEN** the ordinary command emits no new profiling artifact and requires no new setup

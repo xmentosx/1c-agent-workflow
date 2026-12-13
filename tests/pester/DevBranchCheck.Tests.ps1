@@ -36,6 +36,61 @@ Describe 'Check lifecycle and cursor ownership' {
         } finally { $env:ITL_CHECK_PROFILE = $priorProfile }
     }
 
+    It 'attributes Designer costs to fixed labels even on a failed check followed by rollback' {
+        function Get-DesignerLicenseRetryPolicy { [pscustomobject]@{ maxRetries = 0 } }
+        function Invoke-DesignerAttempt {
+            param([string[]]$DesignerArgs)
+            if ($DesignerArgs[0] -eq '/CheckModules' -and $DesignerArgs.Count -eq 1) { throw 'native rejection' }
+            return 'native result'
+        }
+        $priorProfile = $env:ITL_CHECK_PROFILE
+        try {
+            $env:ITL_CHECK_PROFILE = '1'
+            Start-ItlCheckTiming
+            $connection = @{ InfoBasePath = 'private-Путь с пробелами'; InfoBaseKind = 'file'; User = 'private-user'; Password = 'private-password' }
+            Invoke-Designer @connection -DesignerArgs @('/LoadConfigFromFiles','private-path','-partial') | Should -Be 'native result'
+            { Invoke-Designer @connection -DesignerArgs @('/CheckModules') } | Should -Throw '*native rejection*'
+            Invoke-Designer @connection -DesignerArgs @('/RollbackCfg') | Out-Null
+            Invoke-Designer @connection -DesignerArgs @('/CheckModules','-AllExtensions') | Out-Null
+            Invoke-Designer @connection -DesignerArgs @('/CheckModules','-Extension','private-name') | Out-Null
+            Invoke-Designer @connection -DesignerArgs @('/UpdateDBCfg','-Extension','private-name') | Out-Null
+            Invoke-Designer @connection -DesignerArgs @('/private-operation') | Out-Null
+            $samples = $script:ItlCheckProfile.samples
+            $samples['Invoke-Designer'].calls | Should -Be 7
+            $sum = 0L
+            foreach ($key in @('configuration.loadPartial','configuration.checkModules','configuration.rollback',
+                'allExtensions.checkModules','extension.checkModules','extension.apply','configuration.other')) {
+                $samples["designer.$key"].calls | Should -Be 1
+                $sum += $samples["designer.$key"].ms
+            }
+            $sum | Should -Be $samples['Invoke-Designer'].ms
+            ($samples | ConvertTo-Json -Depth 4) | Should -Not -Match 'private'
+        } finally {
+            $env:ITL_CHECK_PROFILE = $priorProfile
+            $script:ItlCheckProfile = $null
+        }
+    }
+
+    It 'times Enterprise auto-update without accepting a missing result or recording its arguments' {
+        function Ensure-DevBranchAutoUpdateEpfs { 'private-tool.epf' }
+        function Get-DevBranchAutoUpdateTimeoutSeconds { 60 }
+        function Resolve-ProjectPath { Join-Path $TestDrive 'Контроль обновления' }
+        function Invoke-Enterprise { throw 'private-native-error' }
+        $priorProfile = $env:ITL_CHECK_PROFILE
+        try {
+            $env:ITL_CHECK_PROFILE = '1'
+            Start-ItlCheckTiming
+            $state = [pscustomobject]@{ infoBaseKind = 'file'; devBranchInfoBasePath = 'private-base' }
+            { Invoke-DevBranchEnterpriseAutoUpdate -State $state -User 'private-user' -Password 'private-password' 6>$null } |
+                Should -Throw '*ITL_ENTERPRISE_AUTO_UPDATE_PROOF_MISSING*private-native-error*'
+            $script:ItlCheckProfile.samples['enterprise.autoUpdate'].calls | Should -Be 1
+            ($script:ItlCheckProfile | ConvertTo-Json -Depth 5) | Should -Not -Match 'private'
+        } finally {
+            $env:ITL_CHECK_PROFILE = $priorProfile
+            $script:ItlCheckProfile = $null
+        }
+    }
+
     It 'preserves tracked and ignored scope, sees late files and leaves the index alone during real check scans' {
         $root = Join-Path $TestDrive 'Контроль Git с пробелами'
         New-Item -ItemType Directory -Force -Path "$root/.agent-1c","$root/src/cf","$root/tests" | Out-Null
