@@ -19225,6 +19225,11 @@ function Invoke-ExtensionInitializationInWorktree {
         throw "Extension initialization helper is missing from the new worktree: $helperPath"
     }
     Set-RunStage -Stage "extension-init.delegate" -Detail "Running the transactional extension initialization under the new worktree lifecycle lock."
+    # A fresh branch still owns its runtime lock. A resumed one owns the
+    # master lock. Finish that phase before the child admits the target.
+    # Same-worktree initialization above stays under its current owner.
+    Complete-Agent1cLifecycleOperation -Status 'succeeded' -ExitCode 0
+    Exit-Agent1cLifecycleOperation
     $childArgs = @(
         "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $helperPath,
         "-ProjectRoot", $resolvedWorktree,
@@ -19248,10 +19253,6 @@ function New-ExtensionDevBranch {
     if ($state) {
         Assert-MasterWorktreeContext -Operation "resume extension development branch provisioning"
         Assert-CleanGit -Operation new-extension-dev-branch
-        # The delegated initializer obtains its own target admission. It must
-        # never wait for that target while this parent holds the master lock.
-        Complete-Agent1cLifecycleOperation -Status 'succeeded' -ExitCode 0
-        Exit-Agent1cLifecycleOperation
     } else {
         New-DevBranchCore -DevBranchKind "extension" -DeferHandoff
         $state = Read-DevBranchState -Name $DevBranchName
