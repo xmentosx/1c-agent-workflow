@@ -32,6 +32,13 @@ an installation loop. The probe writes its evidence under `build/test-results/to
 and caches its EPF under `.agent-1c/tmp/tooling-probe`; both roots remain ignored
 when a rollback restores an older workflow baseline.
 
+During ordinary Vanessa preparation, a fresh branch probe can check the
+YAxUnit engine, project tests and VAExtension together. Only that preparation
+can consume the VAExtension observation. After installation, a settings change,
+a different target or generation, or an earlier YAxUnit run, expect an
+independent VAExtension check. The service base always checks client_mcp
+separately. Missing or ambiguous probe responses still require recovery.
+
 YAxUnit tracks the pinned engine and hierarchical test sources separately.
 Unchanged, proven runtime skips loading; changed test sources load only tests;
 a changed engine pin loads only the engine. A replaced database invalidates both.
