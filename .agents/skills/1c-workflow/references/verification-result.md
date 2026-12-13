@@ -25,6 +25,14 @@ Long Designer work publishes structured liveness from its own bounded completion
 
 Do not run a separate base update first. `/deploy-and-test` and `verify-dev-branch` are compatibility aliases to the same canonical `check-dev-branch` path, not independent loaders. `Run-DevBranchTests` is its private Vanessa phase. A canonical check may select one feature or tag filter for repeated performance profiling, but any `VanessaFeaturePath` or `VanessaFilterTags` keeps that run diagnostic-only. So does `YAxUnitModule` ([yaxunit-tests.md](yaxunit-tests.md)). `canonical-repair` rejects filters. `scenario-loop` admits only the scope recorded when its session began; a changed feature/tag scope stops before 1C. A named component override may run Vanessa for that session even when its persistent execution switch is `off`, but does not change the switch or lift a broader user no-UI instruction. One `check-dev-branch` scenario-loop call consumes one outer attempt: it checks the filtered scenario, then checks due YAxUnit/Vanessa/event-log obligations unfiltered without a second base update or attempt. The filtered phase alone cannot produce full proof. Only the unfiltered phase supplies fresh passed evidence or completes either repair kind; unverified export follows the policy below. A passed repair id means resume the original task; an exhausted id preserves the blocker and routes suspected workflow defects to `workflow-incidents.md`. Neither state starts another repair. Do not replace executable evidence with MCP or a headless EPF.
 
+### Early feedback on BSL edits
+
+During static review, inspect callers against the new signature when an
+exported routine changes. Include the module metadata when using a local
+analyzer. A clean file report can miss a broken caller or a conditional
+compilation branch. Use these findings to fix the draft. They cannot authorize
+a database load, waive normalization or count as a completed check.
+
 ### Measuring a check
 
 For one invocation set `ITL_CHECK_PROFILE=1` in the process environment.

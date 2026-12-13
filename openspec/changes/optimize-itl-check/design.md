@@ -27,3 +27,19 @@ The unchanged baseline spent 464 of 648 seconds in Git file enumeration. Three p
 1. Give each read phase one lazy, immutable Git tree for the same project and exact path scopes. Start fresh for classification after preparation, runner evidence, post-run assessment and post-restoration assessment. Drop the read before changing the workspace or starting a runner. Keep state, proof files and artifact verification live. Use the same final result for reporting and history. Recheck the effective tree at the end of a proposed pass so a late edit cannot be hidden by sharing.
 2. Keep the configuration fingerprint format and full coverage. Git without exclusion rules enumerates ignored and ordinary untracked files together. Include tracked changes as before. Memoize only immutable object-derived content within the process. Directory listings use exact object IDs and ordinal keys. No live result depends on a timestamp or a previously populated index.
 3. Preserve the full component fingerprint and event-log comparison. For YAxUnit only, allow a mismatch if the only changed field is the Vanessa subtree and Git proves edits to existing classified application feature files only. Reject support files, missing trees, ambiguous scopes, unknown classification and overlap with declared YAxUnit inputs. Keep the exact passed receipt, loaded target, checker and artifact checks in the existing assertion. Named and diagnostic requests still execute. Do not combine 1C probes across installations or runner boundaries. Avoid a probe by eliminating an unnecessary run only when its proof is valid.
+
+## Early feedback on BSL edits
+
+Use the existing static review step for early feedback. An edit to an exported
+routine needs caller review in metadata context. A literal reference search
+helps locate examples but misses aliases, dynamic calls, extensions and some
+formatting. Even a body-only change with an unchanged signature can fail in a
+conditional branch. The [vatest experiment](bsl-feedback.md) measures these gaps.
+
+Keep this step read-only and optional as an optimization. Existing required
+checks still apply. Do not start a second load path, publish a verification
+result, introduce a session or make an analyzer an installation dependency.
+The checked-load owner continues to validate the editable configuration in the
+required modes before applying it. A failure retains the existing rollback
+path. Enterprise normalization still needs its own fresh result after loading.
+A BSL-only diff cannot predict the branch database state or application hooks.
