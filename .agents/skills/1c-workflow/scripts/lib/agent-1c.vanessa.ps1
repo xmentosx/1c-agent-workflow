@@ -6310,15 +6310,18 @@ function Run-DevBranchTests {
     $state = Read-DevBranchState -Name $DevBranchName
     Assert-DevelopmentBranchWorktreeContext -State $state -Operation "check-dev-branch"
     Assert-DevBranchExtensionInitialized -State $state -Operation "check-dev-branch"
+    $targetProbe = $null
     if (-not $script:ActiveAuxiliaryVanessaContext) {
-        # Scenarios call project test-extension code; auxiliary bases do not load it.
-        $state = Ensure-ProjectTestsReady -State $state -TrustCurrentProof:(Test-ItlDiagnosticVerificationScope)
+        # Only this Vanessa preparation can consume the additional observation.
+        # An earlier YAxUnit runner never supplies a VAExtension result.
+        $diagnostic = Test-ItlDiagnosticVerificationScope
+        if (-not $diagnostic -and $VerificationTrigger -ne 'repair') { $targetProbe = @{} }
+        $state = Ensure-ProjectTestsReady -State $state -TrustCurrentProof:$diagnostic -VanessaTargetProbe $targetProbe
     }
     $state = Assert-DevBranchApplicationReady -State $state -Operation "Vanessa verification"
     Sync-DevBranchContextToDotEnv -State $state
-    $serviceInfoBase = Ensure-VanessaServiceInfoBase -State $state
-    $state = Read-DevBranchState -Name (Get-StateValue -State $state -Name "devBranchName" -Default "")
-    $state = Ensure-VanessaMcpInstalled -State $state
+    $serviceInfoBase = $null
+    $state = Ensure-VanessaMcpInstalled -State $state -PreparedServiceInfoBase ([ref]$serviceInfoBase) -VanessaTargetProbe $targetProbe
 
     Assert-VanessaSourceBuildArchiveMatchesActivePin
     $vanessa = Ensure-VanessaAutomationReady
@@ -9639,8 +9642,33 @@ function Install-VanessaMcp {
     Write-Host "Last 1C log: $script:LastLogPath"
 }
 
+function Get-VanessaTargetProbeScope {
+    param([object]$State)
+
+    # Used only within one preparation. The loaded identity binds both
+    # generations, branch base and checked configuration/extension content.
+    if ([string](Get-StateValue $State 'enterpriseNormalizationStatus' '') -cne 'passed' -or
+        -not [string](Get-StateValue $State 'vanessaServiceInfoBaseGeneration' '') -or
+        -not (Test-VanessaMcpSafeModeProofMatchesState -State $State)) { return '' }
+    $scope = [ordered]@{
+        loaded = Get-VerificationLoadedBaseIdentity -State $State
+        branch = Get-StateValue $State 'devBranchName' ''
+        mutation = Get-StateValue $State 'toolingMutationId' ''
+        proof = Get-StateValue $State 'vanessaMcpSafeModeProof' $null
+        user = Get-EnvValue -Name 'IB_USER'
+    }
+    return Get-StringSha256 -Value ($scope | ConvertTo-Json -Compress -Depth 8)
+}
+
 function Ensure-VanessaMcpInstalled {
-    param([object]$State, [object]$ServiceAdmissionPlan = $null, [ref]$PreparedServiceInfoBase)
+    param([object]$State, [object]$ServiceAdmissionPlan = $null, [ref]$PreparedServiceInfoBase,
+        [hashtable]$VanessaTargetProbe)
+
+    $candidate = $null
+    if ($null -ne $VanessaTargetProbe) {
+        $candidate = $VanessaTargetProbe['observation']
+        $VanessaTargetProbe.Clear()
+    }
 
     $State = Ensure-DevBranchToolingGeneration -State $State
     $serviceInfoBase = Ensure-VanessaServiceInfoBase -State $State -AdmissionPlan $ServiceAdmissionPlan
@@ -9659,7 +9687,15 @@ function Ensure-VanessaMcpInstalled {
         (Test-VanessaMcpSafeModeProofMatchesState -State $State)) {
         $serviceState = [pscustomobject]@{ infoBaseKind = $serviceInfoBase.kind; devBranchInfoBasePath = $serviceInfoBase.path }
         $clientRuntime = @(Get-ToolingRuntimeExtensions -State $serviceState -Names @("client_mcp") -User $serviceInfoBase.user -Password $serviceInfoBase.password)[0]
-        $vaRuntime = @(Get-ToolingRuntimeExtensions -State $State -Names @("VAExtension"))[0]
+        if ($null -ne $candidate -and $candidate.scope -and
+            -not (Get-StateValue $serviceInfoBase 'created' $true) -and
+            -not (Get-StateValue $serviceInfoBase 'restored' $true) -and
+            [string](Get-StateValue $serviceInfoBase 'generation' '') -ceq [string](Get-StateValue $State 'vanessaServiceInfoBaseGeneration' '') -and
+            $candidate.scope -ceq (Get-VanessaTargetProbeScope -State $State)) {
+            $vaRuntime = $candidate.runtime
+        } else {
+            $vaRuntime = @(Get-ToolingRuntimeExtensions -State $State -Names @("VAExtension"))[0]
+        }
         $proof = $State.vanessaMcpSafeModeProof
         if ((Test-ToolingRuntimeExtensionReady -Runtime $clientRuntime -Name "client_mcp" -ExpectedHash ([string](Get-StateValue $proof "clientRuntimeHash" "")) -RequireUnsafeMode) -and
             (Test-ToolingRuntimeExtensionReady -Runtime $vaRuntime -Name "VAExtension" -ExpectedHash ([string](Get-StateValue $proof "vaRuntimeHash" "")) -RequireUnsafeMode)) {

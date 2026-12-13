@@ -764,7 +764,8 @@ function New-YAxUnitInstallationProof {
 }
 
 function Ensure-YAxUnitExtensions {
-    param([object]$State)
+    param([object]$State, [hashtable]$VanessaTargetProbe)
+    if ($null -ne $VanessaTargetProbe) { $VanessaTargetProbe.Clear() }
     $projectSafeModeOff = Get-YAxUnitProjectTestsSafeModeOptIn
     $State = Ensure-DevBranchToolingGeneration -State $State
     $extensionName = Get-YAxUnitExtensionName
@@ -781,7 +782,12 @@ function Ensure-YAxUnitExtensions {
     $cfePath = Install-YAxUnit
     $identity = Get-OneCInfoBaseIdentity -InfoBaseKind $State.infoBaseKind -InfoBasePath $State.devBranchInfoBasePath
     $proof = Get-StateValue $State "yaxunitInstallationProof" $null
-    $runtime = @(Get-ToolingRuntimeExtensions -State $State -Names @($extensionName, $testsExtensionName))
+    $names = @($extensionName, $testsExtensionName)
+    $probeScope = if ($null -ne $VanessaTargetProbe -and 'VAExtension' -notin $names) {
+        Get-VanessaTargetProbeScope -State $State
+    }
+    if ($probeScope) { $names += 'VAExtension' }
+    $runtime = @(Get-ToolingRuntimeExtensions -State $State -Names $names)
     $engine = @($runtime | Where-Object { $_.name -ceq $extensionName }) | Select-Object -First 1
     $tests = @($runtime | Where-Object { $_.name -ceq $testsExtensionName }) | Select-Object -First 1
     $scopeMatches = $null -ne $proof -and (Get-StateValue $proof "schemaVersion" 0) -eq 1 -and
@@ -811,6 +817,14 @@ function Ensure-YAxUnitExtensions {
     $applicabilityRequired = $testsMatch -and $adoptedObjects -and (-not $configurationFingerprint -or [string]$proofConfiguration -cne $configurationFingerprint)
     if ($applicabilityRequired) { Assert-ProjectTestsApplicable -State $State -ExtensionName $testsExtensionName | Out-Null }
     if ($engineMatches -and $testsMatch -and $settingsReady -and -not $pending) {
+        # Never pass an observation across Designer, installation or a change
+        # of extension settings. The probe owner already checked uniqueness.
+        if ($probeScope -and -not $applicabilityRequired) {
+            $VanessaTargetProbe.observation = @{
+                scope = $probeScope
+                runtime = @($runtime | Where-Object { $_.name -ceq 'VAExtension' })[0]
+            }
+        }
         if ($applicabilityRequired -or $proofAdopted -isnot [bool] -or $null -eq $proofConfiguration) {
             $current = [ordered]@{}
             foreach ($property in $proof.PSObject.Properties) { $current[$property.Name] = $property.Value }
@@ -962,7 +976,8 @@ function Ensure-ProjectTestsReady {
     # Single owner of project test-extension readiness for every run that
     # executes its code: YAxUnit, Vanessa verification/diagnostics and the
     # Vanessa UI MCP TestClient target. A second call in one check is a no-op.
-    param([Parameter(Mandatory = $true)][object]$State, [switch]$TrustCurrentProof)
+    param([Parameter(Mandatory = $true)][object]$State, [switch]$TrustCurrentProof, [hashtable]$VanessaTargetProbe)
+    if ($null -ne $VanessaTargetProbe) { $VanessaTargetProbe.Clear() }
     if (-not (Test-YAxUnitSuitePresent)) { return $State }
     $source = [string](Get-ConfigSourceFingerprint -ExportPath (Get-YAxUnitTestsPath)).fingerprint
     $prepared = Get-Variable -Name ProjectTestsReadinessKey -Scope Script -ValueOnly -ErrorAction SilentlyContinue
@@ -974,7 +989,7 @@ function Ensure-ProjectTestsReady {
         Write-Host 'Project tests readiness: sources and configuration match the recorded installation proof; no reload or fresh probe for this run.'
         return $State
     }
-    $State = Ensure-YAxUnitExtensions -State $State
+    $State = Ensure-YAxUnitExtensions -State $State -VanessaTargetProbe $VanessaTargetProbe
     $script:ProjectTestsReadinessKey = Get-ProjectTestsReadinessKey -State $State -SourceFingerprint $source
     return $State
 }
