@@ -1314,12 +1314,17 @@ namespace Itl.WindowHelper
             if (Native.PidOf(Native.GetForegroundWindow()) != pid &&
                 !hiddenByUs.ContainsKey(hwnd) && WindowOps.IsSignificant(hwnd))
             {
-                shownWindows[hwnd] = time;
-                if (!shownWindowTimer.Enabled) shownWindowTimer.Start();
+                DeferClientHide(hwnd, time);
                 return;
             }
             ReturnFocusFromClient(hwnd, pid, time, false);
             HideOutside(hwnd, pid, "shown");
+        }
+
+        private void DeferClientHide(IntPtr hwnd, uint time)
+        {
+            if (!shownWindows.ContainsKey(hwnd)) shownWindows[hwnd] = time;
+            if (!shownWindowTimer.Enabled) shownWindowTimer.Start();
         }
 
         private void HideShownWindows()
@@ -1365,9 +1370,18 @@ namespace Itl.WindowHelper
                 if (state == LeaseState.Leased && pid == leasedPid) return;
                 // The user may click into a client the agent showed on request.
                 if (revealed.Contains(pid)) return;
-                ReturnFocusFromClient(hwnd, pid, eventTime, true);
+                bool observed = ReturnFocusFromClient(hwnd, pid, eventTime, true);
                 if (!Exposed(pid))
                 {
+                    // A foreground event can precede the actual handoff. Starting
+                    // PrintWindow now could leave the client active during capture.
+                    // Recheck on the existing SHOW timer, without stealing focus if
+                    // the user has already moved to another application.
+                    if (!observed)
+                    {
+                        DeferClientHide(hwnd, eventTime);
+                        return;
+                    }
                     shownWindows.Remove(hwnd);
                     HideOutside(hwnd, pid, "foreground");
                 }
@@ -1429,10 +1443,10 @@ namespace Itl.WindowHelper
         // a test step, PM5 itldev/branch4, 2026-11-17). A foreground that has already left
         // the client is not taken back: the user may have moved on. exposureMs counts from
         // the event that reported the client window.
-        private void ReturnFocusFromClient(IntPtr hwnd, uint pid, uint eventTime, bool whenNoForeground)
+        private bool ReturnFocusFromClient(IntPtr hwnd, uint pid, uint eventTime, bool whenNoForeground)
         {
             IntPtr fg = Native.GetForegroundWindow();
-            if (fg == IntPtr.Zero ? !whenNoForeground : Native.PidOf(fg) != pid) return;
+            if (fg == IntPtr.Zero ? !whenNoForeground : Native.PidOf(fg) != pid) return false;
             string title = Native.TitleOf(hwnd);
             string result = ReturnFocus();
             uint exposure = unchecked((uint)Environment.TickCount - eventTime);
@@ -1441,6 +1455,7 @@ namespace Itl.WindowHelper
                 { "t", Now() }, { "event", "foreground-returned" }, { "pid", pid }, { "role", RoleOf(pid) }, { "title", title },
                 { "result", result }, { "exposureMs", exposure }, { "userTitle", userWindow == IntPtr.Zero ? "" : Native.TitleOf(userWindow) }
             });
+            return true;
         }
 
         private string ReturnFocus()
