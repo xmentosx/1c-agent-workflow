@@ -5,6 +5,43 @@
 }
 
 Describe 'Git worktree inventory for workflow rollout' {
+    It 'checks the actual Git directory for a drive alias and rejects a different master or a subdirectory' {
+        $root = Join-Path $TestDrive 'Копия с пробелами'
+        $other = Join-Path $TestDrive 'Чужая копия'
+        $child = Join-Path $root 'Вложенный каталог'
+        [void][IO.Directory]::CreateDirectory($child)
+        [void][IO.Directory]::CreateDirectory($other)
+        foreach($repo in @($root,$other)){
+            & git -C $repo init --quiet -b master
+            & git -C $repo -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet --allow-empty -m base
+            $LASTEXITCODE | Should -Be 0
+        }
+        & {
+            . $HelperPath -ProjectRoot $root -Action help *> $null
+            $registered = $root
+            function Get-GitWorktrees { [pscustomobject]@{path=$registered; branch='master'; head=('1'*40)} }
+            function Get-WorkflowUpdateRootBusyReason { return 'busy-fixture' }
+            # Only the Git path spelling differs. Leave the filesystem and
+            # lifecycle checks intact and exercise the real Git dir on rejection.
+            $registered = $other
+            {Get-WorkflowUpdateWorktreeInventory} | Should -Throw '*WORKFLOW_UPDATE_MASTER_INVENTORY_MISSING*'
+            $registered = $root
+            $script:ProjectRoot = $child
+            {Get-WorkflowUpdateWorktreeInventory} | Should -Throw '*WORKFLOW_UPDATE_MASTER_INVENTORY_MISSING*'
+            $script:ProjectRoot = $root
+            $registered = $other
+            function Get-GitOutputAt {
+                param($Root,$Arguments)
+                $Arguments -join ' ' | Should -BeExactly 'rev-parse --absolute-git-dir'
+                return (Join-Path $registered '.git').Replace('\','/')
+            }
+            $items = @(Get-WorkflowUpdateWorktreeInventory)
+            $items.Count | Should -Be 1
+            $items[0].kind | Should -Be master
+            $items[0].root | Should -Be $registered
+        }
+    }
+
     It 'retries a deferred root without reapplying a completed root' {
         $root = Join-Path $TestDrive 'Основной проект rollout'
         $free = Join-Path $TestDrive 'Готовая ветка'

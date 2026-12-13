@@ -10328,10 +10328,21 @@ function Get-WorkflowUpdateWorktreeInventory {
 
     $mainRoot = [IO.Path]::GetFullPath($script:ProjectRoot).TrimEnd('\', '/')
     $worktrees = @(Get-GitWorktrees)
-    if (@($worktrees | Where-Object {
-        [string]::Equals(([IO.Path]::GetFullPath([string]$_.path).TrimEnd('\', '/')), $mainRoot, [StringComparison]::OrdinalIgnoreCase) -and
-        [string]$_.branch -eq (Get-MasterBranch)
-    }).Count -ne 1) {
+    $masters = @($worktrees | Where-Object { $_.branch -eq (Get-MasterBranch) })
+    $registeredMaster = if ($masters.Count -eq 1) { [IO.Path]::GetFullPath([string]$masters[0].path).TrimEnd('\', '/') }
+    if ($registeredMaster -and $registeredMaster -ine $mainRoot) {
+        # Git for Windows expands SUBST in worktree inventory. Only accept the
+        # checkout's own .git directory, never a parent repo or a linked branch.
+        $dotGit = Join-Path $mainRoot '.git'
+        if ((Test-Path -LiteralPath $dotGit -PathType Container) -and
+            -not ([IO.File]::GetAttributes($dotGit) -band [IO.FileAttributes]::ReparsePoint)) {
+            $actual = (Get-GitOutputAt -Root $mainRoot -Arguments @('rev-parse','--absolute-git-dir')).Trim()
+            if ([IO.Path]::IsPathRooted($actual) -and [IO.Path]::GetFullPath($actual) -ieq (Join-Path $registeredMaster '.git')) {
+                $mainRoot = $registeredMaster
+            }
+        }
+    }
+    if (-not $registeredMaster -or $registeredMaster -ine $mainRoot) {
         throw "WORKFLOW_UPDATE_MASTER_INVENTORY_MISSING: '$mainRoot' must be the registered master worktree."
     }
     $inventory = @()
