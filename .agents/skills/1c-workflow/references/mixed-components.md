@@ -5,7 +5,7 @@ Use this reference only for a task that crosses one of these boundaries. Keep th
 ## Pick the shortest sufficient proof
 
 - Identify the edited inputs, the outputs they affect and the form, service or add-in that consumes them. A shared algorithm may feed two builds. A CSS change does not require recompiling an unchanged Rust engine with a verified embedded package.
-- Exercise the changed behavior first with the project's fast tests. For unchanged production behavior, correct an isolated test with its own tools. For an interface change verify the producer and consumer together. Do not turn normal development into an installation or load-testing campaign.
+- Exercise the changed behavior first with the project's fast tests. For a service-only fix with unchanged 1C behavior and contract, use the service's own tests and relevant consumer checks. No YAxUnit guide or 1C launch is needed solely for that fix. Keep any required integration evidence open until verified. For unchanged production behavior, correct an isolated test with its own tools. For an interface change verify the producer and consumer together. Do not turn normal development into an installation or load-testing campaign.
 - For existing 1C work, use the branch's normal [change plan](verification-change.md) and unfiltered [final check](verification-result.md). Register only bounded project inputs through existing catalogs. An external test does not automatically enter the 1C fingerprint. Keep the checked revision, build command, relevant inputs, output digests and observed result together. Reassess after input changes. Do not claim that a build or a file hash proves runtime behavior.
 
 ## HTML field

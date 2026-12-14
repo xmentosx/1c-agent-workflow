@@ -6,7 +6,7 @@ Describe "Verification guidance contracts" {
     It "makes boundary-focused unit coverage an installed agent rule" {
         $rules = Get-Content -LiteralPath (Join-Path $RepoRoot "templates\USER-RULES.append.md") -Raw -Encoding UTF8
         $reference = Get-Content -LiteralPath (Join-Path $RepoRoot ".agents\skills\1c-workflow\references\yaxunit-tests.md") -Raw -Encoding UTF8
-        $rules | Should -Match 'For algorithms, recovery, or optimization'
+        $rules | Should -Match 'For algorithms, recovery, or optimization affecting 1C logic'
         $rules | Should -Match 'boundary matrix, optimization invariants, test grouping, and benchmark cadence'
         $rules | Should -Match 'complex changes may need both'
         $reference | Should -Match 'immediately below, at, and immediately above every changed boundary'

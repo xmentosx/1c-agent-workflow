@@ -92,7 +92,9 @@ readiness condition: missing or stale evidence blocks a fresh passed result,
 but it does not prevent retained Vanessa/YAxUnit tests from running. Run the
 ordinary unfiltered check first so the current source is loaded and retained
 tests and event log are assessed. It may finish with partial readiness while
-the one-off receipt is pending. For a named observed run, start the compact
+the one-off receipt is pending. When using Vanessa UI, follow the
+[preparation order](verification-change.md#execute-and-accept) before
+recording the observation. For a named observed run, start the compact
 helper with `-Action begin-one-off-proof
 -DevBranchName <name> -VerificationObligationId <id>`. Record the returned
 `runToken`, actually execute the declared check, retain a result artifact, and

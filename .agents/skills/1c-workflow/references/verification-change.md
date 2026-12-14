@@ -130,6 +130,15 @@ recovery rules. Decide whether to retain a test separately under
 
 Run the normal unfiltered `/itl-check` against the current branch copy. The
 existing runner, applicability, event-log and load checks stay authoritative.
+If a selected observation needs Vanessa UI, finish the necessary client
+preparation on the current loaded base before `begin-one-off-proof`. The
+first [Vanessa UI](../../itl-vanessa-ui-mcp/SKILL.md) `call_tool` can initialize
+the service infobase and change the target identity. Resolving a tool name
+alone does not prepare the client. If initialization invalidates event-log
+evidence, repeat the unfiltered check. Keep valid observations. After
+`VERIFICATION_ONE_OFF_CONTEXT_CHANGED`, begin a new observation on the
+current target, reconciling any earlier write before repeating an action.
+
 For a selected one-off observation, use `begin-one-off-proof`, perform the
 authorized check, retain expected/actual evidence, then `complete-one-off-proof`.
 No `.feature` is required for an admissible runtime observation; do not convert
