@@ -80,6 +80,13 @@
                 $op = $DesignerArgs[0]
                 $Native.calls.Add($op)
                 $Native.arguments[$op] = $DesignerArgs
+                if ($op -eq '/LoadConfigFromFiles' -and $Native.inspectLoad) {
+                    $Native.connectedLoad = $Repository.IsPresent
+                    $Native.loadedFiles = @(Get-ChildItem -LiteralPath $DesignerArgs[1] -File -Recurse | ForEach-Object FullName)
+                    $Native.listedFiles = @([IO.File]::ReadAllLines($DesignerArgs[3]))
+                    $Native.loadedHashes = @($Native.listedFiles | ForEach-Object { (Get-FileHash -LiteralPath $_).Hash })
+                }
+                if ($op -eq '/ConfigurationRepositoryUpdateCfg' -and $Native.receiveError) { throw $Native.receiveError }
                 if ($op -eq '/ConfigurationRepositoryReport') {
                     [IO.File]::WriteAllBytes($DesignerArgs[1], $Native.historyReport)
                 }
@@ -140,6 +147,7 @@
             firstFiles = [System.Collections.Generic.List[string]]::new(); repositoryPath = 'stand-repository'
             relativePaths = @{}; baselineFiles = @{}; diagnosticFiles = @{}; appliedFiles = $null; fullObjects = @()
             error = ''; report = ''; change = $null; runStage = ''; runDetail = ''; failureAction = ''
+            inspectLoad = $false; receiveError = ''
         }
     }
 
@@ -603,6 +611,93 @@ Describe 'Repository transfer stages' {
         Get-TransferStage $native | Should -Be 'master-updated'
         Invoke-TransferStep -Root $native.root -Native $native -Parameters @{ RepositoryTransferStep = 'complete'; RepositoryTransferMantis = 'skipped' }
         Get-TransferStage $native | Should -Be 'completed'
+    }
+
+    It 'isolates a root load and resumes the first receive without a second commit' {
+        $native = New-TransferNative 'корень и новый объект'
+        $native.objects = @('Константа.Новая')
+        $native.relativePaths['Константа.Новая'] = 'Constants/Новая.xml'
+        $native.compare['file|attempt-1-total'] = $native.objects
+        $native.inspectLoad = $true
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep='prepare'; RepositoryTransferMode='auto'; RepositoryTransferAsIs=$true }
+        $native.error | Should -BeNullOrEmpty
+        $record = $native.state.repositoryTransfer
+        $configuration = Join-Path $record.exportPath 'Configuration.xml'
+        [IO.File]::WriteAllText($configuration, 'root')
+        [IO.File]::WriteAllText((Join-Path $record.exportPath 'Constants/Посторонняя.xml'), 'outside')
+        $record.rootRequired = $true
+        $record.loadPaths = @($record.loadPaths) + $configuration
+        $expectedHashes = @($record.loadPaths | ForEach-Object { (Get-FileHash -LiteralPath $_).Hash })
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep='approve'; RepositoryTransferDecidedBy='agent' }
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep='apply' }
+        $native.error | Should -BeNullOrEmpty
+        $native.connectedLoad | Should -BeTrue
+        $temporary = $native.arguments['/LoadConfigFromFiles'][1]
+        $temporary | Should -Not -Be $record.exportPath
+        @($native.loadedFiles | Sort-Object) | Should -Be (@($native.listedFiles | Sort-Object))
+        $native.listedFiles | Should -Be @((Join-Path $temporary 'Constants/Новая.xml'), (Join-Path $temporary 'Configuration.xml'))
+        $native.loadedHashes | Should -Be $expectedHashes
+        Test-Path -LiteralPath $temporary | Should -BeFalse
+        $native.state.repositoryTransfer.loadPaths | Should -Be $record.loadPaths
+        $native.history = @([pscustomobject]@{ version=8; user='Разработчик'; comment='Добавление'; added=$native.objects; changed=@('Тест'); deleted=@() })
+        $native.versionAfterCommit = 8
+        $native.receiveError = 'Объект в хранилище конфигурации не обнаружен.'
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep='commit'; RepositoryTransferComment='Добавление' }
+        $native.error | Should -Match 'Объект в хранилище'
+        $native.failureAction | Should -Match 'Версия 8.*commit'
+        Get-TransferStage $native | Should -Be 'committing'
+        $native.state.repositoryTransfer.committedVersion | Should -Be 8
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep='cancel' }
+        $native.error | Should -Match '^REPOSITORY_TRANSFER_ALREADY_COMMITTED'
+        Get-TransferStage $native | Should -Be 'committing'
+        $history = $native.history
+        $native.history = @()
+        $native.receiveError = ''
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep='commit' }
+        $native.error | Should -Match '^REPOSITORY_TRANSFER_COMMIT_UNCONFIRMED'
+        $native.history = $history
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep='commit' }
+        $native.error | Should -BeNullOrEmpty
+        Get-TransferStage $native | Should -Be 'committed'
+        $native.state.repositoryTransfer.sourceVersion | Should -Be 8
+        @($native.calls | Where-Object { $_ -eq '/ConfigurationRepositoryCommit' }) | Should -HaveCount 1
+        @($native.calls | Where-Object { $_ -eq '/ConfigurationRepositoryUpdateCfg' }) | Should -HaveCount 2
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep='update-master' }
+        Get-TransferStage $native | Should -Be 'master-updated'
+    }
+
+    It 'keeps a root load inside the reviewed export and cleans up an incomplete copy' {
+        $native = New-TransferNative 'выход за каталог'
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep='prepare'; RepositoryTransferMode='auto' }
+        $record = $native.state.repositoryTransfer
+        $record.rootRequired = $true
+        $record.loadPaths = @($record.loadPaths) + (Join-Path $record.exportPath '../Ветка.cf')
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep='approve'; RepositoryTransferDecidedBy='agent' }
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep='apply' }
+        $native.error | Should -Match '^REPOSITORY_TRANSFER_MATERIAL_CHANGED'
+        $native.calls | Should -Not -Contain '/LoadConfigFromFiles'
+        @(Get-ChildItem -LiteralPath $native.root -Directory -Filter 'l-*') | Should -HaveCount 0
+        (Get-FileHash -LiteralPath $native.cfPath).Hash | Should -Be $native.cfSha
+    }
+
+    It 'checks previously unseen CF differences against the pinned repository and keeps foreign edits blocked' {
+        $native = New-TransferNative 'индексы вне задачи'
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep='prepare'; RepositoryTransferMode='auto'; RepositoryTransferAsIs=$true }
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep='approve'; RepositoryTransferDecidedBy='agent' }
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep='apply' }
+        $native.compare['0|commit-probe'] = @('Документ.Бюджет')
+        $native.compare['7|commit-probe.basis'] = @('Документ.Бюджет')
+        $commit = @{ RepositoryTransferStep='commit'; RepositoryTransferComment='Задача' }
+        Invoke-TransferStep $native.root $native $commit
+        $native.error | Should -Match '^REPOSITORY_TRANSFER_FOREIGN_CHANGES'
+        $native.calls | Should -Not -Contain '/ConfigurationRepositoryCommit'
+        $native.calls | Should -Not -Contain '/ConfigurationRepositoryUpdateCfg'
+        $native.compare['7|commit-probe.basis'] = @($script:FormObject)
+        $native.history = @([pscustomobject]@{ version=8; user='Разработчик'; comment='Задача'; added=@(); changed=$native.objects; deleted=@() })
+        Invoke-TransferStep $native.root $native $commit
+        $native.error | Should -BeNullOrEmpty
+        Get-TransferStage $native | Should -Be 'committed'
+        $native.calls | Should -Not -Contain '/ConfigurationRepositoryUpdateCfg'
     }
 
     It 'stops a stale decision after the CF is rebuilt and before any write' {

@@ -3,6 +3,15 @@
   "description": "ITL workflow defects fixed in this version. A missing key means zero fixes. Legacy entries imply generation 1 and both channels. A new fix adds or increments generation and explicitly records affects. Installed consumers use this registry to hide obsolete workaround generations locally and report fixed handoffs. Shared memory and Mantis issue numbers are outside this registry.",
   "entries": [
     {
+      "incidentKey": "REPOSITORY_UPDATE_OBJECT_NOT_FOUND@repository-transfer",
+      "generation": 1,
+      "affects": ["develop", "master"],
+      "codes": ["REPOSITORY_UPDATE_OBJECT_NOT_FOUND"],
+      "symptom": "After a partial load including Configuration.xml, Designer can reread unrelated objects or fail on the next repository update even when the committed version compares equal.",
+      "fixedIn": "develop (commit: Isolate reviewed root loads and verify repository updates after commit)",
+      "regression": "tests/pester/RepositoryTransfer.Tests.ps1"
+    },
+    {
       "incidentKey": "REPOSITORY_TRANSFER_HISTORY_UNREADABLE@repository-transfer",
       "generation": 1,
       "affects": ["develop", "master"],

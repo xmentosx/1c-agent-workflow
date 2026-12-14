@@ -1157,7 +1157,7 @@ function Get-RepositoryTransferSupplementalMismatch {
 }
 
 function Test-RepositoryTransferAppliedResult {
-    param([object]$Record, [string]$ReportPath, [int]$AgainstVersion = (Get-RepositoryTransferSourceVersion $Record))
+    param([object]$Record, [string]$ReportPath, [int]$AgainstVersion = (Get-RepositoryTransferSourceVersion $Record), [switch]$BeforeCommit)
     $branch = Invoke-RepositoryTransferCompare -SecondFile ([string]$Record.cfCopyPath) -ReportPath $ReportPath
     $supplemental = @(Get-RepositoryTransferValue -Record $Record -Name 'supplementalObjects' -Default @())
     if ($supplemental.Count) {
@@ -1168,7 +1168,11 @@ function Test-RepositoryTransferAppliedResult {
             return [pscustomobject]@{ matches = $false; path = $materialReport; differences = @($mismatch | ForEach-Object name | Sort-Object -Unique) }
         }
     }
-    if ($AgainstVersion -eq [int]$Record.baseVersion -and @(Get-RepositoryTransferValue -Record $Record -Name 'excludedDifferences' -Default @()).Count -eq 0) {
+    # A resumed load can already contain a newer version. Let the recovery
+    # owner identify it before accepting differences absent from the review.
+    $checkOutsideScope = $Record.rootRequired -or ($BeforeCommit -and -not $branch.empty) -or
+        $AgainstVersion -ne [int]$Record.baseVersion -or @(Get-RepositoryTransferValue -Record $Record -Name 'excludedDifferences' -Default @()).Count -gt 0
+    if (-not $checkOutsideScope) {
         return [pscustomobject]@{ matches = $branch.empty; path = $branch.path; differences = @($branch.changes | ForEach-Object { $_.name } | Sort-Object -Unique) }
     }
     # Compare both sides with Designer. In-scope values must equal the reviewed
@@ -1221,11 +1225,11 @@ function Sync-RepositoryTransferSource {
         [int]$ScopeBase = (Get-RepositoryTransferSourceVersion $Record))
     $base = Get-RepositoryTransferSourceVersion $Record
     $latest = Get-RepositoryTransferLatestVersion -Hint $base -WorkRoot $WorkRoot
+    Assert-RepositoryTransferDisjointVersion -Scope $Record -Before $ScopeBase -After $latest -WorkRoot $WorkRoot
     if ($Proof.matches -and $latest -eq $base) { return $Proof }
 
     $canReceive = $Proof.matches -or ($FreshLoad -and (Test-RepositoryTransferLoadDrift -Record $Record -Result $Proof))
     if (-not $canReceive -and $latest -eq $base) { return $Proof }
-    Assert-RepositoryTransferDisjointVersion -Scope $Record -Before $ScopeBase -After $latest -WorkRoot $WorkRoot
     if (-not $canReceive) {
         # A previous invocation may have received the latest configuration and
         # stopped before saving its proof. Adoption here requires a full match.
@@ -1651,6 +1655,39 @@ function Invoke-RepositoryTransferDecision {
     Write-RepositoryTransferReport -Title $(if ($Approve) { 'Перенос в хранилище: решение принято' } else { 'Перенос в хранилище: возвращено в ветку' }) -Record $record
 }
 
+function Invoke-RepositoryTransferLoad {
+    param([Collections.IDictionary]$Record, [string]$WorkRoot)
+    $export = [IO.Path]::GetFullPath($Record['exportPath']).TrimEnd('\', '/')
+    $files = [string[]]$Record['loadPaths']
+    $listPath = Join-Path $WorkRoot "attempt-$($Record['attempt'])-files.txt"
+    $scratch = $null
+    try {
+        # With Configuration.xml in -listFile, Designer also reads files next to
+        # the listed ones. Give it only the reviewed hierarchy, even on resume.
+        if ($Record['rootRequired']) {
+            $loadDirectory = Join-Path $WorkRoot ('l-' + [guid]::NewGuid().ToString('N').Substring(0, 12))
+            $scratch = (New-Item -ItemType Directory -Path $loadDirectory -ErrorAction Stop).FullName
+            $files = @(foreach ($source in $files) {
+                if (-not (Test-ItlArtifactPathWithoutReparse -Root $export -Path $source)) {
+                    throw "REPOSITORY_TRANSFER_MATERIAL_CHANGED: restore the reviewed file under the export and repeat apply: $source"
+                }
+                $relative = [IO.Path]::GetFullPath($source).Substring($export.Length + 1)
+                $destination = Join-Path $scratch $relative
+                [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination)) | Out-Null
+                [IO.File]::Copy($source, $destination)
+                $destination
+            })
+            $export = $scratch
+        }
+        [IO.File]::WriteAllLines($listPath, [string[]]$files, [Text.UTF8Encoding]::new($true))
+        Invoke-RepositoryTransferDesigner -Repository:([bool]$Record['rootRequired']) -DesignerArgs @(
+            '/LoadConfigFromFiles', $export, '-listFile', $listPath, '-partial', '-Format', 'Hierarchical'
+        ) | Out-Null
+    } finally {
+        if ($scratch) { Remove-RepositoryTransferMaterialScratch -Root $WorkRoot -Path $scratch }
+    }
+}
+
 function Invoke-RepositoryTransferApply {
     param([object]$State, [object]$Existing)
     $record = ConvertTo-RepositoryTransferHashtable -Value $Existing
@@ -1709,9 +1746,7 @@ function Invoke-RepositoryTransferApply {
             Assert-RepositoryTransferMaterialUnchanged -State $State -Record $record -WorkRoot $workRoot -Resuming
         }
         Set-RunStage -Stage 'repository-transfer.load' -Detail 'Loading the task files into the locked objects of the source infobase.'
-        $listPath = Join-Path $workRoot "attempt-$($record['attempt'])-files.txt"
-        [IO.File]::WriteAllLines($listPath, [string[]]@($record['loadPaths']), [Text.UTF8Encoding]::new($true))
-        Invoke-RepositoryTransferDesigner -DesignerArgs @('/LoadConfigFromFiles', [string]$record['exportPath'], '-listFile', $listPath, '-partial', '-Format', 'Hierarchical') | Out-Null
+        Invoke-RepositoryTransferLoad -Record $record -WorkRoot $workRoot
         $after = Test-RepositoryTransferAppliedResult -Record $record -ReportPath (Join-Path $workRoot "attempt-$($record['attempt'])-main-vs-cf.txt")
         $after = Sync-RepositoryTransferSource -Record $record -Proof $after -WorkRoot $workRoot -FreshLoad
         if (-not $after.matches) {
@@ -1793,6 +1828,13 @@ function Invoke-RepositoryTransferCommit {
         $record['commitComment'] = $RepositoryTransferComment
     } else {
         $found = @(Find-RepositoryTransferCommittedVersion -Record $record -WorkRoot $workRoot)
+        if ($record['committedVersion']) {
+            $found = @($found | Where-Object version -eq $record['committedVersion'])
+            if ($found.Count -ne 1) {
+                Set-RunFailureContext -Category 'source-integrity' -RequiredAction ((Format-RepositoryTransferDecisionOptions -Situation 'commit-ambiguous') -join "`n")
+                throw "REPOSITORY_TRANSFER_COMMIT_UNCONFIRMED: verify recorded version $($record['committedVersion']) in the repository history before resuming commit."
+            }
+        }
         if ($found.Count -gt 1) {
             Set-RunFailureContext -Category 'source-integrity' -RequiredAction ((Format-RepositoryTransferDecisionOptions -Situation 'commit-ambiguous') -join "`n")
             throw "REPOSITORY_TRANSFER_COMMIT_AMBIGUOUS: versions $(@($found.version) -join ', ') match this transfer. A human chooses the version."
@@ -1800,7 +1842,7 @@ function Invoke-RepositoryTransferCommit {
         if ($found.Count -eq 1) { return (Complete-RepositoryTransferCommit -State $State -Record $record -Version $found[0] -WorkRoot $workRoot -Reconcile) }
     }
     $before = Get-RepositoryTransferSourceVersion $record
-    $probe = Test-RepositoryTransferAppliedResult -Record $record -ReportPath (Join-Path $workRoot 'commit-probe.txt')
+    $probe = Test-RepositoryTransferAppliedResult -Record $record -ReportPath (Join-Path $workRoot 'commit-probe.txt') -BeforeCommit
     $probe = Sync-RepositoryTransferSource -Record $record -Proof $probe -WorkRoot $workRoot
     if (-not $probe.matches) {
         Set-RunFailureContext -Category 'source-integrity' -RequiredAction ((Format-RepositoryTransferDecisionOptions -Situation 'source-changed') -join "`n")
@@ -1838,15 +1880,28 @@ function Complete-RepositoryTransferCommit {
             throw "REPOSITORY_TRANSFER_COMMIT_INCOMPLETE: version $($Version.version) differs from the reviewed objects. Report: $($checkCf.path)"
         }
     }
-    if (-not $check.empty) {
+    if (-not $check.empty -or $Record['rootRequired']) {
         if ((Split-RepositoryTransferCompare -Report $check -Scope $Record).selected.Count) {
             Set-RunFailureContext -Category 'source-integrity' -RequiredAction ((Format-RepositoryTransferDecisionOptions -Situation 'commit-ambiguous') -join "`n")
             throw "REPOSITORY_TRANSFER_COMMIT_INCOMPLETE: version $($Version.version) differs from the reviewed objects. Report: $($check.path)"
         }
+        # A clean comparison does not prove that the local repository binding
+        # can receive changes after a root load. Pin the version before receiving.
+        $Record['committedVersion'] = [int]$Version.version
         $Record['postCommitUpdatePending'] = $true
         Save-RepositoryTransferRecord -State $State -Record $Record
-        $before = Test-RepositoryTransferAppliedResult -Record $Record -ReportPath (Join-Path $WorkRoot 'post-commit-before-sync.txt')
-        $after = Sync-RepositoryTransferSource -Record $Record -Proof $before -WorkRoot $WorkRoot -ScopeBase $Version.version
+        $before = if ($check.empty) { [pscustomobject]@{ matches = $true } } else {
+            Test-RepositoryTransferAppliedResult -Record $Record -ReportPath (Join-Path $WorkRoot 'post-commit-before-sync.txt')
+        }
+        try {
+            $after = Sync-RepositoryTransferSource -Record $Record -Proof $before -WorkRoot $WorkRoot -ScopeBase $Version.version
+        } catch {
+            if ($_.Exception.Message -match 'Объект в хранилище конфигурации не обнаружен|Ошибка обновления конфигурации из хранилища') {
+                Set-RunFailureContext -Category 'source-integrity' -RequiredAction "Версия $($Version.version) уже создана. Проверьте обновление подключённой ИБ из хранилища, затем повторите шаг commit для сверки этой версии без повторного помещения."
+                throw "REPOSITORY_TRANSFER_COMMIT_INCOMPLETE: версия $($Version.version) создана, получение не подтверждено. $($_.Exception.Message)"
+            }
+            throw
+        }
         if (-not $after.matches) {
             Set-RunFailureContext -Category 'source-integrity' -RequiredAction ((Format-RepositoryTransferDecisionOptions -Situation 'commit-ambiguous') -join "`n")
             throw "REPOSITORY_TRANSFER_COMMIT_INCOMPLETE: version $($Version.version) exists; the source infobase is not verified. Report: $($after.path)"
@@ -1901,7 +1956,7 @@ function Invoke-RepositoryTransferCancel {
     param([object]$State, [object]$Existing)
     $record = ConvertTo-RepositoryTransferHashtable -Value $Existing
     $stage = [string](Get-RepositoryTransferValue -Record $record -Name 'stage' -Default '')
-    if ($stage -in @('committed', 'master-updated', 'completed')) {
+    if ($record['committedVersion'] -or $stage -in @('committed', 'master-updated', 'completed')) {
         throw "REPOSITORY_TRANSFER_ALREADY_COMMITTED: version $($record['committedVersion']) exists; continue with: $(Get-RepositoryTransferNextAction -Stage $stage -Mode ([string]$record['mode']))."
     }
     $done = @()
