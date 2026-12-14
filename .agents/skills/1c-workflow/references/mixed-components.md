@@ -16,7 +16,7 @@ Try the riskiest interaction in the target client early. Test the actual built p
 
 ## Build and embed
 
-Use the project's source and supported packager. Preserve manual template edits and reconcile differences before replacing anything. Check that the selected output is current against its build inputs. Obtain its SHA-256 from the verified build, independent of the destination. For a byte-preserving template use the optional read-only comparison from the project root.
+Use the project's source and supported packager. Preserve manual template edits and reconcile differences before replacing anything. Verify the inputs and require a successful build of the affected set before syncing. A failed build can leave a fresh page beside a stale engine or version file. Obtain SHA-256 from each verified output independently of its destination. For a byte-preserving template use the optional read-only comparison from the project root.
 
 ```powershell
 & .\.agents\skills\1c-workflow\scripts\test-embedded-template.ps1 `
@@ -24,6 +24,8 @@ Use the project's source and supported packager. Preserve manual template edits 
 ```
 
 Add `-ReadBackPath $dumpedFile` only with actual independent evidence, for example when diagnosing a stale version or qualifying a delivery in an isolated copy. The helper compares file bytes without decoding or modifying them. If a packager changes encoding or format, use its final output bytes. On mismatch check the reported layer, retain both versions, fix the build or the binding and repeat only the affected work. Never substitute the current target's hash for the expected build hash. A routine successful load alone does not call for a reverse dump.
+
+For EDT `TextDocument`, Git may check out `Template.txt` with CRLF while the packager writes LF. Compare the previous template with its Git version using the project's text rules and resolve any manual edits. Run the project's sync only on an authorized target, then compare the packaged bytes for every affected file. A text comparison never proves a byte match. Keep `src/cf` and `src/cfe` byte-preserving.
 
 ## Native API or external service
 

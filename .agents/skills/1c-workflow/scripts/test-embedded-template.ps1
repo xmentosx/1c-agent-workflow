@@ -34,6 +34,9 @@ try {
                 template { 'Preserve both files. Reconcile manual edits before embedding the approved build.' }
                 readback { 'Check the target and loaded version. Repeat the affected load or export and read back again.' }
             }
+            if ($role -eq 'template' -and $file.Name -eq 'Template.txt') {
+                $next += ' For EDT text, also check Git checkout line endings (CRLF/LF) against the project packager. Recheck exact bytes after sync.'
+            }
             throw "EMBEDDED_BYTES_CHANGED: $role sha256=$digest. $next"
         }
     }

@@ -38,6 +38,17 @@
         [IO.File]::WriteAllBytes($paths[$Field],$data)
         (& $check @paths).byteMatch | Should -BeTrue
     }
+    It 'suggests checking EDT checkout line endings while rejecting even a CRLF-only difference' {
+        $paths.Remove('ReadBackPath')
+        $paths.TemplatePath = Join-Path $dir 'Template.txt'
+        [IO.File]::WriteAllText($paths.AssetPath,"План`n")
+        [IO.File]::WriteAllText($paths.TemplatePath,"План`r`n")
+        $paths.BuildSha256 = (Get-FileHash -LiteralPath $paths.AssetPath).Hash
+        { & $check @paths } | Should -Throw '*EMBEDDED_BYTES_CHANGED: template *manual edits*CRLF/LF*'
+        [IO.File]::ReadAllText($paths.TemplatePath) | Should -BeExactly "План`r`n"
+        [IO.File]::Copy($paths.AssetPath,$paths.TemplatePath,$true)
+        (& $check @paths).byteMatch | Should -BeTrue
+    }
     It 'does not accept an absent requested file, a repeated path, or two identical stale files' {
         $paths.ReadBackPath = Join-Path $dir 'Нет файла'
         { & $check @paths } | Should -Throw '*EMBEDDED_INPUT_MISSING*readback*'
