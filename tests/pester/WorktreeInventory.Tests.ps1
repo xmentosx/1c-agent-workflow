@@ -49,11 +49,6 @@ Describe 'Git worktree inventory for workflow rollout' {
             # lifecycle checks intact and exercise the real Git dir on rejection.
             $registered = $other
             {Get-WorkflowUpdateWorktreeInventory} | Should -Throw '*WORKFLOW_UPDATE_MASTER_INVENTORY_MISSING*'
-            $previousGitDir=[Environment]::GetEnvironmentVariable('GIT_DIR','Process')
-            try {
-                $env:GIT_DIR=Join-Path $other '.git'
-                {Get-WorkflowUpdateWorktreeInventory} | Should -Throw '*WORKFLOW_UPDATE_MASTER_INVENTORY_MISSING*'
-            } finally { [Environment]::SetEnvironmentVariable('GIT_DIR',$previousGitDir,'Process') }
             $registered = $root
             $script:ProjectRoot = $child
             {Get-WorkflowUpdateWorktreeInventory} | Should -Throw '*WORKFLOW_UPDATE_MASTER_INVENTORY_MISSING*'
@@ -137,6 +132,28 @@ Describe 'Git worktree inventory for workflow rollout' {
         @($retry.report.roots | Where-Object status -eq 'completed') | Should -HaveCount 2
         $retry.calls | Should -HaveCount 1
         $retry.calls[0] | Should -Be $busy
+    }
+
+    It 'rejects a foreign master even when inherited GIT_DIR points to its actual Git directory' {
+        $root = Join-Path $TestDrive 'GIT_DIR/Копия с пробелами'
+        $other = Join-Path $TestDrive 'GIT_DIR/Чужая копия'
+        [void][IO.Directory]::CreateDirectory((Join-Path $root 'Вложенный каталог'))
+        foreach ($repo in @($root, $other)) {
+            [void][IO.Directory]::CreateDirectory($repo)
+            & git -C $repo init --quiet -b master
+            & git -C $repo -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet --allow-empty -m base
+            $LASTEXITCODE | Should -Be 0
+        }
+        & {
+            . $HelperPath -ProjectRoot $root -Action help *> $null
+            function Get-GitWorktrees { [pscustomobject]@{path=$other; branch='master'; head=('1'*40)} }
+            function Get-WorkflowUpdateRootBusyReason { return 'busy-fixture' }
+            $previousGitDir = [Environment]::GetEnvironmentVariable('GIT_DIR','Process')
+            try {
+                $env:GIT_DIR = Join-Path $other '.git'
+                {Get-WorkflowUpdateWorktreeInventory} | Should -Throw '*WORKFLOW_UPDATE_MASTER_INVENTORY_MISSING*'
+            } finally { [Environment]::SetEnvironmentVariable('GIT_DIR',$previousGitDir,'Process') }
+        }
     }
 
     It 'keeps Cyrillic and whitespace paths and branch identity from porcelain -z' {
