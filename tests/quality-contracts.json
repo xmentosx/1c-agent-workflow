@@ -2210,6 +2210,18 @@
       "tests": ["tests/pester/BranchSeedRefreshLite.Tests.ps1", "tests/pester/DevBranchLifecycle.Tests.ps1", "tests/pester/DevBranchCheck.Tests.ps1", "tests/pester/DevBranchWorktrees.Tests.ps1", "tests/pester/DevBranchForkContinuation.Tests.ps1", "tests/pester/DevBranchMergeRecovery.Tests.ps1", "tests/pester/ExtensionInitialization.Tests.ps1"]
     },
     {
+      "id": "embedded-template",
+      "owner": "Explicit build, 1C binary template and optional read-back comparison",
+      "gate": "targeted",
+      "budgetSeconds": 60,
+      "primaryTest": "tests/pester/EmbeddedTemplate.Tests.ps1",
+      "paths": [
+        ".agents/skills/1c-workflow/scripts/test-embedded-template.ps1",
+        "tests/pester/EmbeddedTemplate.Tests.ps1"
+      ],
+      "tests": ["tests/pester/EmbeddedTemplate.Tests.ps1"]
+    },
+    {
       "id": "verification-reference-files",
       "owner": "Verification references: source text and native delivery inventory",
       "gate": "targeted",

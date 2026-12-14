@@ -10,6 +10,8 @@ All four combinations of the two axes are valid. `direct` is the default plannin
 
 The developer does not pick `ai_rules_1c` roles; the agent chooses its internal specialization from the task.
 
+For HTML fields, Native API or a service used by 1C, follow [mixed components](mixed-components.md) for the affected boundary only.
+
 Each leaf repeats the readiness rule (fresh passed `/itl-check`, `exportPath`/`extensionsPath`, `testsPath`, branch-safety on `master`), so it is self-contained.
 
 ## Running actions
