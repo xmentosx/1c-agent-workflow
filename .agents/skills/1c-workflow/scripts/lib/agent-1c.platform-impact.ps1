@@ -346,13 +346,78 @@ function Test-ItlEquivalentModuleFile {
     return Test-ItlPresentationEdit -Path $Path -Before $left -After $right
 }
 
+function Test-ItlPreviewModuleSyntax {
+    # Optional local compiler, never execute a module, load libraries requested
+    # by source code or search PATH/the working directory for a runtime.
+    param([string]$SourceRoot,[string]$Path,[string]$Text)
+    $bin = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'OneScript\bin'
+    $libraries = [ordered]@{
+        'ScriptEngine.dll'='82A5C11CA2F92EBF27A365964381FC2A07C21465E22C0DC2F2C34E21682C732E'
+        'ScriptEngine.HostedScript.dll'='50B8D187A16ACBCD38BEB5798D69964F0B9074B1BF26F0AE047E07F20A9A72BA'
+    }
+    foreach ($dll in $libraries.Keys) {
+        $file = Join-Path $bin $dll
+        if (-not [IO.File]::Exists($file) -or (Get-ItlPlatformEvidenceHash $file) -ine $libraries[$dll]) { return $false }
+        $assembly = [Reflection.Assembly]::LoadFrom($file)
+        if ($assembly.Location -ine $file) { return $false }
+    }
+    $descriptor = $Path.Substring(0,$Path.Length-'/Ext/Module.bsl'.Length) + '.xml'
+    $metadata = Read-ItlPlatformImpactXml (Read-Utf8Text (Join-Path $SourceRoot $descriptor))
+    $module = $metadata.MetaDataObject.CommonModule.Properties
+    $modes = @(
+        if ($module.Server -ceq 'true') { 'Сервер,Server' }
+        if ($module.ClientManagedApplication -ceq 'true') { 'ТонкийКлиент,ThinClient,Клиент,Client' }
+        if ($module.ExternalConnection -ceq 'true') { 'ВнешнееСоединение,ExternalConnection' }
+    )
+    if (-not $modes.Count -or $module.Global -cne 'false' -or $module.ClientOrdinaryApplication -cne 'false') { return $false }
+    $cfg = Read-ItlPlatformImpactXml (Read-Utf8Text (Join-Path $SourceRoot 'Configuration.xml'))
+    $names = @($cfg.MetaDataObject.Configuration.ChildObjects.CommonModule)
+    if ($names -cnotcontains $module.Name -or $Path -cne ('CommonModules/'+$module.Name+'/Ext/Module.bsl')) { return $false }
+    $engine = [ScriptEngine.HostedScript.HostedScriptEngine]::new()
+    try {
+        $engine.Initialize()
+        foreach ($mode in $modes) {
+            $compiler = $engine.GetCompilerService()
+            foreach ($flag in $mode.Split(',')) { $compiler.DefinePreprocessorValue($flag) }
+            foreach ($name in $names) {
+                [void]$compiler.DefineVariable($name,'',[ScriptEngine.Machine.SymbolType]::Variable)
+            }
+            # 1C platform function absent from the standalone compiler.
+            $fn = [ScriptEngine.Machine.MethodInfo]::new()
+            $fn.Name='ПредопределенноеЗначение'; $fn.Alias='PredefinedValue'; $fn.IsFunction=$true
+            $arg = [ScriptEngine.Machine.ParameterDefinition]::new()
+            $arg.Name='Name'; $arg.IsByValue=$true
+            $fn.Params=[ScriptEngine.Machine.ParameterDefinition[]]@($arg)
+            [void]$compiler.DefineMethod($fn)
+            [void]$compiler.Compile($engine.Loader.FromString($Text))
+        }
+        return $true
+    } finally { $engine.Dispose() }
+}
+
+function Test-ItlPreviewModuleEdit {
+    param([string]$SourceRoot,[string]$Path,[byte[]]$Before,[byte[]]$After)
+    if ($Path -cnotmatch '^CommonModules/\w+/Ext/Module\.bsl$' -or $Before.Length -gt 256KB -or $After.Length -gt 256KB) { return $false }
+    $encoding = [Text.UTF8Encoding]::new($false,$true)
+    $old = $encoding.GetString($Before).TrimStart([char]0xFEFF)
+    $new = $encoding.GetString($After).TrimStart([char]0xFEFF)
+    # No imports, external directives, conditional code, or newly introduced
+    # entry points. Unknowns use native checking instead of a static refusal.
+    if ($new -match '(?im)^\s*#(?!Область\b|КонецОбласти\b|Region\b|EndRegion\b)' -or
+        $new -match '(?im)^\s*&' -or $new -match '(?i)\b(?:Асинх|Async|Ждать|Await|ТекущийСценарий|CurrentScript)\b') { return $false }
+    $previous = Get-ItlPlatformImpactBslSurface -Text $old
+    $candidate = Get-ItlPlatformImpactBslSurface -Text $new
+    if (-not [string]::Equals($previous.surface,$candidate.surface,[StringComparison]::Ordinal)) { return $false }
+    return Test-ItlPreviewModuleSyntax -SourceRoot $SourceRoot -Path $Path -Text $new
+}
+
 function Test-ItlEquivalentLoadDelta {
-    param([string]$PreviousTree,[string]$CurrentTree,[string]$SourceRoot,[string]$ListFile)
+    param([string]$PreviousTree,[string]$CurrentTree,[string]$SourceRoot,[string]$ListFile,[switch]$Preview)
     if ($PreviousTree -cnotmatch '^(?:[a-f0-9]{40}|[a-f0-9]{64})$' -or
         $CurrentTree -cnotmatch '^(?:[a-f0-9]{40}|[a-f0-9]{64})$' -or $PreviousTree -ceq $CurrentTree) { return $false }
     $encoding = [Text.UTF8Encoding]::new($false,$true)
     $files = [IO.File]::ReadAllLines($ListFile,$encoding)
-    if (-not $files.Count -or $files.Count -gt 32) { return $false }
+    if (-not $files.Count -or $files.Count -gt 32 -or ($Preview -and $files.Count -ne 1)) { return $false }
     $pending = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach ($path in $files) {
         if ($path -cnotmatch '^\w+(?:/\w+)*\.(?:bsl|xml)$' -or -not $pending.Add($path)) { return $false }
@@ -382,8 +447,12 @@ function Test-ItlEquivalentLoadDelta {
     foreach ($edit in $changes) {
         $before = $blobs[$edit.old]; $after = $blobs[$edit.new]
         if (-not $before.Length -or -not $after.Length -or $before.Length -gt 2MB -or
-            -not [Linq.Enumerable]::SequenceEqual([IO.File]::ReadAllBytes($edit.absolute),[byte[]]$after) -or
-            -not (Test-ItlEquivalentModuleFile -Path $edit.path -Before $before -After $after)) { return $false }
+            -not [Linq.Enumerable]::SequenceEqual([IO.File]::ReadAllBytes($edit.absolute),[byte[]]$after)) { return $false }
+        if ($Preview) {
+            if (Test-ItlEquivalentModuleFile -Path $edit.path -Before $before -After $after) { return $false }
+            return Test-ItlPreviewModuleEdit -SourceRoot $SourceRoot -Path $edit.path -Before $before -After $after
+        }
+        if (-not (Test-ItlEquivalentModuleFile -Path $edit.path -Before $before -After $after)) { return $false }
     }
     return $true
 }

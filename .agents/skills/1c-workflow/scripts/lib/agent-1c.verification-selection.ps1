@@ -1888,6 +1888,7 @@ function Get-VerificationCumulativeProofAssessment {
     $oneOffIssues = [Collections.Generic.List[string]]::new()
     $attestedIds = [Collections.Generic.List[string]]::new()
     try {
+        Assert-ItlNoPendingCompilation $State
         $currentTree = Get-VerificationSelectionEffectiveTree
         # Pure assessment: never initialize a baseline, load an infobase or start a runner.
         foreach ($content in @(

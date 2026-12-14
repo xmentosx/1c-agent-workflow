@@ -639,6 +639,7 @@ function Test-ItlFullVerificationProofEligible {
         [string[]]$ExplicitComponents = @()
     )
 
+    if (Test-ItlIntermediateCheck) { return $false }
     if (Test-ItlDiagnosticVerificationScope) { return $false }
     $decisions = @(
         Get-ItlVerificationExecutionDecision -Component "yaxunit" -Trigger $Trigger -ExplicitComponents $ExplicitComponents

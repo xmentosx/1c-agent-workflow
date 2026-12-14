@@ -724,6 +724,7 @@ function Complete-VerificationChange {
     if ((Get-VerificationModel) -cne 'change') { throw 'VERIFICATION_CHANGE_MODEL: completion belongs to the change model.' }
     $state = Read-DevBranchState -Name $DevBranchName
     Assert-DevelopmentBranchWorktreeContext -State $state -Operation 'complete-verification-change'
+    Assert-ItlNoPendingCompilation $state
     $assessment = Get-VerificationChangeAssessment -State $state -Fingerprint (Get-VerificationFingerprint)
     if (-not $assessment.passed) { throw "VERIFICATION_CHANGE_PENDING: $(@($assessment.issues + $assessment.oneOffIssues) -join '; '). Satisfy the missing current check, then repeat complete-verification-change; do not restart successful checks." }
     $change = Read-VerificationChange
