@@ -370,71 +370,6 @@ function Test-ItlEquivalentModuleFile {
     return Test-ItlPresentationEdit -Path $Path -Before $left -After $right
 }
 
-function Test-ItlPreviewModuleSyntax {
-    # Optional local compiler, never execute a module, load libraries requested
-    # by source code or search PATH/the working directory for a runtime.
-    param([string]$SourceRoot,[string]$Path,[string]$Text)
-    $bin = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'OneScript\bin'
-    $libraries = [ordered]@{
-        'ScriptEngine.dll'='82A5C11CA2F92EBF27A365964381FC2A07C21465E22C0DC2F2C34E21682C732E'
-        'ScriptEngine.HostedScript.dll'='50B8D187A16ACBCD38BEB5798D69964F0B9074B1BF26F0AE047E07F20A9A72BA'
-    }
-    foreach ($dll in $libraries.Keys) {
-        $file = Join-Path $bin $dll
-        if (-not [IO.File]::Exists($file) -or (Get-ItlPlatformEvidenceHash $file) -ine $libraries[$dll]) {
-            # Never load an unrecognized assembly. The structural screen is
-            # sufficient only for a provisional branch load.
-            return $null
-        }
-    }
-    foreach ($dll in $libraries.Keys) {
-        $file = Join-Path $bin $dll
-        $assembly = [Reflection.Assembly]::LoadFrom($file)
-        if ($assembly.Location -ine $file) { return $false }
-    }
-    $descriptor = $Path.Substring(0,$Path.Length-'/Ext/Module.bsl'.Length) + '.xml'
-    $metadata = Read-ItlPlatformImpactXml (Read-Utf8Text (Join-Path $SourceRoot $descriptor))
-    $module = $metadata.MetaDataObject.CommonModule.Properties
-    $modes = @(
-        if ($module.Server -ceq 'true') { 'Сервер,Server' }
-        if ($module.ClientManagedApplication -ceq 'true') { 'ТонкийКлиент,ThinClient,Клиент,Client' }
-        if ($module.ExternalConnection -ceq 'true') { 'ВнешнееСоединение,ExternalConnection' }
-    )
-    if (-not $modes.Count) { return $false }
-    if ($module.Global -ceq 'true' -or $module.ClientOrdinaryApplication -ceq 'true') { return $null }
-    $cfg = Read-ItlPlatformImpactXml (Read-Utf8Text (Join-Path $SourceRoot 'Configuration.xml'))
-    $names = @($cfg.MetaDataObject.Configuration.ChildObjects.CommonModule)
-    if ($names -cnotcontains $module.Name -or $Path -cne ('CommonModules/'+$module.Name+'/Ext/Module.bsl')) { return $false }
-    $engine = [ScriptEngine.HostedScript.HostedScriptEngine]::new()
-    try {
-        $engine.Initialize()
-        $inconclusive = $false
-        foreach ($mode in $modes) {
-            $compiler = $engine.GetCompilerService()
-            foreach ($flag in $mode.Split(',')) { $compiler.DefinePreprocessorValue($flag) }
-            foreach ($name in $names) {
-                [void]$compiler.DefineVariable($name,'',[ScriptEngine.Machine.SymbolType]::Variable)
-            }
-            # 1C platform function absent from the standalone compiler.
-            $fn = [ScriptEngine.Machine.MethodInfo]::new()
-            $fn.Name='ПредопределенноеЗначение'; $fn.Alias='PredefinedValue'; $fn.IsFunction=$true
-            $arg = [ScriptEngine.Machine.ParameterDefinition]::new()
-            $arg.Name='Name'; $arg.IsByValue=$true
-            $fn.Params=[ScriptEngine.Machine.ParameterDefinition[]]@($arg)
-            [void]$compiler.DefineMethod($fn)
-            try { [void]$compiler.Compile($engine.Loader.FromString($Text)) }
-            catch {
-                # An unknown platform symbol is inconclusive. A concrete
-                # compiler error still requires the normal native route.
-                if ($_.Exception.GetBaseException().Message -notmatch 'Неизвестный символ:|Unknown symbol:') { return $false }
-                $inconclusive = $true
-            }
-        }
-        if ($inconclusive) { return $null }
-        return $true
-    } finally { $engine.Dispose() }
-}
-
 function Assert-ItlPreviewStructure {
     # Conservative structural screen, not proof of compilation. Strings and
     # comments have already been separated by the impact tokenizer.
@@ -447,6 +382,7 @@ function Assert-ItlPreviewStructure {
     $ends = [Collections.Generic.HashSet[string]]::new([string[]]$pairs.Values,[StringComparer]::OrdinalIgnoreCase)
     $stack = [Collections.Generic.Stack[string]]::new()
     $directives = [Collections.Generic.Stack[string]]::new()
+    $regions = [Collections.Generic.Stack[int]]::new()
     $previous = ''
     for ($i=0; $i -lt $Tokens.Count; $i++) {
         $word = $Tokens[$i].text
@@ -455,31 +391,54 @@ function Assert-ItlPreviewStructure {
             if ($i+1 -ge $Tokens.Count -or $Tokens[$i+1].line -ne $line) { throw 'BSL_PREVIEW_DIRECTIVE' }
             $keyword = $Tokens[$i+1].text
             if ($i -gt 0 -and $Tokens[$i-1].line -eq $line) { throw 'BSL_PREVIEW_DIRECTIVE' }
+            $start = $i
+            while ($i+1 -lt $Tokens.Count -and $Tokens[$i+1].line -eq $line) { $i++ }
             if ($keyword -in @('Если','If')) { $directives.Push('if') }
-            elseif ($keyword -in @('Область','Region')) { $directives.Push('region') }
+            elseif ($keyword -in @('Область','Region')) {
+                if ($i -ne $start+2 -or $Tokens[$i].kind -ne 'identifier') { throw 'BSL_PREVIEW_REGION' }
+                $directives.Push('region')
+                $regions.Push($start)
+            }
             elseif ($keyword -in @('КонецЕсли','EndIf')) {
                 if (-not $directives.Count -or $directives.Pop() -ne 'if') { throw 'BSL_PREVIEW_DIRECTIVE' }
             } elseif ($keyword -in @('КонецОбласти','EndRegion')) {
-                if (-not $directives.Count -or $directives.Pop() -ne 'region') { throw 'BSL_PREVIEW_DIRECTIVE' }
+                if ($i -ne $start+1 -or -not $directives.Count -or $directives.Pop() -ne 'region') { throw 'BSL_PREVIEW_REGION' }
+                $regions.Push($start)
             } elseif ($keyword -notin @('Иначе','ИначеЕсли','Else','ElsIf') -or
                 -not $directives.Count -or $directives.Peek() -ne 'if') { throw 'BSL_PREVIEW_DIRECTIVE' }
-            while ($i+1 -lt $Tokens.Count -and $Tokens[$i+1].line -eq $line) { $i++ }
             continue
         }
-        if ($previous -ceq '=' -and ($word -in @(';',')',']',',') -or $ends.Contains($word))) { throw 'BSL_PREVIEW_EXPRESSION' }
+        # A procedure can exit without a value. A function must return one,
+        # including from inside a nested block.
+        if (($previous -ceq '=' -or ($previous -in @('Возврат','Return') -and
+            ($stack.Contains('КонецФункции') -or $stack.Contains('EndFunction')))) -and
+            ($word -in @(';',')',']',',','Иначе','Else','ИначеЕсли','ElsIf') -or $ends.Contains($word))) {
+            throw 'BSL_PREVIEW_EXPRESSION'
+        }
         if ($previous -cne '.') {
             if ($word -in @('Иначе','ИначеЕсли','Else','ElsIf') -and
                 (-not $stack.Count -or $stack.Peek() -notin @('КонецЕсли','EndIf'))) { throw 'BSL_PREVIEW_BRANCH' }
             if ($word -in @('Исключение','Except') -and
                 (-not $stack.Count -or $stack.Peek() -notin @('КонецПопытки','EndTry'))) { throw 'BSL_PREVIEW_BRANCH' }
+            if ($word -in @('Тогда','Then')) {
+                if (-not $stack.Count -or $stack.Pop() -ne 'then' -or
+                    $previous -in @('Если','If','ИначеЕсли','ElsIf','=')) { throw 'BSL_PREVIEW_CONDITION' }
+            }
             if ($pairs.ContainsKey($word)) { $stack.Push($pairs[$word]) }
             elseif ($ends.Contains($word)) {
                 if (-not $stack.Count -or $stack.Pop() -ine $word) { throw 'BSL_PREVIEW_DELIMITER' }
             }
+            if ($word -in @('Если','If','ИначеЕсли','ElsIf')) { $stack.Push('then') }
         }
         $previous=$word
     }
     if ($stack.Count -or $directives.Count -or $previous -ceq '=') { throw 'BSL_PREVIEW_INCOMPLETE' }
+    # Only this preview token list is mutable. Strip validated markers in
+    # reverse order, preserving all conditional directives and source bytes.
+    foreach ($start in $regions) {
+        $count = if ($Tokens[$start+1].text -in @('Область','Region')) { 3 } else { 2 }
+        $Tokens.RemoveRange($start,$count)
+    }
 }
 
 function Test-ItlPreviewModuleEdit {
@@ -490,27 +449,18 @@ function Test-ItlPreviewModuleEdit {
     $encoding = [Text.UTF8Encoding]::new($false,$true)
     $old = $encoding.GetString($Before).TrimStart([char]0xFEFF)
     $new = $encoding.GetString($After).TrimStart([char]0xFEFF)
-    if ($new -match '[\x00-\x08\x0B\x0C\x0E-\x1F\x7F\u0085\u2028\u2029\uFEFF]|\r(?!\n)' -or
-        $new -match '(?i)\b(?:ТекущийСценарий|CurrentScript)\b') { return $false }
+    if ($new -match '[\x00-\x08\x0B\x0C\x0E-\x1F\x7F\u0085\u2028\u2029\uFEFF]|\r(?!\n)') { return $false }
     try {
         $previous = Get-ItlPlatformImpactBslSurface -Text $old -Preview
         $candidate = Get-ItlPlatformImpactBslSurface -Text $new -Preview -ExistingNames $previous.declaredNames
     } catch { return $false }
     if (-not $candidate.declaredNames.Count -or -not [string]::Equals($previous.surface,$candidate.surface,[StringComparison]::Ordinal)) { return $false }
-    # The standalone compiler does not model form/object contexts, 1C async
-    # syntax or conditional branches. Never strip directives to force a pass.
-    $compiled = $null
     if ($form) {
         $xml = $Path.Substring(0,$Path.Length-'/Module.bsl'.Length) + '.xml'
         $file = Resolve-ItlPlatformEvidencePath -Path $xml -BaseRoot $SourceRoot -ContainedRoot $SourceRoot
         if (-not [IO.File]::Exists($file)) { return $false }
-    } elseif ($common -and $new -notmatch '(?im)^\s*(?:&|#(?:Если|If)\b)|\b(?:Асинх|Async|Ждать|Await)\b') {
-        $compiled = Test-ItlPreviewModuleSyntax -SourceRoot $SourceRoot -Path $Path -Text $new
-        if ($null -ne $compiled -and $compiled -ne $true) { return $false }
     }
-    # Count only complete local verdicts. Neither category is native evidence.
-    $method = if ($null -eq $compiled) { 'structureOnly' } else { 'oneScript' }
-    $Analysis[$method] = 1 + [int]$Analysis[$method]
+    $Analysis.structureOnly = 1 + [int]$Analysis['structureOnly']
     return $true
 }
 

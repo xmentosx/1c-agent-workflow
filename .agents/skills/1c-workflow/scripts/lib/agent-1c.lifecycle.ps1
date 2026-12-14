@@ -2398,10 +2398,10 @@ function Invoke-DesignerGate6CheckLadder {
                 Write-Host 'CheckModules: reused verified native compilation for an equivalent partial load.'
                 continue
             }
-            $analysis = @{structureOnly=0;oneScript=0}
+            $analysis = @{structureOnly=0}
             if ((Test-ItlIntermediateCheck) -and ($step.args -join '|') -ceq ((@('/CheckModules') + @(Get-PlatformCheckRuntimeModes)) -join '|') -and
                 (Test-ItlPreviewLoad -Analysis $analysis -State $CompilationState -EditableLoad $EditableLoad -InfoBasePath $InfoBasePath -InfoBaseKind $InfoBaseKind)) {
-                Write-Host "CheckModules: deferred for this intermediate load. Structure only: $($analysis.structureOnly), OneScript: $($analysis.oneScript). Run /itl-check without -Fast to qualify the applied source."
+                Write-Host "CheckModules: deferred for this intermediate load. BSL modules checked for structure only: $($analysis.structureOnly). Run /itl-check without -Fast to qualify the applied source."
                 return [pscustomobject]@{
                     schemaVersion=1; checkProfile='intermediate'; sourceFingerprint=$SourceFingerprint
                     infoBaseKind=$InfoBaseKind; infoBasePath=$InfoBasePath; extensionName=''; cleanPassed=$false

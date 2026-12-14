@@ -30,6 +30,18 @@ The owner MAY defer native checking for a complete eligible set of modified exis
 - **WHEN** any input changes a metadata structure or a protected signature, fails the local structural checks or drifts from its expected bytes
 - **THEN** the entire batch uses native validation, regardless of earlier eligible files
 
+### Requirement: One local structural check
+
+The intermediate path SHALL inspect BSL without loading a compiler or creating another infobase. Only balanced region markers MAY be ignored in the provisional comparison. Conditional directives, existing signatures and ordinary verification SHALL retain their previous protections.
+
+#### Scenario: Organize a supported module
+- **WHEN** an edit adds or renames a balanced region around a method and changes its body
+- **THEN** the unchanged interface can qualify for provisional testing with only structural evidence
+
+#### Scenario: Incomplete source
+- **WHEN** a region is unclosed, a branch is incomplete or the structural check fails
+- **THEN** the whole load returns to ordinary validation before application
+
 ### Requirement: Provisional validation cannot qualify a result
 
 Any deferred load SHALL retain the existing pending identity, ordinary verification and recovery contract.
