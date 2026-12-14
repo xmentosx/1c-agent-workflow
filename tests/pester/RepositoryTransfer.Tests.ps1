@@ -260,7 +260,7 @@ Describe 'Repository transfer report parsing' {
             $marked = [Collections.Generic.HashSet[int]]::new()
             [void]$marked.Add(10)
             $module = @{
-                path = 'src/cf/CommonModules/Цель/Ext/Module.bsl'; base = '11111111'; head = '22222222'
+                path = 'src/cf/CommonModules/Цель/Ext/Module.bsl'; provenance = 'Исходники Git · 11111111 → 22222222'
                 hunks = @(@{ oldStart = 10; oldCount = 1; newStart = 10; newCount = 1 })
                 before = Get-RepositoryReviewSourceSide -Text $before -Changed $marked
                 after = Get-RepositoryReviewSourceSide -Text $after -Changed $marked
@@ -284,6 +284,25 @@ Describe 'Repository transfer report parsing' {
             $html | Should -Match 'Соседняя процедура'
             $html.Contains('<span class="bsl-keyword">Функция</span>') | Should -BeTrue
             $html | Should -Match 'class="bsl-number">7'
+        }
+    }
+
+    It 'loads Git sources only for objects outside the supplemental CF comparison' {
+        & {
+            . $script:TransferHelper -ProjectRoot $TestDrive -Action help *> $null
+            function Invoke-ItlNativeProcessCapture {
+                param($FilePath, $Arguments, $TimeoutSeconds)
+                $Arguments[-1] | Should -Be 'src/cf/Обычный.bsl'
+                @{ exitCode = 0; stdout = '@@ -1 +1 @@' }
+            }
+            function Get-GitBlobTextAtCommit { param($Commit, $RepoPath) "Возврат $Commit;" }
+            $scope = @{ modulePaths = @{ First = @('src/cf/Обычный.bsl'); Second = @('src/cf/ИзCF.bsl') } }
+            $modules = Get-RepositoryReviewModules -Scope $scope -Base '111111111' -Head '222222222' -ExcludeOwners @('Second')
+            $modules.Keys | Should -Be @('First')
+            $html = ConvertTo-RepositoryReviewModule -Module $modules.First[0]
+            [Net.WebUtility]::HtmlDecode($html) | Should -Match 'Исходники Git · 11111111 → 22222222'
+            $html | Should -Match '111111111'
+            $html | Should -Match '222222222'
         }
     }
 
@@ -740,6 +759,14 @@ Describe 'Repository transfer stages' {
         $html | Should -Match ([regex]::Escape($module))
         $html | Should -Match ([regex]::Escape($before))
         $html | Should -Match ([regex]::Escape($after))
+        $keywords = [regex]::Matches($html, '<span class="bsl-keyword">([^<]+)</span>') | ForEach-Object { $_.Groups[1].Value }
+        $keywords | Should -Contain 'Возврат'
+        $html | Should -Match 'data-view="module"'
+        $provenance = [regex]::Match($html, '<p class="provenance">([^<]+)</p>').Groups[1].Value
+        $provenance | Should -Match '^CF .* → CF '
+        $html | Should -Not -Match 'Исходники Git'
+        $html | Should -Match '<pre>CommonModules/МодульЗадачи/Ext/Module.bsl'
+        ($record.supplementalObjects | ConvertTo-Json -Depth 6) | Should -Not -Match 'Изменение задачи|Версия хранилища'
 
         foreach ($step in @(
             @{ RepositoryTransferStep='approve'; RepositoryTransferDecidedBy='human' },
@@ -752,6 +779,77 @@ Describe 'Repository transfer stages' {
         [xml]$commit = Get-Content -LiteralPath (Join-Path $native.root 'commit-objects.xml') -Raw -Encoding UTF8
         @($commit.Objects.Object.fullName | Sort-Object) | Should -Be (@($native.objects) | Sort-Object)
         Get-TransferStage $native | Should -Be 'committed'
+    }
+
+    It 'shows the full CF module and marks only changed lines when Designer omits a form' {
+        $native = New-TransferNative 'Код формы из CF'
+        $relative = 'DataProcessors/Проверка/Forms/Основная/Ext/Form/Module.bsl'
+        $before = @(
+            'Процедура Соседняя()'
+            '    Сообщить("Вне фрагмента");'
+            'КонецПроцедуры'
+            ''
+            '&НаКлиенте'
+            'Процедура Проверить()'
+            '    Результат = 1;'
+            '    Сообщить(Результат);'
+            'КонецПроцедуры'
+        ) -join "`r`n"
+        $after = $before.Replace('= 1;', '= 2;').Replace("`r`n`r`n", "`r`n")
+        $native.objects = @($script:FormObject)
+        $native.relativePaths[$script:FormObject] = $relative
+        $native.baselineFiles[$relative] = $before
+        $native.diagnosticFiles[$relative] = $after
+        $native.compare['file|attempt-1-total'] = @()
+        $source = Join-Path $native.root "source/$relative"
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $source) | Out-Null
+        [IO.File]::WriteAllText($source, $after)
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep='prepare'; RepositoryTransferMode='review'; RepositoryTransferAsIs=$true }
+        $native.error | Should -BeNullOrEmpty
+        $record = $native.state.repositoryTransfer
+        $html = Get-Content -LiteralPath $record.totalReviewPath -Raw -Encoding UTF8
+        $full = [regex]::Match($html, '(?s)<pre class="source-code module-code">.*?</pre>').Value
+        $full | Should -Match 'Вне фрагмента'
+        $full | Should -Match 'data-kind="delete"'
+        $full | Should -Match 'data-kind="replace"'
+        [regex]::Matches($full, 'class="line changed').Count | Should -Be 3
+        $change = [regex]::Match($full, 'id="bsl-1-1-after-6" data-change="(\d+)"')
+        $change.Groups[1].Value | Should -Be '1'
+        $html | Should -Match 'href="#bsl-1-1-after-6"'
+        $html | Should -Match '<h4>Проверить</h4>'
+        $html | Should -Match 'data-view="method"'
+        $html | Should -Not -Match '<h4>Соседняя</h4>'
+        Get-Content -LiteralPath $record.totalReportPath -Raw -Encoding UTF8 | Should -Match '(?m)^\+    Результат = 2;'
+    }
+
+    It 'keeps separate anchors for added and deleted CF modules alongside a plain XML diff' {
+        & {
+            . $script:TransferHelper -ProjectRoot $TestDrive -Action help *> $null
+            $empty = Join-Path $TestDrive 'пустой файл'
+            $source = Join-Path $TestDrive 'Код модуля.bsl'
+            $form = Join-Path $TestDrive 'Форма.xml'
+            [IO.File]::WriteAllBytes($empty, @())
+            [IO.File]::WriteAllText($source, 'Возврат "<код>";', [Text.Encoding]::UTF8)
+            [IO.File]::WriteAllText($form, '<Form/>')
+            $sha = Get-RepositoryTransferFileSha $source
+            $files = @(
+                Get-RepositoryTransferFileReview -Before $empty -After $source -Relative 'ObjectModule.bsl' -EmptyFile $empty -AfterSha $sha
+                Get-RepositoryTransferFileReview -Before $source -After $empty -Relative 'ManagerModule.bsl' -EmptyFile $empty -BeforeSha $sha
+                Get-RepositoryTransferFileReview -Before $empty -After $form -Relative 'Form.xml' -EmptyFile $empty -AfterSha (Get-RepositoryTransferFileSha $form)
+            )
+            $path = Join-Path $TestDrive 'Сравнение CF.txt'
+            $htmlPath = Write-RepositoryTransferReviewHtml -Report @{ preamble = @(); path = $path } -Partition @{ selected = @(); excluded = @() } -TextPath $path -Title 'Итог' -Basis 'CF' -Supplemental @(@{ name = 'Обработка.Тест'; files = $files })
+            $html = Read-Utf8Text $htmlPath
+            [regex]::Matches($html, '<section class="bsl-module">').Count | Should -Be 2
+            $html | Should -Match 'id="bsl-1-1-after-1"'
+            $html | Should -Match 'id="bsl-1-2-before-1"'
+            $html | Should -Match 'data-kind="insert"'
+            $html | Should -Match 'data-kind="delete"'
+            $html | Should -Match '<pre>Form.xml'
+            $html | Should -Match '&lt;Form/&gt;'
+            $html | Should -Match '&lt;код&gt;'
+            $html | Should -Not -Match '<код>'
+        }
     }
 
     It 'stops before database update if a quiet candidate still has its baseline content after partial load' {
