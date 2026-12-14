@@ -27,18 +27,19 @@ Do not run a separate base update first. `/deploy-and-test` and `verify-dev-bran
 
 ### Intermediate BSL iteration
 
-Use `/itl-check -Fast` only for an explicitly requested intermediate run.
-Pass `-Fast` to the same compact `check-dev-branch` command. Keep the approved
-change plan and normal test settings. This permits unverified code in the
-branch database. Never use it to deliver, finish, repair, refresh or prepare
-a working base.
+Choose `/itl-check -Fast` without prompting when an executable test of BSL
+on the isolated file branch is needed to decide the next edit. Append
+`-Fast` to the same compact `check-dev-branch` command. Keep the approved
+plan and normal test settings. This can apply invalid code. If implementation
+is complete, go straight to ordinary unfiltered `/itl-check`. Never insert
+a preliminary run before it. Direct ordinary requests, repair, delivery,
+refresh and production preparation stay on their original paths.
 
-Only the isolated local file copy of a ready configuration branch can use
-this path. One existing non-global common module of at most 256 KiB may
-change routine bodies with unchanged headers and directives. The optional
-compiler uses the known Windows OneScript 1.9.4.16 build under Program Files
-in compile-only mode. Missing or unsupported input keeps native checks.
-There is no installer. A successful local analysis can miss 1C errors.
+The helper assesses the whole partial load. Existing common, form, object,
+manager and record-set modules can change together with supported display
+values. Only an intermediate load can use local structural checks on BSL
+that the optional compiler does not support. These checks do not prove
+native success. Ineligible changes keep native verification.
 
 A deferred check appears as `partial`. The updated branch may run selected
 tests but cannot be accepted, exported or closed, even with a warning

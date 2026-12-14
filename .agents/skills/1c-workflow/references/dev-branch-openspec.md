@@ -71,7 +71,7 @@ For a change of an end-to-end user path, make the first observable slice its min
 
 ### 5. Executable milestone or final check
 
-An intermediate `/itl-check` runs only at a milestone where the actual 1C load or behavior decides whether the chosen implementation can continue or must be redone. After the last verification-relevant edit the final `/itl-check` is mandatory (skill-based clients such as Codex use `$itl-check`; `/itl` shows the exact command name).
+Run an intermediate check only when its result decides whether implementation can continue or must be redone. Choose `/itl-check -Fast` for such a BSL iteration on the isolated file branch, following `verification-result.md`. A direct ordinary request remains ordinary. After the last verification-relevant edit the final `/itl-check` is mandatory (skill-based clients such as Codex use `$itl-check`; `/itl` shows the exact command name).
 
 An ordinary unfiltered `/itl-check` without `VanessaFeaturePath` and `VanessaFilterTags` assesses all applicable obligations on the exact final fingerprint. The helper loads the changed configuration and runs only the missing permitted checks; fresh sufficient proof is reused. Verification-relevant edits after the check make the dependent proof stale and require a new assessment. Do not run `/deploy-and-test` afterwards to repeat the same already confirmed cycle.
 

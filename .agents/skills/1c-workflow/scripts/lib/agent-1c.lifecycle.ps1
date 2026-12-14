@@ -2264,7 +2264,7 @@ function Test-ItlPreviewTarget {
 }
 
 function Test-ItlPreviewLoad {
-    param([object]$State,[object]$EditableLoad,[string]$InfoBasePath,[string]$InfoBaseKind)
+    param([object]$State,[object]$EditableLoad,[string]$InfoBasePath,[string]$InfoBaseKind,[hashtable]$Analysis)
     try {
         if (-not (Test-ItlIntermediateCheck) -or -not (Test-ItlPreviewTarget $State) -or
             $InfoBaseKind -cne 'file' -or $InfoBasePath -cne $State.devBranchInfoBasePath -or
@@ -2284,7 +2284,7 @@ function Test-ItlPreviewLoad {
         $tree = $State.lastConfigDesignerTreeObjectId
         if ($tree -cnotmatch '^(?:[a-f0-9]{40}|[a-f0-9]{64})$' -or
             (Get-ConfigTreeDigest -ObjectId $tree -RepoPath $a[1]).fingerprint -cne $old.sourceFingerprint) { return $false }
-        return Test-ItlEquivalentLoadDelta -PreviousTree $tree -CurrentTree $EditableLoad.treeObjectId -SourceRoot $a[1] -ListFile $a[3] -Preview
+        return Test-ItlEquivalentLoadDelta -PreviousTree $tree -CurrentTree $EditableLoad.treeObjectId -SourceRoot $a[1] -ListFile $a[3] -Preview -Analysis $Analysis
     } catch { Write-Verbose 'Intermediate analysis unavailable, using native checks.'; return $false }
 }
 
@@ -2398,14 +2398,15 @@ function Invoke-DesignerGate6CheckLadder {
                 Write-Host 'CheckModules: reused verified native compilation for an equivalent partial load.'
                 continue
             }
+            $analysis = @{structureOnly=0;oneScript=0}
             if ((Test-ItlIntermediateCheck) -and ($step.args -join '|') -ceq ((@('/CheckModules') + @(Get-PlatformCheckRuntimeModes)) -join '|') -and
-                (Test-ItlPreviewLoad -State $CompilationState -EditableLoad $EditableLoad -InfoBasePath $InfoBasePath -InfoBaseKind $InfoBaseKind)) {
-                Write-Host 'CheckModules: deferred for this intermediate load. Run /itl-check without -Fast to qualify the applied source.'
+                (Test-ItlPreviewLoad -Analysis $analysis -State $CompilationState -EditableLoad $EditableLoad -InfoBasePath $InfoBasePath -InfoBaseKind $InfoBaseKind)) {
+                Write-Host "CheckModules: deferred for this intermediate load. Structure only: $($analysis.structureOnly), OneScript: $($analysis.oneScript). Run /itl-check without -Fast to qualify the applied source."
                 return [pscustomobject]@{
                     schemaVersion=1; checkProfile='intermediate'; sourceFingerprint=$SourceFingerprint
                     infoBaseKind=$InfoBaseKind; infoBasePath=$InfoBasePath; extensionName=''; cleanPassed=$false
                     editableLoad=$EditableLoad; runtimeModes=@($modes); validationPurpose=$ValidationPurpose
-                    steps=@([pscustomobject]@{step='modules';status='deferred';nativePassed=$false;skipped=$true;diagnosticOnly=$true})
+                    steps=@([pscustomobject]@{step='modules';status='deferred';localAnalysis=$analysis;nativePassed=$false;skipped=$true;diagnosticOnly=$true})
                 }
             }
         }

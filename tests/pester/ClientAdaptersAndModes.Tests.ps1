@@ -934,6 +934,10 @@
                     $skillText | Should -Match 'ITL_EXPLICIT_ROUTINE_CONTRACT: self-contained-v2'
                 }
             }
+            $check = [string]$devFiles['.agents/skills/itl-check/SKILL.md']
+            $check | Should -Match '\x60-Fast\x60'
+            $check | Should -Match '(?m)-Action check-dev-branch\r?$'
+            $check | Should -Not -Match '(?m)-Action check-dev-branch[^\r\n]*-Fast'
             @($devFiles.Keys) | Should -Not -Contain ".agents/skills/itl-new-config-branch/SKILL.md"
         } finally {
             Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
