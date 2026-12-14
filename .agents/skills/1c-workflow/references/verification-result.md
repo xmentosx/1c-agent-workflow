@@ -347,6 +347,8 @@ Execute `apply`. At `smoke-skipped` continue directly to commit. At `applied` st
 
 Run `commit -RepositoryTransferComment "<issue>: <title>"` (without an issue, use a short task description), then `update-master`. Use the Mantis issue from task context or branch parameters. Never infer it from the branch name. The transfer authorizes one `execute_write` with one `operation_id`. List completed items, disclose skipped or failed checks, and set «Решено» only when all items are done. Run `complete -RepositoryTransferMantis done|partial|failed`, or `complete -RepositoryTransferMantis skipped` without an issue.
 
+When a transfer includes the configuration root, `commit` verifies that the connected infobase can receive the repository version. If it reports a created version with an unfinished receive, preserve the version and locks, resolve the reported source problem, and repeat `commit` to reconcile that version. Continue with `update-master` once the stage is `committed`.
+
 ## Production preparation
 
 Use `-ResultPurpose production` only when the human explicitly requests preparation
