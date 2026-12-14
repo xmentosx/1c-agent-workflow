@@ -221,8 +221,14 @@ an unknown answer stops before editable mutation with
 `GATE6_ROLLBACK_POINT_FAILED`. When the enclosing
 extension-init or Release operation already owns a pending snapshot for this
 exact target, the checked load uses it without changing its completion policy.
-For every editable source load, the ITL owner runs Designer `/CheckModules`
-and extension applicability when loading an extension, before `/UpdateDBCfg`.
+Before `/UpdateDBCfg`, ITL requires Designer `/CheckModules` evidence and,
+for an extension, fresh applicability. A partial development load of the
+same main configuration may carry the prior verified module verdict when
+the complete delta changes only supported ordinary comments, spacing or
+existing presentation text and dimensions. ITL still loads and applies
+the exact files, normalizes the database and assesses tests. The receipt
+and report identify reuse. Missing evidence, unknown changes, full loads,
+fallback, extensions and explicit production loads retain native checks.
 Each selected generic check requires zero process exit, fresh numeric
 `/DumpResult=0` and a UTF-8 `/Out` without remaining errors or warnings;
 the existing project-test and immutable vendor contracts below remain separate.

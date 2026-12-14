@@ -164,6 +164,98 @@ Describe 'Checked load continuation with development and production cadence' {
 
     AfterEach {$script:OneCNativeOperationJournal=$null;$script:VerificationEvidencePath=''}
 
+    It 'requires exact list membership, source bytes and a complete immutable tree delta' {
+        $f=$script:continuationFixture
+        $list=Join-Path $f.root 'Список загрузки.txt'
+        $other='CommonModules/Прежний/Ext/Module.bsl'
+        $old=$f.current
+        $plain=[IO.File]::ReadAllText((Join-Path $f.sourceRoot $f.module))
+        Write-ContinuationSource $f.root $f.module ($plain+[Environment]::NewLine+'// Текст')
+        $now=Get-ConfigSourceFingerprint -ExportPath 'src/cf'
+        $argsPair=@{PreviousTree=$old.treeObjectId;CurrentTree=$now.treeObjectId;SourceRoot=$f.sourceRoot;ListFile=$list}
+        $encoding=[Text.UTF8Encoding]::new($true)
+        [IO.File]::WriteAllLines($list,[string[]]@($f.module),$encoding)
+        Test-ItlEquivalentLoadDelta @argsPair | Should -BeTrue
+        [IO.File]::WriteAllLines($list,[string[]]@($other),$encoding)
+        Test-ItlEquivalentLoadDelta @argsPair | Should -BeFalse
+        [IO.File]::WriteAllLines($list,[string[]]@($f.module,$f.module),$encoding)
+        Test-ItlEquivalentLoadDelta @argsPair | Should -BeFalse
+        [IO.File]::WriteAllLines($list,[string[]]@($f.module.ToLowerInvariant()),$encoding)
+        Test-ItlEquivalentLoadDelta @argsPair | Should -BeFalse
+        [IO.File]::WriteAllLines($list,[string[]]@($f.module),$encoding)
+        Write-ContinuationSource $f.root $other 'Процедура Новая() КонецПроцедуры'
+        $both=Get-ConfigSourceFingerprint -ExportPath 'src/cf'
+        $argsPair.CurrentTree=$both.treeObjectId
+        Test-ItlEquivalentLoadDelta @argsPair | Should -BeFalse
+        Write-ContinuationSource $f.root $f.module ($plain.Replace('Возврат 2','Возврат 4'))
+        $argsPair.CurrentTree=$now.treeObjectId
+        Test-ItlEquivalentLoadDelta @argsPair | Should -BeFalse
+    }
+
+    It 'requires exact prior loaded evidence and complete delta for <Case>' -ForEach @(
+        @{Case='comment';Eligible=$true},@{Case='format';Eligible=$true},@{Case='literal';Eligible=$false},
+        @{Case='mixed';Eligible=$false},@{Case='missing-log';Eligible=$false},@{Case='foreign-tree';Eligible=$false},
+        @{Case='forced';Eligible=$false},@{Case='apply-error';Eligible=$true},@{Case='partial-retry';Eligible=$false}
+    ) {
+        $f=$script:continuationFixture
+        $script:Action='check-dev-branch'
+        function Get-PlatformPath { (Get-Process -Id $PID).Path }
+        $first=Load-ConfigFromFiles -InfoBasePath $f.infoBase -InfoBaseKind file -State (Read-DevBranchStateFile $f.statePath) -ExportPath 'src/cf' -Mode Full
+        $runId=[guid]::NewGuid().ToString('N')
+        $runPath=Join-Path $f.root ".agent-1c/runs/auto-update/$runId.result.json"
+        Write-ContinuationJson $runPath @{schemaVersion=2;status='passed';updateResult='НеТребуется';runId=$runId}
+        $updates=New-LoadStateUpdates -LoadResult $first
+        $updates.enterpriseNormalizationProofVersion=1
+        $updates.enterpriseNormalizationStatus='passed'
+        $updates.lastEnterpriseAutoUpdateResultPath=$runPath
+        $first.enterpriseInvoked=$true
+        Update-DevBranchState -State (Read-DevBranchStateFile $f.statePath) -Updates $updates
+        $initial=Confirm-DevBranchProductionPreparation -State (Read-DevBranchStateFile $f.statePath) -LoadResult $first -ContentKind configuration -ExportPath 'src/cf'
+        $initial.status | Should -BeExactly 'not-required-development'
+        $bound=Read-DevBranchStateFile $f.statePath
+        $bound.lastGate6Evidence.compilationBinding | Should -Match '^[a-f0-9]{64}$'
+        $native=$first.gate6Evidence.steps[0]
+        $source=Join-Path $f.sourceRoot $f.module
+        $before=[IO.File]::ReadAllText($source)
+        $after=$before+[Environment]::NewLine+'// Новый комментарий'
+        $mode='Auto'
+        switch($Case){
+            'format' { $after=$before.Replace('Возврат 2','Возврат    2') }
+            'literal' { $after=$before.Replace('Возврат 2','Возврат 3') }
+            'mixed' { Write-ContinuationSource $f.root 'CommonModules/Прежний/Ext/Module.bsl' 'Функция Значение() Возврат 3; КонецФункции' }
+            'missing-log' { Remove-Item -LiteralPath $native.logPath -Force }
+            'foreign-tree' { $bound.lastConfigDesignerTreeObjectId=$f.previous.treeObjectId }
+            'forced' { $mode='Full' }
+            'apply-error' { $f.fault='apply failure' }
+            'partial-retry' { $f.fault='partial native failure' }
+        }
+        Write-ContinuationSource $f.root $f.module $after
+        $start=$f.calls.Count
+        $loadArgs=@{InfoBasePath=$f.infoBase;InfoBaseKind='file';State=$bound;ExportPath='src/cf';Mode=$mode}
+        if($Case -eq 'apply-error'){
+            {Load-ConfigFromFiles @loadArgs} | Should -Throw
+            @($f.calls|Select-Object -Skip $start|ForEach-Object {$_.arguments[0]}) | Should -Be @('/LoadConfigFromFiles','/UpdateDBCfg','/RollbackCfg')
+            return
+        }
+        $result=Load-ConfigFromFiles @loadArgs
+        $commands=@($f.calls|Select-Object -Skip $start|ForEach-Object {$_.arguments[0]})
+        $commands | Should -Contain '/LoadConfigFromFiles'
+        $commands[-1] | Should -BeExactly '/UpdateDBCfg'
+        $result.sourceFingerprint | Should -Not -BeExactly $first.sourceFingerprint
+        $step=$result.gate6Evidence.steps[0]
+        if($Eligible){
+            $commands | Should -Not -Contain '/CheckModules'
+            $step.logSha256 | Should -BeExactly $native.logSha256
+            $step.equivalentLoad.nativeFingerprint | Should -BeExactly $first.sourceFingerprint
+            $step.equivalentLoad.previousReceiptSha256 | Should -BeExactly $first.gate6Evidence.evidenceSha256
+            $result.gate6Evidence.editableLoad.treeObjectId | Should -BeExactly $result.sourceTreeObjectId
+            $result.gate6Evidence.cleanPassed | Should -BeFalse
+        }else{
+            $commands | Should -Contain '/CheckModules'
+            $step.PSObject.Properties['equivalentLoad'] | Should -BeNullOrEmpty
+        }
+    }
+
     It 'retains full findings and the exact legacy refusal through rollback and original owner continuation (native <NativeCode>)' -ForEach @(
         @{NativeCode=101},@{NativeCode=0}
     ) {
@@ -506,5 +598,63 @@ Describe 'Checked load continuation with development and production cadence' {
         $failure.Exception.Message | Should -Match 'GATE6_CHECK_FAILED: step=configuration'
         @($f.calls|ForEach-Object{$_.arguments[0]}) | Should -Not -Contain '/UpdateDBCfg'
         @($f.calls|ForEach-Object{$_.arguments[0]})[0] | Should -Be '/LoadConfigFromFiles'
+    }
+}
+
+Describe 'Equivalence of native module inputs' {
+    BeforeAll {
+        . $helperPath -ProjectRoot $repoRoot -Action help *> $null
+        function Test-Pair([string]$Old,[string]$New,[string]$Path='CommonModules/Пример/Ext/Module.bsl') {
+            Test-ItlEquivalentModuleFile -Path $Path -Before ([Text.Encoding]::UTF8.GetBytes($Old)) -After ([Text.Encoding]::UTF8.GetBytes($New))
+        }
+    }
+
+    It 'accepts plain comments, safe horizontal whitespace and blank lines' {
+        Test-Pair 'Вернуть   = 1; // Просто пояснение' ("// Комментарий`r`n`tВернуть = 1;`r`n`r`n") | Should -BeTrue
+        Test-Pair 'Сообщить("https://пример.рф");' '  Сообщить("https://пример.рф"); // ссылка' | Should -BeTrue
+        Test-Pair 'Сумма = 1 / 2;' 'Сумма = 1 / 2; // дробь' | Should -BeTrue
+    }
+    It 'keeps compiler-significant input for <Case>' -ForEach @(
+        @{Case='escaped quote';Old='С = "А""//  Б";';New='С = "А""// Б";'}
+        @{Case='multiline';Old="С = `"А`n|// Б`";";New="С = `"А`n|// В`";"}
+        @{Case='number';Old='З = 1;';New='З = 2; // old'}
+        @{Case='separator';Old='А Б';New='АБ'}
+        @{Case='directive';Old='#Если Сервер Тогда';New='#Если Клиент Тогда'}
+        @{Case='annotation';Old='&НаСервере';New='&НаКлиенте'}
+        @{Case='disabled diagnostic';Old='// BSLLS:Off';New='// BSLLS:On'}
+        @{Case='special comment';Old='// Описание';New='// @strict-types'}
+        @{Case='date literal';Old="А = '20240101';";New="А = '20240201';"}
+        @{Case='invisible BOM';Old='Код';New=([char]0xFEFF+'Код')}
+        @{Case='add call';Old='// Функция();';New='Функция();'}
+        @{Case='physical line';Old="А`nБ";New="А Б"}
+    ) {
+        Test-Pair $Old $New | Should -BeFalse
+    }
+    It 'never treats malformed text or an arbitrary BSL path as equivalent' {
+        { Test-Pair 'Код' 'Строка = "незавершенная' } | Should -Throw
+        { Test-ItlEquivalentModuleFile -Path 'Ext/SessionModule.bsl' -Before ([byte[]]@(255,254)) -After ([byte[]]@(48)) } | Should -Throw
+        Test-Pair 'А' '  А' 'unowned/Module.bsl' | Should -BeFalse
+    }
+    It 'compares only existing values under actual form controls' {
+        $path='DataProcessors/Пример/Forms/Форма/Ext/Form.xml'
+        $form='<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" xmlns:v8="http://v8.1c.ru/8.1/data/core"><ChildItems><InputField name="Поле" id="1"><Width>10</Width><Title><v8:item><v8:lang>ru</v8:lang><v8:content>Сумма</v8:content></v8:item></Title><DataPath>Объект.Поле</DataPath><Events><Event name="OnChange">Изменение</Event></Events></InputField></ChildItems></Form>'
+        $visual=$form.Replace('Сумма','Значение').Replace('>10<','>20<')
+        Test-Pair $form $visual $path | Should -BeTrue
+        foreach ($other in @($visual.Replace('>ru<','>en<'),$visual.Replace('name="Поле"','name="Другое"'),
+            $visual.Replace('Изменение','Новое'),$visual.Replace('Объект.Поле','Объект.Иное'),
+            $visual.Replace('id="1"','id="2"'),$visual.Replace('<Width>20</Width>',''),$visual.Replace('>20<','>X<'))) {
+            Test-Pair $form $other $path | Should -BeFalse
+        }
+        Test-Pair $form $visual 'Other/Пример/Forms/Форма/Ext/Form.xml' | Should -BeFalse
+        { Test-Pair $form ('<!DOCTYPE Form>'+$visual) $path } | Should -Throw
+    }
+    It 'permits only localized synonym text for a known object, never a new name or object identifier' {
+        $path='Catalogs/Товары.xml'
+        $xml='<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:v8="http://v8.1c.ru/8.1/data/core"><Catalog uuid="old"><Properties><Name>Товары</Name><Synonym><v8:item><v8:lang>ru</v8:lang><v8:content>Цены</v8:content></v8:item></Synonym></Properties></Catalog></MetaDataObject>'
+        $title=$xml.Replace('Цены','Список цен')
+        Test-Pair $xml $title $path | Should -BeTrue
+        Test-Pair $xml ($title.Replace('Товары','Номенклатура')) $path | Should -BeFalse
+        Test-Pair $xml ($title.Replace('old','new')) $path | Should -BeFalse
+        Test-Pair $xml $title 'Configuration.xml' | Should -BeFalse
     }
 }
