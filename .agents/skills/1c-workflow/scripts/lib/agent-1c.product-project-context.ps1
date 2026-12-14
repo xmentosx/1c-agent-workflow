@@ -353,7 +353,12 @@ function New-ItlProductProjectPreview {
                 $explicit=$name -in @($overrides[$key])
                 $unownedCollision=$entries.Contains($name) -and $name -notin $owned -and $name -in @($request.endpoints|ForEach-Object {ConvertTo-ItlClientMcpKey $_.name $request.client})
                 if ($isReference -and $name -in @($plannedRequest.endpoints | ForEach-Object name)) { $unownedCollision = $false }
-                if($current -ceq $desired -and -not $explicit -and -not $unownedCollision){continue}
+                $pointerChanged=$false
+                if ($request.owner -eq 'itl-code-mode' -and $name -ceq 'itl') {
+                    $existingPointer=Get-ItlCatalogField (Get-ItlCatalogField $ownerState 'codeMode') $key
+                    $pointerChanged=(Get-ItlCatalogHash $existingPointer) -cne (Get-ItlCatalogHash $request.codeMode)
+                }
+                if($current -ceq $desired -and -not $pointerChanged -and -not $explicit -and -not $unownedCollision){continue}
                 # The owner write receipt separates ITL's own writes from user edits.
                 # A managed writer outside this apply (facade or MCP refresh) can
                 # move an owned entry past the applied proof; that is not a local edit.
@@ -371,6 +376,10 @@ function New-ItlProductProjectPreview {
     # Private plans contain native entries; the user-facing projection below
     # intentionally contains no headers, env values or other private fields.
     $settingsIntent = @{settings=$Context.settingsHash;clients=@($Clients|Sort-Object -Unique);roleOverrides=$Context.nativeRoleOverrides;endpoints=@($endpointSet.allEndpoints|ForEach-Object {@{name=(Get-Vibecoding1cMcpEndpointClientName $_);url=$_.url;timeout=(Get-ItlCatalogField $_ 'toolTimeoutSeconds' 300)}})}
+    $gatewayIntents=@($requests | Where-Object { $_.owner -eq 'itl-code-mode' } | ForEach-Object {
+        @{client=$_.client;pointer=(Get-ItlCatalogHash $_.codeMode)}
+    })
+    if ($gatewayIntents.Count) { $settingsIntent['gateway']=$gatewayIntents }
     $references = Get-ItlCatalogField $endpointSet 'referenceIntents' @()
     if ($references.Count) {
         $settingsIntent['references'] = @($references | ForEach-Object { @{name=$_.name;url=$_.url} })
@@ -754,7 +763,11 @@ function Get-ItlProductProjectNoOpInputs {
     } finally { Write-ItlWorkflowMcpStepMarker 'fingerprint-inputs' -End }
     $invocation=[ordered]@{}
     foreach($name in @('McpScope','McpServerId','McpProvider','McpConfigId','McpHostId','McpLocalScope','AgentTarget')){$variable=Get-Variable $name -ErrorAction SilentlyContinue;$invocation[$name]=if($variable){$variable.Value}else{$null}}
-    foreach($entry in [Environment]::GetEnvironmentVariables('Process').GetEnumerator()){if([string]$entry.Key -like 'VIBECODING1C_MCP_*'){$invocation[[string]$entry.Key]=[string]$entry.Value}}
+    $gatewayProof=@(Get-ItlCatalogKeys $Proof | Where-Object { $_ -like '*/itl-code-mode' }).Count
+    foreach($entry in [Environment]::GetEnvironmentVariables('Process').GetEnumerator()){
+        $key=[string]$entry.Key
+        if($key -like 'VIBECODING1C_MCP_*' -or ($gatewayProof -and $key -match '^(AGENT_1C_)?TOOL_')){$invocation[$key]=[string]$entry.Value}
+    }
     $dependencyState = $files[$dependencyPath]
     if ($dependencyState -like 'file:*') {
         $dependencyLock = ConvertTo-Agent1cHashtable (Read-Utf8Text -Path $dependencyPath | ConvertFrom-Json -ErrorAction Stop)

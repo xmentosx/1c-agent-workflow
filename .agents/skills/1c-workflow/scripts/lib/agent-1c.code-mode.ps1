@@ -8,7 +8,8 @@ function New-ItlCodeModeSelection {
         [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Grants,
         [object[]]$SharedEndpoints = @(),
         [object]$OwnerSelection = $null,
-        [string[]]$DisabledKeys = @()
+        [string[]]$DisabledKeys = @(),
+        [object]$ReferencePlan = $null
     )
     if ($Composition.format -ne 1) { throw 'ITL_COMPOSITION_VERSION: refresh the project export.' }
     $targets = [ordered]@{}
@@ -64,6 +65,13 @@ function New-ItlCodeModeSelection {
             if (!$allowReferences) { continue }
             $intent = $references[$lookup]
             if ($intent) {
+                if ($ReferencePlan) {
+                    $record=Register-ItlCodeModeReference $ReferencePlan $intent
+                    if (!$record.enabled) { continue }
+                }
+                $policyKey='TOOL_'+$intent.serverId.ToUpperInvariant()
+                $policy=Get-ItlCatalogField $grant 'policy'
+                if ((Get-ItlCatalogField $policy $policyKey) -eq 'off' -or (Get-EnvValue -Name $policyKey -Default '') -eq 'off') { continue }
                 $server=@{id=$intent.serverId;scope='project'}
                 $alias=Get-Vibecoding1cMcpAiRules1cClientName $intent.serverId
                 if ($intent.name -in $DisabledKeys -or $alias -in $DisabledKeys -or $intent.serverId -in $DisabledKeys -or
@@ -112,7 +120,9 @@ function New-ItlCodeModeSelection {
             }
         }
         $id = [string](Get-ItlCatalogField $intent 'configId')
-        $sources += [ordered]@{family=$family;target=$key;domain=$grant.domain;provider=('p-'+(Get-ItlCatalogHash @($key,$grant.sourceId)).Substring(0,24))
+        $provider='p-'+(Get-ItlCatalogHash @($key,$grant.sourceId)).Substring(0,24)
+        if ($ReferencePlan -and $key -clike 'reference/*') { $record.provider=$provider }
+        $sources += [ordered]@{family=$family;target=$key;domain=$grant.domain;provider=$provider
             hostId=$intent.hostId;configId=$id;endpoint=@{id=$family;hostId=$intent.hostId;configId=$id;url=$intent.url};source=$source
             intersect=(Get-ItlCatalogField $grant 'intersect' $false);policy=(Get-ItlCatalogField $grant 'policy' @{});read=(Get-ItlCatalogField $grant 'read' @());write=(Get-ItlCatalogField $grant 'write' @())}
     }
@@ -133,12 +143,21 @@ function Install-ItlCodeModeArtifact {
     $dir = Join-Path $script:ProjectRoot ('.agent-1c/mcp/code-mode/' + $pin.sha256)
     $path = Join-Path $dir $pin.assetName
     if (!(Test-Path -LiteralPath $path -PathType Leaf)) {
-        if (!$SourcePath -or !(Test-Path -LiteralPath $SourcePath -PathType Leaf) -or
-            (Get-FileHash -LiteralPath $SourcePath).Hash -ine $pin.sha256) {
-            throw 'ITL_CODE_MODE_BUILD: supply the exact pinned local build through ITL_CODE_MODE_SOURCE_BUILD_EXE and repeat preparation.'
+        if ($SourcePath) {
+            if (!(Test-Path -LiteralPath $SourcePath -PathType Leaf) -or (Get-FileHash -LiteralPath $SourcePath).Hash -ine $pin.sha256) {
+                throw 'ITL_CODE_MODE_BUILD: supply the exact pinned local build through ITL_CODE_MODE_SOURCE_BUILD_EXE and repeat preparation.'
+            }
+            [void][IO.Directory]::CreateDirectory($dir)
+            [IO.File]::Copy($SourcePath,$path,$false)
+        } else {
+            $tag=Get-ItlCatalogField $pin 'releaseTag'
+            $url=Get-ItlCatalogField $pin 'url'
+            if (!$tag -or $tag -cne "itl-code-mode-v$($pin.version)" -or $pin.version -cnotmatch '^[0-9]+[.][0-9]+[.][0-9]+$' -or
+                $url -cne "https://github.com/xmentosx/1c-agent-workflow/releases/download/$tag/$($pin.assetName)") {
+                throw 'ITL_CODE_MODE_BUILD: restore the verified release pin or provide the exact local candidate via ITL_CODE_MODE_SOURCE_BUILD_EXE.'
+            }
+            [void](Invoke-ItlImmutableFileAcquire -Source $url -DestinationPath $path -ExpectedSha256 $pin.sha256 -Label 'ITL Code Mode')
         }
-        [void][IO.Directory]::CreateDirectory($dir)
-        [IO.File]::Copy($SourcePath,$path,$false)
     }
     if ((Get-FileHash -LiteralPath $path).Hash -ine $pin.sha256) { throw 'ITL_CODE_MODE_HASH: restore the pinned executable before sync.' }
     $result=Invoke-ItlNativeProcessCapture -FilePath $path -Arguments @('--version') -TimeoutSeconds 10
@@ -161,9 +180,17 @@ function New-ItlCodeModeClientRequest {
     if (Get-ItlCatalogField $Selection 'local') { $prepare+=@('--local-schemas') }
     $result = Invoke-ItlNativeProcessCapture -FilePath $Artifact.path -Arguments $prepare -TimeoutSeconds 300
     if ($result.exitCode -or !$result.stdout) { throw "ITL_CODE_MODE_DISCOVERY: previous selection retained. Reconcile the approved source and retry. $($result.stderr.Trim())" }
-    $sha = Get-StringSha256 $result.stdout
+    New-ItlCodeModePreparedRequest $Artifact $Client $result.stdout
+}
+
+function New-ItlCodeModePreparedRequest {
+    param([object]$Artifact,[string]$Client,[string]$Content)
+    $statePath=Get-ItlManagedMcpStatePath
+    $dir=Join-Path (Split-Path -Parent $statePath) 'code-mode'
+    $common=@('--binary-sha256',$Artifact.sha256)
+    $sha = Get-StringSha256 $Content
     $catalog = Join-Path $dir ($sha+'.json')
-    if (!(Test-Path -LiteralPath $catalog)) { Write-Utf8TextAtomic -Path $catalog -Value $result.stdout }
+    if (!(Test-Path -LiteralPath $catalog)) { Write-Utf8TextAtomic -Path $catalog -Value $Content }
     $map = Invoke-ItlNativeProcessCapture -FilePath $Artifact.path -Arguments ($common+@('--catalog',$catalog,'--sha256',$sha,'--map')) -TimeoutSeconds 15
     if ($map.exitCode -or !$map.stdout) { throw 'ITL_CODE_MODE_MAP: no usable verified map. Inspect grants and sync again.' }
     $pointer = [ordered]@{sha256=$sha;binarySha256=$Artifact.sha256;rulesCommit=$Artifact.rulesCommit;startup=($Client -eq 'codex');memory=($map.stdout -match '(?m)^memory ');map=$map.stdout.TrimEnd()}
@@ -178,15 +205,24 @@ function Get-ItlCodeModeProjectSelection {
     param([object]$Project,[object]$Snapshot,[object]$AppliedContext,[object]$OwnerSelection,
         [AllowEmptyCollection()][object[]]$Grants,[object[]]$SharedEndpoints=@(),
         [object[]]$Auxiliary=@(),[object[]]$Environments=@(),[string]$SourcePath='',
-        [string]$Selected='',[string[]]$DisabledKeys=@(),[object]$AutomaticContracts=$null,[string]$Client='')
+        [string]$Selected='',[string[]]$DisabledKeys=@(),[object]$AutomaticContracts=$null,[string]$Client='',[object]$ReferencePlan=$null)
     if (!(Test-Path -LiteralPath 'Function:\Get-ItlProjectComposition')) { . (Join-Path $PSScriptRoot 'agent-1c.project-composition.ps1') }
     $composition=Get-ItlProjectComposition -Project $Project -Auxiliary $Auxiliary -Environments $Environments -SourcePath $SourcePath -Selected $Selected
     $contexts=@{}
     foreach ($component in $composition.components) {
         if ($component.catalogMode -eq 'local') { continue }
+        if (Get-ItlCatalogField $Snapshot 'localOnly' $false) {
+            throw 'ITL_COMPONENT_CONTEXT: use sync-client-mcp to resolve explicitly registered components before first use.'
+        }
         $binding=$component.productProject
-        if ($AppliedContext -and $binding.projectId -ceq $AppliedContext.projectId -and
-            [string](Get-ItlCatalogField $binding 'profileId') -ceq [string](Get-ItlCatalogField $AppliedContext 'profileId')) {
+        $profileId=Get-ItlCatalogField $binding 'profileId'
+        $useApplied=$AppliedContext -and $binding.projectId -ceq $AppliedContext.projectId -and
+            $binding.productId -ceq $AppliedContext.productId -and
+            (!$profileId -or $profileId -ceq (Get-ItlCatalogField $AppliedContext 'profileId'))
+        if ($AppliedContext -and !(Get-ItlCatalogField $Project 'components') -and !$useApplied) {
+            throw 'ITL_COMPONENT_CONTEXT: refresh the tracked binding before using a different project or profile.'
+        }
+        if ($useApplied) {
             $contexts[$component.id]=$AppliedContext
         } else {
             $contexts[$component.id]=Resolve-ItlProductProjectRuntimeContext -Snapshot $Snapshot -Binding $binding -ProductVersion $component.version
@@ -197,7 +233,7 @@ function Get-ItlCodeModeProjectSelection {
         $allowed=@($Grants | Where-Object {$_.target -eq 'shared/project'} | ForEach-Object {$_.sourceId})
         $SharedEndpoints=@($SharedEndpoints | Where-Object {$_.id -in $allowed})
     }
-    New-ItlCodeModeSelection -Composition $composition -Snapshot $Snapshot -Contexts $contexts -Grants $Grants -OwnerSelection $OwnerSelection -SharedEndpoints $SharedEndpoints -DisabledKeys $DisabledKeys
+    return New-ItlCodeModeSelection -Composition $composition -Snapshot $Snapshot -Contexts $contexts -Grants $Grants -OwnerSelection $OwnerSelection -SharedEndpoints $SharedEndpoints -DisabledKeys $DisabledKeys -ReferencePlan $ReferencePlan
 }
 
 # One transition for all managed owners. Retire only endpoints explicitly
@@ -226,7 +262,8 @@ function New-ItlCodeModeTransition {
             }
         }
         foreach ($name in @(Get-ItlManagedMcpOwnerKeys -Client $client -Owner $previous.owner)) {
-            if (!$ownedNames.ContainsKey($name) -or !$entries.Contains($name)) {
+            $retiredReference=$name -cmatch '^itl-ref-[a-z0-9._-]+-(?:code|graph)-[a-f0-9]{12}$' -and $previous.owner -eq 'vibecoding1c'
+            if ((!$retiredReference -and !$ownedNames.ContainsKey($name)) -or !$entries.Contains($name)) {
                 throw "ITL_CODE_MODE_OWNER: reconcile missing or overridden '$name' with its current owner before transition."
             }
         }
@@ -291,7 +328,15 @@ function Add-ItlCodeModeLocalBindings {
                 }
                 'ui-tools' {
                     $family=$name
-                    if ($family -ceq 'agent-browser') { $session=$endpoint.env.AGENT_BROWSER_SESSION }
+                    if ($family -ceq 'agent-browser') {
+                        if ($command -ine (Get-ItlAgentBrowserExecutablePath -Pin $Dependencies.agentBrowser) -or
+                            $endpoint.env.AGENT_BROWSER_SESSION -cne (Get-ItlWorktreeBrowserSession) -or
+                            !(Test-ItlAgentBrowserReady -Pin $Dependencies.agentBrowser -StaticOnly)) {
+                            throw 'ITL_AGENT_BROWSER: reconcile the selected version and worktree session with the UI owner before retrying.'
+                        }
+                        $session=$endpoint.env.AGENT_BROWSER_SESSION
+                        $command=Resolve-ItlAgentBrowserBinary $command
+                    }
                 }
             }
             if ($target -ceq 'shared/project' -and !@($Selection.targets|Where-Object {$_.kind -eq 'shared' -and $_.id -eq 'project'}).Count) {
@@ -318,6 +363,12 @@ function Get-ItlCodeModeClientPlans {
     param([object]$Dependencies,[object[]]$Requests,[object]$EndpointSet,[object]$Snapshot,
         [object]$Context,[object]$OwnerSelection,[object]$Project,[object[]]$Auxiliary=@())
     if (!(Test-Path -LiteralPath 'Function:\Get-ItlProjectComposition')) { . (Join-Path $PSScriptRoot 'agent-1c.project-composition.ps1') }
+    foreach ($role in @(Get-ItlCatalogKeys (Get-ItlCatalogField $EndpointSet 'roleOverrides'))) {
+        $entry=Get-ItlCatalogField $EndpointSet.roleOverrides $role
+        if ((Get-ItlCatalogField $entry 'provenance') -ceq 'local-selection') {
+            throw "ITL_CODE_MODE_LOCAL_OVERRIDE: $role uses a private provider. Keep the existing setup until the exact binding is selected in catalog preview. No connection has been changed."
+        }
+    }
     $artifact=Install-ItlCodeModeArtifact $Dependencies
     $inventory=Invoke-ItlNativeProcessCapture -FilePath $artifact.path -Arguments @('--contracts','--binary-sha256',$artifact.sha256) -TimeoutSeconds 10
     if ($inventory.exitCode) { throw 'ITL_CODE_MODE_BUILD: restore the verified build and retry discovery.' }
@@ -331,6 +382,11 @@ function Get-ItlCodeModeClientPlans {
         $observed=Get-ItlClientMcpEnablementObservation -Client $client
         $prior=Get-ItlCatalogField (Get-ItlCatalogField (Read-ItlManagedMcpState) 'codeMode') "$client/itl-code-mode"
         $disabled=@($observed.disabledServerIds)+ (Get-ItlCatalogField $prior 'disabled' @())
+        $disabled+=@(Get-ItlCodeModeDeniedKeys $client)
+        $enable=''
+        $registry=Get-Variable ItlMcpRegistryOperation -Scope Script -ValueOnly -ErrorAction SilentlyContinue
+        if ($client -eq 'codex' -and $registry) { $enable=Get-ItlCatalogField $registry 'enableReference' '' }
+        if ($enable) { $disabled=@($disabled|Where-Object { $_ -cne $enable }) }
         $disabled=@($disabled | Where-Object { $_ -and $_ -ne 'itl' } | Sort-Object -Unique)
         $previous=@($Requests | Where-Object { $_.client -eq $client })
         $remote=@(foreach ($grant in (Get-ItlCatalogField $profile 'grants' @())) {
@@ -369,13 +425,21 @@ function Get-ItlCodeModeClientPlans {
                 $params.Environments=$links
             }
         }
-        $selection=Get-ItlCodeModeProjectSelection @params
+        $refs=@{before=(Get-ItlCatalogField $prior 'references' @());disabled=$disabled;enable=$enable;rows=@();legacy=@($observed.managedServerIds)}
+        $selection=Get-ItlCodeModeProjectSelection @params -ReferencePlan $refs
+        foreach ($ref in $refs.rows) {
+            if (!$ref.provider) { $ref.enabled=$false }
+        }
+        if ($enable -and !@($refs.rows|Where-Object { $_.name -ceq $enable -and $_.enabled }).Count) {
+            throw 'CATALOG_REFERENCE_UNKNOWN: the selected binding changed or is disabled. Refresh the client and list current references.'
+        }
         Add-ItlCodeModeLocalBindings -Selection $selection -Requests $previous -Grants $localGrants -Dependencies $Dependencies -DisabledKeys $disabled
         if ($client -in 'kilocode','opencode','claude-code','qwen' -and @($selection.bindings | Where-Object {$_.family -ceq 'cognee' -and $_.grants.Contains('memory_status')}).Count) {
             $selection['memoryAtStart']=$true
         }
         $request=New-ItlCodeModeClientRequest $artifact $selection $client
         $request.codeMode['disabled']=$disabled
+        $request.codeMode['references']=@($refs.rows | Sort-Object name)
         New-ItlCodeModeTransition $request $previous $selection -DisabledKeys $disabled
     }
 }
@@ -477,7 +541,7 @@ function Get-ItlCodeModeDefaultSources {
     $own=@{}
     $seen=@{}
     $references=@{}
-    $allowReferences=Test-ItlCodeModeReferencesAllowed $Selection
+    $allowReferences=!(Get-ItlCatalogField $Snapshot 'localOnly' $false) -and (Test-ItlCodeModeReferencesAllowed $Selection)
     foreach ($component in $Composition.components) {
         if ($component.kind -cne 'configuration') { continue }
         $ctx=$Contexts[$component.id]
@@ -554,4 +618,100 @@ function Get-ItlCodeModeDefaultLocal {
             $grant
         }
     }
+}
+
+# Record only public identities in the existing client receipt. Identity
+# includes the binding, so a previous choice cannot authorize a replacement.
+function Register-ItlCodeModeReference {
+    param([object]$Plan,[object]$Intent)
+    $name=[string]$Intent.name
+    $prefix=$name -replace '[a-f0-9]{12}$',''
+    $old=@($Plan.before | Where-Object {
+        $_.sourceId -ceq $Intent.sourceId -or ($_.role -ceq $Intent.role -and $_.configId -ceq $Intent.configId) -or
+        $_.name.StartsWith($prefix,[StringComparison]::Ordinal)
+    })
+    $identity=Get-ItlProductProjectEndpointBindingHash $Intent
+    $enabled=$name -cnotin $Plan.disabled
+    $suffix=$name.Substring($prefix.Length)
+    if (@($Plan.disabled | Where-Object { $_ -clike "itl-ref-*-$($Intent.role)-$suffix" }).Count) { $enabled=$false }
+    if ($old.Count) {
+        $enabled=$enabled -and $old.Count -eq 1 -and $old[0].identity -ceq $identity -and $old[0].enabled
+    } elseif (@($Plan.legacy | Where-Object { $_ -cne $name -and $_.StartsWith($prefix,[StringComparison]::Ordinal) }).Count) {
+        $enabled=$false
+    }
+    if ($Plan.enable -ceq $name) { $enabled=$true }
+    $row=[ordered]@{name=$name;sourceId=$Intent.sourceId;role=$Intent.role;configId=$Intent.configId;identity=$identity;enabled=[bool]$enabled;provider=''}
+    $Plan.rows+=@($row)
+    return $row
+}
+
+function Get-ItlCodeModeDeniedKeys {
+    param([string]$Client)
+    if ($Client -in 'claude-code','command-code') {
+        $adapter=Get-ItlClientAdapter 'claude-code'
+        $path=Join-Path $script:ProjectRoot $adapter.mcpApprovalPath
+        if (Test-Path -LiteralPath $path -PathType Leaf) {
+            $settings=Read-Utf8Text $path|ConvertFrom-Json -ErrorAction Stop
+            foreach ($key in (Get-ItlCatalogField $settings $adapter.mcpApprovalDenyKey @())) { [string]$key }
+        }
+    }
+    if ($Client -eq 'qwen') {
+        $path=Join-Path $script:ProjectRoot (Get-ItlClientAdapter $Client).mcpPath
+        if (Test-Path -LiteralPath $path -PathType Leaf) {
+            $settings=Read-Utf8Text $path|ConvertFrom-Json -ErrorAction Stop
+            foreach ($key in (Get-ItlCatalogField (Get-ItlCatalogField $settings 'mcp') 'excluded' @())) { [string]$key }
+        }
+    }
+}
+
+function Invoke-ItlCodeModeReferenceSwitch {
+    param([string]$Mode,[string]$Name,[object]$Pointer,[string]$Path,[string]$ConfigState,[string]$OwnerState)
+    $rows=Get-ItlCatalogField $Pointer 'references' @()
+    if ($Mode -eq 'reference-list') {
+        $list=@(foreach($row in $rows){[pscustomobject]@{name=$row.name;enabled=[bool]$row.enabled}})
+        return [pscustomobject]@{configPath=$Path;servers=$list}
+    }
+    $matchesByName=@($rows | Where-Object { $_.name -ceq $Name })
+    if ($matchesByName.Count -ne 1) { throw 'CATALOG_REFERENCE_UNKNOWN: sync-client-mcp -Client codex and choose the exact managed name from reference-list.' }
+    $ref=$matchesByName[0]
+    $enabled=$Mode -eq 'reference-enable'
+    $changed=$enabled -ne $ref.enabled
+    if ($changed) {
+        $operation=Read-ItlProductProjectRecord operation
+        if ($operation -and $operation.status -notin @('completed','restored','cancelled')) { throw 'CATALOG_OPERATION_PENDING: resume or restore the pinned catalog operation before switching.' }
+        $deps=Get-ItlCodeModeDependencies
+        if (!$deps -or $deps.itlCodeMode.sha256 -cne $Pointer.binarySha256 -or $deps.aiRules1c.commit -cne $Pointer.rulesCommit) {
+            throw 'ITL_CODE_MODE_PACKAGE: reconcile the approved package before switching references.'
+        }
+        if ($ConfigState -cne (Get-ItlMcpFileState $Path) -or $OwnerState -cne (Get-ItlMcpFileState (Get-ItlManagedMcpStatePath))) {
+            throw 'CLIENT_MCP_FINAL_SET_CHANGED: repeat the reference command with the current client settings.'
+        }
+        if ($enabled) {
+            Invoke-Vibecoding1cMcpRegistryOperation {
+                $op=$script:ItlMcpRegistryOperation
+                if ($op.Contains('enableReference')) { throw 'CATALOG_OPERATION_PENDING: complete the current reference sync first.' }
+                $op['enableReference']=$Name
+                try { $null=Sync-ItlClientMcpConfigCore -Client codex }
+                finally { $op.Remove('enableReference') }
+            }
+        } else {
+            # No network or provider launch for a revocation. A failed
+            # discovery of an unrelated service must not prevent this action.
+            $artifact=Install-ItlCodeModeArtifact $deps
+            if ($Pointer.sha256 -cnotmatch '^[a-f0-9]{64}$' -or !$ref.provider) { throw 'ITL_CODE_MODE_SNAPSHOT_REQUIRED: reconcile the selected reference through sync-client-mcp.' }
+            $snapshot=Join-Path (Split-Path -Parent (Get-ItlManagedMcpStatePath)) ('code-mode/'+$Pointer.sha256+'.json')
+            $result=Invoke-ItlNativeProcessCapture -FilePath $artifact.path -Arguments @('--catalog',$snapshot,'--sha256',$Pointer.sha256,'--binary-sha256',$artifact.sha256,'--drop-reference',$ref.provider) -TimeoutSeconds 20
+            if ($result.exitCode -or !$result.stdout) { throw 'ITL_CODE_MODE_SNAPSHOT_REQUIRED: revocation failed. Disable the client connection until a verified snapshot is restored.' }
+            $request=New-ItlCodeModePreparedRequest $artifact codex $result.stdout
+            $ref.enabled=$false
+            $ref.provider=''
+            $request.codeMode['references']=$rows
+            $request.codeMode['disabled']=@(@((Get-ItlCatalogField $Pointer 'disabled' @()))+@($Name)|Sort-Object -Unique)
+            $null=Write-ItlClientMcpEndpointSet -Requests @($request) -ExpectedInputStates @{$Path=$ConfigState} -ExpectedOwnerState $OwnerState -PreserveUserChanges
+        }
+        $current=Get-ItlCatalogField (Get-ItlCatalogField (Read-ItlManagedMcpState) 'codeMode') 'codex/itl-code-mode'
+        $after=@((Get-ItlCatalogField $current 'references' @())|Where-Object { $_.name -ceq $Name -and $_.identity -ceq $ref.identity -and $_.enabled -eq $enabled })
+        if ($after.Count -ne 1) { throw 'CATALOG_REFERENCE_UNCONFIRMED: check registry availability and enabled families, then repeat sync and reference-list.' }
+    }
+    return [pscustomobject]@{name=$Name;enabled=$enabled;changed=$changed;configPath=$Path;clientActivation='unverified';nextAction=$(if($changed){(Get-ItlClientAdapter codex).mcpReloadUserReport})}
 }

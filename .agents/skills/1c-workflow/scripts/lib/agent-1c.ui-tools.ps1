@@ -107,6 +107,18 @@ function Stop-ItlUiToolProcessTree {
     return [pscustomobject]@{ confirmed = ($errors.Count -eq 0); error = ($errors -join '; ') }
 }
 
+function Resolve-ItlAgentBrowserBinary {
+    param([Parameter(Mandatory=$true)][string]$Executable,[string]$FailureCode='ITL_AGENT_BROWSER')
+    if ([IO.Path]::GetFileName($Executable) -ine 'agent-browser.cmd') {
+        throw "$FailureCode`: expected the managed agent-browser.cmd shim."
+    }
+    $native=Join-Path (Split-Path -Parent (Split-Path -Parent $Executable)) 'agent-browser\bin\agent-browser-win32-x64.exe'
+    if (!(Test-Path -LiteralPath $native -PathType Leaf)) {
+        throw "$FailureCode`: the packaged Windows binary for '$Executable' is unavailable."
+    }
+    return [IO.Path]::GetFullPath($native)
+}
+
 function Invoke-ItlUiToolCommand {
     param(
         [Parameter(Mandatory = $true)][string]$Executable,
@@ -130,11 +142,7 @@ function Invoke-ItlUiToolCommand {
                 $nativeArguments = @([string]$entry) + $nativeArguments
             }
             'agent-browser.cmd' {
-                $nativeExecutable = Join-Path (Split-Path -Parent (Split-Path -Parent $Executable)) 'agent-browser\bin\agent-browser-win32-x64.exe'
-                if (-not (Test-Path -LiteralPath $nativeExecutable -PathType Leaf)) {
-                    throw "$FailureCode`: the packaged Windows binary for '$Executable' is unavailable."
-                }
-                $nativeExecutable = [IO.Path]::GetFullPath($nativeExecutable)
+                $nativeExecutable = Resolve-ItlAgentBrowserBinary $Executable $FailureCode
             }
             default { throw "$FailureCode`: unsupported UI tool shim '$Executable'." }
         }
@@ -166,7 +174,7 @@ function Test-ItlAgentBrowserReady {
             $entry = $packageLock.packages.'node_modules/agent-browser'
             return ([string]$package.version -eq [string]$Pin.version -and
                 [string]$entry.version -eq [string]$Pin.version -and [string]$entry.integrity -eq [string]$Pin.integrity -and
-                (Test-Path -LiteralPath (Join-Path $root 'node_modules/agent-browser/bin/agent-browser-win32-x64.exe') -PathType Leaf))
+                (Test-Path -LiteralPath (Resolve-ItlAgentBrowserBinary $executable) -PathType Leaf))
         }
         $version = ((Invoke-ItlUiToolCommand -Executable $executable -Arguments @("--version") -FailureCode "AGENT_BROWSER_VERSION_FAILED" -TimeoutSeconds 30) -join " ").Trim()
         return $version -match [regex]::Escape([string]$Pin.version)

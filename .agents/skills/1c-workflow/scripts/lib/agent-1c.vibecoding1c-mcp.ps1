@@ -604,7 +604,7 @@ function Test-Vibecoding1cMcpLegacySelectionPresent {
     # Catalog preferences share the file, but do not enroll its legacy MCP
     # body. All historical native files (including an empty object) retain
     # their existing selection/readiness semantics.
-    return -not ($saved.Contains('productProject') -and $saved.Count -eq 1)
+    return -not ($saved.Count -gt 0 -and @($saved.Keys | Where-Object { $_ -notin 'productProject','codeMode' }).Count -eq 0)
 }
 
 function Test-ItlLocalReferenceOnly {
@@ -4182,8 +4182,13 @@ function Get-ItlCodeModeDependencies {
     $installed=($text | ConvertFrom-Json).dependencies
     $plan=Get-WorkflowDependencyPlan
     $pin=Get-WorkflowDependencyEntry -Name itlCodeMode -Plan $plan
-    if (!$pin -or $pin.rulesCommit -cne $installed.aiRules1c.commit -or
-        $installed.aiRules1c.compatibilityStatus -cne 'passed' -or
+    $rules=Get-WorkflowDependencyEntry -Name aiRules1c -Plan $plan
+    if (!$pin -or !$rules -or $pin.rulesCommit -cne $rules.commit -or
+        $pin.rulesCommit -cne $installed.aiRules1c.commit -or
+        $pin.catalogVersion -ne 1 -or $installed.itlCodeMode.catalogVersion -ne 1 -or
+        $installed.itlCodeMode.rulesCommit -cne $pin.rulesCommit -or
+        $rules.compatibilityStatus -cne 'passed' -or $installed.aiRules1c.compatibilityStatus -cne 'passed' -or
+        (Get-WorkflowDependencyFingerprint $rules) -cne (Get-WorkflowDependencyFingerprint $installed.aiRules1c) -or
         (Get-WorkflowDependencyFingerprint $pin) -cne (Get-WorkflowDependencyFingerprint $installed.itlCodeMode)) {
         throw 'ITL_CODE_MODE_PACKAGE: repeat the complete workflow update with a compatible qualified rules and gateway lock, or restore its prior snapshot.'
     }
@@ -4234,6 +4239,31 @@ function Write-Vibecoding1cMcpClientConfig {
         return
     }
 
+    $codeModeDependencies=Get-ItlCodeModeDependencies
+    if ($codeModeDependencies -and $null -eq $EndpointSet -and (Test-ItlLocalReferenceOnly)) {
+        . Import-ItlProductProject
+        $selected=@(if($Clients.Count){$Clients}elseif($Client){$Client}else{Get-ItlActiveClient})
+        $receipts=Get-ItlCatalogField (Read-ItlManagedMcpState) 'codeMode'
+        # An unregistered installation does not enroll remote services.
+        # Only an explicit sync or an existing reference selection needs discovery.
+        $hasReferences=@($selected|Where-Object {
+            $saved=Get-ItlCatalogField $receipts "$_/itl-code-mode"
+            ($saved -and (Get-ItlCatalogField $saved 'references' @()).Count) -or
+                @(Get-ItlManagedMcpOwnerKeys -Client $_ -Owner vibecoding1c|Where-Object { $_ -like 'itl-ref-*' }).Count
+        }).Count
+        if ($hasReferences) {
+            $view=$null
+            try { $view=Read-ItlProductProjectSnapshot }
+            catch { if ($_.Exception.Message -notlike 'CATALOG_REFRESH_UNAVAILABLE:*') { throw } }
+            if (!$view -or (Get-ItlCatalogField $view 'stale' $false)) {
+                Write-Warning 'Reference catalog offline. Preserved the managed setup. Use local sources and repeat sync-client-mcp when available.'
+                return
+            }
+            $endpointSet=@{allEndpoints=@();referenceIntents=@(Get-ItlProductProjectReferenceIntents $view $null);referenceSnapshot=$view}
+        } else {
+            $endpointSet=@{allEndpoints=@();referenceIntents=@();referenceSnapshot=@{localOnly=$true;catalog=@{sources=@()}}}
+        }
+    }
     if($null -eq $EndpointSet){$endpointSet = Get-Vibecoding1cMcpClientConfigEndpointSet}
     if (-not $PlanOnly) {
         foreach ($endpoint in @($endpointSet.allEndpoints)) {
@@ -4276,7 +4306,6 @@ function Write-Vibecoding1cMcpClientConfig {
             }
         }
     }
-    $codeModeDependencies=Get-ItlCodeModeDependencies
     if ($IncludeClientSurfaces -or $codeModeDependencies) {
         foreach ($selectedClient in $selectedClients) {
             $facade = Write-ItlOnDemandMcpClientConfig -Client $selectedClient -PlanOnly
@@ -4293,7 +4322,13 @@ function Write-Vibecoding1cMcpClientConfig {
         }
         . Import-ItlProductProject
         . (Join-Path $PSScriptRoot 'agent-1c.code-mode.ps1')
-        $snapshot=Read-ItlProductProjectSnapshot
+        $snapshot=Get-ItlCatalogField $endpointSet 'referenceSnapshot'
+        if (!$snapshot) { $snapshot=Read-ItlProductProjectSnapshot }
+        if (Get-ItlCatalogField $snapshot 'stale' $false) {
+            if ($ReturnRequests) { throw 'CATALOG_REFRESH_UNAVAILABLE: refresh the registry and repeat the pinned preview. Existing client settings are retained.' }
+            Write-Warning 'The catalog is offline. Retained the existing managed client configuration. Repeat sync-client-mcp when online.'
+            return
+        }
         $appliedContext=Get-ItlCatalogField $endpointSet 'appliedProductContext'
         $project=Read-ItlProductProjectConfig
         $requests=@(Get-ItlCodeModeClientPlans -Dependencies $codeModeDependencies -Requests $requests -EndpointSet $endpointSet -Snapshot $snapshot -Context $appliedContext -OwnerSelection (Read-Vibecoding1cMcpSelection) -Project $project -Auxiliary @(Get-AuxiliaryContourDefinitions))

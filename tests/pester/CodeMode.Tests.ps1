@@ -256,3 +256,210 @@ Describe 'Automatic product projection and eligibility' {
         { Get-ItlCodeModeProjectSelection -Project $p -Snapshot $snap -OwnerSelection @{} -AutomaticContracts $contracts } | Should -Throw '*ITL_COMPONENT_PRODUCT*'
     }
 }
+
+Describe 'Integrated Code Mode selection and revocation' {
+    BeforeEach {
+        $root=Join-Path $TestDrive ('local selection '+[guid]::NewGuid().ToString('N'))
+        [void][IO.Directory]::CreateDirectory((Join-Path $root '.agent-1c'))
+        [IO.File]::WriteAllText((Join-Path $root '.agent-1c/project.json'),'{"catalogMode":"local","baseProductId":"prof","aiRules":{"tools":["codex"]}}',[Text.UTF8Encoding]::new($false))
+        . (Join-Path $repo '.agents/skills/1c-workflow/scripts/agent-1c.ps1') -ProjectRoot $root -Action help *> $null
+        . Import-ItlProductProject
+        . (Join-Path $lib 'agent-1c.code-mode.ps1')
+        $script:ItlMcpRegistryOperation=@{attempted=$true;snapshot=$null;error=$null;catalogAttempted=$true;catalogSnapshot=$null;catalogError=$null}
+    }
+    It 'keeps selection-only preferences local and preserves the previous setup through a catalog outage' {
+        Write-Utf8TextAtomic (Get-Vibecoding1cMcpSelectionPath) '{"codeMode":{"references":false}}'
+        Test-ItlLocalReferenceOnly | Should -BeTrue
+        $script:ItlMcpRegistryOperation.catalogError=[InvalidOperationException]::new('CATALOG_REFRESH_UNAVAILABLE: simulated failure')
+        Mock Get-ItlCodeModeDependencies { @{itlCodeMode=@{}} }
+        Mock Write-Vibecoding1cMcpClientConfig {throw 'No write on outage'}
+        Sync-ItlClientMcpConfig -Client codex
+        Should -Invoke Write-Vibecoding1cMcpClientConfig -Exactly -Times 0
+        Get-ItlProductProjectBinding | Should -BeNullOrEmpty
+        Test-Path -LiteralPath (Get-ItlProductProjectPath applied) | Should -BeFalse
+        Write-Utf8TextAtomic (Get-Vibecoding1cMcpSelectionPath) '{"codeMode":{"references":false},"servers":[]}'
+        Test-ItlLocalReferenceOnly | Should -BeFalse
+    }
+    It 'does not contact the registry or produce a false product binding on first local installation' {
+        Mock Get-ItlCodeModeDependencies { @{itlCodeMode=@{}} }
+        Mock Read-ItlProductProjectSnapshot {throw 'no remote discovery'}
+        Mock Get-Vibecoding1cMcpClientConfigEndpointSet {throw 'no registry'}
+        Mock Write-ItlOnDemandMcpClientConfig {}
+        Mock Sync-ItlUiToolsMcp {}
+        Mock Get-ItlCodeModeClientPlans { param($Snapshot,$Project)
+            $Snapshot.localOnly | Should -BeTrue
+            $Project.baseProductId | Should -BeExactly prof
+        }
+        Write-Vibecoding1cMcpClientConfig -Clients @('codex') -ReturnRequests
+        Should -Invoke Get-ItlCodeModeClientPlans -Times 1 -Exactly
+        $out=Get-ItlCodeModeProjectSelection -Project (Read-ItlProductProjectConfig) -Snapshot @{localOnly=$true;catalog=@{sources=@()}} -OwnerSelection @{} -AutomaticContracts @{code=@{}}
+        $out.sources.Count | Should -Be 0
+        $out.Contains('guide') | Should -BeFalse
+    }
+    It 'preserves disabled routes, refuses replacement grants, and requires explicit re-enrollment' {
+        $intent=@{name='itl-ref-prof-code-123456789012';sourceId='index';configId='corp';role='code';hostId='main';serverId='code';namespace='first'}
+        $plan=@{before=@();rows=@();legacy=@();disabled=@($intent.name);enable=''}
+        $old=Register-ItlCodeModeReference $plan $intent
+        $old.enabled | Should -BeFalse
+        $plan.before=@($old)
+        $plan.disabled=@()
+        (Register-ItlCodeModeReference $plan $intent).enabled | Should -BeFalse
+        $plan.enable=$intent.name
+        $approved=Register-ItlCodeModeReference $plan $intent
+        $approved.enabled | Should -BeTrue
+        $plan.before=@($approved)
+        $intent.hostId='secondary'
+        $intent.name='itl-ref-prof-code-999999999999'
+        (Register-ItlCodeModeReference $plan $intent).enabled | Should -BeFalse
+    }
+    It 'never treats a local override as a grant to the default remote source' {
+        Mock Install-ItlCodeModeArtifact {throw 'no preparation'}
+        { Get-ItlCodeModeClientPlans -EndpointSet @{roleOverrides=@{code=@{provenance='local-selection'}}} } | Should -Throw '*ITL_CODE_MODE_LOCAL_OVERRIDE*'
+        Should -Invoke Install-ItlCodeModeArtifact -Times 0 -Exactly
+    }
+    It 'requires the selected profile, honoring project defaults without substituting a fresh context' {
+        $binding=@{schemaVersion=1;requiredCapability='product-project-registry-v1';productId='corp';projectId='dev'}
+        $context=@{projectId='dev';productId='corp';profileId='default';catalogRevision=('b'*40);endpointIntents=@{};referenceIntents=@()}
+        $snap=@{catalogRevision=$context.catalogRevision;catalog=@{sources=@()}}
+        Mock Resolve-ItlProductProjectRuntimeContext {throw 'unexpected fallback'}
+        (Get-ItlCodeModeProjectSelection @{productProject=$binding} $snap $context @{} @()).selected | Should -BeExactly corp
+        $binding.profileId='other'
+        { Get-ItlCodeModeProjectSelection @{productProject=$binding} $snap $context @{} @() } | Should -Throw '*ITL_COMPONENT_CONTEXT*'
+        Should -Invoke Resolve-ItlProductProjectRuntimeContext -Times 0 -Exactly
+    }
+    It 'respects native exclusions and inherited client denials' {
+        foreach ($client in 'claude-code','qwen'){
+            $adapter=Get-ItlClientAdapter $client
+            if ($client -eq 'claude-code'){
+                $path=Join-Path $root $adapter.mcpApprovalPath
+                $value=@{$adapter.mcpApprovalDenyKey=@('denied')}
+            } else {
+                $path=Join-Path $root $adapter.mcpPath
+                $value=@{mcp=@{excluded=@('denied')}}
+            }
+            Write-Utf8TextAtomic $path ($value|ConvertTo-Json -Depth 6)
+            @(Get-ItlCodeModeDeniedKeys $client) | Should -Be @('denied')
+        }
+        @(Get-ItlCodeModeDeniedKeys 'command-code') | Should -Be @('denied')
+    }
+}
+
+Describe 'Code Mode package and client continuity' {
+    BeforeEach {
+        $root=Join-Path $TestDrive ('package '+[guid]::NewGuid().ToString('N'))
+        [void][IO.Directory]::CreateDirectory((Join-Path $root '.agent-1c'))
+        . (Join-Path $repo '.agents/skills/1c-workflow/scripts/agent-1c.ps1') -ProjectRoot $root -Action help *> $null
+        . Import-ItlProductProject
+        . (Join-Path $lib 'agent-1c.code-mode.ps1')
+        $entry=@{rulesCommit=('1'*40);catalogVersion=1;sha256=('2'*64);version='1.0.0';assetName='itl-code-mode.exe';os='windows';arch='amd64'}
+        $rules=@{commit=('1'*40);compatibilityStatus='passed';ref='itl-fixture'}
+        $lockPath=Join-Path $root '.agent-1c/dependency-lock.json'
+        Mock Get-WorkflowDependencyPlan { @{manifest=@{dependencies=@{itlCodeMode=$entry;aiRules1c=$rules}};blocked=@()} }
+    }
+    It 'keeps unqualified, swapped and incompatible records out of the selected package' {
+        $manifest=@{dependencies=@{itlCodeMode=$entry.Clone();aiRules1c=$rules.Clone()}}
+        Write-Utf8TextAtomic $lockPath ($manifest | ConvertTo-Json -Depth 8)
+        (Get-ItlCodeModeDependencies).itlCodeMode.sha256 | Should -BeExactly $entry.sha256
+        foreach ($field in 'catalogVersion','rulesCommit','sha256') {
+            $manifest.dependencies.itlCodeMode[$field]=if ($field -eq 'catalogVersion') {2} else {'f'*64}
+            Write-Utf8TextAtomic $lockPath ($manifest | ConvertTo-Json -Depth 8)
+            { Get-ItlCodeModeDependencies } | Should -Throw '*ITL_CODE_MODE_PACKAGE*'
+            $manifest.dependencies.itlCodeMode=$entry.Clone()
+        }
+        $rules.compatibilityStatus='pending'
+        Write-Utf8TextAtomic $lockPath ($manifest|ConvertTo-Json -Depth 8)
+        { Get-ItlCodeModeDependencies } | Should -Throw '*ITL_CODE_MODE_PACKAGE*'
+    }
+    It 'routes the complete multi-client sync through one writer before any direct facade write' {
+        Mock Get-AgentTargets { @('codex','cursor') }
+        Mock Get-ItlExpectedSurfaceFiles { @{} }
+        Mock Assert-ItlClientSurfaceFinalSet {}
+        Mock Get-AiRules1cProjectManifest { @{tools=@('codex','cursor')} }
+        Mock Get-ItlCodeModeDependencies { @{itlCodeMode=$entry} }
+        Mock Write-Vibecoding1cMcpClientConfig {}
+        Mock Sync-ItlClientSurface {}
+        Mock Write-ItlOnDemandMcpClientConfig {throw 'direct facade'}
+        Mock Sync-ItlUiToolsMcp {throw 'direct UI'}
+        Sync-ItlClientSurfaces
+        Should -Invoke Write-Vibecoding1cMcpClientConfig -Times 1 -Exactly -ParameterFilter { $IncludeClientSurfaces -and $PreserveUserChanges -and $Clients.Count -eq 2 }
+        Should -Invoke Sync-ItlClientSurface -Times 2 -Exactly -ParameterFilter { $SkipMcpSync }
+    }
+    It 'does not try to download an unpublished development artifact or use an untrusted release location' {
+        Mock Invoke-ItlImmutableFileAcquire {throw 'unexpected download'}
+        foreach ($url in '','https://invalid.example.invalid/itl-code-mode.exe') {
+            $entry.url=$url
+            $entry.releaseTag='itl-code-mode-v1.0.0'
+            {Install-ItlCodeModeArtifact @{itlCodeMode=$entry;aiRules1c=$rules} -SourcePath ''} | Should -Throw '*ITL_CODE_MODE_BUILD*'
+        }
+        Should -Invoke Invoke-ItlImmutableFileAcquire -Times 0 -Exactly
+    }
+}
+
+Describe 'Managed gateway writes after integration' {
+    BeforeEach {
+        $root=Join-Path $TestDrive ('stand '+[guid]::NewGuid().ToString('N'))
+        $dir=Join-Path $root '.agent-1c/mcp/code-mode'
+        [void][IO.Directory]::CreateDirectory($dir)
+        Write-Utf8TextAtomic (Join-Path $root '.agent-1c/project.json') '{"aiRules":{"tools":["codex"]}}'
+        . (Join-Path $repo '.agents/skills/1c-workflow/scripts/agent-1c.ps1') -ProjectRoot $root -Action help *> $null
+        . Import-ItlProductProject
+        . (Join-Path $lib 'agent-1c.code-mode.ps1')
+        $exe=Join-Path $root 'never-run.exe'
+        Write-Utf8TextAtomic $exe 'fixture'
+        $binHash=(Get-FileHash $exe).Hash.ToLowerInvariant()
+        $versions=@(foreach($id in 1,2){
+            $body='{"revision":'+$id+'}'
+            $sha=Get-StringSha256 $body
+            Write-Utf8TextAtomic (Join-Path $dir "$sha.json") $body
+            $pointer=@{sha256=$sha;binarySha256=$binHash;map='ITL [graph]';startup=$true;memory=$false}
+            $ep=@{name='itl';transport='stdio';command=$exe;args=@('--binary-sha256',$binHash,'--managed-state',(Get-ItlManagedMcpStatePath),'--client','codex')}
+            [pscustomobject]@{client='codex';owner='itl-code-mode';codeMode=$pointer;endpoints=@($ep)}
+        })
+        $ctx=@{settingsHash='fixture';catalogRevision=('c'*40)}
+    }
+    It 'recognizes a grant-only revision with an identical endpoint as a client change' {
+        $null=Write-ItlClientMcpEndpointSet @($versions[0]) -PreserveUserChanges
+        Mock Get-Vibecoding1cMcpClientConfigEndpointSet { @{roleOverrides=@{};allEndpoints=@();referenceIntents=@()} }
+        Mock Write-Vibecoding1cMcpClientConfig { $versions[1] }
+        $preview=New-ItlProductProjectPreview $ctx @('codex')
+        Test-ItlProductProjectPreviewClientChanges $preview | Should -BeTrue
+        $preview.changes[0].status | Should -BeExactly 'managed-change'
+        $null=Write-ItlClientMcpEndpointSet $preview.requests -ExpectedInputStates $preview.plan.fileStates -ExpectedOwnerState $preview.plan.ownerState -PreserveUserChanges
+        $again=New-ItlProductProjectPreview $ctx @('codex')
+        Test-ItlProductProjectPreviewClientChanges $again | Should -BeFalse
+    }
+    It 'recovers the gateway if the client file was saved but the owner receipt was interrupted' {
+        $ownerWriter=(Get-Command Write-ItlManagedMcpState).ScriptBlock
+        Mock Write-ItlManagedMcpState {throw 'fixture interruption'}
+        { Invoke-ItlProductProjectClientApply $ctx @($versions[0]) } | Should -Throw '*fixture interruption*'
+        $op=Read-ItlProductProjectRecord operation
+        $op.activeWrite.owner | Should -BeExactly 'itl-code-mode'
+        Mock Write-ItlManagedMcpState { & $ownerWriter @PesterBoundParameters }
+        (Invoke-ItlProductProjectClientApply -Mode resume).operationId | Should -BeExactly $op.operationId
+        $file=Join-Path $root '.codex/config.toml'
+        [IO.File]::AppendAllText($file,'# later user edit'+[Environment]::NewLine,[Text.UTF8Encoding]::new($false))
+        (Invoke-ItlProductProjectClientApply -Mode restore).status | Should -BeExactly restored
+        (Read-ItlClientMcpEntries codex).Contains('itl') | Should -BeFalse
+        Read-Utf8Text $file | Should -Match 'later user edit'
+        Read-Utf8Text $file | Should -Not -Match 'ITL startup map'
+    }
+    It 'resolves the selected browser shim to the packaged native executable and keeps the approved worktree session' {
+        $shim=Join-Path $root 'node_modules/.bin/agent-browser.cmd'
+        $bin=Join-Path $root 'node_modules/agent-browser/bin/agent-browser-win32-x64.exe'
+        Write-Utf8TextAtomic $shim 'fixture'
+        Write-Utf8TextAtomic $bin 'fixture executable'
+        Mock Get-ItlAgentBrowserExecutablePath { $shim }
+        Mock Test-ItlAgentBrowserReady { $true }
+        $session=Get-ItlWorktreeBrowserSession
+        $ep=@{name='agent-browser';command=$shim;args=@('mcp');env=@{AGENT_BROWSER_SESSION=$session};startupTimeoutSeconds=30;toolTimeoutSeconds=120}
+        $request=@{client='codex';owner='ui-tools';endpoints=@($ep)}
+        $grant=@{server='agent-browser';domain='browser';read=@('agent_browser_snapshot')}
+        $target=@{targets=@()}
+        Add-ItlCodeModeLocalBindings $target @($request) @($grant) @{agentBrowser=@{}}
+        $target.local.'agent-browser'.command | Should -BeExactly $bin
+        $target.local.'agent-browser'.session | Should -BeExactly $session
+        $target.local.'agent-browser'.sha256 | Should -BeExactly (Get-FileHash $bin).Hash.ToLowerInvariant()
+        $ep.env.AGENT_BROWSER_SESSION='neighbor'
+        { Add-ItlCodeModeLocalBindings $target @($request) @($grant) @{agentBrowser=@{}} } | Should -Throw '*ITL_AGENT_BROWSER*'
+    }
+}

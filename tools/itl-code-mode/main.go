@@ -53,6 +53,7 @@ func main() {
 	binary := flag.String("binary-sha256", "", "expected executable digest from the owner")
 	readOnly := flag.Bool("read-only", false, "restrict this managed session to granted reads")
 	startupFile := flag.String("startup-file", "", "verified project instructions already carrying this exact map")
+	drop := flag.String("drop-reference", "", "remove one selected reference without contacting providers")
 	discover := flag.Bool("discover", false, "print a selected remote snapshot with granted schemas only and exit")
 	probeLocal := flag.Bool("local-schemas", false, "during owner preparation only, list tools of already pinned non-IB local services")
 	show := flag.Bool("map", false, "print compact route map and exit")
@@ -67,6 +68,21 @@ func main() {
 	if e != nil || *binary == "" || !verifiedFile(exe, *binary) {
 		fmt.Fprintln(os.Stderr, "verify the executable against the owner build before use")
 		os.Exit(1)
+	}
+	if *drop != "" {
+		if *contracts || *discover || *state != "" || *client != "" || *readOnly || *show || *probeLocal || *startupFile != "" {
+			fmt.Fprintln(os.Stderr, "use --drop-reference with an explicit pinned snapshot only")
+			os.Exit(1)
+		}
+		data, err := revokeReference(*path, *hash, *drop)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		if _, err = os.Stdout.Write(data); err != nil {
+			os.Exit(1)
+		}
+		return
 	}
 	if *contracts {
 		out := Object{}

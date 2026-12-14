@@ -1,0 +1,60 @@
+{
+  "schemaVersion": 1,
+  "upstreamPath": "AGENTS.md",
+  "mappings": [
+    {
+      "upstreamAnchor": "## Core Principles",
+      "destination": "AGENTS.md",
+      "destinationAnchor": "## Core Principles",
+      "disposition": "upstream-root"
+    },
+    {
+      "upstreamAnchor": "## Active model adaptation",
+      "destination": "AGENTS.md",
+      "destinationAnchor": "## Active model adaptation",
+      "disposition": "upstream-root"
+    },
+    {
+      "upstreamAnchor": "## Development Procedure",
+      "destination": "AGENTS.md",
+      "destinationAnchor": "## Development Procedure",
+      "disposition": "upstream-root"
+    },
+    {
+      "upstreamAnchor": "## Project info",
+      "destination": "AGENTS.md",
+      "destinationAnchor": "## Project info",
+      "disposition": "upstream-root"
+    },
+    {
+      "upstreamAnchor": "## MCP Tool Calling",
+      "destination": "AGENTS.md",
+      "destinationAnchor": "## MCP Tool Calling",
+      "disposition": "upstream-root"
+    },
+    {
+      "upstreamAnchor": "## Coding Standards",
+      "destination": "AGENTS.md",
+      "destinationAnchor": "## Coding Standards",
+      "disposition": "upstream-root"
+    },
+    {
+      "upstreamAnchor": "## Skills and Subagents",
+      "destination": "AGENTS.md",
+      "destinationAnchor": "## Skills and Subagents",
+      "disposition": "upstream-root"
+    },
+    {
+      "upstreamAnchor": "## Project memory",
+      "destination": "AGENTS.md",
+      "destinationAnchor": "## Project memory",
+      "disposition": "upstream-root"
+    },
+    {
+      "upstreamAnchor": "## Rules self-improvement (`/evolve` + `LLM-RULES.md`)",
+      "destination": "AGENTS.md",
+      "destinationAnchor": "## Rules self-improvement (`/evolve` + `LLM-RULES.md`)",
+      "disposition": "upstream-root"
+    }
+  ]
+}

@@ -751,6 +751,16 @@ function Invoke-ItlCodexReferenceMcpSwitch {
     $ownerState = Get-ItlMcpFileState $ownerPath
     $existing = if ($configState -eq 'absent') { '' } else { (Get-Utf8Encoding).GetString([IO.File]::ReadAllBytes($path)) }
     $entries = Read-ItlClientMcpEntries -Client codex -Content $existing
+    $receipt=Read-ItlManagedMcpState
+    $gateways=ConvertTo-Vibecoding1cMcpHashtable (Get-Vibecoding1cMcpObjectValue $receipt 'codeMode' @{})
+    if ($gateways.Contains('codex/itl-code-mode')) {
+        . Import-ItlProductProject
+        . (Join-Path $PSScriptRoot 'agent-1c.code-mode.ps1')
+        if (!$entries.Contains('itl') -or 'itl' -notin @(Get-ItlManagedMcpOwnerKeys -Client codex -Owner itl-code-mode)) {
+            throw 'CATALOG_REFERENCE_CONFIG: reconcile the managed itl entry with sync-client-mcp -Client codex.'
+        }
+        return Invoke-ItlCodeModeReferenceSwitch $Mode $Name $gateways['codex/itl-code-mode'] $path $configState $ownerState
+    }
     $names = @(Get-ItlManagedMcpOwnerKeys -Client codex -Owner vibecoding1c | Where-Object {
         $_ -cmatch '^itl-ref-[a-z0-9][a-z0-9-]*-(?:code|graph)-[a-f0-9]{12}$' -and $entries.Contains($_)
     } | Sort-Object -Unique)
@@ -2863,8 +2873,12 @@ function Sync-ItlClientSurface {
     }
     Sync-ItlClientRequiredPackage -Client $client
     if (-not $SkipMcpSync) {
-        Write-ItlOnDemandMcpClientConfig -Client $client | Out-Null
-        Sync-ItlUiToolsMcp -Client $client
+        if (Get-ItlCodeModeDependencies) {
+            Write-Vibecoding1cMcpClientConfig -Client $client -IncludeClientSurfaces -PreserveUserChanges
+        } else {
+            Write-ItlOnDemandMcpClientConfig -Client $client | Out-Null
+            Sync-ItlUiToolsMcp -Client $client
+        }
     }
     $surface = Get-ItlCommandSurface
     if ($adapter.commandFormat -eq "none") {
@@ -2889,7 +2903,10 @@ function Sync-ItlClientSurfaces {
     $existing = ConvertTo-Vibecoding1cMcpHashtable -Object $state['clients']
     [void](Assert-ItlClientSurfaceFinalSet -ExpectedByClient $expectedByClient -ExistingClients $existing)
     $mcpRequests = @()
-    if ($null -ne (Get-AiRules1cProjectManifest)) {
+    $manifest=Get-AiRules1cProjectManifest
+    if ($null -ne $manifest -and (Get-ItlCodeModeDependencies)) {
+        Write-Vibecoding1cMcpClientConfig -Clients $desired -IncludeClientSurfaces -PreserveUserChanges
+    } elseif ($null -ne $manifest) {
         foreach ($client in $desired) {
             $facade = Write-ItlOnDemandMcpClientConfig -Client $client -PlanOnly
             if ($null -ne $facade) { $mcpRequests += $facade }
@@ -2975,8 +2992,9 @@ function Sync-ItlClientMcpConfigCore {
             $references = @(Get-ItlProductProjectReferenceIntents -Snapshot $snapshot -Context @{productId='';endpointIntents=@{}})
         } else {
             Write-Warning 'Reference catalog unavailable. Existing MCP choices are retained. Continue with local sources and retry sync when needed.'
+            if (Get-ItlCodeModeDependencies) { return }
         }
-        $set = @{allEndpoints=@();referenceIntents=$references}
+        $set = @{allEndpoints=@();referenceIntents=$references;referenceSnapshot=$snapshot}
         Write-Vibecoding1cMcpClientConfig -Client $target -EndpointSet $set -IncludeClientSurfaces -PreserveUserChanges
         foreach ($ref in $references) {
             Write-Host ("Reference only: {0} ({1} {2}, indexed {3}). Check against the target configuration." -f $ref.name,$ref.registry.configurationName,$ref.registry.configurationVersion,$ref.registry.indexedAt)
