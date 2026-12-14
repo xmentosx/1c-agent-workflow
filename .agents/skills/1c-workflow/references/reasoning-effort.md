@@ -1,0 +1,9 @@
+# Reasoning effort in a development chat
+
+Only the lead may suggest a change. Use existing session facts. Remain silent unless the active client confirms the current model, level and ability to select both Medium and High in this chat. Respect pinned settings, explicit modes (including Persistent), opt-outs and host restrictions. Never infer support from a model name, transfer Codex settings to Claude Code or Kilo, call a classifier, launch an agent for a level change or write any settings.
+
+- **Medium → High:** before choosing between materially different fixes supported by conflicting evidence, or before an unresolved decision with costly consequences for data, permissions, rollback or transaction boundaries. Name the specific risk or the check that would distinguish the alternatives. Example: “Предлагаю High перед выбором границы транзакции. При повторном проведении возможны дубли движений.”
+- **High → Medium:** after confirming the cause, solution and acceptance criteria, when only routine edits or checks remain. Offer this once at the handoff, preferably when returning from a previous escalation. Example: “Причина дублей подтверждена, план согласован. Для однотипных правок и тестов можно вернуться на Medium.”
+- **Keep the current level** during ordinary work, test waits, missing access or simple failures. File counts and repetitions alone do not justify a switch. Diagnose a stalled attempt or report the concrete blocker.
+
+Use one short sentence in the user's language at the next natural exchange, once per decision. Do not pause or repeat it after a refusal or silence. Continue permitted work at the existing level. Never claim a change without confirmation from the client. A separate required decision or permission still blocks its dependent action. Keep the assigned author of linked form, XML and BSL changes, independent review and all verification gates.

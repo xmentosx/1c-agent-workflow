@@ -2,6 +2,8 @@
 
 Use this reference after upstream `AGENTS.md` and `verification-policy.md` have set `executionPath=full-cycle` and the boundaries, solution and acceptance criteria are clear enough for `planningMode=direct`. A promotion trigger or a high verification risk strengthens the checks, but by itself it does not require OpenSpec.
 
+In full-cycle work, only at a high-risk choice, conflicting evidence or return to routine execution, consult [reasoning-effort.md](reasoning-effort.md) for optional advice in the current chat.
+
 At a full-cycle delegation decision, use [adaptive-delegation.md](adaptive-delegation.md) with the active project rules.
 
 ## Readiness rule

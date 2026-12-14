@@ -2,6 +2,8 @@
 
 Use this reference with `planningMode=OpenSpec`: the user explicitly asked for OpenSpec, or formal research and agreement on requirements, architecture, acceptance criteria or implementation stages really adds value. `executionPath=quick-fix|full-cycle` is chosen independently by the upstream eligibility/promotion policy. A promotion trigger changes only the execution path and by itself does not require OpenSpec.
 
+In full-cycle work, only at a high-risk choice, conflicting evidence or return to routine execution, consult [reasoning-effort.md](reasoning-effort.md) for optional advice in the current chat.
+
 At a full-cycle delegation decision, use [adaptive-delegation.md](adaptive-delegation.md) with the active project rules.
 
 ## Readiness rule
