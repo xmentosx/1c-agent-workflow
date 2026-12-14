@@ -1,0 +1,3 @@
+# Test plan
+
+Exercise additions, deletions, mixed edits, directives, strings, case-sensitive paths, missing native artifacts and normal execution in Pester. Confirm the full source fingerprint changes, native calls and exact CF round trip on the small gate stand. Test an extension through the existing independent fallback, including export and reload where supported. Compare the same editable source change with and without proof. Do not mix the cost of a new source receipt with a reused load, or extrapolate timings to vatest without measurements. Inspect each negative case through the ordinary compiler and restoration owner. Explicit production, functional tests and the normal final check must not consume an advisory result.

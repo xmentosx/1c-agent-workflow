@@ -2155,7 +2155,7 @@ function Get-PlatformCheckEnvironmentHash {
     param([string]$Platform)
     $build = [Diagnostics.FileVersionInfo]::GetVersionInfo($Platform).ProductVersion
     $platformSha = Get-ItlPlatformEvidenceHash -Path $Platform
-    $owners = @('lifecycle','core','platform-diagnostics','platform-evidence','runtime-values','vanessa' | ForEach-Object {
+    $owners = @('lifecycle','core','platform-diagnostics','platform-evidence','platform-impact','runtime-values','vanessa' | ForEach-Object {
         Get-ItlPlatformEvidenceHash -Path (Join-Path $script:Agent1cScriptRoot "lib/agent-1c.$_.ps1")
     })
     return Get-DotEnvPolicyTextHash -Text ((@($Platform,$build,$platformSha) + $owners) -join '|')
@@ -2229,6 +2229,34 @@ function Get-DevBranchCompilationProof {
     } catch { Write-Verbose 'No matching development compilation evidence. Use the original checks.' }
 }
 
+function Get-EquivalentLoadCompilation {
+    param([object]$State,[object]$EditableLoad,[string]$InfoBasePath,[string]$InfoBaseKind)
+    try {
+        $prior = $State.lastGate6Evidence
+        $previousTree = $State.lastConfigDesignerTreeObjectId
+        $oldFingerprint = $State.lastConfigDesignerFingerprint
+        $argsList = @($EditableLoad.arguments)
+        if ($State.infoBaseKind -cne $InfoBaseKind -or $State.devBranchInfoBasePath -cne $InfoBasePath -or
+            $EditableLoad.rollbackPoint.kind -cne 'db-configuration' -or $EditableLoad.rollbackPoint.unfinishedPreviousRolledBack -or
+            $argsList.Count -ne 8 -or $argsList[0] -cne '/LoadConfigFromFiles' -or $argsList[2] -cne '-listFile' -or
+            ($argsList[4..7] -join '|') -cne '-partial|-updateConfigDumpInfo|-Format|Hierarchical' -or
+            $prior.editableLoad.treeObjectId -cne $previousTree -or $prior.editableLoad.arguments[1] -cne $argsList[1] -or
+            $EditableLoad.listSha256 -cne (Get-ItlPlatformEvidenceHash -Path $argsList[3]) -or
+            -not (Test-ItlEquivalentLoadDelta -PreviousTree $previousTree -CurrentTree $EditableLoad.treeObjectId -SourceRoot $argsList[1] -ListFile $argsList[3])) { return }
+        $step = Get-DevBranchCompilationProof -State $State -SourceFingerprint $oldFingerprint
+        if ($null -eq $step) { return }
+        $origin = Get-StateValue $step 'equivalentLoad' $null
+        $proof = [pscustomobject]@{
+            previousFingerprint=$oldFingerprint
+            previousReceiptSha256=$step.reusedFromDevelopment.receiptSha256
+            nativeFingerprint=(Get-StateValue $origin 'nativeFingerprint' $oldFingerprint)
+        }
+        $step.PSObject.Properties.Remove('reusedFromDevelopment')
+        $step | Add-Member -NotePropertyName equivalentLoad -NotePropertyValue $proof -Force
+        return $step
+    } catch { Write-Verbose 'Unproven load equivalence. Running CheckModules.' }
+}
+
 function Invoke-DesignerGate6CheckLadder {
     param(
         [Parameter(Mandatory = $true)][string]$InfoBasePath,
@@ -2269,8 +2297,18 @@ function Invoke-DesignerGate6CheckLadder {
     $logsPath = Resolve-ProjectPath (Get-ConfigValue -Path 'logsPath' -Default 'logs/1c')
     New-Item -ItemType Directory -Force -Path $logsPath | Out-Null
     foreach ($step in $steps) {
-        # Never take a caller-supplied verdict. Only read-only preparation
-        # can ask the existing evidence owner to verify a prior compilation.
+        # Both routes re-read the bound native evidence. No caller-supplied
+        # success flag can authorize an update.
+        if ($step.name -eq 'modules' -and $null -ne $CompilationState -and
+            $CheckProfile -eq 'development' -and $null -ne $EditableLoad -and $compilationEnvironment -and
+            -not $projectTests -and -not $ExtensionName -and $null -eq $LegacyBaseline -and $null -eq $ArtifactDiagnosticBaseline) {
+            $previous = Get-EquivalentLoadCompilation -State $CompilationState -EditableLoad $EditableLoad -InfoBasePath $InfoBasePath -InfoBaseKind $InfoBaseKind
+            if ($null -ne $previous -and ($step.args -join '|') -ceq ($previous.arguments -join '|')) {
+                $evidence.Add($previous)
+                Write-Host 'CheckModules: reused verified native compilation for an equivalent partial load.'
+                continue
+            }
+        }
         if ($step.name -eq 'modules' -and $null -ne $CompilationState -and
             $CheckProfile -eq 'production' -and -not $projectTests -and -not $ExtensionName -and
             $null -eq $EditableLoad -and $null -eq $LegacyBaseline -and $null -eq $ArtifactDiagnosticBaseline -and
@@ -2538,7 +2576,10 @@ function Confirm-DevBranchProductionPreparation {
                 } catch { Write-Verbose 'Development evidence remains unbound. Full native preparation will be used.' }
             }
         }
-        return [pscustomobject]@{purpose='development';status='not-required-development';receiptPath=$null;receiptSha256=$null}
+        $receipt = Get-StateValue $LoadResult 'gate6Evidence' $null
+        $equivalent = $loaded -and $null -ne $receipt -and $receipt.PSObject.Properties['steps'] -and
+            @($receipt.steps | Where-Object { $_.step -ceq 'modules' -and $_.PSObject.Properties['equivalentLoad'] }).Count -eq 1
+        return [pscustomobject]@{purpose='development';status='not-required-development';receiptPath=$null;receiptSha256=$null;equivalentCompilationReused=$equivalent}
     }
     $extension = if ($ContentKind -eq 'extension') { Require-DevBranchExtensionName -State $State } else { '' }
     $evidence = Get-StateValue -State $State -Name 'lastGate6Evidence' -Default $null
@@ -2556,8 +2597,8 @@ function Test-MainConfigurationGate6Required {
     param([Parameter(Mandatory = $true)][object]$ChangeSet,
         [string]$ValidationEvidencePath = '', [string]$SourceFingerprint = '',
         [string]$InfoBaseKind = '', [string]$InfoBasePath = '')
-    # This gate now selects mandatory compilation, not full CheckConfig.
-    # Neither small/static coverage nor binary-only loads waive compilation.
+    # Require the checked-apply owner even for equivalent sources. The
+    # classifier can only reuse a module verdict inside that owner.
     return $true
 }
 
@@ -3038,6 +3079,15 @@ function Invoke-ConfigLoadDesignerAttempt {
             throw "GATE6_SOURCE_CHANGED: pinned YAxUnit CFE changed before editable load. Repeat the original operation with the unchanged official artifact."
         }
     }
+    $compilationState = $null
+    $listSha256 = ''
+    if ($CheckProfile -eq 'development' -and $RequireGate6 -and -not $ExtensionName -and $loadArgs -ccontains '-partial' -and
+        $null -ne $AppliedProof -and $null -eq $StaticCoverageContext -and $null -eq $AfterApply) {
+        try {
+            $compilationState = Get-StateValue $AppliedProof 'compilationState' $null
+            if ($null -ne $compilationState) { $listSha256 = Get-ItlPlatformEvidenceHash -Path $loadArgs[3] }
+        } catch { $compilationState = $null }
+    }
     $checkedLoadStage = 'load-cfe'
     Invoke-Designer -InfoBasePath $InfoBasePath -InfoBaseKind $InfoBaseKind -User $User -Password $Password `
         -NativeEffectContract $NativeEffectContract -DesignerArgs $loadArgs | Out-Null
@@ -3057,6 +3107,14 @@ function Invoke-ConfigLoadDesignerAttempt {
     }
     $editableLoad = [pscustomobject]@{
         arguments = @($loadArgs)
+        treeObjectId = $(if ($loadArgs[0] -ceq '/LoadConfigFromFiles' -and $SourceFingerprint -cmatch '^v2\|git-tree-sha256\|[a-f0-9]{64}$') {
+            # Bind the same pre-load tree as the persisted Designer state. The
+            # post-load digest above also observes Designer's rewritten cursor.
+            if ((Get-StateValue $NativeEffectContract 'sourceFingerprint' '') -ceq $SourceFingerprint) {
+                Get-StateValue $NativeEffectContract 'sourceTreeObjectId' ''
+            }
+        })
+        listSha256 = $listSha256
         sourceFingerprint = $SourceFingerprint
         snapshot = $(if ($snapshot.kind -ceq 'enclosing') { [pscustomobject]@{ path=$snapshot.path; sha256=$snapshot.sha256; ownedByCheckedLoad=$false } } else { $null })
         rollbackPoint = Get-CheckedLoadRollbackPointRecord -Point $snapshot
@@ -3073,7 +3131,7 @@ function Invoke-ConfigLoadDesignerAttempt {
     }
     $checkedLoadStage = 'check-cfe'
     $evidence = Invoke-DesignerGate6CheckLadder -InfoBasePath $InfoBasePath -InfoBaseKind $InfoBaseKind `
-            -CheckProfile $CheckProfile `
+            -CheckProfile $CheckProfile -CompilationState $compilationState `
             -ExtensionName $ExtensionName -SourceFingerprint $SourceFingerprint -EditableLoad $editableLoad -LegacyBaseline $legacyBaseline -ValidationPurpose $ValidationPurpose `
             -ArtifactDiagnosticBaseline $ArtifactDiagnosticBaseline -User $User -Password $Password
     $checkLogPath = [string]$script:LastLogPath
@@ -4649,7 +4707,8 @@ function Load-ConfigFromFiles {
             -AdditionalRelativePaths $sourceIntegrityRelativePaths
     }
 
-    # Every editable source load keeps compilation; static MCP coverage does not waive it.
+    # All loads keep the checked-apply path. Only proven equivalent inputs
+    # can use an existing native module result. Static analysis cannot waive it.
     $checkProfile = Get-PlatformCheckProfile
     $requireGate6 = $ContentKind -eq 'configuration' -and (Test-MainConfigurationGate6Required -ChangeSet $changeSet)
     $staticCoverageContext = $null
@@ -4682,6 +4741,8 @@ function Load-ConfigFromFiles {
     $appliedProof = if ($canPersistLoadProof) {
         [pscustomobject]@{ statePath=$statePath; contentKind=$ContentKind; fingerprintField=$fingerprintField
             treeField=$treeObjectIdField; previousFingerprint=$previousFingerprint; previousTree=$previousTreeObjectId
+            compilationState=$(if ($ContentKind -eq 'configuration' -and $checkProfile -eq 'development' -and $Mode -ne 'Full' -and
+                (Get-StateValue (Get-StateValue $State 'lastGate6Evidence' $null) 'compilationBinding' '')) { $State })
             unfinished=(-not $previousFingerprint -and [bool]$previousTreeObjectId) }
     } else { $null }
     $loadState = $State
@@ -13774,6 +13835,9 @@ function Add-PlatformPreparationRunUserReportLines {
     if (-not $status) { return }
     $Lines.Add('')
     if ($status -eq 'not-required-development') {
+        if (Get-StateValue $Preparation 'equivalentCompilationReused' $false) {
+            $Lines.Add('`/CheckModules` — использована предыдущая проверка. Изменения не затрагивают проверяемый код.')
+        }
         $Lines.Add('Проверка `/CheckConfig` отложена до подготовки к рабочей ИБ или прямого запроса.')
         return
     }
