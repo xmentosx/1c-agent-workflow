@@ -2179,7 +2179,10 @@ function Get-DevBranchCompilationProof {
             $prior.infoBaseKind -cne $State.infoBaseKind -or $prior.infoBasePath -cne $State.devBranchInfoBasePath -or
             $prior.evidenceSha256 -cnotmatch '^[a-f0-9]{64}$') { return }
         if ($null -ne $IssuingLoad) {
-            if (-not $IssuingLoad.loaded -or -not $IssuingLoad.designerInvoked -or -not $IssuingLoad.enterpriseInvoked -or
+            # A read-only native completion uses the existing normalization
+            # receipt, which is independently re-read and verified below.
+            $completed = -not $IssuingLoad.loaded -and (Get-StateValue $IssuingLoad 'completedIntermediate' $false)
+            if (-not $IssuingLoad.designerInvoked -or (-not $completed -and (-not $IssuingLoad.loaded -or -not $IssuingLoad.enterpriseInvoked)) -or
                 $IssuingLoad.gate6Evidence.evidenceSha256 -cne $prior.evidenceSha256 -or
                 $IssuingLoad.gate6Evidence.evidencePath -cne $prior.evidencePath) { return }
         } elseif (-not (Get-StateValue $prior 'compilationBinding' '')) { return }
@@ -2227,6 +2230,93 @@ function Get-DevBranchCompilationProof {
         })
         return $step
     } catch { Write-Verbose 'No matching development compilation evidence. Use the original checks.' }
+}
+
+function Test-ItlIntermediateCheck {
+    # The parameter is absent in library-only callers. Neither the action
+    # name nor a persisted branch status alone grants provisional admission.
+    return ((Get-Variable Fast -Scope Script -ValueOnly -ErrorAction SilentlyContinue) -and
+        $script:Action -eq 'check-dev-branch' -and $script:ResultPurpose -eq 'development' -and
+        (Get-Variable VerificationTrigger -Scope Script -ValueOnly -ErrorAction SilentlyContinue) -in @('','command') -and
+        -not $script:ActiveAuxiliaryVanessaContext)
+}
+
+function Test-ItlPendingCompilation {
+    param([object]$State)
+    return ((Get-StateValue $State 'configLoadStatus' '') -eq 'intermediate' -or
+        (Get-StateValue $State 'lastConfigDesignerFingerprint' '') -like 'intermediate|*')
+}
+
+function Test-ItlPreviewTarget {
+    param([object]$State)
+    try {
+        $branch = $State.devBranchName
+        $expected = Join-Path $script:ProjectRoot ('.agent-1c\infobases\dev-branches\' + (ConvertTo-SafeName $branch))
+        if ($State.infoBaseKind -cne 'file' -or (Get-DevBranchKind $State) -ne 'configuration' -or
+            $State.worktreePath -cne $script:ProjectRoot -or $State.stateProjectRoot -cne $script:ProjectRoot -or
+            $State.devBranchInfoBasePath -cne $expected -or (Get-GitHeadBranch) -cne ('itldev/' + $branch) -or
+            (Get-DevBranchInitializationStatus $State) -ne 'ready' -or
+            -not (Test-ItlArtifactPathWithoutReparse -Root $script:ProjectRoot -Path (Join-Path $expected '1Cv8.1CD')) -or
+            $null -ne (Get-PendingDevBranchMergeTransaction -State $State)) { return $false }
+        Assert-EnterpriseNormalizationTargetsBranchCopy -State $State
+        return $true
+    } catch { return $false }
+}
+
+function Test-ItlPreviewLoad {
+    param([object]$State,[object]$EditableLoad,[string]$InfoBasePath,[string]$InfoBaseKind)
+    try {
+        if (-not (Test-ItlIntermediateCheck) -or -not (Test-ItlPreviewTarget $State) -or
+            $InfoBaseKind -cne 'file' -or $InfoBasePath -cne $State.devBranchInfoBasePath -or
+            $State.configLoadStatus -notin @('passed','intermediate') -or -not (Test-DevBranchEnterpriseNormalizationProved $State) -or
+            $EditableLoad.rollbackPoint.kind -cne 'db-configuration' -or $EditableLoad.rollbackPoint.unfinishedPreviousRolledBack) { return $false }
+        $a = $EditableLoad.arguments
+        $old = $State.lastGate6Evidence
+        $fingerprint = $State.lastConfigDesignerFingerprint
+        if ($State.configLoadStatus -eq 'intermediate') {
+            if ($old.checkProfile -cne 'intermediate' -or $fingerprint -cne ('intermediate|' + $old.sourceFingerprint)) { return $false }
+        } elseif ($old.sourceFingerprint -cne $fingerprint -or -not $old.steps[0].nativePassed -or
+            $old.steps[0].step -cne 'modules' -or $old.steps[0].diagnosticOnly) { return $false }
+        if ($old.infoBasePath -cne $InfoBasePath -or $old.infoBaseKind -cne $InfoBaseKind -or $old.extensionName -or
+            $a.Count -ne 8 -or $a[0] -cne '/LoadConfigFromFiles' -or $a[2] -cne '-listFile' -or
+            ($a[4..7] -join '|') -cne '-partial|-updateConfigDumpInfo|-Format|Hierarchical' -or
+            $EditableLoad.listSha256 -cne (Get-ItlPlatformEvidenceHash -Path $a[3])) { return $false }
+        $tree = $State.lastConfigDesignerTreeObjectId
+        if ($tree -cnotmatch '^(?:[a-f0-9]{40}|[a-f0-9]{64})$' -or
+            (Get-ConfigTreeDigest -ObjectId $tree -RepoPath $a[1]).fingerprint -cne $old.sourceFingerprint) { return $false }
+        return Test-ItlEquivalentLoadDelta -PreviousTree $tree -CurrentTree $EditableLoad.treeObjectId -SourceRoot $a[1] -ListFile $a[3] -Preview
+    } catch { Write-Verbose 'Intermediate analysis unavailable, using native checks.'; return $false }
+}
+
+function Assert-ItlNoPendingCompilation {
+    param([object]$State)
+    if (Test-ItlPendingCompilation $State) {
+        throw 'ITL_MODULE_CHECK_PENDING: run /itl-check without -Fast on the current branch before accepting or delivering this configuration. Correct any reported BSL and repeat that check.'
+    }
+}
+
+function Confirm-ItlPendingCompilation {
+    param([object]$State,[object]$Source,[string]$ExportPath)
+    # No editable mutation here. If compilation fails, keep the pending
+    # identity. Rolling back the already applied database would be fictitious.
+    $proof = $State.lastGate6Evidence
+    if ($proof.checkProfile -cne 'intermediate' -or $proof.sourceFingerprint -cne $Source.fingerprint -or
+        $proof.infoBasePath -cne $State.devBranchInfoBasePath -or $proof.infoBaseKind -cne $State.infoBaseKind -or
+        $proof.editableLoad.treeObjectId -cne $State.lastConfigDesignerTreeObjectId -or
+        $State.configLoadStatus -cne 'intermediate' -or -not (Test-ItlPreviewTarget $State)) {
+        throw 'ITL_PREVIEW_TARGET_CHANGED: check branch ownership and use /itl-check -ConfigLoadMode Full on the isolated copy.'
+    }
+    Stop-DevBranchRuntimeBeforeInfobaseMutation -State $State -Reason 'complete intermediate module validation' -InfoBasePath $State.devBranchInfoBasePath
+    Set-RunStage -Stage 'config-load.final-check' -Detail 'Checking all modules of the applied intermediate configuration.'
+    $receipt = Invoke-DesignerGate6CheckLadder -InfoBasePath $State.devBranchInfoBasePath -InfoBaseKind file `
+        -SourceFingerprint $Source.fingerprint -CheckProfile (Get-PlatformCheckProfile) -EditableLoad $proof.editableLoad
+    $current = Read-DevBranchStateFile -Path $State.statePath
+    if ((Get-ConfigSourceFingerprint -ExportPath $ExportPath).fingerprint -cne $Source.fingerprint -or
+        (Get-VerificationLoadedBaseIdentity $current) -cne (Get-VerificationLoadedBaseIdentity $State) -or
+        $current.lastConfigDesignerLoadedAt -cne $State.lastConfigDesignerLoadedAt) {
+        throw 'GATE6_SOURCE_CHANGED: the provisional target changed. Repeat /itl-check on stable inputs.'
+    }
+    return $receipt
 }
 
 function Get-EquivalentLoadCompilation {
@@ -2307,6 +2397,16 @@ function Invoke-DesignerGate6CheckLadder {
                 $evidence.Add($previous)
                 Write-Host 'CheckModules: reused verified native compilation for an equivalent partial load.'
                 continue
+            }
+            if ((Test-ItlIntermediateCheck) -and ($step.args -join '|') -ceq ((@('/CheckModules') + @(Get-PlatformCheckRuntimeModes)) -join '|') -and
+                (Test-ItlPreviewLoad -State $CompilationState -EditableLoad $EditableLoad -InfoBasePath $InfoBasePath -InfoBaseKind $InfoBaseKind)) {
+                Write-Host 'CheckModules: deferred for this intermediate load. Run /itl-check without -Fast to qualify the applied source.'
+                return [pscustomobject]@{
+                    schemaVersion=1; checkProfile='intermediate'; sourceFingerprint=$SourceFingerprint
+                    infoBaseKind=$InfoBaseKind; infoBasePath=$InfoBasePath; extensionName=''; cleanPassed=$false
+                    editableLoad=$EditableLoad; runtimeModes=@($modes); validationPurpose=$ValidationPurpose
+                    steps=@([pscustomobject]@{step='modules';status='deferred';nativePassed=$false;skipped=$true;diagnosticOnly=$true})
+                }
             }
         }
         if ($step.name -eq 'modules' -and $null -ne $CompilationState -and
@@ -2562,8 +2662,9 @@ function Confirm-DevBranchProductionPreparation {
     $field = Get-DesignerFingerprintFieldName -ContentKind $ContentKind
     $fingerprint = [string](Get-StateValue -State $State -Name $field -Default '')
     $loaded = $null -ne $LoadResult -and [bool](Get-StateValue -State $LoadResult -Name 'loaded' -Default $false)
+    $completed = [bool](Get-StateValue $LoadResult 'completedIntermediate' $false)
     if ((Get-PlatformCheckProfile) -ne 'production') {
-        if ($loaded -and $ContentKind -eq 'configuration') {
+        if (($loaded -or $completed) -and $ContentKind -eq 'configuration') {
             $binding = Get-DevBranchCompilationProof -State $State -SourceFingerprint $fingerprint -IssuingLoad $LoadResult
             if ($binding) {
                 # This extra binding is optional. The ordinary loaded state
@@ -2583,11 +2684,11 @@ function Confirm-DevBranchProductionPreparation {
     }
     $extension = if ($ContentKind -eq 'extension') { Require-DevBranchExtensionName -State $State } else { '' }
     $evidence = Get-StateValue -State $State -Name 'lastGate6Evidence' -Default $null
-    if ($loaded) { $evidence = Get-StateValue -State $LoadResult -Name 'gate6Evidence' -Default $null }
+    if ($loaded -or $completed) { $evidence = Get-StateValue -State $LoadResult -Name 'gate6Evidence' -Default $null }
     $development = if (-not $loaded -and $ContentKind -eq 'configuration' -and (Get-StateValue $evidence 'compilationBinding' '')) { $State }
     $result = Confirm-ProductionPlatformCheck -ExportPath $ExportPath -SourceFingerprint $fingerprint `
         -InfoBaseKind $State.infoBaseKind -InfoBasePath $State.devBranchInfoBasePath -ExtensionName $extension `
-        -LoadedBaseIdentity (Get-VerificationLoadedBaseIdentity -State $State) -Evidence $evidence -LoadedThisOperation:$loaded -DevelopmentState $development
+        -LoadedBaseIdentity (Get-VerificationLoadedBaseIdentity -State $State) -Evidence $evidence -LoadedThisOperation:($loaded -or $completed) -DevelopmentState $development
     Update-DevBranchState -State $State -Updates @{lastGate6Evidence=$result.evidence}
     $State | Add-Member -NotePropertyName lastGate6Evidence -NotePropertyValue $result.evidence -Force
     return ($result | Select-Object purpose,status,receiptPath,receiptSha256,developmentCompilationReused)
@@ -2770,7 +2871,7 @@ function Restore-ConfigLoadPreviousDesignerProof {
         -not (Test-ItlOnDemandInfoBaseMatch -First $restoration.infoBasePath -Second $InfoBasePath) -or
         [string](Get-StateValue -State $PreviousState -Name 'infoBaseKind' -Default '') -cne $InfoBaseKind -or
         -not (Test-ItlOnDemandInfoBaseMatch -First ([string](Get-StateValue -State $PreviousState -Name 'devBranchInfoBasePath' -Default '')) -Second $InfoBasePath) -or
-        $previousStatus -notin @('passed','fallback-succeeded') -or -not $previousFingerprint -or -not $path) { return }
+        $previousStatus -notin @('passed','fallback-succeeded','intermediate') -or -not $previousFingerprint -or -not $path) { return }
     $current = Read-DevBranchStateFile -Path $path
     # Preserve other current state fields; only the same owner's invalidated
     # proof may be recovered after a confirmed rollback and cursor restoration.
@@ -3540,7 +3641,8 @@ function New-LoadStateUpdates {
     }
     if ($LoadResult.PSObject.Properties.Match("sourceFingerprint").Count -gt 0 -and $LoadResult.sourceFingerprint) {
         $updates[(Get-DesignerFingerprintFieldName -ContentKind $ContentKind)] = $LoadResult.sourceFingerprint
-        if ($LoadResult.PSObject.Properties.Match("designerInvoked").Count -gt 0 -and $LoadResult.designerInvoked) {
+        if ($LoadResult.PSObject.Properties.Match("designerInvoked").Count -gt 0 -and $LoadResult.designerInvoked -and
+            -not (Get-StateValue $LoadResult 'completedIntermediate' $false)) {
             $updates[(Get-DesignerLoadedAtFieldName -ContentKind $ContentKind)] = $now
         }
     }
@@ -3761,6 +3863,19 @@ function Invoke-DevBranchEnterpriseAutoUpdateIfLoaded {
         throw "ITL_ENTERPRISE_NORMALIZATION_RETRY_REQUIRED: prior Enterprise normalization failed; requiredAction=update-dev-branch-base. No automatic Enterprise replay was started."
     }
 
+    # Load-ConfigFromFiles has already persisted the applied bytes. Never
+    # write the caller's pre-load fingerprint over a provisional load (or
+    # over its correction) while Enterprise is running or after a failure.
+    if ($LoadResult.loaded -and ((Get-StateValue $LoadResult 'configLoadStatus' '') -ceq 'intermediate' -or
+        (Test-ItlPendingCompilation $State))) {
+        $current = Read-DevBranchStateFile -Path $State.statePath
+        if ($current.devBranchInfoBasePath -cne $State.devBranchInfoBasePath -or
+            $current.lastConfigDesignerFingerprint -cne $LoadResult.sourceFingerprint -or
+            $current.configLoadStatus -cne $LoadResult.configLoadStatus) {
+            throw 'GATE6_SOURCE_CHANGED: the applied branch identity changed before normalization. Repeat /itl-check on stable inputs.'
+        }
+        $State = $current
+    }
     Ensure-DevBranchEnterpriseNormalized -State $State -Reason "config-load" -Updates $Updates | Out-Null
     if ($LoadResult.PSObject.Properties.Match("enterpriseInvoked").Count -gt 0) {
         $LoadResult.enterpriseInvoked = $true
@@ -3824,6 +3939,8 @@ function Ensure-DevBranchEnterpriseNormalized {
         Update-DevBranchState -State $State -Updates $pending
     }
 
+    # Failure may precede the creation of a new EPF result path.
+    $script:LastEnterpriseAutoUpdateResultPath = ''
     try {
         $autoUpdateResult = Invoke-DevBranchEnterpriseAutoUpdate -State $State -ApplicationTitle (Get-DevBranchApplicationTitle -State $State)
         if (-not [string](Get-StateValue -State $autoUpdateResult -Name "resultPath" -Default "")) {
@@ -3898,13 +4015,16 @@ function Assert-DevBranchApplicationReady {
         $source = Get-ConfigSourceFingerprint -ExportPath $content.path
         $fingerprintField = Get-DesignerFingerprintFieldName -ContentKind $content.kind
         $loadedFingerprint = [string](Get-StateValue -State $State -Name $fingerprintField -Default "")
+        if ($content.kind -eq 'configuration' -and (Test-ItlIntermediateCheck) -and (Test-ItlPendingCompilation $State) -and
+            $loadedFingerprint -ceq ('intermediate|' + $source.fingerprint) -and $State.configLoadStatus -ceq 'intermediate') { continue }
         if (-not $loadedFingerprint -or $loadedFingerprint -cne [string]$source.fingerprint) {
             $problems.Add("$($content.kind)-fingerprint-mismatch") | Out-Null
         }
     }
 
     $configLoadStatus = [string](Get-StateValue -State $State -Name "configLoadStatus" -Default "")
-    if ($configLoadStatus -notin @("passed", "fallback-succeeded")) {
+    if ($configLoadStatus -notin @("passed", "fallback-succeeded") -and
+        -not ($configLoadStatus -ceq 'intermediate' -and (Test-ItlIntermediateCheck))) {
         $problems.Add("config-load-status-$configLoadStatus") | Out-Null
     }
     if ($problems.Count -gt 0) {
@@ -4628,13 +4748,29 @@ function Load-ConfigFromFiles {
     $sourceIntegrityRelativePaths = @()
     $loadProofInvalidated = (-not $previousFingerprint -and $configLoadStatus -and $configLoadStatus -notin @("passed", "fallback-succeeded"))
 
-    if ($Mode -ne "Full" -and $previousFingerprint -and $previousFingerprint -eq $source.fingerprint) {
+    $finalModules = $null
+    $pending = $ContentKind -eq 'configuration' -and (Test-ItlPendingCompilation $State)
+    $previewMatch = $pending -and $previousFingerprint -ceq ('intermediate|' + $source.fingerprint)
+    if ($pending -and $script:Action -notin @('check-dev-branch','verify-dev-branch','update-dev-branch-base')) {
+        Assert-ItlNoPendingCompilation $State
+    }
+    if ($pending -and $Mode -ne 'Full' -and $previewMatch) {
+        if ($InfoBaseKind -cne 'file' -or $InfoBasePath -cne $State.devBranchInfoBasePath) { Assert-ItlNoPendingCompilation $State }
+        if (-not (Test-ItlIntermediateCheck)) {
+            $finalModules = Confirm-ItlPendingCompilation -State $State -Source $source -ExportPath $ExportPath
+        }
+    }
+    if ($Mode -ne "Full" -and ($previewMatch -or (-not $pending -and $previousFingerprint -and $previousFingerprint -eq $source.fingerprint))) {
         $normalizationRequired = -not (Test-DevBranchEnterpriseNormalizationProved -State $State)
         $reason = if ($normalizationRequired) { "source-fingerprint-match-normalization-required" } else { "source-fingerprint-match" }
-        Write-Host "Config source fingerprint unchanged for $ContentKind. Designer skipped."
-        Set-RunStage -Stage "config-load.skipped" -Detail "The $ContentKind fingerprint is unchanged; Designer was skipped."
+        if ($null -eq $finalModules) {
+            Write-Host "Config source fingerprint unchanged for $ContentKind. Designer skipped."
+            Set-RunStage -Stage "config-load.skipped" -Detail "The $ContentKind fingerprint is unchanged; Designer was skipped."
+        } else {
+            Write-Host 'CheckModules: completed pending native validation without reloading the configuration.'
+        }
         if ($normalizationRequired) { Write-Host "Enterprise normalization remains $normalizationStatus and will be retried without Designer." }
-        return [pscustomobject]@{
+        $unchanged = [pscustomobject]@{
             loaded = $false
             normalizationRequired = $normalizationRequired
             infoBasePath = $InfoBasePath
@@ -4655,6 +4791,19 @@ function Load-ConfigFromFiles {
             designerInvoked = $false
             enterpriseInvoked = $false
         }
+        if ($null -ne $finalModules) {
+            $unchanged | Add-Member -NotePropertyName gate6Evidence -NotePropertyValue $finalModules
+            $unchanged | Add-Member -NotePropertyName completedIntermediate -NotePropertyValue $true
+            $unchanged.sourceTreeObjectId = $State.lastConfigDesignerTreeObjectId
+            $unchanged.designerInvoked = $true
+        } elseif ($previewMatch) {
+            # A no-op observation can see a different ConfigDumpInfo cursor.
+            # Keep the original tree bound to the applied intermediate edit.
+            $unchanged.sourceFingerprint = $previousFingerprint
+            $unchanged.sourceTreeObjectId = $State.lastConfigDesignerTreeObjectId
+            $unchanged.configLoadStatus = 'intermediate'
+        }
+        return $unchanged
     }
 
     if ($null -eq $changeSet) {
@@ -4742,7 +4891,7 @@ function Load-ConfigFromFiles {
         [pscustomobject]@{ statePath=$statePath; contentKind=$ContentKind; fingerprintField=$fingerprintField
             treeField=$treeObjectIdField; previousFingerprint=$previousFingerprint; previousTree=$previousTreeObjectId
             compilationState=$(if ($ContentKind -eq 'configuration' -and $checkProfile -eq 'development' -and $Mode -ne 'Full' -and
-                (Get-StateValue (Get-StateValue $State 'lastGate6Evidence' $null) 'compilationBinding' '')) { $State })
+                ((Test-ItlIntermediateCheck) -or (Get-StateValue (Get-StateValue $State 'lastGate6Evidence' $null) 'compilationBinding' ''))) { $State })
             unfinished=(-not $previousFingerprint -and [bool]$previousTreeObjectId) }
     } else { $null }
     $loadState = $State
@@ -4797,9 +4946,16 @@ function Load-ConfigFromFiles {
     Set-RunStage -Stage "config-load.loaded" -Detail "Designer completed the $ContentKind source load."
 
     $loadedAt = (Get-Date).ToString("o")
+    $appliedFingerprint = $source.fingerprint
+    if ((Get-StateValue (Get-StateValue $orchestration 'gate6Evidence' $null) 'checkProfile' '') -ceq 'intermediate') {
+        # Both durable fields distinguish pending bytes. An older reader
+        # comparing the exact fingerprint must reload instead of skipping.
+        $appliedFingerprint = 'intermediate|' + $source.fingerprint
+        $orchestration.configLoadStatus = 'intermediate'
+    }
     if ($canPersistLoadProof) {
         Update-DevBranchState -State $loadState -Updates @{
-            $fingerprintField = $source.fingerprint
+            $fingerprintField = $appliedFingerprint
             $treeObjectIdField = $sourceTreeObjectId
             $loadedAtField = $loadedAt
             configLoadStatus = $orchestration.configLoadStatus
@@ -4827,7 +4983,7 @@ function Load-ConfigFromFiles {
         partialError = $orchestration.partialError
         fullFallbackError = $orchestration.fullFallbackError
         normalizationRequired = $true
-        sourceFingerprint = $source.fingerprint
+        sourceFingerprint = $appliedFingerprint
         sourceTreeObjectId = $sourceTreeObjectId
         loadReason = $(
             if ($missingPartialFilesFullLoad) { "partial-inventory-missing-files-full-load" }
@@ -4852,6 +5008,7 @@ function Export-DevBranchResultFile {
         [string]$ContentKind = "configuration"
     )
 
+    Assert-ItlNoPendingCompilation $State
     $artifactDir = Resolve-ProjectPath (Get-ConfigValue -Path "artifactsPath" -Default "build/result")
     New-Item -ItemType Directory -Force -Path $artifactDir | Out-Null
 
@@ -13844,6 +14001,9 @@ function Write-DevBranchVerificationRunUserReport {
         [string](Get-StateValue -State $verification -Name 'effectiveStatus' -Default (Get-StateValue -State $verification -Name 'status' -Default 'unknown'))
     }
     Add-RunUserReportLine -Lines $lines -Label 'Результат' -Value $status
+    if (Test-ItlPendingCompilation $State) {
+        $lines.Add('Промежуточная загрузка. Проверка `/CheckModules` отложена. Перед завершением запустите `/itl-check` без `-Fast`.')
+    }
     if ($null -ne $Failure) {
         Add-RunUserReportLine -Lines $lines -Label 'Ошибка' -Value $Failure.Exception.Message
     } else {
@@ -13859,7 +14019,9 @@ function Write-DevBranchVerificationRunUserReport {
         if ($attested.Count -gt 0) { Add-RunUserReportLine -Lines $lines -Label 'Засчитано по подтверждению пользователя, без прогона' -Value ($attested -join ', ') }
         $issues = @(Get-StateValue -State $verification -Name 'assessmentIssues' -Default @()) + @(Get-StateValue -State $verification -Name 'oneOffIssues' -Default @())
         if ($issues.Count -gt 0) { Add-RunUserReportLine -Lines $lines -Label 'Незавершённые проверки' -Value ($issues -join '; ') }
-        $reportPath = [string](Get-StateValue -State $State -Name 'lastVerifiedReportPath' -Default '')
+        $reportPath = if (Test-ItlIntermediateCheck) {
+            [string](Get-Variable ItlIntermediateReport -Scope Script -ValueOnly -ErrorAction SilentlyContinue)
+        } else { [string](Get-StateValue -State $State -Name 'lastVerifiedReportPath' -Default '') }
         if ($reportPath) { Add-RunUserReportLine -Lines $lines -Label 'Отчёт проверки' -Value $reportPath }
     }
     $timing = Get-ItlCheckTimingSnapshot
@@ -23558,6 +23720,7 @@ function Write-DevBranchMemoryUsageNote {
 }
 
 function Invoke-DevBranchCheck {
+    $script:ItlIntermediateReport = ''
     $trigger = $(if ($VerificationTrigger) { $VerificationTrigger } else { "command" })
     $explicit = $(if ($ExplicitVerificationComponent) { @($ExplicitVerificationComponent) } else { @() })
     $dumpInfoSnapshot = $null
@@ -23576,6 +23739,9 @@ function Invoke-DevBranchCheck {
     # Reject an unknown diagnostic module before any load or 1C process.
     Get-YAxUnitModuleFilter | Out-Null
     $state = Read-DevBranchState -Name $DevBranchName
+    if ((Test-ItlIntermediateCheck) -and -not (Test-ItlPreviewTarget $state)) {
+        throw 'ITL_FAST_TARGET_INVALID: a ready isolated file branch without a pending merge is required. Repeat /itl-check without -Fast.'
+    }
     $checkExportPath = if ((Get-DevBranchKind -State $state) -eq "extension") { Assert-ExtensionFilesReady -State $state } else { Get-ExportPath }
     $dumpInfoSnapshot = New-ConfigDumpInfoLoadSnapshot -AbsoluteExportPath (Assert-ExportPathInsideProject -ExportPath $checkExportPath)
     try {
@@ -23819,6 +23985,7 @@ function Verify-DevBranch {
 
 function Export-DevBranchResult {
     $state = Read-DevBranchState -Name $DevBranchName
+    Assert-ItlNoPendingCompilation $state
     Assert-DevelopmentBranchWorktreeContext -State $state -Operation "export-dev-branch-result"
     Assert-DevBranchExtensionInitialized -State $state -Operation "export-dev-branch-result"
     Assert-SingleManagedExtensionArtifact -State $state
@@ -23962,6 +24129,7 @@ function Export-DevBranchResult {
 
 function Close-DevBranch {
     $state = Read-DevBranchState -Name $DevBranchName
+    Assert-ItlNoPendingCompilation $state
     Assert-DevelopmentBranchWorktreeContext -State $state -Operation "close-dev-branch"
     Assert-DevBranchExtensionInitialized -State $state -Operation "close-dev-branch"
     Assert-SingleManagedExtensionArtifact -State $state

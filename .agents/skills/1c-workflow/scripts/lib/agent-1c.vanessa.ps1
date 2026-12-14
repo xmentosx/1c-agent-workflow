@@ -6071,6 +6071,14 @@ function Get-VerificationState {
             $assessmentIssues += $_.Exception.Message
         }
     }
+    if ((Test-ItlPendingCompilation $State) -or (Test-ItlIntermediateCheck)) {
+        $isFresh = $false
+        $taskAccepted = $false
+        if ($status -ne 'failed') { $status = 'partial' }
+        if (-not ($assessmentIssues -match 'ITL_MODULE_CHECK_PENDING')) {
+            $assessmentIssues += 'Промежуточная проверка не завершает задачу. Запустите /itl-check без -Fast.'
+        }
+    }
     $changeFreshPassed = $isFresh
     if (-not $taskAccepted) { $isFresh = $false }
 
@@ -6240,6 +6248,7 @@ function Add-VanessaVerificationEvidenceUpdates {
         return
     }
 
+    if (Test-ItlIntermediateCheck) { $script:ItlIntermediateReport = $ReportPath }
     $Updates["lastDiagnosticVerificationStatus"] = $Status
     $Updates["lastDiagnosticVerificationReason"] = $Reason
     $Updates["lastDiagnosticVerificationCommit"] = $Commit

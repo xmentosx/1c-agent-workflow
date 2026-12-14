@@ -5,7 +5,10 @@ agent: code
 
 Use this command only from an active `itldev/*` development branch worktree.
 
-Run the helper directly from the current project directory:
+Run the helper directly from the current project directory. Only on an explicit
+intermediate `/itl-check -Fast` request, append `-Fast` to this command. See
+`references/verification-result.md` for the file-branch scope, risk and
+mandatory ordinary check before completion.
 
 <!-- ITL_LONG_RUN -->
 

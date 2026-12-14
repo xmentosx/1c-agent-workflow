@@ -25,6 +25,30 @@ Long Designer work publishes structured liveness from its own bounded completion
 
 Do not run a separate base update first. `/deploy-and-test` and `verify-dev-branch` are compatibility aliases to the same canonical `check-dev-branch` path, not independent loaders. `Run-DevBranchTests` is its private Vanessa phase. A canonical check may select one feature or tag filter for repeated performance profiling, but any `VanessaFeaturePath` or `VanessaFilterTags` keeps that run diagnostic-only. So does `YAxUnitModule` ([yaxunit-tests.md](yaxunit-tests.md)). `canonical-repair` rejects filters. `scenario-loop` admits only the scope recorded when its session began; a changed feature/tag scope stops before 1C. A named component override may run Vanessa for that session even when its persistent execution switch is `off`, but does not change the switch or lift a broader user no-UI instruction. One `check-dev-branch` scenario-loop call consumes one outer attempt: it checks the filtered scenario, then checks due YAxUnit/Vanessa/event-log obligations unfiltered without a second base update or attempt. The filtered phase alone cannot produce full proof. Only the unfiltered phase supplies fresh passed evidence or completes either repair kind; unverified export follows the policy below. A passed repair id means resume the original task; an exhausted id preserves the blocker and routes suspected workflow defects to `workflow-incidents.md`. Neither state starts another repair. Do not replace executable evidence with MCP or a headless EPF.
 
+### Intermediate BSL iteration
+
+Use `/itl-check -Fast` only for an explicitly requested intermediate run.
+Pass `-Fast` to the same compact `check-dev-branch` command. Keep the approved
+change plan and normal test settings. This permits unverified code in the
+branch database. Never use it to deliver, finish, repair, refresh or prepare
+a working base.
+
+Only the isolated local file copy of a ready configuration branch can use
+this path. One existing non-global common module of at most 256 KiB may
+change routine bodies with unchanged headers and directives. The optional
+compiler uses the known Windows OneScript 1.9.4.16 build under Program Files
+in compile-only mode. Missing or unsupported input keeps native checks.
+There is no installer. A successful local analysis can miss 1C errors.
+
+A deferred check appears as `partial`. The updated branch may run selected
+tests but cannot be accepted, exported or closed, even with a warning
+override. Run ordinary unfiltered `/itl-check` without `-Fast`. It validates
+the unchanged applied candidate with native `/CheckModules` and reassesses
+tests. If the code fails, correct the source and repeat the ordinary check.
+After successful application, `/RollbackCfg` cannot recover the preceding
+database. No new snapshot protects data written by application code.
+Follow the existing normalization and repair continuation on failure.
+
 ### Early feedback on BSL edits
 
 During static review, inspect callers against the new signature when an
@@ -221,7 +245,8 @@ an unknown answer stops before editable mutation with
 `GATE6_ROLLBACK_POINT_FAILED`. When the enclosing
 extension-init or Release operation already owns a pending snapshot for this
 exact target, the checked load uses it without changing its completion policy.
-Before `/UpdateDBCfg`, ITL requires Designer `/CheckModules` evidence and,
+Outside the explicit intermediate BSL exception above, before `/UpdateDBCfg`
+ITL requires Designer `/CheckModules` evidence and,
 for an extension, fresh applicability. A partial development load of the
 same main configuration may carry the prior verified module verdict when
 the complete delta changes only supported ordinary comments, spacing or

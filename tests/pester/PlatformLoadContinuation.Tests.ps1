@@ -88,6 +88,8 @@ Describe 'Checked load continuation with development and production cadence' {
         . $helperPath -ProjectRoot $f.root -DevBranchName 'continuation' -Action help *> $null
         $script:OneCNativeOperationJournal=$null
         $script:VerificationEvidencePath=''
+        $script:VerificationTrigger='command'
+        $script:Fast=$false
         $script:ResultPurpose='development'
         $f | Add-Member -NotePropertyName previous -NotePropertyValue (Get-ConfigSourceFingerprint -ExportPath 'src/cf')
         [IO.Directory]::CreateDirectory($f.infoBase) | Out-Null
@@ -162,7 +164,169 @@ Describe 'Checked load continuation with development and production cadence' {
         }
     }
 
-    AfterEach {$script:OneCNativeOperationJournal=$null;$script:VerificationEvidencePath=''}
+    AfterEach {$script:OneCNativeOperationJournal=$null;$script:VerificationEvidencePath='';$script:Fast=$false}
+
+    It 'keeps a provisional load separate until native validation after restart (<Case>)' -ForEach @(
+        @{Case='same'},@{Case='second-preview'},@{Case='native-refusal'},@{Case='correction'},@{Case='release-block'},@{Case='normalization-failed'}
+    ) {
+        $f=$script:continuationFixture
+        $script:Action='check-dev-branch'
+        $script:Fast=$true
+        function Get-PlatformPath { (Get-Process -Id $PID).Path }
+        function Test-ItlPreviewTarget { $true }
+        function Test-ItlPreviewModuleSyntax { $true }
+        $old=Read-DevBranchStateFile $f.statePath
+        $oldSource="Функция Значение() Экспорт`r`n    Возврат 1;`r`nКонецФункции"
+        Write-ContinuationSource $f.root $f.module $oldSource
+        $base=Get-ConfigSourceFingerprint 'src/cf'
+        $seed=[pscustomobject]@{sourceFingerprint=$base.fingerprint;steps=@([pscustomobject]@{step='modules';nativePassed=$true;diagnosticOnly=$false});infoBaseKind='file';infoBasePath=$f.infoBase;extensionName=''}
+        Update-DevBranchState -State $old -Updates @{lastGate6Evidence=$seed;lastConfigDesignerFingerprint=$base.fingerprint;lastConfigDesignerTreeObjectId=$base.treeObjectId;enterpriseNormalizationProofVersion=1}
+        Write-ContinuationSource $f.root $f.module ($oldSource.Replace('Возврат 1','Возврат 2'))
+        $load=@{InfoBasePath=$f.infoBase;InfoBaseKind='file';ExportPath='src/cf'}
+        $result=Load-ConfigFromFiles @load -State (Read-DevBranchStateFile $f.statePath)
+        $result.configLoadStatus | Should -BeExactly 'intermediate'
+        $result.gate6Evidence.steps[0].nativePassed | Should -BeFalse
+        $result.sourceFingerprint | Should -Match '^intermediate\|v2\|'
+        @($f.calls|ForEach-Object {$_.arguments[0]}) | Should -Be @('/LoadConfigFromFiles','/UpdateDBCfg')
+        $applied=Read-DevBranchStateFile $f.statePath
+        $applied.configLoadStatus | Should -BeExactly 'intermediate'
+        $applied.lastConfigDesignerFingerprint | Should -BeExactly $result.sourceFingerprint
+        if($Case -eq 'normalization-failed'){
+            function Assert-EnterpriseNormalizationTargetsBranchCopy {}
+            function Stop-DevBranchRuntimeBeforeInfobaseMutation {}
+            function Get-DevBranchApplicationTitle { '' }
+            function Invoke-DevBranchEnterpriseAutoUpdate {
+                $during=Read-DevBranchStateFile $script:continuationFixture.statePath
+                $during.configLoadStatus | Should -BeExactly 'intermediate'
+                $during.enterpriseNormalizationStatus | Should -BeExactly 'pending'
+                throw 'TEST_NORMALIZATION_FAILED'
+            }
+            {Invoke-DevBranchEnterpriseAutoUpdateIfLoaded -State $old -LoadResult $result -Updates @{}} | Should -Throw '*TEST_NORMALIZATION_FAILED*'
+            $failed=Read-DevBranchStateFile $f.statePath
+            $failed.enterpriseNormalizationStatus | Should -BeExactly 'failed'
+            $failed.lastConfigDesignerFingerprint | Should -BeExactly $result.sourceFingerprint
+            $failed.lastGate6Evidence.checkProfile | Should -BeExactly 'intermediate'
+            {Assert-ItlNoPendingCompilation $failed} | Should -Throw '*ITL_MODULE_CHECK_PENDING*'
+            return
+        }
+        # The real normalization boundary is covered on the disposable file base.
+        Update-DevBranchState -State $applied -Updates @{enterpriseNormalizationStatus='passed';enterpriseNormalizationProofVersion=1}
+        $pending=Read-DevBranchStateFile $f.statePath
+        {Assert-ItlNoPendingCompilation $pending} | Should -Throw '*ITL_MODULE_CHECK_PENDING*'
+        $again=Load-ConfigFromFiles @load -State $pending
+        $again.configLoadStatus | Should -BeExactly 'intermediate'
+        $again.sourceFingerprint | Should -BeExactly $result.sourceFingerprint
+        $again.sourceTreeObjectId | Should -BeExactly $result.sourceTreeObjectId
+        $f.calls.Count | Should -Be 2
+        if($Case -eq 'second-preview'){
+            Write-ContinuationSource $f.root $f.module ($oldSource.Replace('Возврат 1','Возврат 3'))
+            $next=Load-ConfigFromFiles @load -State $pending
+            $next.configLoadStatus | Should -BeExactly 'intermediate'
+            $next.sourceFingerprint | Should -Not -BeExactly $result.sourceFingerprint
+            @($f.calls|ForEach-Object {$_.arguments[0]}) | Should -Not -Contain '/CheckModules'
+            $pending=Read-DevBranchStateFile $f.statePath
+        }
+        $script:Fast=$false
+        $offset=$f.calls.Count
+        if($Case -eq 'native-refusal'){
+            $f.fault='module failure'
+            { Load-ConfigFromFiles @load -State $pending } | Should -Throw '*GATE6_CHECK_FAILED*modules*'
+            $f.calls[-1].arguments[0] | Should -BeExactly '/CheckModules'
+            (Test-ItlPendingCompilation (Read-DevBranchStateFile $f.statePath)) | Should -BeTrue
+            return
+        }
+        if($Case -eq 'release-block'){
+            function Read-DevBranchState { Read-DevBranchStateFile $script:continuationFixture.statePath }
+            function Get-VerificationModel { 'change' }
+            function Assert-DevelopmentBranchWorktreeContext {}
+            $script:AllowUnverifiedResult=$true
+            $script:AllowUnverifiedClose=$true
+            { Export-DevBranchResult } | Should -Throw '*ITL_MODULE_CHECK_PENDING*'
+            { Close-DevBranch } | Should -Throw '*ITL_MODULE_CHECK_PENDING*'
+            { Complete-VerificationChange } | Should -Throw '*ITL_MODULE_CHECK_PENDING*'
+            { Export-DevBranchResultFile -State $pending -InfoBasePath $f.infoBase -InfoBaseKind file } | Should -Throw '*ITL_MODULE_CHECK_PENDING*'
+            $f.calls.Count | Should -Be $offset
+            return
+        }
+        if($Case -eq 'correction'){
+            Write-ContinuationSource $f.root $f.module ($oldSource.Replace('Возврат 1','Возврат 4'))
+            $corrected=Load-ConfigFromFiles @load -State $pending
+            $corrected.loaded | Should -BeTrue
+            @($f.calls|Select-Object -Skip $offset|ForEach-Object {$_.arguments[0]}) | Should -Be @('/LoadConfigFromFiles','/CheckModules','/UpdateDBCfg')
+            return
+        }
+        $normal=Load-ConfigFromFiles @load -State $pending
+        @($f.calls|Select-Object -Skip $offset|ForEach-Object {$_.arguments[0]}) | Should -Be @('/CheckModules')
+        $normal.loaded | Should -BeFalse
+        $normal.configLoadStatus | Should -BeExactly 'passed'
+        $normal.gate6Evidence.steps[0].nativePassed | Should -BeTrue
+        $normal.sourceFingerprint | Should -BeExactly (Get-ConfigSourceFingerprint 'src/cf').fingerprint
+        Update-DevBranchState -State $pending -Updates (New-LoadStateUpdates $normal)
+        (Test-ItlPendingCompilation (Read-DevBranchStateFile $f.statePath)) | Should -BeFalse
+    }
+
+    It 'does not expand the diagnostic scope on <ActionName> with purpose <Purpose>' -ForEach @(
+        @{ActionName='export-dev-branch-result';Purpose='development'}
+        @{ActionName='release-e2e-extension-smoke';Purpose='production'}
+        @{ActionName='check-dev-branch';Purpose='production'}
+        @{ActionName='refresh-dev-branch';Purpose='development'}
+    ) {
+        $script:Fast=$true
+        $script:Action=$ActionName
+        $script:ResultPurpose=$Purpose
+        Test-ItlIntermediateCheck | Should -BeFalse
+    }
+
+    It 'rejects interface changes, new procedures, annotations, preprocessor and extension inputs even with a permissive compiler' {
+        function Test-ItlPreviewModuleSyntax { $true }
+        $text="Функция Пример() Экспорт`nВозврат 1;`nКонецФункции"
+        $utf=[Text.UTF8Encoding]::new($false)
+        $argsPair=@{Path='CommonModules/Пример/Ext/Module.bsl';SourceRoot=$TestDrive;Before=$utf.GetBytes($text)}
+        Test-ItlPreviewModuleEdit @argsPair -After $utf.GetBytes($text.Replace('1','2')) | Should -BeTrue
+        foreach($unsafe in @($text.Replace('()','(Знач НовыйПараметр)'),$text.Replace(' Экспорт',''),$text.Replace('Пример','Другой'),
+            ('&НаСервере'+[Environment]::NewLine+$text),($text+"`nПроцедура Новая() КонецПроцедуры"),
+            ("#Если Сервер Тогда`n"+$text+"`n#КонецЕсли"),("#Использовать Внешняя`n"+$text))) {
+            Test-ItlPreviewModuleEdit @argsPair -After $utf.GetBytes($unsafe) | Should -BeFalse
+        }
+        $argsPair.Path='DataProcessors/Пример/Forms/Форма/Ext/Form/Module.bsl'
+        Test-ItlPreviewModuleEdit @argsPair -After $utf.GetBytes($text.Replace('1','2')) | Should -BeFalse
+    }
+
+    It 'reports only the current intermediate observation and never reuses a previous acceptance report' {
+        $script:Action='check-dev-branch'
+        $script:Fast=$true
+        $script:ItlIntermediateReport=''
+        $s=[pscustomobject]@{configLoadStatus='intermediate';lastVerifiedReportPath='old-result.xml';devBranch='itldev/probe'}
+        $v=[pscustomobject]@{isFreshPassed=$false;effectiveStatus='partial'}
+        Write-DevBranchVerificationRunUserReport -State $s -Verification $v 6>$null
+        $script:RunUserReport | Should -Match '/CheckModules'
+        $script:RunUserReport | Should -Match '/itl-check'
+        $script:RunUserReport | Should -Not -Match 'old-result\.xml|fresh passed'
+        $updates=@{}
+        Add-VanessaVerificationEvidenceUpdates -State $s -Updates $updates -Status passed -ReportPath 'observed.xml'
+        $updates.ContainsKey('lastVerifiedReportPath') | Should -BeFalse
+        Write-DevBranchVerificationRunUserReport -State $s -Verification $v 6>$null
+        $script:RunUserReport | Should -Match 'observed\.xml'
+        $script:RunUserReport | Should -Not -Match 'old-result\.xml|fresh passed'
+    }
+
+    It 'retains native checking when the compiler adapter is unavailable' {
+        function Test-ItlPreviewModuleSyntax { throw 'unavailable compiler' }
+        $f=$script:continuationFixture
+        $script:Action='check-dev-branch'
+        $script:Fast=$true
+        function Get-PlatformPath { (Get-Process -Id $PID).Path }
+        function Test-ItlPreviewTarget { $true }
+        $text="Функция Пример() Экспорт`nВозврат 1;`nКонецФункции"
+        Write-ContinuationSource $f.root $f.module $text
+        $base=Get-ConfigSourceFingerprint 'src/cf'
+        $seed=[pscustomobject]@{sourceFingerprint=$base.fingerprint;steps=@([pscustomobject]@{step='modules';nativePassed=$true;diagnosticOnly=$false});infoBaseKind='file';infoBasePath=$f.infoBase;extensionName=''}
+        Update-DevBranchState -State (Read-DevBranchStateFile $f.statePath) -Updates @{lastGate6Evidence=$seed;lastConfigDesignerFingerprint=$base.fingerprint;lastConfigDesignerTreeObjectId=$base.treeObjectId;enterpriseNormalizationProofVersion=1}
+        Write-ContinuationSource $f.root $f.module ($text.Replace('Возврат 1','Возврат 2'))
+        $result=Load-ConfigFromFiles -InfoBasePath $f.infoBase -InfoBaseKind file -State (Read-DevBranchStateFile $f.statePath) -ExportPath 'src/cf'
+        $result.configLoadStatus | Should -BeExactly 'passed'
+        @($f.calls|ForEach-Object {$_.arguments[0]}) | Should -Be @('/LoadConfigFromFiles','/CheckModules','/UpdateDBCfg')
+    }
 
     It 'requires exact list membership, source bytes and a complete immutable tree delta' {
         $f=$script:continuationFixture
