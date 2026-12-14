@@ -284,6 +284,25 @@ const rows=readDiff('@@ -1 +1 @@\n-<Width>1</Width>\n+<Width>2</Width>\n@@ -10 +
 indexUnit({kind:'XML',path:'Form.xml',cards:[],rows})
 assert.deepEqual(xmlProperties(rows),[['Width','1','2',0],['Key','A',null,2],['Label',null,'B',3]])
 assert.equal(E('<img>'),'&lt;img&gt;')
+const isMeta=x=>x.kind==='Метаданные'
+function locationOf(r,col){return col==='old'?'До':'После'}
+const note={anchor:reviewContext(u,'После',2),origin:{fingerprint:'v1'}}
+assert.equal(note.anchor.method,'ПередЗаписью')
+assert.equal(note.anchor.before[1].text,' Вызов(1);')
+assert.equal(note.anchor.after[1].text,' Вызов(2);')
+assert.equal(note.anchor.number,2)
+const shifted={...u,id:3,rows:u.rows.map(r=>({...r,now:r.now?r.now+3:''}))}
+const v2={fingerprint:'v2'}
+assert.equal(locateThread(note,[shifted],v2).currentNumber,5)
+assert.equal(locateThread(note,[{...shifted,scope:1}],v2).match,'missing')
+shifted.rows.push({...shifted.rows[2],now:8})
+assert.equal(locateThread(note,[shifted],v2).match,'ambiguous')
+assert.equal(locateThread(note,[{...u,rows:[]}],v2).match,'changed')
+const event={actor:'agent',eventId:'a',revision:'one',status:'fixed',at:10}
+const previous={revision:'one',status:'fixed',history:[event],updated:1}
+const revised={revision:'two',status:'new',history:[event],updated:20}
+assert.equal(mergeThread(previous,revised).status,'new')
+assert.equal(mergeThread(previous,revised).history.length,1)
 })()
 '@
             $entry = Join-Path $TestDrive 'Проверка отображения.cjs'
@@ -291,6 +310,85 @@ assert.equal(E('<img>'),'&lt;img&gt;')
             $node = (Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
             $run = Invoke-ItlNativeProcessCapture -FilePath $node -Arguments @($entry) -TimeoutSeconds 10
             $run.exitCode | Should -Be 0 -Because $run.stderr
+        }
+    }
+
+    It 'binds offline comments and replies to one review, retaining the conversation across a returned transfer' {
+        $native = New-TransferNative 'Замечания и ответы'
+        $prepare = @{ RepositoryTransferStep='prepare'; RepositoryTransferMode='review'; RepositoryTransferAsIs=$true }
+        Invoke-TransferStep $native.root $native $prepare
+        $native.error | Should -BeNullOrEmpty
+        $record = $native.state.repositoryTransfer
+        $original = $record.totalReviewPath
+        $hash = (Get-FileHash -LiteralPath $original).Hash
+        & {
+            . $script:TransferHelper -ProjectRoot $native.root -Action help *> $null
+            function Assert-DevelopmentBranchWorktreeContext {}
+            function Read-DevBranchState { $native.state }
+            function Get-CurrentCommit { 'head-2' }
+            $empty = Invoke-RepositoryReviewFeedback
+            $empty.reports.Count | Should -Be 1
+            $empty.reports[0].exported | Should -BeFalse
+            $feedback = Get-RepositoryReviewFeedback -ReportPath $original
+            $packet = $feedback.packet
+            $packet.source.reviewId | Should -BeExactly $record.reviewId
+            $packet.source.branch | Should -BeExactly $native.state.devBranch
+            $packet.source.cfSha256 | Should -BeExactly $native.cfSha
+            $packet.comments = @([ordered]@{
+                uid='1'*32; revision='2'*32; category='question'; status='new'; text='Почему <так>?'; line='После · 3'
+                origin=$packet.source; updated=1; history=@()
+                anchor=@{object=$script:FormObject;scope='selected';path='Forms/Тест/Ext/Form/Module.bsl';kind='BSL'
+                    method='Проверить';number=3;side='after';text='Возврат 2;';before=@();after=@();property=''}
+            })
+            Write-Utf8Text -Path $feedback.path -Value (ConvertTo-RepositoryReviewPacketJson $packet)
+            $before = (Get-FileHash -LiteralPath $feedback.path).Hash
+            $read = (Invoke-RepositoryReviewFeedback).reports[0]
+            $read.currentHead | Should -BeExactly 'head-2'
+            $read.source.head | Should -BeExactly 'head-1'
+            $read.items[0].comment.text | Should -BeExactly 'Почему <так>?'
+            $token = $read.items[0].token
+            $reply = 'Ответ </script><img src=x> с кириллицей'
+            $answer = Invoke-RepositoryReviewFeedback -Token $token -Reply $reply -Status discussion
+            (Read-Utf8Text $answer.report).Contains('<img src=x>') | Should -BeFalse
+            (Get-FileHash -LiteralPath $feedback.path).Hash | Should -BeExactly $before
+            (Get-FileHash -LiteralPath $original).Hash | Should -BeExactly $hash
+            { Invoke-RepositoryReviewFeedback -Token $token -Reply 'повтор' -Status fixed } | Should -Throw '*REVIEW_COMMENTS_STALE*'
+            $fresh = (Invoke-RepositoryReviewFeedback).reports[0].items[0]
+            $fresh.comment.history[0].text | Should -BeExactly $reply
+            $fresh.comment.status | Should -BeExactly 'discussion'
+            $answer = Invoke-RepositoryReviewFeedback -Token $fresh.token -Reply 'Исправлено в ветке' -Status fixed
+            $answer.status | Should -Be 'fixed'
+            $cli = Join-Path (Split-Path -Parent $script:TransferHelper) 'repository-review.ps1'
+            $readback = (& $cli -ReportPath $original | Out-String) | ConvertFrom-Json
+            $readback.reports[0].items[0].comment.history.Count | Should -Be 2
+            $nowPath = Write-RepositoryTransferReviewHtml -Report @{path=$record.totalReportPath;preamble=@()} -Partition @{ selected=@(); excluded=@() } -Title 'ИБ' -Basis 'CF' -TextPath (Join-Path (Split-Path -Parent $original) 'now.txt') -View now
+            $now = Get-RepositoryReviewFeedback -ReportPath $nowPath
+            (Split-Path -Leaf $now.path) | Should -Be 'review-comments-now.json'
+            $now.exported | Should -BeFalse
+            $now.packet.comments.Count | Should -Be 0
+            $packet.source.reviewId = 'c'*32
+            Write-Utf8Text -Path $feedback.path -Value (ConvertTo-RepositoryReviewPacketJson $packet)
+            { Invoke-RepositoryReviewFeedback } | Should -Throw '*REVIEW_COMMENTS_MISMATCH*'
+            $packet.source.reviewId = $record.reviewId
+            Write-Utf8Text -Path $feedback.path -Value (ConvertTo-RepositoryReviewPacketJson $packet)
+        }
+        Get-TransferStage $native | Should -Be 'prepared'
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep='reject'; RepositoryTransferDecidedBy='human' }
+        Get-TransferStage $native | Should -Be 'returned'
+        $native.head = 'head-2'
+        Invoke-TransferStep $native.root $native $prepare
+        $native.error | Should -BeNullOrEmpty
+        $next = $native.state.repositoryTransfer
+        $next.reviewId | Should -Not -Be $record.reviewId
+        & {
+            . $script:TransferHelper -ProjectRoot $native.root -Action help *> $null
+            $latest = (Get-RepositoryReviewFeedback -ReportPath $next.totalReviewPath).packet
+            $latest.comments.Count | Should -Be 1
+            $latest.comments[0].origin.head | Should -Be 'head-1'
+            $latest.source.head | Should -Be 'head-2'
+            $latest.comments[0].history.Count | Should -Be 2
+            $latest.comments[0].status | Should -Be 'fixed'
+            (Get-RepositoryReviewComments -Previous @{stage='completed'} -View total) | Should -BeNullOrEmpty
         }
     }
 
