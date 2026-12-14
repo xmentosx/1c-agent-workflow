@@ -11,7 +11,9 @@ $srcRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../..'))
 $fixturePath = $PSScriptRoot
 $plt = (Resolve-Path -LiteralPath $PlatformPath).Path
 $caseId = [guid]::NewGuid().ToString('N')
-$work = Join-Path $srcRoot ('build/agent-artifacts/mixed-pilot/tmp/ИБ ' + $caseId.Substring(0,8))
+# MSVC resolves a drive alias to the physical checkout before opening Rust
+# archives. Keep the per-run artifact prefix short even on a nested checkout.
+$work = Join-Path $srcRoot ('build/agent-artifacts/План ' + $caseId.Substring(0,8) + '/tmp')
 if ($work.Contains(';')) { throw 'The test protocol requires a root without semicolons.' }
 if (Test-Path -LiteralPath $work) { throw 'Refusing to reuse a test root.' }
 [void][IO.Directory]::CreateDirectory($work)
@@ -27,7 +29,7 @@ if ($LASTEXITCODE) { throw 'Run npm run build in web/, then repeat this pilot.' 
 
 if ($WithNative) {
     $cargo = (Get-Command cargo.exe -CommandType Application | Select-Object -First 1).Source
-    $target = Join-Path $work 'target'
+    $target = Join-Path $work 'rust'
     & $cargo build --locked --release --target-dir $target --manifest-path (Join-Path $fixturePath 'native/Cargo.toml')
     if ($LASTEXITCODE) { throw 'Native build failed.' }
     $pythonPath = (Get-Command python.exe -CommandType Application | Select-Object -First 1).Source
