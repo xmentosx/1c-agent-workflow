@@ -171,6 +171,112 @@ Describe 'Scoped reconciliation of an interrupted post-copy stage' {
     }
 }
 
+Describe 'Reviewed fork placement interrupted before manifest replacement' {
+    BeforeEach {
+        $root = Join-Path $TestDrive ('replay ' + [guid]::NewGuid().ToString('N'))
+        $relative = '.codex/rules/project-memory.md'
+        $rule = Join-Path $root $relative
+        $manifestPath = Join-Path $root '.ai-rules.json'
+        [void][IO.Directory]::CreateDirectory((Split-Path -Parent $rule))
+        & git -C $root init --quiet -b master
+        & git -C $root config user.email 'fixture@example.invalid'
+        & git -C $root config user.name 'Fixture'
+        $original = 'r63 owned bytes'
+        $incoming = 'r64 rendered bytes'
+        [IO.File]::WriteAllText($rule,$original)
+        $entry = @{source='content/rules/project-memory.md';installedHash=(Get-FileHash $rule).Hash.ToLowerInvariant()}
+        if ($case -eq 'user-owned') { $entry.userModified=$true }
+        if ($case -eq 'old-drift') { [IO.File]::WriteAllText($rule,'unrecorded old edit') }
+        $old = @{version='r63';tools=@('codex');files=@{$relative=$entry}}
+        [IO.File]::WriteAllText($manifestPath,($old|ConvertTo-Json -Depth 6))
+        & git -C $root add -- $relative '.ai-rules.json'
+        & git -C $root commit --quiet -m initial
+        . $helperPath -ProjectRoot $root -Action help *> $null
+        Set-RollbackSourceFixture
+        $pin = @{commit=('b'*40);ref='r64';repo='fixture';compatibilityStatus='passed';isConfigured=$true}
+        if ($case -eq 'pending') { $pin.compatibilityStatus='pending' }
+        $source = [pscustomobject]@{root=$repoRoot;commit=('b'*40)}
+        $snapshot = New-WorkflowUpdateRollbackSnapshot -RelativePaths @($relative,'.ai-rules.json') -SnapshotParent (Join-Path $root '.agent-1c/snapshots/workflow-update')
+        $plan = @{manifest=@{dependencies=@{aiRules1c=$pin}}}
+        Save-WorkflowUpdateSnapshotReceipt -Snapshot $snapshot -Source $source -Phase prepared -Details @{dependencyPlan=$plan}
+        Save-WorkflowUpdateSnapshotReceipt -Snapshot $snapshot -Source $source -Phase post-copy-running
+        [IO.File]::WriteAllText($rule,$incoming)
+        $hash=(Get-FileHash $rule).Hash.ToLowerInvariant()
+        $rendered = @{source=$entry.source;installedHash=$hash}
+        if ($case -eq 'other-source') { $rendered.source='content/rules/other.md' }
+        if ($case -eq 'different-render') { $rendered.installedHash='0'*64 }
+        $fresh = [pscustomobject]@{version='r64';files=[pscustomobject]@{$relative=$rendered}}
+        Mock Get-AiRulesBaselineTarget { $pin }
+        Mock Get-AiRules1cTools { 'codex' }
+        Mock Sync-AiRules1cCheckout { [pscustomobject]@{root='isolated'} }
+        Mock Assert-AiRulesMigrationCandidateScope {}
+        Mock Get-AiRulesCandidateInstallInventoryCore { $fresh } -ParameterFilter { $RenderedManifest }
+        $id=(Split-Path -Leaf $snapshot.root).Substring('itl-workflow-update-rollback-'.Length)
+        $decisionPath = Join-Path $root '.agent-1c/snapshots/review.json'
+        $status = Get-WorkflowUpdateRecoveryStatus -SnapshotId $id
+        Write-ReconciliationDecisionFixture -Status $status -Path $decisionPath
+        Complete-WorkflowUpdateReconciliation -SnapshotId $id -DecisionFile $decisionPath
+        $pending = Get-WorkflowUpdatePendingSnapshot
+        $manifestHash=(Get-FileHash $manifestPath).Hash
+    }
+
+    It 'restores only the verified preimage, then requires review after a second interruption' -ForEach @(@{case='exact'}) {
+        [IO.File]::ReadAllText($rule) | Should -BeExactly $incoming
+        Restore-AiRulesInterruptedPlacement -Pending $pending
+        [IO.File]::ReadAllText($rule) | Should -BeExactly $original
+        (Get-FileHash $manifestPath).Hash | Should -BeExactly $manifestHash
+        { Assert-WorkflowUpdateSnapshotCurrentState -Pending $pending } | Should -Throw '*WORKFLOW_UPDATE_RECONCILIATION_REQUIRED*'
+        $second = Get-WorkflowUpdateRecoveryStatus -SnapshotId $id
+        Write-ReconciliationDecisionFixture -Status $second -Path $decisionPath
+        Complete-WorkflowUpdateReconciliation -SnapshotId $id -DecisionFile $decisionPath
+        $again=Get-WorkflowUpdatePendingSnapshot
+        Assert-WorkflowUpdateSnapshotCurrentState -Pending $again
+        Restore-AiRulesInterruptedPlacement -Pending $again
+        [IO.File]::ReadAllText($rule) | Should -BeExactly $original
+        Should -Invoke Get-AiRulesCandidateInstallInventoryCore -Exactly -Times 1
+    }
+
+    It 'does not claim ambiguous, unconfirmed or changed output: <case>' -ForEach @(
+        @{case='user-owned'},@{case='old-drift'},@{case='different-render'},@{case='other-source'},
+        @{case='pending'},@{case='legacy'},@{case='changed-manifest'},@{case='changed-backup'}
+    ) {
+        if ($case -eq 'legacy') { $pending.receipt.PSObject.Properties.Remove('confirmedInstallerOutputs') }
+        if ($case -eq 'changed-manifest') { [IO.File]::AppendAllText($manifestPath,' ') }
+        if ($case -eq 'changed-backup') {
+            $saved = $pending.snapshot.records | Where-Object relativePath -eq $relative
+            [IO.File]::WriteAllText($saved.backupPath,'tampered')
+        }
+        $currentHash=(Get-FileHash $manifestPath).Hash
+        Restore-AiRulesInterruptedPlacement -Pending $pending
+        [IO.File]::ReadAllText($rule) | Should -BeExactly $incoming
+        (Get-FileHash $manifestPath).Hash | Should -BeExactly $currentHash
+    }
+
+    It 'does not touch a later user edit even with the original timestamp and size' -ForEach @(@{case='same-stat'}) {
+        $time = [IO.File]::GetLastWriteTimeUtc($rule)
+        $late = 'x' * $incoming.Length
+        [IO.File]::WriteAllText($rule,$late)
+        [IO.File]::SetLastWriteTimeUtc($rule,$time)
+        Mock Invoke-WorkflowManagedPathReplace { throw 'must not enter replacement' }
+        { Restore-AiRulesInterruptedPlacement -Pending $pending } | Should -Throw '*WORKFLOW_UPDATE_RECONCILIATION_CHANGED*'
+        Should -Invoke Invoke-WorkflowManagedPathReplace -Times 0
+        [IO.File]::ReadAllText($rule) | Should -BeExactly $late
+    }
+
+    It 'retains a concurrent edit made after approval at the final rename boundary' -ForEach @(@{case='late'}) {
+        $script:realMove = (Get-Command Move-WorkflowManagedPathAtomic).ScriptBlock
+        $script:latePath = $rule
+        function Move-WorkflowManagedPathAtomic {
+            param($SourcePath,$DestinationPath)
+            if ($SourcePath -eq $script:latePath) { [IO.File]::WriteAllText($SourcePath,'late owner bytes') }
+            & $script:realMove -SourcePath $SourcePath -DestinationPath $DestinationPath
+        }
+        { Restore-AiRulesInterruptedPlacement -Pending $pending } | Should -Throw '*WORKFLOW_UPDATE_RECONCILIATION_CHANGED*'
+        [IO.File]::ReadAllText($rule) | Should -BeExactly 'late owner bytes'
+        (Get-FileHash $manifestPath).Hash | Should -BeExactly $manifestHash
+    }
+}
+
 Describe 'Abandon of a failed uncommitted branch package update' {
     It 'returns only owned paths to their before bytes without the defective candidate, keeps evidence and repeats as a no-op' {
         $fixture = New-WorkflowRollbackFixture -Root (Join-Path $TestDrive 'Дефектный кандидат ветки') -PendingInterruption -Branch 'itldev/defect'

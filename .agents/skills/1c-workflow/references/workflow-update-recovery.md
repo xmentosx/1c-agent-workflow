@@ -147,6 +147,15 @@ guard strict and supplies this continuation:
    It checks the unchanged report, receipt, source, HEAD, backups and every
    current owned path. A new edit refuses acknowledgement. It persists reviewed
    hashes and their audit; project files, HEAD and business staging do not change.
+   If a rules update stopped before replacing its manifest, the next post-copy
+   attempt can return a reviewed installer output to its saved pre-install
+   bytes before normal placement. This requires an unchanged old manifest,
+   an intact previously owned file and a byte match with an isolated render
+   of the admitted pin. This extra render runs only for interrupted placements.
+   User files, uncertain output and older receipts without explicit decisions
+   grant no such permission. If the file changes or recovery itself stops,
+   preserve the snapshot, request a fresh status report and review the new
+   difference. Never mark a user edit as installer output to resume.
 4. Repeat the update through a compatible source helper. The recorded exact
    candidate checkout must still exist, clean and unchanged. A newer clean source
    can supply the executing helper through `scripts/update-installed-workflow.ps1`;
