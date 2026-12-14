@@ -752,6 +752,61 @@ Describe 'Change mode recovery and reuse boundaries' {
             { Read-VerificationChange } | Should -Throw '*VERIFICATION_CHANGE_RECORD_CHANGED*'
         }
     }
+    It 'keeps optional release work outside a small change and leaves a requested migration unproved' {
+        $root=Join-Path $TestDrive 'Малая правка и выпуск'
+        New-ChangeFixture $root -Retained
+        $catalogPath=Join-Path $root 'tests/verification-suites.branch.json'
+        $catalog=[IO.File]::ReadAllText($catalogPath)|ConvertFrom-Json
+        foreach($trial in 'install','upgrade','clients','load'){
+            $path="tests/features/$trial.feature"
+            [IO.File]::WriteAllText((Join-Path $root $path),"Функционал: $trial`nСценарий: Release $trial`nКогда Данные готовы`n")
+            $catalog.suites+=@{id=$trial;purpose='explicit';featurePaths=@($path);ownerPaths=@('src/cf/current.bsl')}
+            $catalog.obligations+=@{id="trial-$trial";suiteId=$trial;expectedResult="Release $trial";inputPaths=@('src/cf/current.bsl');admissibleProof=@('vanessa-junit');retention='retained';retentionReason='Separate release qualification';cadence='explicit'}
+        }
+        [IO.File]::WriteAllText($catalogPath,($catalog|ConvertTo-Json -Depth 8))
+        [IO.File]::WriteAllText((Join-Path $root 'requirements.md'),'AC-01: Current result. AC-02: Migrate records from the previous release.')
+        & git -C $root add -- tests requirements.md
+        # The fixture uses the branch's root commit as its transfer baseline.
+        & git -C $root commit --amend -qm 'Existing release suites'
+        Enter-ChangeFixture $root {
+            function Get-YAxUnitProductionApplicability { [pscustomobject]@{classificationComplete=$true;issues=@();decisions=@()} }
+            Write-Utf8TextAtomic -Path (Join-Path $root 'src/cf/current.bsl') -Value 'Current UI fix'
+            $script:ChangeTestState.lastConfigDesignerFingerprint=(Get-ConfigSourceFingerprint -ExportPath 'src/cf').fingerprint
+            $file=Write-CurrentPlan -Id existing-result
+            $plan=Read-Utf8Text -Path (Join-Path $root $file)|ConvertFrom-Json
+            $plan.criteria[1].expectedResult='Migrate records from the previous release'
+            $plan.checks=@(@{suiteId='existing'})
+            Write-Utf8TextAtomic -Path (Join-Path $root $file) -Value ($plan|ConvertTo-Json -Depth 10)
+            $first=Start-VerificationChange -EvidencePath $file
+            $first.declaredVanessaScope.declaredFiles | Should -Be 1
+            $first.declaredVanessaScope.unknownDurationFiles | Should -Be 1
+            $first.declaredVanessaScope.lastRecordedSecondsSum | Should -BeNullOrEmpty
+            $first.declaredVanessaScope.explicitSuitesOutsidePlan | Should -Be 4
+            $history=Get-ItlCheckHistoryPath -State $script:ChangeTestState
+            Write-Utf8TextAtomic -Path $history -Value '{"vanessaFeatureSeconds":{"Existing UI":3.25,"load":86400,"upgrade":3600}}'
+            $review=Start-VerificationChange -EvidencePath $file
+            $review.declaredVanessaScope.unknownDurationFiles | Should -Be 0
+            $review.declaredVanessaScope.lastRecordedSecondsSum | Should -Be 3.25
+            (Read-VerificationChange).PSObject.Properties.Name | Should -Not -Contain 'declaredVanessaScope'
+            $selected=Get-ItlVanessaVerificationSelectionPlan
+            $launched=[Collections.Generic.List[string]]::new()
+            Invoke-VanessaSelectionBatches -Plan $selected -RunBatch {
+                foreach($feature in $script:ActiveVerificationSelectionPlan.selectedFeatureFiles){
+                    $launched.Add([IO.Path]::GetFileName($feature))
+                }
+            } | Out-Null
+            @($launched) | Should -Be @('Existing.feature')
+            $selected.selectedSuiteIds | Should -Be @('existing')
+            Write-Utf8TextAtomic -Path (Join-Path $root 'evidence/retained/junit.xml') -Value '<testsuite tests="1" failures="0" errors="0" skipped="0"><testcase name="Existing result" classname="Existing UI" /></testsuite>'
+            Complete-VerificationSelectionProof -Plan $selected -State $script:ChangeTestState -RunDirectory (Join-Path $root 'evidence/retained')
+            Set-CurrentEventEvidence
+            $result=Complete-VerificationChange
+            $result.changeStatus | Should -BeExactly 'accepted'
+            $result.taskAccepted | Should -BeFalse
+            $result.remaining | Should -Be @('AC-02')
+            (Get-ItlVanessaVerificationSelectionPlan).mode | Should -BeExactly 'reuse'
+        }
+    }
     It 'uses existing retained evidence and an explicit unaffected disposition without creating or rerunning a scenario' {
         $root=Join-Path $TestDrive 'Существующая регрессия'; New-ChangeFixture $root -Retained
         Enter-ChangeFixture $root {

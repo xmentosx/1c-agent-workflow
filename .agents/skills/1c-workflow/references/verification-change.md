@@ -88,6 +88,21 @@ fixture preparation, tool interaction, execution and result analysis. It selects
 the method and informs test retention; it never makes incomplete proof sufficient
 or waives approved criteria and independently required checks.
 
+Keep optional release trials (clean install, upgrade, client matrix or load)
+outside the ordinary check. Use separately selectable explicit suites for
+these trials. If upgrade is an acceptance criterion, verify migration from
+the specified earlier version or leave that criterion pending. A clean
+install cannot establish migration.
+
+After registering a plan, inspect `declaredVanessaScope` when available.
+`lastRecordedSecondsSum` adds the last known feature times by title for
+files named by checks or run decisions. It excludes setup and unknowns.
+Actual runtime also depends on mandatory additions and reuse.
+`unknownDurationFiles` counts missing measurements. For uncertain
+optional work start with a small representative case. Explain the risk,
+observed cost and next step before a costly expansion. Offer the available
+result under the current export policy. Never credit unrun explicit suites.
+
 Group cases by an established shared processing path. Exercise its common
 mechanism with representative cases; check the remaining cases for differing
 transformations, constraints and side effects. Repeat a full cycle for a distinct

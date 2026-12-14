@@ -285,6 +285,15 @@ Describe 'Check duration journal' {
         $last.vanessaFeatureSeconds.'Закрытие доски' | Should -Be 73
     }
 
+    It 'releases a feature immediately after reading its title for a time estimate' {
+        $path = Join-Path $TestDrive 'Сроки проекта.feature'
+        [IO.File]::WriteAllText($path, "Функционал: Сроки проекта`nСценарий: Проверка`n")
+        $title = Get-VanessaFeatureTitle -Path $path
+        $exclusive = [IO.File]::Open($path, 'Open', 'ReadWrite', 'None')
+        $exclusive.Dispose()
+        $title | Should -BeExactly 'Сроки проекта'
+    }
+
     It 'sizes the Vanessa run budget from recorded feature durations: <case>' -ForEach @(
         @{ case = 'no history'; history = @(); setting = $null; seconds = 1800; source = 'default' },
         @{ case = 'long selected features'; history = @(@{ 'Канбан: операции' = 2000; 'Закрытие доски' = 100 }, @{ 'Канбан: операции' = 1800 }); setting = $null; seconds = 3270; source = 'history of 2 of 3 selected features' },

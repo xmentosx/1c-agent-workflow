@@ -1828,12 +1828,15 @@ function Get-VanessaJUnitFeatureSeconds {
 
 function Get-VanessaFeatureTitle {
     param([string]$Path)
+    $reader = $null
     try {
-        foreach ($line in [IO.File]::ReadLines($Path, [Text.Encoding]::UTF8)) {
+        $reader = [IO.StreamReader]::new($Path, [Text.Encoding]::UTF8, $true)
+        while ($null -ne ($line = $reader.ReadLine())) {
             $match = [regex]::Match($line, '^\s*(?:Функционал|Функциональность|Feature)\s*:\s*(?<title>.+?)\s*$')
             if ($match.Success) { return $match.Groups['title'].Value }
         }
     } catch { }
+    finally { if ($reader) { $reader.Dispose() } }
     return ''
 }
 
