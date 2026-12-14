@@ -488,6 +488,8 @@
       ],
       "paths": [
         ".agents/skills/1c-workflow/scripts/lib/agent-1c.product-project-ui.ps1",
+        ".agents/skills/1c-workflow/scripts/lib/agent-1c.code-mode.ps1",
+        ".agents/skills/1c-workflow/scripts/lib/agent-1c.project-composition.ps1",
         ".agents/skills/1c-workflow/scripts/lib/agent-1c.product-source-evidence.ps1",
         ".agents/skills/1c-workflow/scripts/lib/agent-1c.product-project-console.ps1",
         ".agents/skills/1c-workflow/scripts/lib/agent-1c.product-project-context.ps1",
@@ -495,7 +497,7 @@
         ".agents/skills/1c-workflow/scripts/lib/agent-1c.core.ps1",
         ".agents/skills/1c-workflow/scripts/lib/agent-1c.lifecycle.ps1"
       ],
-      "tests": ["tests/pester/ProductProjectSetup.Tests.ps1", "tests/pester/ProductProjectContext.Tests.ps1"]
+      "tests": ["tests/pester/ProductProjectSetup.Tests.ps1", "tests/pester/ProductProjectContext.Tests.ps1", "tests/pester/CodeMode.Tests.ps1"]
     },
     {
       "id": "product-project-caller-input",

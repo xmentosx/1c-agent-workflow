@@ -236,7 +236,8 @@ function Get-ItlProductProjectReferenceIntents {
     $sources = Get-ItlCatalogIndex @($Snapshot.catalog.sources) 'sourceId' 'sources'
     $profiles = Get-ItlCatalogField $Snapshot.catalog 'profiles' @()
     $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-    foreach ($intent in $Context.endpointIntents.Values) {
+    $ownIntents = Get-ItlCatalogField $Context 'endpointIntents' @{}
+    foreach ($intent in $ownIntents.Values) {
         [void]$seen.Add((Get-ItlProductProjectEndpointBindingHash $intent))
     }
 
@@ -244,7 +245,7 @@ function Get-ItlProductProjectReferenceIntents {
     $borrowedLabels = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $records = @($profiles | Sort-Object { $_.profileId }) + @($Snapshot.catalog.products | Sort-Object { $_.productId })
     foreach ($record in $records) {
-        if ($record.productId -ceq $Context.productId) { continue }
+        if ($Context -and $record.productId -ceq $Context.productId) { continue }
         $profileId = [string](Get-ItlCatalogField $record 'profileId')
         foreach ($role in @('code','graph')) {
             $setting = Get-ItlCatalogField (Get-ItlCatalogField $record 'roles') $role
@@ -393,7 +394,9 @@ function Test-ItlProductProjectPreviewAlreadyApplied {
     # hash must not replace a current project-wide receipt. Every requested
     # owner still needs existing proof; a new client must take the normal apply.
     foreach($request in @($Preview.requests)){
-        if(-not (Get-ItlCatalogField (Get-ItlCatalogField $applied 'proof' @{}) "$($request.client)/$($request.owner)")){return $false}
+        $proof=Get-ItlCatalogField (Get-ItlCatalogField $applied 'proof' @{}) "$($request.client)/$($request.owner)"
+        if (!$proof) { return $false }
+        if ($request.owner -eq 'itl-code-mode' -and (Get-ItlCatalogField $proof 'pointerHash') -cne (Get-ItlCatalogHash $request.codeMode)) { return $false }
     }
     return (Get-ItlCatalogHash (Read-ItlProductProjectSetting selection)) -ceq (Get-ItlCatalogHash $Chosen.preferences)
 }
@@ -528,9 +531,10 @@ function Get-ItlProductProjectProvenMcpPlan {
 
     $proof = Get-ItlCatalogField $Applied 'proof' @{}
     $ownedKeys = @(foreach ($client in $Clients) {
-        $ownerKey = "$client/vibecoding1c"
+        $owner = if (Get-ItlCatalogField $proof "$client/itl-code-mode") { 'itl-code-mode' } else { 'vibecoding1c' }
+        $ownerKey = "$client/$owner"
         $entry = Get-ItlCatalogField $proof $ownerKey
-        $request = $RetainedRequests | Where-Object { $_.client -eq $client -and $_.owner -eq 'vibecoding1c' }
+        $request = $RetainedRequests | Where-Object { $_.client -eq $client -and $_.owner -eq $owner }
         $retained = @(Get-ItlCatalogField $request 'preserveOwnedKeys' @())
         foreach ($name in @($entry.names | Where-Object { $_ -notin $retained })) {
             $signature = Get-ItlCatalogField $entry.signatures $name
@@ -729,10 +733,19 @@ function Get-ItlProductProjectNoOpIdentity {
 function Get-ItlProductProjectNoOpInputs {
     param([object]$Proof,[switch]$IncludeClientSurfaces)
     $paths=@($script:ConfigPath,(Get-Vibecoding1cMcpSelectionPath),(Get-ItlManagedMcpStatePath),(Join-Path $script:ProjectRoot '.dev.env'),(Get-Vibecoding1cMcpLocalPath 'state.json'),(Get-Vibecoding1cMcpLocalPath 'config.env'),(Join-Path (Get-Vibecoding1cMcpDistributionRoot) 'vibecoding1c-mcp.manifest.json'),(Join-Path (Get-Vibecoding1cMcpDistributionRoot) 'config.env'))
-    foreach($key in @(Get-ItlCatalogKeys $Proof)){$paths+=@($Proof[$key].paths)}
+    foreach($key in @(Get-ItlCatalogKeys $Proof)){
+        $paths+=@($Proof[$key].paths)
+        if ($key -like '*/itl-code-mode') {
+            $pointer=Get-ItlCatalogField (Get-ItlCatalogField (Read-ItlManagedMcpState) 'codeMode') $key
+            if ($pointer -and $pointer.sha256 -cmatch '^[0-9a-f]{64}$' -and $pointer.binarySha256 -cmatch '^[0-9a-f]{64}$') {
+                $paths+=Join-Path $script:ProjectRoot ('.agent-1c/mcp/code-mode/'+$pointer.sha256+'.json')
+                $paths+=Join-Path $script:ProjectRoot ('.agent-1c/mcp/code-mode/'+$pointer.binarySha256+'/itl-code-mode.exe')
+            }
+        }
+    }
     $dependencyPath = Join-Path $script:ProjectRoot '.agent-1c/dependency-lock.json'
     $paths += $dependencyPath
-    foreach($leaf in @('core','dependencies','client-adapters','client-opencode','client-jsonc','vibecoding1c-mcp','ondemand-mcp','product-catalog','product-project-runtime','product-project-context','product-source-evidence')){$paths+=Join-Path $PSScriptRoot "agent-1c.$leaf.ps1"}
+    foreach($leaf in @('core','dependencies','client-adapters','client-opencode','jsonc','project-composition','code-mode','vibecoding1c-mcp','ondemand-mcp','product-catalog','product-project-runtime','product-project-context','product-source-evidence')){$paths+=Join-Path $PSScriptRoot "agent-1c.$leaf.ps1"}
     foreach($schema in @('catalog','product-relations')){$paths+=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot "../../../../../templates/product-project-registry/schemas/$schema.schema.json"))}
     foreach($relative in @('../../assets/ondemand-mcp/compatibility.json','../../assets/ondemand-mcp/roctup.catalog.json','../../assets/ondemand-mcp/vanessa-ui.catalog.json')){$paths+=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot $relative))}
     Write-ItlWorkflowMcpStepMarker 'fingerprint-inputs'

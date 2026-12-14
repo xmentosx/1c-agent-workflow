@@ -1214,6 +1214,10 @@ function Sync-ItlClientMcpApproval {
     $memoryClients = @(@(Get-Vibecoding1cMcpObjectValue -Object $State -Name "autoMemoryDisabled" -Default @()) | ForEach-Object { [string]$_ } | Where-Object { $_ })
     $memoryOwned = [bool]$memoryKey -and $memoryClients -ccontains $Client
     $memoryWanted = [bool]$memoryKey -and @(@($owners["$Client/scoped-memory"]) | Where-Object { $_ }).Count -gt 0
+    if ($memoryKey -and @($owners["$Client/itl-code-mode"]) -contains 'itl') {
+        $map=Get-Vibecoding1cMcpObjectValue (Get-Vibecoding1cMcpObjectValue $State 'codeMode' @{}) "$Client/itl-code-mode" @{}
+        $memoryWanted=$memoryWanted -or [bool](Get-Vibecoding1cMcpObjectValue $map 'memory' $false)
+    }
     if ($desired.Count -eq 0 -and $previous.Count -eq 0 -and -not $memoryWanted -and -not $memoryOwned -and -not $NewReferenceNames.Count) { return }
     if (Test-ItlGitPathTracked -RelativePath $relativePath) {
         Write-Warning "CLIENT_MCP_APPROVAL_TRACKED: '$relativePath' is tracked, so ITL did not approve its MCP servers there. Untrack it or approve the ITL servers in the client (Claude Code: /mcp), then restart the client."
@@ -1268,13 +1272,37 @@ function Sync-ItlClientMcpApproval {
             Remove-Item -LiteralPath $path -Force
         }
     }
-    $memoryName = 'itl-scoped-cognee'
+    $memoryName = if (@($owners["$Client/itl-code-mode"]) -contains 'itl') { 'itl' } else { 'itl-scoped-cognee' }
     $connected = $memoryWanted -and $granted -ccontains $memoryName -and ($MemoryEndpointAdded -or $current -cnotcontains $memoryName)
     if ($disabledNativeMemory -or $connected) {
         Register-ItlClientMcpSemanticChange -Client $Client -Owner 'scoped-memory' -Path $path -ClaudeMemoryTransition
     }
     if ($granted.Count -gt 0) { $approvals[$Client] = @($granted) } else { $approvals.Remove($Client) }
     if ($approvals.Count -gt 0) { $State["approvals"] = $approvals } elseif ($State.Contains("approvals")) { $State.Remove("approvals") }
+}
+
+function Get-ItlCodeModeStartupBlock {
+    param([object]$Pointer)
+    if (!$Pointer -or !(Get-Vibecoding1cMcpObjectValue $Pointer 'startup' $false)) { return '' }
+    # A single TOML basic string. Only the exact generated value is replaceable.
+    $map=[string]$Pointer.map
+    if (!$map -or $map.Length -gt 16384 -or $map -match '[\x00-\x08\x0b-\x1f]') {
+        throw 'ITL_CODE_MODE_MAP: regenerate the compact startup map before sync.'
+    }
+    $value=(ConvertTo-Vibecoding1cMcpTomlString $map).Replace([string][char]10,'\n').Replace([string][char]9,'\t')
+    return "# ITL startup map" + [Environment]::NewLine + "developer_instructions = $value" + [Environment]::NewLine
+}
+
+function Set-ItlCodeModeStartupBlock {
+    param([string]$Content,[object]$Previous,[object]$Next)
+    $prior=Get-ItlCodeModeStartupBlock $Previous
+    $desired=Get-ItlCodeModeStartupBlock $Next
+    if ($prior -and $Content.StartsWith($prior,[StringComparison]::Ordinal)) { $Content=$Content.Substring($prior.Length) }
+    elseif ($desired -and $Content.StartsWith($desired,[StringComparison]::Ordinal)) { return $Content }
+    elseif ($prior -or $Content -match '(?m)^\s*(?:# ITL startup map|["'']?developer_instructions["'']?\s*=)') {
+        throw 'ITL_CODE_MODE_INSTRUCTIONS_CONFLICT: preserve local instructions, resolve the startup block through the client owner and repeat sync.'
+    }
+    return $desired+$Content
 }
 
 function Write-ItlClientMcpEndpoints {
@@ -1291,6 +1319,7 @@ function Write-ItlClientMcpEndpoints {
         [object[]]$PreparedClaims = @(),
         [object[]]$FinalSetClaims = @(),
         [object]$RestoreEntries = @{},
+        [object]$CodeModePointer = $null,
         [switch]$ReturnReceipt
     )
 
@@ -1436,6 +1465,10 @@ function Write-ItlClientMcpEndpoints {
             }
         }
         $content = Set-Vibecoding1cMcpManagedTextBlock -Path $path -BlockId $Owner -Body ((@($lines) -join [Environment]::NewLine).TrimEnd()) -ExistingText $writeText -PlanOnly
+        if ($Client -eq 'codex' -and $Owner -eq 'itl-code-mode') {
+            $pointers=ConvertTo-Vibecoding1cMcpHashtable $state['codeMode']
+            $content=Set-ItlCodeModeStartupBlock $content $pointers["$Client/$Owner"] $CodeModePointer
+        }
         if ($PlanOnly) {
             $claims = [ordered]@{}
             foreach ($endpoint in $normalized) { $claims[$endpoint.name] = $endpoint }
@@ -1622,6 +1655,9 @@ function Write-ItlClientMcpEndpoints {
     }
     $owners[$stateKey] = @($written + @($PreserveOwnedKeys) | Select-Object -Unique)
     $state["owners"] = $owners
+    if ($Owner -eq 'itl-code-mode') {
+        Set-ItlCodeModeOwnerPointer $state $stateKey $CodeModePointer
+    }
     $memoryEndpointAdded = $Client -eq 'claude-code' -and $Owner -eq 'scoped-memory' -and
         -not $beforeContainer.Contains('itl-scoped-cognee') -and $orderedContainer.Contains('itl-scoped-cognee')
     if ($Client -eq 'claude-code' -and $newReferences.Count) {
@@ -1638,6 +1674,13 @@ function Write-ItlClientMcpEndpoints {
     Write-ItlManagedMcpState -State $state
     if ($ReturnReceipt) { return [pscustomobject]@{ path=$path; fileState=$expectedFileState; ownerState=(Get-ItlMcpTextState -Text (($state | ConvertTo-Json -Depth 12) + [Environment]::NewLine)) } }
     return $path
+}
+
+function Set-ItlCodeModeOwnerPointer {
+    param([object]$State,[string]$Key,[AllowNull()][object]$Pointer)
+    $items = ConvertTo-Vibecoding1cMcpHashtable (Get-Vibecoding1cMcpObjectValue $State 'codeMode' @{})
+    if ($Pointer) { $items[$Key] = $Pointer } else { $items.Remove($Key) }
+    if ($items.Count) { $State['codeMode']=$items } elseif ($State.Contains('codeMode')) { $State.Remove('codeMode') }
 }
 
 function Write-ItlClientMcpEndpointSet {
@@ -1788,6 +1831,58 @@ function Write-ItlClientMcpEndpointSet {
         $requestsToWrite += [pscustomobject]$request
     }
     $Requests = $requestsToWrite
+    $codeModePointers = @{}
+    $sharedGateways=@($Requests | Where-Object { $_.client -in @('claude-code','command-code') -and $_.owner -eq 'itl-code-mode' -and $_.endpoints.Count })
+    if ($sharedGateways.Count -eq 2) {
+        # Both clients load the same .mcp.json. They may share the endpoint
+        # only when the exact schemas, grants and provider identities agree.
+        $pair=@($sharedGateways|Sort-Object client)
+        if ($pair[0].codeMode.sha256 -cne $pair[1].codeMode.sha256 -or $pair[0].codeMode.binarySha256 -cne $pair[1].codeMode.binarySha256) {
+            throw 'ITL_CODE_MODE_OWNER_CONFLICT: Claude Code and Command Code share .mcp.json. Reconcile their grants together or retain the previous configuration.'
+        }
+        foreach ($gateway in $pair) {
+            $argv=@($gateway.endpoints[0].args)
+            if ($argv.Count -ne 6 -or $argv[4] -cne '--client') { throw 'ITL_CODE_MODE_OWNER_CONFLICT: restore the verified shared endpoint before sync.' }
+            $argv[5]='claude-code'
+            $gateway.endpoints[0].args=$argv
+        }
+    } elseif ($sharedGateways.Count -eq 1) {
+        $gateway=$sharedGateways[0]
+        $peer=if ($gateway.client -eq 'command-code') {'claude-code'} else {'command-code'}
+        if ('itl' -in @(Get-ItlManagedMcpOwnerKeys -Client $peer -Owner itl-code-mode)) {
+            $existing=ConvertTo-Vibecoding1cMcpHashtable (Get-Vibecoding1cMcpObjectValue (Read-ItlManagedMcpState) 'codeMode' @{})
+            if ($existing["$peer/itl-code-mode"].sha256 -cne $gateway.codeMode.sha256) {
+                throw 'ITL_CODE_MODE_OWNER_CONFLICT: refresh both clients sharing .mcp.json together.'
+            }
+            $gateway.endpoints[0].args=@($gateway.endpoints[0].args)
+            $gateway.endpoints[0].args[5]='claude-code'
+        }
+    }
+    foreach ($gateway in @($Requests | Where-Object { $_.owner -eq 'itl-code-mode' -and $_.endpoints.Count })) {
+        foreach ($other in $Requests) {
+            if ($other.client -cne $gateway.client -or $other.owner -notin @('vibecoding1c','ondemand-facade','scoped-memory','ui-tools')) { continue }
+            if ($other.endpoints.Count -or $other.preserveOwnedKeys.Count) {
+                throw 'ITL_CODE_MODE_OWNER_CONFLICT: preserve the prior set and reconcile any direct owner override before switching the complete client.'
+            }
+        }
+    }
+    foreach ($request in $Requests) {
+        if ($request.owner -ne 'itl-code-mode') { continue }
+        $pointer=Get-Vibecoding1cMcpObjectValue $request 'codeMode' $null
+        if ($pointer) {
+            if ($request.endpoints.Count -ne 1 -or $request.endpoints[0].name -cne 'itl' -or
+                $pointer.sha256 -cnotmatch '^[a-f0-9]{64}$' -or $pointer.binarySha256 -cnotmatch '^[a-f0-9]{64}$') {
+                throw 'ITL_CODE_MODE_OWNER_CONFLICT: preserve local MCP edits and resolve the itl key before repeating sync.'
+            }
+            $snapshot=Join-Path (Split-Path -Parent (Get-ItlManagedMcpStatePath)) ("code-mode/"+$pointer.sha256+'.json')
+            $binary=[string]$request.endpoints[0].command
+            if ((Get-FileHash -LiteralPath $binary).Hash -ine $pointer.binarySha256 -or (Get-FileHash -LiteralPath $snapshot).Hash -ine $pointer.sha256) {
+                throw 'ITL_CODE_MODE_INPUT_CHANGED: prepare the approved snapshot and binary again before sync.'
+            }
+            $AdditionalInputPaths+=@($snapshot,$binary)
+        } elseif ($request.endpoints.Count) { throw 'ITL_CODE_MODE_SNAPSHOT_REQUIRED: repeat the full client sync.' }
+        $codeModePointers[$request.client]=$pointer
+    }
     $ownerKeys = @()
     foreach ($request in $Requests) {
         $key = "$( [string]$request.client )/$( [string]$request.owner )"
@@ -1816,6 +1911,7 @@ function Write-ItlClientMcpEndpointSet {
             PreserveOwnedKeys=@(Get-Vibecoding1cMcpObjectValue -Object $request -Name 'preserveOwnedKeys' -Default @()); FinalSetOwnerKeys=$ownerKeys
             ReplaceAiRulesServerIds=@(Get-Vibecoding1cMcpObjectValue -Object $request -Name 'replaceAiRulesServerIds' -Default @()) }
         $arguments['RestoreEntries']=ConvertTo-Vibecoding1cMcpHashtable (Get-Vibecoding1cMcpObjectValue -Object $request -Name 'restoreEntries' -Default @{})
+        if ($request.owner -eq 'itl-code-mode') { $arguments['CodeModePointer']=$codeModePointers[$request.client] }
         $plan = Write-ItlClientMcpEndpoints @arguments -PlanOnly
         if ($plan.beforeOwnerState -cne $ownerState -or ($fileStates.ContainsKey($plan.path) -and $fileStates[$plan.path] -cne $plan.beforeFileState)) {
             throw 'CLIENT_MCP_FINAL_SET_CHANGED: config/ownership changed during preflight; preserve those edits and rebuild the final set before writing.'
@@ -1876,6 +1972,9 @@ function Write-ItlClientMcpEndpointSet {
         if ($arguments.Client -eq 'opencode') { $arguments['ExpectedInputStates'] = $fileStates; $arguments['ExpectedOwnerState'] = $ownerState; $arguments['FinalSetClaims'] = $finalSetClaims }
         if($null -ne $OnBeforeWrite){
             $intent=Write-ItlClientMcpEndpoints @arguments -PlanOnly
+            if ($arguments.Owner -eq 'itl-code-mode') {
+                Set-ItlCodeModeOwnerPointer $intent.afterOwnership $intent.ownerKey $codeModePointers[$arguments.Client]
+            }
             & $OnBeforeWrite ([pscustomobject]@{client=$arguments.Client;owner=$arguments.Owner;plan=$intent;beforeOwnership=(Read-ItlManagedMcpState);beforeFiles=$fileStates;step=$planIndex}) | Out-Null
             foreach($path in @($fileStates.Keys)){
                 if((Get-ItlMcpFileState -Path $path) -cne $fileStates[$path]){throw 'CLIENT_MCP_FINAL_SET_CHANGED: input changed after durable write intent; preserve it and resume the original operation.'}
@@ -1901,6 +2000,9 @@ function Write-ItlClientMcpEndpointSet {
         if ((Get-ItlMcpFileState -Path $ownerPath) -cne $ownerState) { throw 'CLIENT_MCP_FINAL_SET_CHANGED: ownership changed before baseline recording; preserve it and repeat the original reconciliation.' }
         $lastWritten = ConvertTo-Vibecoding1cMcpHashtable -Object (Get-Vibecoding1cMcpObjectValue -Object $state -Name 'lastWritten' -Default @{})
         $ownerKey = "$($arguments.Client)/$($arguments.Owner)"
+        if ($arguments.Owner -eq 'itl-code-mode') {
+            Set-ItlCodeModeOwnerPointer $state $ownerKey $codeModePointers[$arguments.Client]
+        }
         $baseline = ConvertTo-Vibecoding1cMcpHashtable -Object $lastWritten[$ownerKey]
         $entries = Read-ItlClientMcpEntries -Client $arguments.Client
         foreach ($endpoint in @($arguments.Endpoints)) {
@@ -1943,7 +2045,7 @@ function Confirm-ItlClientMcpPreparedWrite {
         if($state -cne $beforeFiles[$path] -and $state -cne $desired){throw "CLIENT_MCP_RECOVERY_CONFLICT: '$path' differs from both durable inputs and writer output; retain the edit and compare this file with the pinned operation before resume/restore."}
         if($state -ceq $desired){$written+=$path}
     }
-    foreach($field in @('owners','pathOwners','lastWritten')){
+    foreach($field in @('owners','pathOwners','lastWritten','codeMode')){
         $old=ConvertTo-Vibecoding1cMcpHashtable $before[$field]
         $now=ConvertTo-Vibecoding1cMcpHashtable $current[$field]
         $next=ConvertTo-Vibecoding1cMcpHashtable $after[$field]
@@ -1951,7 +2053,7 @@ function Confirm-ItlClientMcpPreparedWrite {
         $old.Remove($key);$now.Remove($key)
         if((Get-ItlMcpOwnedSemanticSignature @{value=$old} @('value')) -cne (Get-ItlMcpOwnedSemanticSignature @{value=$now} @('value'))){throw 'CLIENT_MCP_RECOVERY_CONFLICT: another owner changed after write intent; preserve ownership and resolve that owner before continuing.'}
         if($field -eq 'lastWritten'){continue} # This owner may have reached baseline recording.
-        if($client -ne 'opencode'){
+        if($client -ne 'opencode' -or $field -eq 'codeMode'){
             $signature=Get-ItlMcpOwnedSemanticSignature @{value=$nowValue} @('value')
             if($signature -cne (Get-ItlMcpOwnedSemanticSignature @{value=$oldValue} @('value')) -and $signature -cne (Get-ItlMcpOwnedSemanticSignature @{value=$nextValue} @('value'))){throw 'CLIENT_MCP_RECOVERY_CONFLICT: owner keys differ from the durable transition; preserve them before resume/restore.'}
         }else{
@@ -1976,6 +2078,11 @@ function Confirm-ItlClientMcpPreparedWrite {
         $source=if($plan.path -in $written){$after}else{$before}
         $owners[$key]=@((ConvertTo-Vibecoding1cMcpHashtable $source['owners'])[$key])
         $current['owners']=$owners
+    }
+    if ($Intent.owner -eq 'itl-code-mode') {
+        $pointerState=if ($plan.path -in $written) { $after } else { $before }
+        $pointers=ConvertTo-Vibecoding1cMcpHashtable $pointerState['codeMode']
+        Set-ItlCodeModeOwnerPointer $current $key $pointers[$key]
     }
     foreach($path in $states.Keys){if((Get-ItlMcpFileState -Path $path) -cne $states[$path]){throw 'CLIENT_MCP_RECOVERY_CONFLICT: a physical input changed during recovery; repeat the original recovery.'}}
     if((Get-ItlMcpFileState -Path (Get-ItlManagedMcpStatePath)) -cne $ownerHash){throw 'CLIENT_MCP_RECOVERY_CONFLICT: ownership changed during recovery.'}
@@ -2886,6 +2993,7 @@ function Sync-ItlClientMcpConfigCore {
             Refresh-Vibecoding1cMcpRegistry
         } catch {
             Write-Warning "MCP registry refresh failed; current provider connections are preserved and freshness is unverified. $($_.Exception.Message)"
+            if (Get-ItlCodeModeDependencies) { return }
             $localRequests = @()
             $facade = Write-ItlOnDemandMcpClientConfig -Client $target -PlanOnly
             if ($null -ne $facade) { $localRequests += $facade }
@@ -2920,7 +3028,7 @@ function Sync-ItlClientMcpConfigCore {
 
 function Test-ItlMcpFailurePreservesCurrentState {
     param([string]$Message)
-    return $Message -match 'CLIENT_MCP_(?:USER_COLLISION|OWNER_CONFLICT|FINAL_SET_|PATH_NOT_FILE|OWNER_STATE_INVALID|CONTAINER_INVALID)|CLIENT_JSONC_|MIMOCODE_CONFIG_COLLISION'
+    return $Message -match 'CLIENT_MCP_(?:USER_COLLISION|OWNER_CONFLICT|FINAL_SET_|PATH_NOT_FILE|OWNER_STATE_INVALID|CONTAINER_INVALID)|CLIENT_JSONC_|MIMOCODE_CONFIG_COLLISION|ITL_CODE_MODE_(?:INSTRUCTIONS_CONFLICT|OWNER_CONFLICT|INPUT_CHANGED)'
 }
 
 function Get-ItlMcpMigrationPreservePaths {

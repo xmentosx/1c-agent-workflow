@@ -1,4 +1,4 @@
-# Read-only comparison owned by the existing project-context path. No transport or state.
+﻿# Read-only comparison owned by the existing project-context path. No transport or state.
 function Get-ItlSourceToolPayload {
     param([object]$Exchange,[string[]]$Tools)
     $request=Get-ItlCatalogField $Exchange 'request'
@@ -28,6 +28,37 @@ function Get-ItlSourceToolPayload {
     return [pscustomobject]@{payload=$payload;request=$request;tool=$tool;arguments=(Get-ItlCatalogField $params 'arguments' @{});native=$native;server=(Get-ItlCatalogField $params 'server');sessionId=(Get-ItlCatalogField $params 'threadId')}
 }
 
+# The caller supplies the observed client session and the loaded owner selection.
+# Never inspect report.result, which is arbitrary JavaScript output.
+function Test-ItlCodeModeSourceObservation {
+    param([object]$Observation,[object]$Intent,[string]$Role)
+    $client = Get-ItlCatalogField $Observation 'client'
+    $call = Get-ItlSourceToolPayload (Get-ItlCatalogField $Observation 'read') @('execute')
+    $report = $call.payload
+    if (!$call.native -or $call.server -cne 'itl' -or $client.serverName -cne 'itl' -or
+        !$client.sessionId -or $call.sessionId -cne $client.sessionId -or $call.request.id -cnotin $client.requestIds -or
+        !$client.gatewaySession -or $report.session -cne $client.gatewaySession -or
+        $client.catalogSha256 -cnotmatch '^[a-f0-9]{64}$' -or $report.revision -cne $client.catalogSha256 -or
+        !$client.execution -or $report.execution -cne $client.execution -or
+        !$call.arguments.code -or $report.programSha256 -cne (Get-StringSha256 $call.arguments.code)) { return $false }
+    $id = [string]$Observation.actionId
+    $matches = @($report.outcomes | Where-Object { $_.id -ceq $id })
+    if ($matches.Count -ne 1 -or !$id.StartsWith($report.execution+'-',[StringComparison]::Ordinal)) { return $false }
+    $action = $matches[0]
+    $source = Get-ItlCatalogField $action 'source'
+    if (!$source -or $action.status -cne 'returned' -or $action.effect -cne 'read' -or
+        !$client.componentId -or $action.target -cne "component/$($client.componentId)" -or
+        !$client.provider -or $action.provider -cne $client.provider -or
+        !$Intent.sourceId -or $client.sourceId -cne $Intent.sourceId -or
+        $source.endpointSha256 -cne (Get-StringSha256 $Intent.url) -or
+        $source.responseSha256 -cnotmatch '^[a-f0-9]{64}$' -or $source.responseSha256 -cne $Observation.responseSha256) { return $false }
+    if ($Role -ceq 'code') { return $action.operation -cin @('code.search_function','code.get_module_structure') }
+    $scope = $Intent.expectedScope
+    $namespace = Get-ItlCatalogField $scope 'namespace'
+    return $action.operation -ceq 'graph.search_code' -and $scope.nativeProjectId -and
+        $source.project -ceq $scope.nativeProjectId -and (!$namespace -or $namespace -ceq (Get-ItlCatalogField $source 'namespace'))
+}
+
 function Compare-ItlProductSourceObservation {
     param([object]$Context,[ValidateSet('code','graph')][string]$Role,[object]$Observation)
     $intent=Get-ItlCatalogField $Context.endpointIntents $Role
@@ -46,6 +77,17 @@ function Compare-ItlProductSourceObservation {
         elseif(-not [DateTimeOffset]::TryParse([string]$checked,[ref]$date)){throw 'SOURCE_EVIDENCE_DATE'}
         $result.checkedAt=$date.ToUniversalTime().ToString('o')
         if((Get-ItlCatalogField $Observation 'endpoint') -cne $intent.url){$result.binding='mismatch';$result.reason='endpoint-mismatch';return $result}
+        if ((Get-ItlCatalogField $Observation 'transport') -ceq 'native-itl') {
+            if ((Get-ItlCatalogField $Observation 'metadata') -or !(Test-ItlCodeModeSourceObservation $Observation $intent $Role)) {
+                $result.reason='gateway-evidence-mismatch'
+                return $result
+            }
+            $result.binding='matched'
+            $result.clientActivation='matched'
+            $result.reason='selected-source-read'
+            $result.continuation='Applies to this captured ITL action only. Verify index freshness and local changes separately.'
+            return $result
+        }
         $meta=$null
         if(Get-ItlCatalogField $Observation 'metadata'){
             $metaTool=if($Role -eq 'code'){'stats'}else{'get_graph_project_status'}

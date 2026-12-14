@@ -7152,6 +7152,7 @@ function Get-AiRules1cMcpExpectedClientKeys {
     )
 
     if (-not $Client) { $Client = Get-ItlActiveClient }
+    if (Get-ItlCodeModeDependencies) { return @('itl') }
     return @($ClientNames | ForEach-Object { ConvertTo-ItlClientMcpKey -Name ([string]$_) -Client $Client } | Where-Object { $_ } | Select-Object -Unique)
 }
 
@@ -7164,6 +7165,11 @@ function Assert-AiRules1cMcpReconcileIntegrity {
         $expectedKeys = @($requiredKeys + @($PlannedOwnedKeys[$client]) | Where-Object { $_ } | Select-Object -Unique)
         $actualKeys = @(Get-ItlClientMcpEndpointKeys -Client $client)
         $managedKeys = @(Get-ItlManagedMcpOwnerKeys -Client $client -Owner "vibecoding1c")
+        if (Get-ItlCodeModeDependencies) {
+            foreach ($owner in 'itl-code-mode','scoped-memory','ondemand-facade','ui-tools') {
+                $managedKeys+=@(Get-ItlManagedMcpOwnerKeys -Client $client -Owner $owner)
+            }
+        }
         $missingActual = @($expectedKeys | Where-Object {
             $_ -notin $actualKeys -and ($_ -in $requiredKeys -or $_ -notin $PlannedAbsentKeys[$client])
         })
@@ -7333,7 +7339,7 @@ function Invoke-AiRules1cManagedMcpConfigReconcile {
         $captureClaims = {
             param($prepared)
             foreach ($claim in @($prepared.ownedKeys)) {
-                if ([string]$claim.ownerKey -cmatch '^([^/]+)/vibecoding1c$') {
+                if ([string]$claim.ownerKey -cmatch '^([^/]+)/(?:vibecoding1c|itl-code-mode)$') {
                     $clientKey = $Matches[1]
                     $plannedOwnedKeys[$clientKey] += @([string]$claim.name)
                     if ($claim.entryExpected -eq $false) { $plannedAbsentKeys[$clientKey] += @([string]$claim.name) }

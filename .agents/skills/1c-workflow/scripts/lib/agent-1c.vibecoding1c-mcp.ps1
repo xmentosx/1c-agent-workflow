@@ -3907,6 +3907,7 @@ function Get-Vibecoding1cMcpClientConfigEndpointSet {
         allEndpoints = @($allEndpoints)
         referenceIntents = @(Get-Vibecoding1cMcpObjectValue -Object $ProductContext -Name 'referenceIntents' -Default @())
         roleOverrides=$roleOverrides
+        appliedProductContext=$ProductContext
     }
 }
 
@@ -4171,6 +4172,24 @@ function Write-ItlWorkflowMcpStepMarker {
     }
 }
 
+function Get-ItlCodeModeDependencies {
+    # Never infer the transition from a binary on PATH, a source checkout
+    # or the mere presence of a manually configured MCP called itl.
+    $path=Join-Path $script:ProjectRoot '.agent-1c/dependency-lock.json'
+    if (!(Test-Path -LiteralPath $path -PathType Leaf)) { return $null }
+    $text=Read-Utf8Text $path
+    if (!$text.Contains('"itlCodeMode"')) { return $null }
+    $installed=($text | ConvertFrom-Json).dependencies
+    $plan=Get-WorkflowDependencyPlan
+    $pin=Get-WorkflowDependencyEntry -Name itlCodeMode -Plan $plan
+    if (!$pin -or $pin.rulesCommit -cne $installed.aiRules1c.commit -or
+        $installed.aiRules1c.compatibilityStatus -cne 'passed' -or
+        (Get-WorkflowDependencyFingerprint $pin) -cne (Get-WorkflowDependencyFingerprint $installed.itlCodeMode)) {
+        throw 'ITL_CODE_MODE_PACKAGE: repeat the complete workflow update with a compatible qualified rules and gateway lock, or restore its prior snapshot.'
+    }
+    return $installed
+}
+
 function Write-Vibecoding1cMcpClientConfig {
     param([string]$Client = "", [string[]]$Clients = @(), [string[]]$ReplaceAiRulesServerIds = @(), [string[]]$AdditionalInputPaths = @(), [switch]$PlanOnly, [switch]$IncludeClientSurfaces, [switch]$PreserveUserChanges,[object]$EndpointSet=$null,[switch]$ReturnRequests,[switch]$UsePinnedCatalog,[scriptblock]$OnPrepared=$null)
 
@@ -4257,7 +4276,8 @@ function Write-Vibecoding1cMcpClientConfig {
             }
         }
     }
-    if ($IncludeClientSurfaces) {
+    $codeModeDependencies=Get-ItlCodeModeDependencies
+    if ($IncludeClientSurfaces -or $codeModeDependencies) {
         foreach ($selectedClient in $selectedClients) {
             $facade = Write-ItlOnDemandMcpClientConfig -Client $selectedClient -PlanOnly
             if ($null -ne $facade) { $requests += $facade }
@@ -4266,6 +4286,18 @@ function Write-Vibecoding1cMcpClientConfig {
         }
     }
     if ($requests.Count -eq 0) { return }
+    if ($codeModeDependencies) {
+        if ($preserveRemote) {
+            Write-Warning 'ITL catalog unavailable. Retained the previous client set. Repeat sync-client-mcp when the selected registry is available.'
+            return
+        }
+        . Import-ItlProductProject
+        . (Join-Path $PSScriptRoot 'agent-1c.code-mode.ps1')
+        $snapshot=Read-ItlProductProjectSnapshot
+        $appliedContext=Get-ItlCatalogField $endpointSet 'appliedProductContext'
+        $project=Read-ItlProductProjectConfig
+        $requests=@(Get-ItlCodeModeClientPlans -Dependencies $codeModeDependencies -Requests $requests -EndpointSet $endpointSet -Snapshot $snapshot -Context $appliedContext -OwnerSelection (Read-Vibecoding1cMcpSelection) -Project $project -Auxiliary @(Get-AuxiliaryContourDefinitions))
+    }
     if($ReturnRequests){return @($requests)}
     $paths = @(Write-ItlClientMcpEndpointSet -Requests $requests -AdditionalInputPaths $AdditionalInputPaths -PlanOnly:$PlanOnly -PreserveUserChanges:$PreserveUserChanges -OnPrepared $OnPrepared)
     if (-not $PlanOnly) {

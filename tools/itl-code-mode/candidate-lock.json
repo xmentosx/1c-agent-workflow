@@ -1,0 +1,22 @@
+{
+  "dependencies": {
+    "itlCodeMode": {
+      "version": "0.1.0-dev",
+      "assetName": "itl-code-mode.exe",
+      "sha256": "603a933d8e1db041ffaf07051113345871c57c8f9257fdb58b9a2703f85f4e82",
+      "catalogVersion": 1,
+      "rulesCommit": "238a780d5e76e18cd2973e241ad02a89ea938f30",
+      "os": "windows",
+      "arch": "amd64",
+      "source": "local candidate"
+    },
+    "aiRules1c": {
+      "repo": "https://github.com/xmentosx/itl_ai_rules_1c.git",
+      "ref": "upgrade/code-mode-14c47d34",
+      "commit": "238a780d5e76e18cd2973e241ad02a89ea938f30",
+      "upstreamCommit": "14c47d34b70e0140fd78e6b1345cd90eedfc2dc1",
+      "compatibilityStatus": "pending",
+      "compatibilityCheckedAt": ""
+    }
+  }
+}

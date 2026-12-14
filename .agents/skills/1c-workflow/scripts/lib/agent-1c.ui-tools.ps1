@@ -347,6 +347,9 @@ function Get-ItlUiToolStatus {
 function Sync-ItlUiToolsMcp {
     param([string]$Client = "", [switch]$PlanOnly)
     if (-not $Client) { $Client = Get-ItlActiveClient }
+    if (!$PlanOnly -and (Get-ItlCodeModeDependencies)) {
+        return (Write-Vibecoding1cMcpClientConfig -Client $Client -IncludeClientSurfaces -PreserveUserChanges)
+    }
     try { $lock = Get-ItlUiToolsLock } catch {
         Write-Warning "UI MCP reconciliation skipped for a legacy dependency lock: $($_.Exception.Message)"
         return

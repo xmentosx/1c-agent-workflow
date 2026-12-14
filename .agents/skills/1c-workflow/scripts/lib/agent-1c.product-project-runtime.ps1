@@ -6,6 +6,24 @@ function Get-ItlProductProjectPath {
     return (Join-Path $script:ProjectRoot ('.agent-1c/mcp/product-context-' + $Kind + '.json'))
 }
 
+function Test-ItlProductRecordRoot {
+    param([string]$Root)
+    if (![IO.Path]::IsPathRooted($Root)) { return $false }
+    $stored = [IO.Path]::GetFullPath($Root).TrimEnd('\','/')
+    $current = [IO.Path]::GetFullPath($script:ProjectRoot).TrimEnd('\','/')
+    if ($stored -ieq $current) { return $true }
+    # Git for Windows expands SUBST. Both paths must lead to the same entry
+    # in the current repository. A copied linked gitfile is insufficient.
+    $linked = Test-Path -LiteralPath (Join-Path $current '.git') -PathType Leaf
+    foreach ($entry in @(Get-GitWorktrees)) {
+        if ($entry.bare) { continue }
+        $registered = [IO.Path]::GetFullPath($entry.path).TrimEnd('\','/')
+        if ((Test-RegisteredWorktreeAlias $current $registered -Linked:$linked) -and
+            (Test-RegisteredWorktreeAlias $stored $registered -Linked:$linked)) { return $true }
+    }
+    return $false
+}
+
 function Read-ItlProductProjectRecord {
     param([string]$Kind)
     $path=Get-ItlProductProjectPath $Kind
@@ -17,7 +35,7 @@ function Read-ItlProductProjectRecord {
         if ($PSVersionTable.PSVersion -ge [version]'7.5') { $parse['DateKind'] = 'String' }
         $record=ConvertTo-ItlCatalogCanonicalValue (ConvertFrom-Json @parse)
         if ($record.schemaVersion -ne 1) { throw 'unsupported schema' }
-        if ([IO.Path]::GetFullPath([string]$record.projectRoot).TrimEnd('\') -ine [IO.Path]::GetFullPath($script:ProjectRoot).TrimEnd('\')) { throw 'record belongs to another root' }
+        if (!(Test-ItlProductRecordRoot $record.projectRoot)) { throw 'record belongs to another root' }
         if($Kind -eq 'applied' -and ($record.catalogRevision -cnotmatch '^(?:[a-f0-9]{40}|[a-f0-9]{64})$' -or $record.catalogRevision -cne $record.context.catalogRevision -or $record.contextHash -cne (Get-ItlCatalogHash $record.context))){throw 'applied context/hash/revision is invalid'}
         return $record
     } catch { throw "CATALOG_LOCAL_RECORD_INVALID: $Kind; use catalog status/owned recovery without deleting IDs or client files." }
@@ -70,6 +88,9 @@ function Get-ItlProductProjectClientProof {
         $signatures=[ordered]@{}
         foreach($name in $names){$signatures[$name]=Get-ItlMcpOwnedSemanticSignature -Container $entries -Names @($name)}
         $proof["$client/$owner"]=[ordered]@{client=$client;owner=$owner;names=$names;signatures=$signatures;paths=@(Get-ItlClientMcpConfigPaths -Client $client);container=[string](Get-ItlClientAdapter -Client $client).mcpContainer}
+        if ($owner -eq 'itl-code-mode') {
+            $proof["$client/$owner"]['pointerHash']=Get-ItlCatalogHash (Get-ItlCatalogField (Get-ItlCatalogField (Read-ItlManagedMcpState) 'codeMode') "$client/$owner")
+        }
     }
     return $proof
 }
@@ -79,6 +100,12 @@ function Assert-ItlProductProjectClientProof {
     foreach($key in @(Get-ItlCatalogKeys $Proof)){
         $entry=Get-ItlCatalogField $Proof $key
         $entries=Read-ItlClientMcpEntries -Client $entry.client
+        if ((Get-ItlCatalogField $entry 'owner') -eq 'itl-code-mode') {
+            $pointer=Get-ItlCatalogField (Get-ItlCatalogField (Read-ItlManagedMcpState) 'codeMode') $key
+            if ((Get-ItlCatalogHash $pointer) -cne (Get-ItlCatalogField $entry 'pointerHash')) {
+                throw "CATALOG_CLIENT_CONFLICT: $key catalog changed after its receipt. Preserve it and reconcile the client before resume/restore."
+            }
+        }
         foreach($name in @($entry.names)){
             $current=Get-ItlMcpOwnedSemanticSignature -Container $entries -Names @($name)
             if($current -cne $entry.signatures[$name]){throw "CATALOG_CLIENT_CONFLICT: $key/$name changed after its receipt; preserve the edit and resolve this owner before resume/restore."}
@@ -189,13 +216,21 @@ function New-ItlProductProjectRestoreRequests {
             }
             $restoreEntries[$name]=$native
         }
-        [pscustomobject]@{client=$client;owner=$owner;endpoints=$endpoints;preserveOwnedKeys=$preserve;restoreEntries=$restoreEntries}
+        $restore=[ordered]@{client=$client;owner=$owner;endpoints=$endpoints;preserveOwnedKeys=$preserve;restoreEntries=$restoreEntries}
+        if ($owner -eq 'itl-code-mode') {
+            $restore['codeMode']=Get-ItlCatalogField (Get-ItlCatalogField (Read-ItlManagedMcpState) 'codeMode') "$client/$owner"
+        }
+        [pscustomobject]$restore
     })
 }
 
 function Set-ItlProductProjectStepProof {
-    param([object]$Proof,[string]$Client,[string]$Owner,[object]$Entries)
+    param([object]$Proof,[string]$Client,[string]$Owner,[object]$Entries,[object]$Ownership=$null)
     $source=$Proof["$Client/$Owner"]
+    if ($Owner -eq 'itl-code-mode') {
+        if (!$Ownership) { $Ownership=Read-ItlManagedMcpState }
+        $source['pointerHash']=Get-ItlCatalogHash (Get-ItlCatalogField (Get-ItlCatalogField $Ownership 'codeMode') "$Client/$Owner")
+    }
     foreach($key in @(Get-ItlCatalogKeys $Proof)){
         $target=$Proof[$key]
         if($target.container -cne $source.container -or -not @($target.paths | Where-Object {$_ -in @($source.paths)}).Count){continue}
@@ -328,7 +363,7 @@ function Invoke-ItlProductProjectClientApply {
         $intent.beforeFiles=ConvertTo-Vibecoding1cMcpHashtable $intent.beforeFiles
         $operation.activeWrite=ConvertTo-ItlCatalogCanonicalValue $intent
         $afterProof=ConvertTo-ItlCatalogCanonicalValue $operation.expectedProof
-        Set-ItlProductProjectStepProof $afterProof $intent.client $intent.owner $intent.plan.afterEntries
+        Set-ItlProductProjectStepProof $afterProof $intent.client $intent.owner $intent.plan.afterEntries $intent.plan.afterOwnership
         $operation['stepAfterProof']=$afterProof
         Write-ItlProductProjectRecord 'operation' $operation
     }

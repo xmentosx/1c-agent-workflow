@@ -617,6 +617,9 @@ function Remove-ItlOnDemandAuxiliaryClientEntries {
 
 function Write-ItlOnDemandMcpClientConfig {
     param([string]$Client = "", [switch]$PlanOnly, [switch]$PreserveUserChanges)
+    if (!$PlanOnly -and (Get-ItlCodeModeDependencies)) {
+        return (Write-Vibecoding1cMcpClientConfig -Client $Client -IncludeClientSurfaces -PreserveUserChanges)
+    }
     $executable = Get-ItlOnDemandMcpExecutablePath -AllowMissing
     $relay = Get-ItlOnDemandRelayContract
     if ($null -ne $relay -and -not (Test-Path -LiteralPath $relay.path -PathType Leaf)) {
