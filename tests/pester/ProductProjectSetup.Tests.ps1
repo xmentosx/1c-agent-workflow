@@ -212,6 +212,15 @@
             }
             {Initialize-ItlProductProjectContext -StartupAction sync-client-mcp} | Should -Throw '*CATALOG_REFRESH_UNAVAILABLE*'
             {Get-ItlProductProjectSetupContext} | Should -Throw '*CATALOG_BINDING_CONFLICT*'
+            $report=Invoke-ItlProductProjectCommand context -AsJson | ConvertFrom-Json
+            $report.status | Should -BeExactly 'binding-mismatch'
+            $report.sourceAuthority | Should -BeExactly 'target-configuration'
+            foreach($key in 'projectId','sources','roles','links','integrationDefaults'){
+                $report.PSObject.Properties.Name | Should -Not -Contain $key
+            }
+            if($cached -and $Changed -eq 'profileId'){
+                (Get-Vibecoding1cMcpStatusSummary).catalogProject | Should -BeExactly 'five/special'
+            }
             (Get-ItlProductProjectBinding)[$Changed] | Should -BeExactly $Value
             (Get-FileHash -LiteralPath (Get-ItlProductProjectPath applied)).Hash | Should -BeExactly $saved
         }

@@ -148,6 +148,14 @@ function Invoke-ItlProductProjectCommand {
             }
         }
         elseif(-not $applied){$report=[pscustomobject]@{status='unbound';continuation='Use catalog select/preview explicitly.'}}
+        elseif(-not (Test-ItlProductProjectAppliedBinding $applied (Get-ItlProductProjectBinding))){
+            # Never offer the previous project's endpoints or write destinations as defaults.
+            $report=[pscustomobject]@{
+                status='binding-mismatch'
+                sourceAuthority='target-configuration'
+                continuation='Use local sources. The saved MCP context does not match the tracked binding. Preview the intended project and profile, then sync the catalog when available.'
+            }
+        }
         else {
             $context=$applied.context
             $sourceObservations=$null

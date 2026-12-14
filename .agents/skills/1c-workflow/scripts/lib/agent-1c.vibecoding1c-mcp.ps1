@@ -3537,7 +3537,7 @@ function Get-Vibecoding1cMcpStatusSummary {
         . Import-ItlProductProject
         $binding = Get-ItlProductProjectBinding
         $applied = Read-ItlProductProjectRecord applied
-        if ($applied -and $applied.context.projectId -ceq $binding.projectId -and $applied.context.productId -ceq $binding.productId) {
+        if (Test-ItlProductProjectAppliedBinding $applied $binding) {
             $productContext = $applied.context
         }
         $catalogProject = [string]$binding.projectId

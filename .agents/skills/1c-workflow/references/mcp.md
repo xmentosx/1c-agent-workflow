@@ -241,7 +241,10 @@ The switch belongs to the local Codex file in this worktree. A branch refresh or
 selection without network calls or settings writes. The CLI emits compact UTF-8
 JSON, including nested values; no extra serialization pipeline is needed.
 Internal `Invoke-ItlProductProjectCommand context` callers keep the object result.
-It shows the current project,
+At `binding-mismatch` the saved context belongs to a different selection.
+Continue from local sources. Do not infer sources or write destinations from
+the previous selection. Preview the intended project and profile before sync.
+For a matching selection the report shows the current project,
 its declared differences, and selected Code/Graph sources with explicit origin,
 usage, limitations and configuration/index information from registry. Preview
 uses the same source summary. Missing origin/usage is shown as incomplete; it is
