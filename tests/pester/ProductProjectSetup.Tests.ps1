@@ -113,6 +113,60 @@
         Test-Path -LiteralPath (Get-ItlProductProjectPath applied) | Should -BeFalse
         Test-ProductDocsMcpAllowed | Should -BeFalse
     }
+    It 'keeps local Code and Graph choices separate across catalog loss, recovery and a replacement index' {
+        Set-ProjectBaseConfigurationVersion -Version '' -LocalProject
+        $projectFile=Join-Path $root '.agent-1c/project.json'
+        $before=(Get-FileHash -LiteralPath $projectFile).Hash
+        $corp=@{id='corp';configurationName='ПМ КОРП';configurationVersion='5.0.3.90'}
+        $provider=@{hostId='source';configurations=@($corp);servers=@()}
+        $snapshot.registry.hosts=@($provider)
+        $product=$snapshot.catalog.products[1]
+        $product.roles=@{}
+        foreach($role in 'code','graph'){
+            $provider.servers+=@{id=$role;scope='project';configId='corp';family='vibecoding1c';url="http://source.invalid/$role"}
+            $snapshot.catalog.sources+=@{sourceId="corp-$role";role=$role;origin=@{productId='pm5'};endpoint=@{hostId='source';serverId=$role;configId='corp'}}
+            $product.roles[$role]=@{mode='own';sourceId="corp-$role"}
+        }
+        Mock Write-ItlOnDemandMcpClientConfig {}
+        Mock Sync-ItlUiToolsMcp {}
+        Mock Refresh-Vibecoding1cMcpRegistry {throw 'Unexpected second registry refresh'}
+        Sync-ItlClientMcpConfig -Client codex
+        $refs=(Invoke-ItlCodexReferenceMcpSwitch reference-list).servers
+        $refs.Count | Should -Be 2
+        @($refs | Where-Object enabled).Count | Should -Be 0
+        $code=($refs | Where-Object name -Like 'itl-ref-pm5-code-*').name
+        $graph=($refs | Where-Object name -Like 'itl-ref-pm5-graph-*').name
+        $null=Invoke-ItlCodexReferenceMcpSwitch reference-enable $code
+        ((Invoke-ItlCodexReferenceMcpSwitch reference-list).servers | Where-Object enabled).name | Should -BeExactly $code
+        $null=Invoke-ItlCodexReferenceMcpSwitch reference-disable $code
+        $null=Invoke-ItlCodexReferenceMcpSwitch reference-enable $graph
+        $snapshot.stale=$true
+        $script:ItlMcpRegistryOperation.error=[TimeoutException]::new('registry offline')
+        Sync-ItlClientMcpConfig -Client codex
+        ((Invoke-ItlCodexReferenceMcpSwitch reference-list).servers | Where-Object enabled).name | Should -BeExactly $graph
+        $snapshot.stale=$false
+        $script:ItlMcpRegistryOperation.error=$null
+        $corp.configurationVersion='5.0.3.94'
+        $report=Sync-ItlClientMcpConfig -Client codex 6>&1
+        ($report -join ' ') | Should -Match 'ПМ КОРП 5\.0\.3\.94'
+        ((Invoke-ItlCodexReferenceMcpSwitch reference-list).servers | Where-Object enabled).name | Should -BeExactly $graph
+        $null=Invoke-ItlCodexReferenceMcpSwitch reference-disable $graph
+        Sync-ItlClientMcpConfig -Client codex
+        @((Invoke-ItlCodexReferenceMcpSwitch reference-list).servers | Where-Object enabled).Count | Should -Be 0
+        $null=Invoke-ItlCodexReferenceMcpSwitch reference-enable $graph
+        $snapshot.catalog.sources[1].namespace='replacement'
+        Sync-ItlClientMcpConfig -Client codex
+        $after=(Invoke-ItlCodexReferenceMcpSwitch reference-list).servers
+        $after.Count | Should -Be 2
+        $after.name | Should -Contain $code
+        $after.name | Should -Not -Contain $graph
+        @($after | Where-Object enabled).Count | Should -Be 0
+        { Invoke-ItlCodexReferenceMcpSwitch reference-enable $graph } | Should -Throw '*CATALOG_REFERENCE_UNKNOWN*'
+        (Get-FileHash -LiteralPath $projectFile).Hash | Should -BeExactly $before
+        (Invoke-ItlProductProjectCommand context).sourceAuthority | Should -BeExactly 'target-configuration'
+        Get-ItlProductProjectBinding | Should -BeNullOrEmpty
+        Test-Path -LiteralPath (Get-ItlProductProjectPath applied) | Should -BeFalse
+    }
     It 'continues a bound checkout without private cache only on offline local startup' {
         $candidate=Select-ItlProductProjectCandidate five
         Set-ItlProductProjectBinding -Binding $candidate.binding -Expected $null
