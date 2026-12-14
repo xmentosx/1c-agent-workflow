@@ -567,7 +567,12 @@ function Get-RepositoryTransferFileReview {
     if ($diff.exitCode -notin @(0, 1)) { throw "Cannot compare $Relative. $($diff.stderr)" }
     $details = [regex]::Match($diff.stdout, '(?ms)^@@.*').Value.TrimEnd()
     if (-not $details) { $details = "SHA-256 до: $BeforeSha; после: $AfterSha" }
-    return "$Relative$([Environment]::NewLine)$details"
+    # Capture both sources before the temporary CF dumps are removed. Keep the
+    # contextual text diff even if the optional BSL view cannot be built.
+    $module = if ([IO.Path]::GetExtension($Relative) -ieq '.bsl') {
+        Get-RepositoryReviewModule -Path $Relative -Base $left -Head $right -FromCf
+    }
+    return @{ detail = "$Relative$([Environment]::NewLine)$details"; module = $module }
 }
 
 function Remove-RepositoryTransferMaterialScratch {
@@ -627,11 +632,13 @@ function Get-RepositoryTransferSupplementalReview {
                 }
                 if ($beforeSha -ceq $afterSha) { continue }
                 $pathInfo = ConvertTo-ConfigRepositoryTransferPath -RelativePath $relative
+                $review = Get-RepositoryTransferFileReview -Before $left -After $right -Relative $relative -EmptyFile $emptyFile -BeforeSha $beforeSha -AfterSha $afterSha
                 [pscustomobject]@{
                     path = $relative
                     sha = $afterSha
                     structural = ($pathInfo.scope -eq 'full' -and (-not $beforeSha -or -not $afterSha))
-                    detail = Get-RepositoryTransferFileReview -Before $left -After $right -Relative $relative -EmptyFile $emptyFile -BeforeSha $beforeSha -AfterSha $afterSha
+                    detail = $review.detail
+                    module = $review.module
                 }
             })
             if ($files.Count) { [pscustomobject]@{ name = $candidate.name; files = $files } }
@@ -747,37 +754,49 @@ function Get-RepositoryReviewSourceSide {
     return @{ lines = $lines; changed = $Changed; regions = $regions.ToArray() }
 }
 
+function Get-RepositoryReviewModule {
+    param([string]$Path, [string]$Base, [string]$Head, [switch]$FromCf)
+    try {
+        $git = (Get-Command git -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+        $arguments = @('--literal-pathspecs', 'diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--no-color', '--unified=0')
+        if ($FromCf) { $arguments += @('--no-index', '--', $Base, $Head) }
+        else { $arguments += @($Base, $Head, '--', $Path) }
+        $diff = Invoke-ItlNativeProcessCapture -FilePath $git -Arguments $arguments -TimeoutSeconds 30
+        if ($diff.exitCode -ne 0 -and -not ($FromCf -and $diff.exitCode -eq 1)) { throw $diff.stderr }
+        $beforeMarked = [Collections.Generic.HashSet[int]]::new()
+        $afterMarked = [Collections.Generic.HashSet[int]]::new()
+        $hunks = @(foreach ($hunk in [regex]::Matches($diff.stdout, '(?m)^@@ -(?<old>\d+)(?:,(?<oc>\d+))? \+(?<new>\d+)(?:,(?<nc>\d+))? @@')) {
+            $oldCount = if ($hunk.Groups['oc'].Success) { [int]$hunk.Groups['oc'].Value } else { 1 }
+            $newCount = if ($hunk.Groups['nc'].Success) { [int]$hunk.Groups['nc'].Value } else { 1 }
+            $oldStart = [int]$hunk.Groups['old'].Value
+            $newStart = [int]$hunk.Groups['new'].Value
+            for ($i = 0; $i -lt $oldCount; $i++) { [void]$beforeMarked.Add($oldStart + $i) }
+            for ($i = 0; $i -lt $newCount; $i++) { [void]$afterMarked.Add($newStart + $i) }
+            @{ oldStart = $oldStart; oldCount = $oldCount; newStart = $newStart; newCount = $newCount }
+        })
+        if (-not $hunks.Count) { return }
+        $before = if ($FromCf) { Read-Utf8Text -Path $Base } else { Get-GitBlobTextAtCommit -Commit $Base -RepoPath $Path }
+        $after = if ($FromCf) { Read-Utf8Text -Path $Head } else { Get-GitBlobTextAtCommit -Commit $Head -RepoPath $Path }
+        return @{
+            path = $Path; hunks = $hunks
+            provenance = if ($FromCf) { 'CF хранилища → CF ветки' } else { 'Исходники Git · {0} → {1}' -f $Base.Substring(0, 8), $Head.Substring(0, 8) }
+            before = Get-RepositoryReviewSourceSide -Text $before -Changed $beforeMarked
+            after = Get-RepositoryReviewSourceSide -Text $after -Changed $afterMarked
+        }
+    } catch {
+        Write-Host "ITL repository transfer BSL review ($Path): $($_.Exception.Message)"
+    }
+}
+
 function Get-RepositoryReviewModules {
-    param([object]$Scope, [string]$Base, [string]$Head)
+    param([object]$Scope, [string]$Base, [string]$Head, [string[]]$ExcludeOwners = @())
     $modules = @{}
     $pathsByOwner = Get-RepositoryTransferValue -Record $Scope -Name 'modulePaths' -Default @{}
     if (-not $Base -or -not $Head -or -not $pathsByOwner.Count) { return $modules }
-    $git = (Get-Command git -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
     foreach ($owner in $pathsByOwner.Keys) {
+        if ($owner -in $ExcludeOwners) { continue }
         $modules[$owner] = @(foreach ($path in $pathsByOwner[$owner]) {
-            try {
-                $diff = Invoke-ItlNativeProcessCapture -FilePath $git -Arguments @('--literal-pathspecs', 'diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--no-color', '--unified=0', $Base, $Head, '--', $path) -TimeoutSeconds 30
-                if ($diff.exitCode -ne 0) { throw $diff.stderr }
-                $beforeMarked = [Collections.Generic.HashSet[int]]::new()
-                $afterMarked = [Collections.Generic.HashSet[int]]::new()
-                $hunks = @(foreach ($hunk in [regex]::Matches($diff.stdout, '(?m)^@@ -(?<old>\d+)(?:,(?<oc>\d+))? \+(?<new>\d+)(?:,(?<nc>\d+))? @@')) {
-                    $oldCount = if ($hunk.Groups['oc'].Success) { [int]$hunk.Groups['oc'].Value } else { 1 }
-                    $newCount = if ($hunk.Groups['nc'].Success) { [int]$hunk.Groups['nc'].Value } else { 1 }
-                    $oldStart = [int]$hunk.Groups['old'].Value
-                    $newStart = [int]$hunk.Groups['new'].Value
-                    for ($i = 0; $i -lt $oldCount; $i++) { [void]$beforeMarked.Add($oldStart + $i) }
-                    for ($i = 0; $i -lt $newCount; $i++) { [void]$afterMarked.Add($newStart + $i) }
-                    @{ oldStart = $oldStart; oldCount = $oldCount; newStart = $newStart; newCount = $newCount }
-                })
-                if (-not $hunks.Count) { continue }
-                @{
-                    path = $path; base = $Base; head = $Head; hunks = $hunks
-                    before = Get-RepositoryReviewSourceSide -Text (Get-GitBlobTextAtCommit -Commit $Base -RepoPath $path) -Changed $beforeMarked
-                    after = Get-RepositoryReviewSourceSide -Text (Get-GitBlobTextAtCommit -Commit $Head -RepoPath $path) -Changed $afterMarked
-                }
-            } catch {
-                Write-Host "ITL repository transfer BSL review ($path): $($_.Exception.Message)"
-            }
+            Get-RepositoryReviewModule -Path $path -Base $Base -Head $Head
         })
     }
     return $modules
@@ -840,7 +859,7 @@ function ConvertTo-RepositoryReviewModule {
     param([object]$Module, [string]$Anchor = 'bsl-1-1')
     $html = [Text.StringBuilder]::new()
     $path = [Net.WebUtility]::HtmlEncode($Module.path)
-    [void]$html.Append(('<section class="bsl-module"><h3>{0}</h3><p class="provenance">Исходники Git · {1} → {2}</p>' -f $path, $Module.base.Substring(0, 8), $Module.head.Substring(0, 8)))
+    [void]$html.Append(('<section class="bsl-module"><h3>{0}</h3><p class="provenance">{1}</p>' -f $path, [Net.WebUtility]::HtmlEncode($Module.provenance)))
     $sides = @(
         @{ label = 'До'; type = 'before'; source = $Module.before }
         @{ label = 'После'; type = 'after'; source = $Module.after }
@@ -966,19 +985,26 @@ function Write-RepositoryTransferReviewHtml {
             [void]$nav.AppendLine(('<a data-object="{0}" href="#object-{0}">{1}</a>' -f $number, $name))
             [void]$content.AppendLine(('<details data-object="{0}" id="object-{0}"{2}><summary>{1}</summary><div class="details">' -f $number, $name, $group.open))
             $files = @(Get-RepositoryTransferValue -Record $object -Name 'Files' -Default @())
+            $moduleNumber = 0
             if ($files.Count) {
                 [void]$content.AppendLine('<p>Сравнение файлов из CF. Конфигуратор пропустил этот объект в отчёте.</p>')
                 foreach ($file in $files) {
+                    if ($file.module) {
+                        $moduleNumber++
+                        [void]$content.Append((ConvertTo-RepositoryReviewModule -Module $file.module -Anchor "bsl-$number-$moduleNumber"))
+                        [void]$content.AppendLine('<details class="bsl-expand"><summary>Текстовое сравнение файлов из CF</summary>')
+                    }
                     [void]$content.AppendLine(('<pre>{0}</pre>' -f [Net.WebUtility]::HtmlEncode($file.detail)))
+                    if ($file.module) { [void]$content.AppendLine('</details>') }
                 }
-            }
-            $hasSource = -not $files.Count -and $Modules.ContainsKey($object.Name) -and $Modules[$object.Name].Count -gt 0
-            if ($hasSource) {
-                $moduleNumber = 0
+            } elseif ($Modules.ContainsKey($object.Name)) {
                 foreach ($module in $Modules[$object.Name]) {
                     $moduleNumber++
                     [void]$content.Append((ConvertTo-RepositoryReviewModule -Module $module -Anchor "bsl-$number-$moduleNumber"))
                 }
+            }
+            $hasSource = $moduleNumber -gt 0 -and -not $files.Count
+            if ($hasSource) {
                 [void]$content.AppendLine('<details class="bsl-expand"><summary>Сравнение Конфигуратора</summary><div class="details">')
             }
             foreach ($change in $object.Group) {
@@ -1536,7 +1562,7 @@ function New-RepositoryTransferReviewRecord {
     $totalReviewPath = ''
     $nowReviewPath = ''
     try {
-        $totalModules = Get-RepositoryReviewModules -Scope $scope -Base ([string](Get-RepositoryTransferValue -Record $scope -Name 'baseCommit' -Default '')) -Head $result.head
+        $totalModules = Get-RepositoryReviewModules -Scope $scope -Base ([string](Get-RepositoryTransferValue -Record $scope -Name 'baseCommit' -Default '')) -Head $result.head -ExcludeOwners @($supplemental | ForEach-Object name)
         $totalReviewPath = Write-RepositoryTransferReviewHtml -Report $total -Partition $partition -Title 'Итог относительно хранилища' -Basis "Версия хранилища $latest и CF ветки" -TextPath $totalReportPath -Modules $totalModules -Supplemental $supplemental
         $nowReviewPath = if ($null -ne $applied) {
             $nowModules = Get-RepositoryReviewModules -Scope $scope -Base ([string](Get-RepositoryTransferValue -Record $applied -Name 'head' -Default '')) -Head $result.head
