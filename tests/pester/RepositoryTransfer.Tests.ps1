@@ -227,11 +227,62 @@ Describe 'Repository transfer report parsing' {
             $html | Should -Match 'id="object-1" open'
             $html | Should -Match 'id="object-2">'
             $html | Should -Match 'ОбщийМодуль\.Исключённый'
+            $html | Should -Match 'id="review-template"'
+            [regex]::Matches($html, '<section class="objects" data-scope="([^"]+)"') | ForEach-Object { $_.Groups[1].Value } | Should -Be @('selected','excluded')
+            $html | Should -Not -Match '(?:<script[^>]+src=|__REVIEW_ID__)'
+            $identity = [regex]::Match($html, 'itl-review-v1-[a-f0-9]{64}').Value
+            $identity | Should -Not -BeNullOrEmpty
+            $second = Write-RepositoryTransferReviewHtml -Report $report -Partition $partition -Title 'Итог относительно хранилища' -Basis 'Версия 2 и CF' -TextPath (Join-Path $TestDrive 'повтор.txt')
+            (Read-Utf8Text $second).Contains($identity) | Should -BeTrue
+            $different = Write-RepositoryTransferReviewHtml -Report $report -Partition @{ selected = $report.changes; excluded = @() } -Title 'Итог относительно хранилища' -Basis 'Версия 2 и CF' -TextPath (Join-Path $TestDrive 'другой состав.txt')
+            (Read-Utf8Text $different).Contains($identity) | Should -BeFalse
             $code = [regex]::Matches($html, '<code class="line (?<side>before|after)">(?<value>.*?)</code>')
             @($code | ForEach-Object { $_.Groups['side'].Value }) | Should -Be @('before', 'after', 'after')
             $text = @($code | ForEach-Object { [Net.WebUtility]::HtmlDecode(($_.Groups['value'].Value -replace '<[^>]+>', '')) })
             $text | Should -Be @('−До & после', '+<img src=example onerror=alert(1)>', '+Только в файле')
             $html | Should -Not -Match '<img'
+        }
+    }
+
+    It 'preserves line coordinates, method boundaries and XML evidence in the offline viewer' {
+        & {
+            . $script:TransferHelper -ProjectRoot $TestDrive -Action help *> $null
+            $report = @{ path = (Join-Path $TestDrive 'сравнение.txt'); preamble = @() }
+            $page = Write-RepositoryTransferReviewHtml -Report $report -Partition @{ selected = @(); excluded = @() } -Title 'CF' -Basis '1' -TextPath $report.path
+            $script = [regex]::Match((Read-Utf8Text $page), '(?s)id="review-app" hidden></div>\s*<script>(.*?)</script>').Groups[1].Value
+            $boundary = $script.IndexOf('// End of data transforms.')
+            $boundary | Should -BeGreaterThan 0
+            $assertions = @'
+const assert = require('node:assert/strict')
+const u = {kind:'BSL', path:'Module.bsl', cards:[{name:'ОбщийМодуль.Тест'}],
+ rows:readDiff('@@ -1,3 +1,3 @@\n Процедура ПередЗаписью()\n- Вызов(1);\n+ Вызов(2);\n КонецПроцедуры\n@@ -12,0 +13,1 @@\n+Вызов();')}
+indexUnit(u)
+assert.deepEqual(u.methods.get('ПередЗаписью'), {plus:1,minus:1})
+assert.equal(u.risks.length,1)
+assert.equal(u.plus,2)
+assert.equal(u.minus,1)
+assert.equal(u.rows[4].now,13)
+const exported = {kind:'BSL',path:'Module.bsl',cards:[],rows:readDiff('@@ -1,2 +1,2 @@\n Функция Метод() Экспорт\n- Возврат 1;\n+ Возврат 2;')}
+indexUnit(exported)
+assert.equal(exported.risks.length,1)
+assert.equal(risks({kind:'XML',path:'Roles/A/Ext/Rights.xml',cards:[],rows:[]}).length,1)
+assert.equal(risks({kind:'Метаданные',path:'',cards:[{name:'Тест',deleted:true,typeChange:true}],rows:[]}).length,2)
+assert.ok(!u.changes.includes('КонецПроцедуры'))
+assert.ok(u.text.includes('конецпроцедуры'))
+const pairs = pairRows(u.rows)
+assert.deepEqual(pairs[1].map(x=>[x.old,x.now]),[[2,''],['',2]])
+assert.deepEqual(deltaBounds('Вызов(1);','Вызов(2);'),[[6,7],[6,7]])
+const rows=readDiff('@@ -1 +1 @@\n-<Width>1</Width>\n+<Width>2</Width>\n@@ -10 +10 @@\n-<Key>A</Key>\n+<Label>B</Label>')
+indexUnit({kind:'XML',path:'Form.xml',cards:[],rows})
+assert.deepEqual(xmlProperties(rows),[['Width','1','2',0],['Key','A',null,2],['Label',null,'B',3]])
+assert.equal(E('<img>'),'&lt;img&gt;')
+})()
+'@
+            $entry = Join-Path $TestDrive 'Проверка отображения.cjs'
+            Write-Utf8Text -Path $entry -Value ($script.Substring(0,$boundary) + $assertions)
+            $node = (Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+            $run = Invoke-ItlNativeProcessCapture -FilePath $node -Arguments @($entry) -TimeoutSeconds 10
+            $run.exitCode | Should -Be 0 -Because $run.stderr
         }
     }
 

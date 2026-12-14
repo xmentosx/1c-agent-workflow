@@ -971,14 +971,14 @@ function Write-RepositoryTransferReviewHtml {
     $content = [Text.StringBuilder]::new()
     $number = 0
     foreach ($group in @(
-        @{ title = 'В составе переноса'; changes = $Partition.selected; files = $Supplemental; open = ' open' }
-        @{ title = 'Вне состава'; changes = $Partition.excluded; files = @(); open = '' }
+        @{ scope = 'selected'; title = 'В составе переноса'; changes = $Partition.selected; files = $Supplemental; open = ' open' }
+        @{ scope = 'excluded'; title = 'Вне состава'; changes = $Partition.excluded; files = @(); open = '' }
     )) {
         $objects = @(@($group.changes | Group-Object -Property name) +
             @($group.files | ForEach-Object { [pscustomobject]@{ Name = $_.name; Group = @(); Files = $_.files } }))
         if (-not $objects.Count) { continue }
         [void]$nav.AppendLine(('<details class="nav-group"{2}><summary>{0} <span>{1}</span></summary>' -f $group.title, $objects.Count, $group.open))
-        [void]$content.AppendLine(('<section class="objects"><h2>{0} <span>{1}</span></h2>' -f $group.title, $objects.Count))
+        [void]$content.AppendLine(('<section class="objects" data-scope="{2}"><h2>{0} <span>{1}</span></h2>' -f $group.title, $objects.Count, $group.scope))
         foreach ($object in $objects) {
             $number++
             $name = [Net.WebUtility]::HtmlEncode($object.Name)
@@ -1027,6 +1027,7 @@ function Write-RepositoryTransferReviewHtml {
 @media(prefers-color-scheme:dark){:root{--page:#111928;--card:#19243a;--text:#eff4ff;--muted:#b0bfd8;--stroke:#34435f;--accent:#a9c5ff;--before:#48262f;--before-text:#ffb5bb;--after:#1c3e36;--after-text:#a7e8c5;--keyword:#dfbaff;--string:#ffbf91;--comment:#a3d8a1;--number:#8bd5ff}}
 *{box-sizing:border-box}body{margin:0;background:var(--page);color:var(--text);font:15px/1.5 system-ui,sans-serif}
 .wrapper{max-width:1450px;margin:auto;padding:30px clamp(16px,4vw,48px)}
+.review-return{position:fixed;bottom:12px;right:20px;z-index:2;border:1px solid var(--stroke);border-radius:8px;background:var(--card);color:var(--accent);font:inherit;padding:8px 14px;cursor:pointer}
 header{border-bottom:1px solid var(--stroke);padding-bottom:20px;margin-bottom:24px}
 h1{font-size:clamp(24px,4vw,36px);line-height:1.15;margin:0 0 8px}h2{font-size:16px;margin:0 0 12px}
 header p{color:var(--muted);margin:0}a{color:var(--accent)}
@@ -1138,10 +1139,20 @@ for (const link of document.querySelectorAll('.source-jump')) link.addEventListe
 });
 </script>
 '@
+    # Keep the complete static report usable even if the viewer is missing or
+    # scripting/storage is disabled. Local review marks never enter transfer state.
+    $viewer = ''
+    try {
+        $template = Read-Utf8Text -Path (Join-Path $PSScriptRoot '../../assets/repository-review.html')
+        $identity = Get-DotEnvPolicyTextHash -Text ("$Title`n$Basis`n" + $content.ToString())
+        $viewer = $template.Replace('__REVIEW_ID__', $identity)
+    } catch {
+        Write-Host "ITL repository transfer viewer: $($_.Exception.Message)"
+    }
     $document = @"
 <!doctype html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <title>$htmlTitle</title>$style</head>
 <body><div class="wrapper">
 <header><h1>$htmlTitle</h1><p>$htmlBasis</p></header>
@@ -1150,7 +1161,7 @@ for (const link of document.querySelectorAll('.source-jump')) link.addEventListe
 <main><div class="legend"><span class="before">− Исходное содержимое</span><span class="after">+ CF ветки</span></div>
 <p id="no-matches" hidden aria-live="polite">Объекты не найдены.</p>$content
 <footer><a href="$textLink">Текст отчёта</a>$fullLink</footer>
-</main></div></div>$scriptText</body></html>
+</main></div></div>$scriptText$viewer</body></html>
 "@
     Write-Utf8Text -Path $path -Value $document
     return $path

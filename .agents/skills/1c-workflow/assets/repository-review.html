@@ -1,0 +1,2176 @@
+<template id="review-template"
+  ><style>
+    * {
+      box-sizing: border-box;
+    }
+    :host {
+      display: block;
+      margin: 0;
+      color: #192f45;
+      background: #f4f6fa;
+      font:
+        14px/1.45 'Segoe UI',
+        sans-serif;
+      --muted: #55697e;
+      --line: #dce4ec;
+      --a: #066962;
+      --tint: #e2f5ef;
+      --mono: Consolas, monospace;
+    }
+    button,
+    input,
+    select,
+    textarea {
+      font: inherit;
+      color: inherit;
+    }
+    button,
+    select,
+    a {
+      cursor: pointer;
+    }
+    button,
+    select,
+    .btn {
+      border: 1px solid #cdd9e4;
+      border-radius: 6px;
+      padding: 6px 11px;
+      background: white;
+      white-space: nowrap;
+    }
+    button:hover,
+    .btn:hover {
+      border-color: var(--a);
+      color: var(--a);
+      background: #effaf8;
+    }
+    button:disabled {
+      opacity: 0.42;
+      pointer-events: none;
+    }
+    button:focus-visible,
+    input:focus-visible,
+    select:focus-visible,
+    a:focus-visible {
+      outline: 2px solid #13837d;
+      outline-offset: 1px;
+    }
+    header,
+    .row,
+    .bar,
+    footer,
+    .tablist,
+    .stats {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .push {
+      margin-left: auto;
+    }
+    .muted,
+    small {
+      color: var(--muted);
+    }
+    small {
+      font-size: 12px;
+    }
+    header {
+      height: 68px;
+      padding: 0 20px;
+      background: #10293e;
+      color: white;
+      gap: 18px;
+    }
+    header strong {
+      display: block;
+      font-size: 17px;
+      font-weight: 600;
+    }
+    header small {
+      color: #c5d6e5;
+    }
+    header a {
+      color: #fff;
+      text-underline-offset: 4px;
+    }
+    header button {
+      color: white;
+      background: #203e56;
+      border-color: #446079;
+    }
+    .logo {
+      background: #24bea5;
+      border-radius: 9px;
+      color: #0b3042;
+      font: bold 24px/36px var(--mono);
+      width: 38px;
+      text-align: center;
+      letter-spacing: -3px;
+      padding-right: 3px;
+    }
+    #progress {
+      height: 5px;
+      border-radius: 4px;
+      background: #486175;
+      margin: 5px 0 2px;
+      overflow: hidden;
+    }
+    #progress div {
+      height: 100%;
+      background: #34cdb0;
+    }
+    main {
+      display: grid;
+      grid-template-columns: clamp(298px, 24vw, 408px) minmax(0, 1fr);
+      height: calc(100vh - 68px);
+    }
+    aside,
+    article {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      min-width: 0;
+      background: white;
+    }
+    aside {
+      border-right: 1px solid var(--line);
+      background: #f8fafc;
+    }
+    .filters {
+      padding: 16px 14px 10px;
+      background: white;
+      border-bottom: 1px solid var(--line);
+    }
+    input {
+      padding: 9px 10px;
+      width: 100%;
+      border: 1px solid #bdcad7;
+      border-radius: 6px;
+      background: #fbfcff;
+    }
+    .filters .row {
+      margin-top: 10px;
+      gap: 5px;
+      flex-wrap: wrap;
+    }
+    .filters button,
+    .filters select {
+      padding: 5px 8px;
+      font-size: 13px;
+    }
+    .filters select {
+      max-width: 63%;
+    }
+    .on,
+    .on:hover {
+      color: #fff;
+      background: var(--a);
+      border-color: var(--a);
+    }
+    #tree {
+      overflow: auto;
+      flex: 1;
+      padding: 2px 9px 12px;
+    }
+    #tree h4 {
+      font-size: 11px;
+      color: #62768b;
+      letter-spacing: 1px;
+      text-transform: uppercase;
+      margin: 16px 6px 6px;
+    }
+    .item {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      width: 100%;
+      gap: 3px;
+      text-align: left;
+      background: none;
+      border: 1px solid transparent;
+      padding: 8px;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      line-height: 1.35;
+    }
+    .item.sel {
+      background: var(--tint);
+      border-color: #a1dbcf;
+      color: #005d55;
+    }
+    .item small {
+      grid-column: 1/3;
+    }
+    .item b {
+      font-weight: 550;
+    }
+    .n {
+      font: 12px var(--mono);
+      align-self: center;
+      color: #5e7486;
+    }
+    #heading {
+      padding: 17px 20px 0;
+      border-bottom: 1px solid var(--line);
+    }
+    h1 {
+      font-size: 21px;
+      line-height: 1.25;
+      margin: 3px 0 5px;
+      overflow-wrap: anywhere;
+    }
+    h2 {
+      font-size: 18px;
+      margin: 0 0 10px;
+    }
+    .tablist {
+      gap: 0 16px;
+      flex-wrap: wrap;
+      overflow: auto;
+      max-height: 105px;
+      margin-top: 12px;
+    }
+    .tablist button {
+      border: 0;
+      border-bottom: 3px solid transparent;
+      border-radius: 0;
+      padding: 7px 2px 10px;
+      color: var(--muted);
+      background: none;
+    }
+    .tablist .active {
+      color: var(--a);
+      border-bottom-color: var(--a);
+      font-weight: 600;
+    }
+    .bar {
+      border-bottom: 1px solid var(--line);
+      background: #f8fafc;
+      padding: 9px 18px;
+      font-size: 13px;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .bar button {
+      padding: 4px 9px;
+    }
+    .label {
+      background: #e7eef8;
+      color: #284f7f;
+      border-radius: 4px;
+      padding: 2px 6px;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .path {
+      min-width: 0;
+      font: 13px/1.4 var(--mono);
+      overflow-wrap: anywhere;
+      flex: 1;
+      min-width: 110px;
+    }
+    .plus,
+    .minus {
+      font: 600 13px var(--mono);
+    }
+    .plus {
+      color: #06714d;
+    }
+    .minus {
+      color: #a93542;
+    }
+    #pane {
+      overflow: auto;
+      flex: 1;
+      min-height: 0;
+      scroll-padding-top: 42px;
+    }
+    .hunk {
+      background: #edf3fb;
+      color: #396084;
+      font: 13px/1.4 var(--mono);
+      padding: 8px 18px;
+      border-block: 1px solid #dae6f3;
+      display: flex;
+      gap: 12px;
+      align-items: center;
+      position: sticky;
+      top: 0;
+      z-index: 1;
+    }
+    .hunk button {
+      margin-left: auto;
+      padding: 1px 6px;
+      font:
+        12px 'Segoe UI',
+        sans-serif;
+      color: #325672;
+    }
+    .code {
+      font: 14px/1.62 var(--mono);
+      min-width: 100%;
+      width: max-content;
+      tab-size: 4;
+    }
+    .code.wrap {
+      width: 100%;
+    }
+    .ln {
+      display: grid;
+      grid-template-columns: 5ch 5ch 3ch 1fr;
+    }
+    .ln > i,
+    .half > i {
+      background: #6d84900c;
+      color: #708090;
+      font-size: 12px;
+      text-align: right;
+      padding: 2px 7px 0 0;
+      font-style: normal;
+      user-select: none;
+      border-right: 1px solid #b0bfce33;
+    }
+    .ln > b,
+    .half > b {
+      text-align: center;
+      user-select: none;
+    }
+    .src {
+      white-space: pre;
+      padding-right: 12px;
+    }
+    .wrap .src,
+    .half .src {
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    .add {
+      background: #e3f7ea;
+      box-shadow: inset 3px 0 #28a373;
+    }
+    .del {
+      background: #ffedef;
+      box-shadow: inset 3px 0 #d26571;
+    }
+    .add > b {
+      color: #00794a;
+    }
+    .del > b {
+      color: #ab2e47;
+    }
+    .twins {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+    }
+    .half {
+      display: grid;
+      grid-template-columns: 5ch 2.5ch minmax(0, 1fr);
+    }
+    .half + .half {
+      border-left: 1px solid #d5dfe6;
+    }
+    .gap {
+      background: #f2f5f8;
+    }
+    .kw {
+      color: #7027a4;
+      font-weight: 600;
+    }
+    .str {
+      color: #93402a;
+    }
+    .com {
+      color: #4b745b;
+      font-style: italic;
+    }
+    .num {
+      color: #135da6;
+    }
+    mark {
+      background: #ffe27a;
+      color: #443200;
+      border-radius: 2px;
+      outline: 1px solid #f7ce51;
+    }
+    .meta {
+      padding: 20px;
+      max-width: 1080px;
+    }
+    .meta h3 {
+      margin: 14px 0 6px;
+      font-size: 15px;
+    }
+    .field {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      border-bottom: 1px solid var(--line);
+      padding: 9px 0;
+      overflow-wrap: anywhere;
+    }
+    .field .plus {
+      background: var(--tint);
+      padding: 3px 5px;
+      border-radius: 4px;
+    }
+    .field a {
+      margin-left: auto;
+    }
+    footer {
+      padding: 12px 18px;
+      border-top: 1px solid var(--line);
+      flex-wrap: wrap;
+    }
+    a {
+      color: var(--a);
+    }
+    .primary {
+      color: white;
+      background: var(--a);
+      border-color: var(--a);
+      font-weight: 550;
+    }
+    .flag {
+      color: #914309;
+      background: #fff2db;
+      border-color: #eda746;
+    }
+    #stats {
+      font-size: 12px;
+    }
+    dialog {
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      max-width: min(660px, 94vw);
+      padding: 24px;
+      color: inherit;
+      box-shadow: 0 12px 60px #10293e30;
+    }
+    dialog::backdrop {
+      background: #0b20385c;
+    }
+    dialog p {
+      line-height: 1.55;
+    }
+    .stats {
+      padding: 15px 0;
+      gap: 24px;
+      flex-wrap: wrap;
+    }
+    .stats strong {
+      font-size: 26px;
+      display: block;
+      color: var(--a);
+    }
+    .statlink {
+      white-space: normal;
+      overflow-wrap: anywhere;
+      text-align: left;
+      display: block;
+      width: 100%;
+      margin-top: 6px;
+    }
+    [hidden] {
+      display: none !important;
+    }
+    .mobile {
+      display: none;
+    }
+    .blank {
+      padding: 24px;
+      color: var(--muted);
+    }
+    @media (max-width: 1100px) {
+      header {
+        gap: 10px;
+      }
+      .logo,
+      .desktop {
+        display: none;
+      }
+      .bar .path {
+        flex-basis: 100%;
+      }
+      footer {
+        gap: 6px;
+        font-size: 13px;
+      }
+      #heading {
+        padding: 10px 12px 0;
+      }
+      .tablist {
+        gap: 12px;
+      }
+      h1 {
+        font-size: 18px;
+      }
+    }
+    @media (max-width: 850px) {
+      main {
+        grid-template-columns: 1fr;
+      }
+      aside {
+        display: none;
+        position: absolute;
+        inset: 68px 0 0 0;
+        z-index: 4;
+      }
+      aside.show {
+        display: flex;
+      }
+      .mobile {
+        display: inline-block;
+      }
+      header {
+        padding: 0 10px;
+      }
+      header strong {
+        font-size: 14px;
+      }
+      .progressbox {
+        display: none;
+      }
+      header button {
+        padding: 5px 7px;
+      }
+      footer {
+        padding: 8px;
+      }
+      footer .push {
+        display: none;
+      }
+      .bar {
+        padding: 7px;
+      }
+      #pane .code {
+        font-size: 13px;
+      }
+      .hunk {
+        padding: 5px 9px;
+      }
+      .hunk button {
+        display: none;
+      }
+      #stats {
+        display: none;
+      }
+      #navbtn {
+        margin-left: auto;
+      }
+    }
+
+    :host {
+      height: 100vh;
+      overflow: hidden;
+    }
+    header > div:first-of-type {
+      min-width: 0;
+    }
+    header strong,
+    header small {
+      display: block;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .progressbox {
+      flex-shrink: 0;
+    }
+    #tree .item b {
+      min-width: 0;
+    }
+    #heading .row > div {
+      min-width: 0;
+    }
+    .filters {
+      padding: 10px 12px;
+    }
+    .filters .row {
+      margin-top: 7px;
+    }
+    .filters select {
+      max-width: 100%;
+    }
+    select {
+      max-width: 100%;
+      text-overflow: ellipsis;
+    }
+    .bar select {
+      max-width: min(390px, 85vw);
+      min-width: 0;
+    }
+    #heading {
+      padding: 10px 16px 0;
+    }
+    .tablist {
+      margin-top: 4px;
+    }
+    #basis {
+      font-size: 12px;
+    }
+    #title {
+      font-size: 16px;
+    }
+    .bar {
+      padding: 7px 12px;
+    }
+    .path {
+      min-width: 140px;
+    }
+    .label {
+      max-width: 100%;
+      overflow-wrap: anywhere;
+    }
+    #tree .alert,
+    .alert {
+      color: #8e490a;
+      background: #fff2db;
+    }
+    .warning {
+      padding: 6px 12px;
+      font-size: 13px;
+      border-bottom: 1px solid #f4d197;
+    }
+    .ln,
+    .half {
+      position: relative;
+    }
+    .ln {
+      grid-template-columns: 30px 5ch 5ch 2.5ch minmax(0, 1fr);
+    }
+    .half {
+      grid-template-columns: 30px 5ch 2ch minmax(0, 1fr);
+    }
+    .annotate {
+      font: 15px/1 'Segoe UI';
+      color: #55798f;
+      background: transparent;
+      border: 0;
+      padding: 2px;
+      align-self: start;
+      margin: 1px 3px;
+      min-width: 22px;
+    }
+    .annotate.saved,
+    .annotate:hover {
+      color: white;
+      background: #096b68;
+    }
+    .add .delta {
+      background: #a1e7bb;
+    }
+    .del .delta {
+      background: #ffb6ba;
+    }
+    .badge {
+      font-size: 12px;
+      padding: 3px 6px;
+      border-radius: 4px;
+    }
+    .meta {
+      max-width: none;
+      padding: 10px 16px;
+    }
+    .field {
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .field button {
+      font-size: 12px;
+    }
+    .meta details {
+      margin: 8px 0;
+    }
+    .meta summary {
+      cursor: pointer;
+      color: var(--a);
+      font-weight: 550;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      table-layout: fixed;
+      margin: 8px 0 16px;
+    }
+    th,
+    td {
+      text-align: left;
+      padding: 8px;
+      overflow-wrap: anywhere;
+      white-space: pre-wrap;
+      border: 1px solid var(--line);
+      vertical-align: top;
+    }
+    th {
+      background: #f0f5f9;
+    }
+    pre,
+    .raw,
+    .property {
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+    }
+    pre {
+      font: 13px/1.5 var(--mono);
+      tab-size: 4;
+    }
+    .line {
+      display: block;
+    }
+    .tag {
+      padding: 3px 6px;
+      background: #edf3fb;
+    }
+    .before {
+      background: #ffedef;
+    }
+    .after {
+      background: #e3f7ea;
+    }
+    .hunk span {
+      overflow-wrap: anywhere;
+      min-width: 0;
+    }
+    .hunk {
+      padding: 7px 12px;
+      flex-wrap: wrap;
+    }
+    .hunk button {
+      margin-left: 0;
+    }
+    .hunk .push {
+      margin-left: auto;
+    }
+    textarea {
+      width: 100%;
+      padding: 10px;
+      min-height: 110px;
+      border: 1px solid #bdcad7;
+      border-radius: 6px;
+    }
+    dialog {
+      min-width: min(480px, 92vw);
+      max-height: 88vh;
+      overflow-wrap: anywhere;
+    }
+    dialog p {
+      white-space: pre-wrap;
+    }
+    dialog .row,
+    footer {
+      flex-wrap: wrap;
+    }
+    .scopes {
+      display: flex;
+      gap: 5px;
+      margin-bottom: 8px;
+    }
+    .scopes button {
+      flex: 1;
+    }
+    #body a {
+      display: inline-block;
+      margin: 4px 12px 4px 0;
+    }
+    .active-line {
+      outline: 2px solid #096b68;
+      outline-offset: -2px;
+    }
+    @media (max-width: 850px) {
+      .path {
+        font-size: 11px;
+      }
+      .bar {
+        padding: 4px;
+        gap: 4px;
+      }
+      .tablist {
+        max-height: 76px;
+      }
+      #title {
+        font-size: 13px;
+      }
+      #heading {
+        padding: 4px 8px;
+      }
+      #basis {
+        font-size: 11px;
+      }
+      h1 {
+        font-size: 15px;
+      }
+      .hunk {
+        position: static;
+      }
+      header {
+        gap: 4px;
+      }
+      header button {
+        font-size: 12px;
+      }
+      footer {
+        font-size: 12px;
+        gap: 4px;
+      }
+      footer button {
+        padding: 5px;
+      }
+      main {
+        height: calc(100dvh - 68px);
+      }
+    }
+    :host {
+      color-scheme: light;
+    }
+    @media (prefers-color-scheme: dark) {
+      :host {
+        color-scheme: dark;
+        --line: #34435f;
+        --muted: #b0bfd8;
+        --a: #79d7c6;
+        --tint: #133c3d;
+        color: #e3edf8;
+        background: #111928;
+      }
+      aside,
+      .bar,
+      .hunk,
+      th,
+      .label,
+      .tag {
+        background: #19243a;
+        color: #c2d7ee;
+      }
+      article,
+      .filters,
+      button,
+      select,
+      input,
+      textarea,
+      dialog {
+        background: #111928;
+        color: #e3edf8;
+        border-color: #485c72;
+      }
+      button:hover,
+      .item.sel,
+      .annotate.saved,
+      .annotate:hover {
+        background: #133c3d;
+        color: #9be7da;
+        border-color: #398f86;
+      }
+      .tablist button.active,
+      .hunk button,
+      a {
+        color: var(--a);
+      }
+      .on,
+      .primary {
+        background: #147269;
+        color: white;
+        border-color: #218a7f;
+      }
+      #tree h4,
+      .n,
+      .ln > i,
+      .half > i,
+      .annotate {
+        color: #a6bad2;
+      }
+      .kw {
+        color: #e1b5ff;
+      }
+      .str {
+        color: #ffbd96;
+      }
+      .com {
+        color: #b0dcab;
+      }
+      .num {
+        color: #86c4ff;
+      }
+      .plus,
+      .add > b {
+        color: #89e9c2;
+      }
+      .minus,
+      .del > b {
+        color: #ffb5bb;
+      }
+      .add,
+      .after {
+        background: #153d35;
+      }
+      .del,
+      .before {
+        background: #462832;
+      }
+      .gap {
+        background: #172237;
+      }
+      .add .delta {
+        background: #175c4b;
+      }
+      .del .delta {
+        background: #743745;
+      }
+      .alert,
+      #tree .alert,
+      .flag {
+        color: #ffcf91;
+        background: #43321c;
+      }
+      .active-line {
+        outline-color: var(--a);
+      }
+    }
+  </style>
+  <header>
+    <span class="logo">±</span>
+    <div><strong id="title"></strong><small id="basis"></small></div>
+    <div class="push progressbox">
+      <small id="meter"></small>
+      <div id="progress"><div id="fill"></div></div>
+    </div>
+    <button id="navbtn" class="mobile">Объекты</button><button id="info">Сводка</button
+    ><button id="issues">Вопросы</button><button id="classic">Лента</button>
+  </header>
+  <main>
+    <aside id="side">
+      <div class="filters">
+        <div class="scopes" id="scopes"></div>
+        <input
+          type="search"
+          aria-label="Поиск по именам и коду"
+          placeholder="Поиск по имени, BSL и XML       /"
+          id="query"
+        />
+        <label class="row" id="limit" hidden
+          ><input id="changed" type="checkbox" style="width: auto; accent-color: #066962" />Без строк контекста</label
+        >
+        <div class="row" id="filters"></div>
+        <div class="row">
+          <select id="state" aria-label="Статус просмотра">
+            <option value="all">Любой статус</option>
+            <option value="todo">Осталось</option>
+            <option value="done">Просмотрено</option>
+            <option value="flag">С вопросом</option></select
+          ><button id="risk" title="Показать изменения, требующие внимания">Риски</button
+          ><button id="reset" class="push">Сбросить</button>
+        </div>
+        <div class="row"><small id="count" aria-live="polite"></small></div>
+      </div>
+      <div id="tree"></div>
+    </aside>
+    <article>
+      <div id="heading"></div>
+      <div id="bar" class="bar"></div>
+      <div id="pane" tabindex="0"></div>
+      <footer id="bottom"></footer>
+    </article>
+  </main>
+  <dialog id="modal">
+    <div class="row">
+      <h2 id="modalTitle"></h2>
+      <button class="push" id="close">Закрыть</button>
+    </div>
+    <div id="body"></div>
+  </dialog>
+</template>
+<div id="review-app" hidden></div>
+<script>
+  ;(() => {
+    'use strict'
+    // Build the index from the escaped static report. Never interpolate source or notes into script.
+    const lower = (s) => s.toLocaleLowerCase('ru'),
+      E = (s) =>
+        String(s).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
+    const list = (root, selector) => Array.from(root.querySelectorAll(selector))
+    const has = (text, q) => lower(text).includes(q)
+    const key = 'itl-review-v1-__REVIEW_ID__'
+    const scopes = ['В составе переноса', 'Вне состава']
+    const kinds = ['Все', 'BSL', 'XML', 'Метаданные']
+
+    // Unified rows are the only source of line coordinates for both layouts.
+    function readDiff(text) {
+      const rows = []
+      let a, b, section
+      for (const line of text.split(/\r?\n/)) {
+        const h = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line)
+        if (h) {
+          a = +h[1]
+          b = +h[2]
+          section = rows.length
+          continue
+        }
+        if (section === undefined || !/^[-+ ]/.test(line)) continue
+        const sign = line[0]
+        rows.push({ sign, txt: line.slice(1), old: sign === '+' ? '' : a++, now: sign === '-' ? '' : b++, section })
+      }
+      return rows
+    }
+    function moduleRows(node) {
+      let a = 1,
+        b = 1
+      return list(node, '.module-code code').map((el) => {
+        const sign = el.classList.contains('before') ? '-' : el.classList.contains('after') ? '+' : ' '
+        const txt = el.textContent.slice(el.firstElementChild.textContent.length + 1)
+        return { sign, txt, old: sign === '+' ? '' : a++, now: sign === '-' ? '' : b++, section: 0 }
+      })
+    }
+    function analyzeMethods(rows) {
+      const methods = new Map()
+      for (const side of ['old', 'now']) {
+        let name = '',
+          published = false,
+          section
+        for (const r of rows) {
+          if (!r[side]) continue
+          if (section !== r.section) {
+            section = r.section
+            name = ''
+            published = false
+          }
+          const m =
+            /^\s*(?:(?:Асинх|Async)\s+)?(?:Процедура|Функция|Function|Procedure)\s+([\p{L}_][\p{L}\d_]*)\s*\(/iu.exec(
+              r.txt,
+            )
+          if (m) {
+            name = m[1]
+            published = /\)\s*(?:Экспорт|Export)/i.test(r.txt)
+          }
+          if (name && published) r.published = true
+          if (!r.method || side === 'now') r.method = name
+          if (name && r.sign !== ' ') {
+            const counts = methods.get(name) || { plus: 0, minus: 0 }
+            if (r.sign === '+') counts.plus++
+            else counts.minus++
+            methods.set(name, counts)
+          }
+          if (/^\s*(?:КонецПроцедуры|КонецФункции|EndProcedure|EndFunction)(?:\s|;|$)/i.test(r.txt)) name = ''
+        }
+      }
+      return methods
+    }
+    function risks(u) {
+      const reasons = new Set()
+      const delta = u.rows
+        .filter((r) => r.sign !== ' ')
+        .map((r) => r.txt)
+        .join('\n')
+      const names = u.cards.map((c) => c.name).join('\n')
+      if (/(?:^|\n)Роль\.|Rights\.xml$/i.test(names + '\n' + u.path)) reasons.add('Изменение прав доступа')
+      if (u.cards.some((c) => c.deleted)) reasons.add('Удаление объекта метаданных или его части')
+      if (
+        /<[/\w:.-]*(?:Type|TypeId|TypeSet|TypeDescription|NumberQualifiers|StringQualifiers)[\s>]/i.test(delta) ||
+        u.cards.some((c) => c.typeChange)
+      )
+        reasons.add('Проверить совместимость типов данных')
+      if (u.kind === 'BSL') {
+        if (u.rows.some((r) => r.sign !== ' ' && r.published)) reasons.add('Изменение экспортного метода')
+        if (
+          u.rows.some(
+            (r) =>
+              r.sign !== ' ' &&
+              /^(?:ПередЗаписью|ПриЗаписи|ОбработкаПроведения|ОбработкаУдаленияПроведения|BeforeWrite|OnWrite|Posting|UndoPosting)$/i.test(
+                r.method,
+              ),
+          )
+        )
+          reasons.add('Изменение обработчика записи или проведения')
+        if (u.rows.some((r) => r.sign === '-' && /^\s*(?:Процедура|Функция|Procedure|Function)\s/i.test(r.txt)))
+          reasons.add('Удалена или заменена строка объявления метода')
+      }
+      return [...reasons]
+    }
+    function indexUnit(u) {
+      u.methods = analyzeMethods(u.rows)
+      u.rows.forEach((r, i) => (r.index = i))
+      u.plus = u.rows.filter((r) => r.sign === '+').length
+      u.minus = u.rows.filter((r) => r.sign === '-').length
+      u.risks = risks(u)
+      u.names = lower([u.path, ...u.cards.map((c) => c.name)].join('\n'))
+      u.changes = lower(
+        u.rows
+          .filter((r) => r.sign !== ' ')
+          .map((r) => r.txt)
+          .join('\n'),
+      )
+      u.text = lower(u.rows.map((r) => r.txt).join('\n'))
+    }
+    // Pair only adjacent scalar edits with the same tag. Keep the XML as evidence.
+    function xmlProperties(rows) {
+      const properties = []
+      for (let i = 0; i < rows.length; i++) {
+        const r = rows[i]
+        if (r.sign === ' ') continue
+        const scalar = (x) => /^\s*<([\w:.-]+)>([^<>]*)<\/\1>\s*$/.exec(x.txt)
+        const m = scalar(r)
+        if (!m) continue
+        const next = rows[i + 1],
+          n = next && next.section === r.section && next.sign === '+' && r.sign === '-' && scalar(next)
+        if (n && n[1] === m[1]) {
+          properties.push([m[1], m[2], n[2], r.index])
+          i++
+        } else properties.push([m[1], r.sign === '-' ? m[2] : null, r.sign === '+' ? m[2] : null, r.index])
+      }
+      return properties
+    }
+    function intervals(rows, include) {
+      const ranges = []
+      for (let i = 0; i < rows.length; i++) {
+        if (!include(rows[i])) continue
+        const a = Math.max(i - 3, 0),
+          b = Math.min(rows.length, i + 4),
+          last = ranges.at(-1)
+        if (last && a <= last[1]) last[1] = b
+        else ranges.push([a, b])
+      }
+      return ranges.map(([a, b]) => rows.slice(a, b))
+    }
+    function pairRows(rows) {
+      const result = []
+      let removed = [],
+        added = []
+      function flush() {
+        for (let i = 0; i < Math.max(removed.length, added.length); i++) result.push([removed[i], added[i]])
+        removed = []
+        added = []
+      }
+      for (const r of rows) {
+        if (r.sign === ' ') {
+          flush()
+          result.push([r, r])
+        } else if (r.sign === '-') removed.push(r)
+        else added.push(r)
+      }
+      flush()
+      return result
+    }
+    function deltaBounds(a, b) {
+      let i = 0,
+        j = 0
+      while (i < a.length && i < b.length && a[i] === b[i]) i++
+      while (j < a.length - i && j < b.length - i && a[a.length - 1 - j] === b[b.length - 1 - j]) j++
+      return [
+        [i, a.length - j],
+        [i, b.length - j],
+      ]
+    }
+    // End of data transforms.
+
+    const source = document.querySelector('.wrapper'),
+      host = document.getElementById('review-app')
+    const cards = [],
+      units = [],
+      groups = new Map()
+    function add(card, kind, title, path = '', rows = [], origin = '', full = false) {
+      let u = kind === 'Метаданные' && groups.get(card.group)?.find((v) => v.kind === kind)
+      if (!u) {
+        u = {
+          id: units.length,
+          group: card.group,
+          root: card.root,
+          scope: card.scope,
+          kind,
+          title,
+          path,
+          rows,
+          origin,
+          full,
+          cards: [],
+        }
+        units.push(u)
+        if (!groups.has(u.group)) groups.set(u.group, [])
+        groups.get(u.group).push(u)
+      }
+      u.cards.push(card)
+      card.units.push(u)
+      return u
+    }
+    function nativeCard(el) {
+      const name = el.querySelector('summary').textContent,
+        root = name.split('.').slice(0, 2).join('.')
+      const scope = el.closest('.objects').dataset.scope === 'selected' ? 0 : 1
+      const details = el.querySelector('.details'),
+        tags = list(details, '.tag').map((x) => x.textContent)
+      const card = {
+        id: el.id,
+        el,
+        name,
+        root,
+        scope,
+        group: scope + '|' + root,
+        units: [],
+        deleted: tags.includes('Удалено'),
+        typeChange: false,
+        properties: [],
+        text: '',
+      }
+      cards.push(card)
+      const native = details.querySelector(':scope > details > .details') || details
+      const props = list(native, ':scope > .property,:scope > .raw,:scope > .hunk')
+      card.text = lower([name, ...props.map((p) => p.textContent)].join('\n'))
+      for (const p of props) {
+        if (!p.classList.contains('property')) continue
+        const label = p.textContent.replace(/\s*-\s*Различаются значения\s*$/i, '').trim()
+        if (/^Тип(?:\s|$)/i.test(label)) card.typeChange = true
+        // Only assign columns if both explicit side labels and values are present.
+        let before, after, side
+        for (let v = p.nextElementSibling; v?.classList.contains('raw'); v = v.nextElementSibling) {
+          const x = v.textContent.trim()
+          if (/^Первая конфигурация$/i.test(x)) side = 1
+          else if (/^Вторая конфигурация$/i.test(x)) side = 2
+          else if (/^Значение:\s*/i.test(x)) {
+            if (side === 1) before = x.replace(/^Значение:\s*/i, '')
+            if (side === 2) after = x.replace(/^Значение:\s*/i, '')
+          }
+        }
+        if (before !== undefined && after !== undefined) card.properties.push([label, before, after])
+      }
+      card.native = props
+      for (const mod of list(details, ':scope > .bsl-module')) {
+        const path = mod.querySelector('h3').textContent
+        add(
+          card,
+          'BSL',
+          fileLabel(card, path),
+          path,
+          moduleRows(mod),
+          mod.querySelector('.provenance').textContent,
+          true,
+        )
+      }
+      for (const pre of list(details, ':scope > pre')) {
+        const [path, ...lines] = pre.textContent.split('\n'),
+          rows = readDiff(lines.join('\n'))
+        const kind = /\.bsl$/i.test(path) ? 'BSL' : /\.xml$/i.test(path) ? 'XML' : 'Файл'
+        const u = add(card, kind, fileLabel(card, path), path, rows, 'CF · фрагменты')
+        if (!rows.length) u.raw = pre.textContent
+      }
+      if (!card.units.length || props.length) {
+        add(card, 'Метаданные', 'Свойства')
+        if (!props.length) card.text = lower(name + '\n' + details.textContent)
+      }
+    }
+    function fileLabel(c, path) {
+      const name = path.split('/').pop()
+      return (
+        { 'ObjectModule.bsl': 'Объект', 'ManagerModule.bsl': 'Менеджер', 'RecordSetModule.bsl': 'Набор записей' }[
+          name
+        ] ||
+        c.name.split('.').slice(3).join('.') ||
+        (name === 'Module.bsl' ? 'Модуль' : name)
+      )
+    }
+    for (const el of list(source, 'details[data-object]')) nativeCard(el)
+    if (!cards.length) return
+    for (const u of units) indexUnit(u)
+    for (const group of groups.values()) group.sort((a, b) => kinds.indexOf(a.kind) - kinds.indexOf(b.kind))
+    const ordered = [...groups.keys()].sort((a, b) => a.localeCompare(b, 'ru')).flatMap((k) => groups.get(k))
+    const root = host.attachShadow({ mode: 'open' })
+    root.append(document.getElementById('review-template').content.cloneNode(true))
+    const $ = (id) => root.getElementById(id),
+      panel = $('pane')
+    const title = source.querySelector('h1').textContent,
+      basis = source.querySelector('header p').textContent
+    $('title').textContent = title
+    $('basis').textContent = basis
+    const btn = (id, text, c = '', attrs = '') =>
+      '<button id="' + id + '" class="' + c + '" ' + attrs + '>' + text + '</button>'
+    const fmt = (n) => n.toLocaleString('ru')
+    const stats = (u) =>
+      '<span class="plus">+' + fmt(u.plus) + '</span> <span class="minus">−' + fmt(u.minus) + '</span>'
+    const isMeta = (u) => u.kind === 'Метаданные'
+    const names = (u) => (isMeta(u) ? 'Свойства (' + u.cards.length + ')' : u.kind + ' · ' + u.title)
+    const fullName = (u) => scopes[u.scope] + ' · ' + u.root + ' · ' + (u.path || u.title)
+    const escRx = (s) => s.replace(/[.*+?^\x24{}()|[\]\\]/g, '\\$&')
+    let progress = {},
+      comments = [],
+      storage = true
+    try {
+      const saved = JSON.parse(localStorage.getItem(key) || '{}')
+      if (saved.progress && typeof saved.progress === 'object') progress = saved.progress
+      if (Array.isArray(saved.comments))
+        comments = saved.comments.filter(
+          (c) => Number.isInteger(c.id) && units[c.id] && typeof c.text === 'string' && typeof c.line === 'string',
+        )
+    } catch {
+      storage = false
+    }
+    function save() {
+      try {
+        localStorage.setItem(key, JSON.stringify({ progress, comments }))
+      } catch {
+        storage = false
+      }
+    }
+    const noted = (u) => comments.some((c) => c.id === u.id)
+    const flagged = (u) => progress[u.id] === 'flag' || noted(u),
+      done = (u) => progress[u.id] === 'done'
+    const icon = (u) => (flagged(u) ? '⚑ ' : done(u) ? '✓ ' : '')
+    let scope = cards.some((c) => !c.scope) ? 0 : 1,
+      kind = 'Все',
+      term = '',
+      pattern,
+      onlyRisk = false,
+      current,
+      visible = []
+    let split = false,
+      wrap = true,
+      view = 'diff',
+      method = '',
+      cursor = 0,
+      steps = [],
+      inClassic = false
+    const changed = () => $('changed').checked
+    function hi(s) {
+      if (!term) return E(s)
+      return s
+        .split(pattern)
+        .map((v, i) => (i % 2 ? '<mark>' + E(v) + '</mark>' : E(v)))
+        .join('')
+    }
+    function matchCard(c) {
+      return !term || c.text.includes(term)
+    }
+    function matches(u) {
+      if (u.scope !== scope || (kind !== 'Все' && u.kind !== kind) || (onlyRisk && !u.risks.length)) return false
+      if (!{ all: true, todo: !done(u), done: done(u), flag: flagged(u) }[$('state').value]) return false
+      return (
+        !term ||
+        u.names.includes(term) ||
+        (isMeta(u)
+          ? u.cards.some(matchCard)
+          : (changed() ? u.changes : u.text).includes(term) || has(u.raw || '', term))
+      )
+    }
+    const found = (arr) => new Set(arr.flatMap((u) => (isMeta(u) ? u.cards.filter(matchCard) : u.cards))).size
+    function nav(reveal) {
+      const n = cards.filter((c) => c.units.every(done)).length
+      $('meter').textContent = 'Просмотрено ' + n + ' из ' + cards.length + ' карточек'
+      $('fill').style.width = (n / cards.length) * 100 + '%'
+      $('issues').textContent = 'Вопросы · ' + units.filter(flagged).length
+      $('scopes').innerHTML = scopes
+        .map((label, i) =>
+          btn(
+            'scope' + i,
+            (i ? 'Вне состава' : 'В составе') + ' · ' + cards.filter((c) => c.scope === i).length,
+            i === scope ? 'on' : '',
+            'data-scope="' + i + '"',
+          ),
+        )
+        .join('')
+      $('filters').innerHTML = kinds
+        .map((k, i) => btn('kind' + i, k, k === kind ? 'on' : '', 'data-kind="' + k + '"'))
+        .join('')
+      $('risk').className = onlyRisk ? 'flag' : ''
+      $('risk').setAttribute('aria-pressed', String(onlyRisk))
+      $('count').textContent =
+        'Карточек: ' + found(visible) + ' · объектов: ' + new Set(visible.map((u) => u.group)).size
+      let prev = '',
+        html = ''
+      const grouped = new Map()
+      for (const u of visible) {
+        if (!grouped.has(u.group)) grouped.set(u.group, [])
+        grouped.get(u.group).push(u)
+      }
+      for (const [g, a] of grouped) {
+        const r = a[0].root,
+          [type, name] = r.split('.')
+        if (type !== prev) {
+          html += '<h4>' + E(type) + '</h4>'
+          prev = type
+        }
+        const info = [...new Set(a.map((x) => x.kind))]
+          .map((k) => k + ' ' + found(a.filter((u) => u.kind === k)))
+          .join(' · ')
+        const badge = a.some(flagged) ? '⚑ ' : a.every(done) ? '✓ ' : ''
+        const warn = a.some((u) => u.risks.length)
+          ? ' <span class="badge alert" title="Есть изменения для проверки">!</span>'
+          : ''
+        html +=
+          '<button class="item ' +
+          (g === current?.group ? 'sel' : '') +
+          '" data-unit="' +
+          a[0].id +
+          '" title="' +
+          E(r) +
+          '"><b>' +
+          badge +
+          hi(name || type).replace(/([а-яёa-z])([А-ЯЁA-Z])/g, '$1<wbr>$2') +
+          '</b><span class="n">' +
+          found(a) +
+          warn +
+          '</span><small>' +
+          info +
+          '</small></button>'
+      }
+      $('tree').innerHTML = html || '<div class="blank">Нет совпадений</div>'
+      if (reveal) $('tree').querySelector('.sel')?.scrollIntoView({ block: 'nearest' })
+    }
+    function draw(reveal = true) {
+      visible = ordered.filter(matches)
+      if (!visible.includes(current)) current = visible[0]
+      nav(reveal)
+      if (!current) {
+        steps = []
+        $('heading').innerHTML = $('bottom').innerHTML = $('bar').innerHTML = ''
+        panel.innerHTML =
+          '<div class="blank">Нет подходящих карточек. <button id="empty">Сбросить фильтры</button></div>'
+        $('empty').onclick = reset
+        return
+      }
+      const u = current,
+        [ty, name] = u.root.split('.'),
+        a = visible.filter((x) => x.group === u.group)
+      $('heading').innerHTML =
+        '<div class="row"><div><small>' +
+        E(ty) +
+        ' · ' +
+        scopes[u.scope] +
+        '</small><h1>' +
+        hi(name || ty) +
+        '</h1></div><div class="push"></div>' +
+        btn('prev', '←', '', 'aria-label="Предыдущий раздел" title="Предыдущий раздел (K)"') +
+        btn('next', '→', '', 'aria-label="Следующий раздел" title="Следующий раздел (J)"') +
+        '</div><div class="tablist">' +
+        a
+          .map(
+            (x) =>
+              '<button data-unit="' +
+              x.id +
+              '" class="' +
+              (x === u ? 'active' : '') +
+              '" title="' +
+              E(x.path || x.root) +
+              '">' +
+              icon(x) +
+              E(names(x)) +
+              '</button>',
+          )
+          .join('') +
+        '</div>'
+      $('heading').querySelector('.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+      $('prev').onclick = () => move(-1)
+      $('next').onclick = () => move(1)
+      $('prev').disabled = u === visible[0]
+      $('next').disabled = u === visible.at(-1)
+      $('bottom').innerHTML =
+        btn('original', 'В ленте') +
+        '<span id="stats" class="muted">' +
+        (visible.indexOf(u) + 1) +
+        ' / ' +
+        visible.length +
+        '</span>' +
+        btn('refs', 'Связи') +
+        '<div class="push"></div>' +
+        btn('flag', progress[u.id] === 'flag' ? '⚑ Снять' : '⚐ Вопрос', flagged(u) ? 'flag' : '') +
+        btn('note', 'Комментарий') +
+        btn(
+          'mark',
+          done(u)
+            ? '✓ Просмотрено'
+            : u.cards.length > 1
+              ? 'Просмотрено · все ' + u.cards.length + ' →'
+              : 'Просмотрено →',
+          done(u) ? '' : 'primary',
+        ) +
+        btn('skip', 'Далее', '', 'title="Следующий непросмотренный раздел"')
+      $('original').onclick = () => classic(u.cards[0].id)
+      $('flag').onclick = () => mark('flag')
+      $('mark').onclick = () => mark('done')
+      $('note').onclick = () => editNote('')
+      $('refs').onclick = () => related()
+      $('skip').disabled = !following()
+      $('skip').onclick = () => choose(following())
+      renderPane()
+    }
+    function following() {
+      const i = visible.indexOf(current)
+      return [...visible.slice(i + 1), ...visible.slice(0, i)].find((x) => !done(x))
+    }
+    function choose(u, reveal = true) {
+      current = u
+      method = ''
+      view = 'diff'
+      cursor = 0
+      draw(reveal)
+    }
+    function move(dir) {
+      const u = visible[visible.indexOf(current) + dir]
+      if (u) choose(u)
+    }
+    function mark(v) {
+      const u = current
+      progress[u.id] = progress[u.id] === v ? '' : v
+      save()
+      if (done(u) && following()) choose(following())
+      else if (!matches(u)) choose(null)
+      else {
+        const pos = panel.scrollTop
+        draw()
+        panel.scrollTop = pos
+      }
+    }
+
+    function table(entries) {
+      const cell = (x) => (x === null ? '—' : hi(x))
+      return (
+        '<table><thead><tr><th>Свойство</th><th>Было</th><th>Стало</th></tr></thead><tbody>' +
+        entries
+          .map(
+            ([key, b, a, index]) =>
+              '<tr><td>' +
+              hi(key) +
+              (index === undefined ? '' : ' <button data-row="' + index + '">↗</button>') +
+              '</td><td class="del">' +
+              cell(b) +
+              '</td><td class="add">' +
+              cell(a) +
+              '</td></tr>',
+          )
+          .join('') +
+        '</tbody></table>'
+      )
+    }
+    const warning = (u) =>
+      u.risks.length ? '<div class="alert warning">Проверить · ' + u.risks.map(E).join(' · ') + '</div>' : ''
+    function annotate(line) {
+      const saved = comments.some((c) => c.id === current.id && c.line === line)
+      return (
+        '<button class="annotate ' +
+        (saved ? 'saved' : '') +
+        '" title="Комментарий" aria-label="Комментарий к строке" data-note="' +
+        E(line) +
+        '">' +
+        (saved ? '●' : '+') +
+        '</button>'
+      )
+    }
+    function metadata(u) {
+      let out = '',
+        prev = ''
+      for (const c of u.cards) {
+        const parts = c.name.split('.'),
+          title = parts.slice(2, -1).join(' · '),
+          name = parts.at(-1)
+        if (title !== prev) {
+          out += '<h3>' + E(title) + '</h3>'
+          prev = title
+        }
+        const tag = c.el.querySelector('.tag')?.textContent || ''
+        out +=
+          '<div class="field" id="card-' +
+          c.id +
+          '">' +
+          annotate(c.name) +
+          (tag ? '<span class="badge ' + (c.deleted ? 'del' : 'label') + '">' + E(tag) + '</span>' : '') +
+          '<b title="' +
+          E(c.name) +
+          '">' +
+          hi(name) +
+          '</b><button data-ref="' +
+          E(name) +
+          '">Связи</button><button class="push" data-card="' +
+          c.id +
+          '">Лента ↗</button></div>'
+        if (c.properties.length) out += table(c.properties)
+        const native = c.native.filter((p) => p.textContent.trim() !== tag)
+        if (native.length) {
+          const detail = native.map((p) => p.outerHTML).join('')
+          out += c.properties.length
+            ? '<details><summary>Сравнение Конфигуратора</summary>' + detail + '</details>'
+            : detail
+        }
+      }
+      return '<div class="meta">' + out + '</div>'
+    }
+    const keywords = new Set(
+      'если тогда иначе иначеесли конецесли для каждого из по пока цикл конеццикла процедура конецпроцедуры функция конецфункции прервать продолжить возврат попытка исключение конецпопытки и или не новый экспорт истина ложь неопределено null перем знач асинх ждать выполнить вызватьисключение перейти if then else elsif endif for each in to while do enddo procedure endprocedure function endfunction break continue return try except endtry and or not new export true false undefined var val async await'.split(
+        ' ',
+      ),
+    )
+    function code(r, bounds) {
+      const t = r.txt
+      const highlight = term && (!changed() || r.sign !== ' ') && has(t, term)
+      const hits = highlight ? [...t.matchAll(pattern)].map((m) => [m.index, m.index + m[0].length]) : []
+      const tokens =
+        current.kind === 'BSL'
+          ? t.split(/(\/\/.*|"(?:[^"]|"")*(?:"|$)|^\s*\|.*|^\s*[#&].*|[\p{L}_][\p{L}\d_]*|\d+(?:\.\d+)?)/gu)
+          : [t]
+      let i = 0,
+        out = ''
+      for (const v of tokens) {
+        if (!v) continue
+        const c = v.startsWith('//')
+          ? 'com'
+          : /^(?:"|\s*\|)/.test(v)
+            ? 'str'
+            : keywords.has(lower(v)) || /^\s*[#&]/.test(v)
+              ? 'kw'
+              : /^\d/.test(v)
+                ? 'num'
+                : ''
+        const end = i + v.length
+        if (c) out += '<span class="' + c + '">'
+        if (!bounds && !hits.length) out += E(v)
+        else {
+          const cuts = [...(bounds || []), ...hits.flat()].filter((p) => p > i && p < end).sort((a, b) => a - b)
+          for (const stop of [...cuts, end]) {
+            if (stop === i) continue
+            let piece = E(t.slice(i, stop))
+            if (bounds && bounds[0] <= i && i < bounds[1]) piece = '<span class="delta">' + piece + '</span>'
+            if (hits.some(([a, b]) => a <= i && i < b)) piece = '<mark>' + piece + '</mark>'
+            out += piece
+            i = stop
+          }
+        }
+        if (c) out += '</span>'
+        i = end
+      }
+      return out
+    }
+    function locationOf(r, col) {
+      const side = col || (r.sign === '-' ? 'old' : 'now')
+      return [r.method, side === 'old' ? 'До' : 'После', r[side]].filter(Boolean).join(' · ')
+    }
+    function line(r, col, bounds) {
+      if (!r) return '<div class="half gap"></div>'
+      const cls = r.sign === '+' ? 'add' : r.sign === '-' ? 'del' : '',
+        nums = col ? '<i>' + r[col] + '</i>' : '<i>' + r.old + '</i><i>' + r.now + '</i>'
+      return (
+        '<div class="' +
+        (col ? 'half' : 'ln') +
+        ' ' +
+        cls +
+        '" data-index="' +
+        r.index +
+        '">' +
+        annotate(locationOf(r, col)) +
+        nums +
+        '<b>' +
+        r.sign +
+        '</b><span class="src">' +
+        code(r, bounds) +
+        '</span></div>'
+      )
+    }
+    function renderRows(rows) {
+      const pairs = pairRows(rows),
+        bounds = new Map()
+      for (const [a, b] of pairs) {
+        if (!a || !b || a === b) continue
+        const [old, now] = deltaBounds(a.txt, b.txt)
+        bounds.set(a, old)
+        bounds.set(b, now)
+      }
+      if (!split) return rows.map((r) => line(r, null, bounds.get(r))).join('')
+      return pairs
+        .map(
+          ([a, b]) => '<div class="twins">' + line(a, 'old', bounds.get(a)) + line(b, 'now', bounds.get(b)) + '</div>',
+        )
+        .join('')
+    }
+    function sectionRows(u) {
+      if (view === 'module') return [u.rows]
+      if (method) return [u.rows.filter((r) => r.method === method)]
+      if (u.full) return intervals(u.rows, (r) => r.sign !== ' ' || (term && !changed() && has(r.txt, term)))
+      const chunks = []
+      for (const r of u.rows) {
+        if (chunks.at(-1)?.[0].section !== r.section) chunks.push([])
+        chunks.at(-1).push(r)
+      }
+      return chunks
+    }
+    function renderPane(keep = false) {
+      const u = current,
+        old = cursor
+      steps = []
+      panel.scrollTop = 0
+      panel.scrollLeft = 0
+      if (isMeta(u)) {
+        $('bar').innerHTML =
+          '<span class="label">Конфигуратор</span> Карточек: ' +
+          u.cards.length +
+          (term ? ' · найдено: ' + found([u]) : '')
+        panel.innerHTML = warning(u) + metadata(u)
+        if (term) {
+          const result = u.cards.find(matchCard)
+          if (result) $('card-' + result.id).scrollIntoView({ block: 'nearest' })
+        }
+        return
+      }
+      const methods = u.full
+        ? [...u.methods]
+            .map(
+              ([name, n]) =>
+                '<option value="' +
+                E(name) +
+                '" ' +
+                (name === method ? 'selected' : '') +
+                '>' +
+                E(name) +
+                '  +' +
+                n.plus +
+                ' −' +
+                n.minus +
+                '</option>',
+            )
+            .join('')
+        : ''
+      const controls = u.full
+        ? '<select id="method" aria-label="Изменённые методы" title="Выберите метод, чтобы открыть его целиком"><option value="">' +
+          (view === 'module' ? 'Весь модуль' : 'Фрагменты · методов: ' + u.methods.size) +
+          '</option>' +
+          methods +
+          '</select>' +
+          btn('full', view === 'module' ? 'К фрагментам' : 'Весь модуль', view === 'module' ? 'on' : '')
+        : ''
+      $('bar').innerHTML =
+        '<span class="label">' +
+        E(u.origin) +
+        '</span><span class="path">' +
+        hi(u.path) +
+        '</span>' +
+        stats(u) +
+        '<div style="flex-basis:100%"></div>' +
+        controls +
+        btn('split', split ? 'В одну колонку' : 'В две колонки') +
+        btn('wrap', 'Перенос', wrap || split ? 'on' : '') +
+        '<span class="push"></span>' +
+        btn('up', '↑', '', 'aria-label="Предыдущая правка"') +
+        '<span id="pos"></span>' +
+        btn('down', '↓', '', 'aria-label="Следующая правка"')
+      if (u.full) {
+        $('method').onchange = () => {
+          method = $('method').value
+          view = 'diff'
+          renderPane()
+        }
+        $('full').onclick = () => {
+          const index = Number(steps[cursor]?.dataset.index)
+          view = view === 'module' ? 'diff' : 'module'
+          method = ''
+          renderPane()
+          if (Number.isFinite(index)) focusRow(index)
+        }
+      }
+      $('wrap').disabled = split
+      $('wrap').onclick = () => {
+        wrap = !wrap
+        renderPane(true)
+      }
+      $('split').onclick = () => {
+        split = !split
+        renderPane(true)
+      }
+      let html = warning(u)
+      if (u.kind === 'XML') {
+        const props = xmlProperties(u.rows)
+        if (props.length)
+          html +=
+            '<details class="meta"><summary>Значения XML · ' +
+            props.length +
+            '</summary><small>Показаны простые элементы. Стрелка открывает контекст в XML.</small>' +
+            table(props) +
+            '</details>'
+      }
+      if (u.raw) html += '<pre class="meta">' + hi(u.raw) + '</pre>'
+      for (const chunk of sectionRows(u)) {
+        if (!chunk.length) continue
+        const first = chunk.find((r) => r.sign !== ' ') || chunk[0]
+        const labels = [
+          ...new Set(
+            chunk
+              .filter((r) => r.sign !== ' ')
+              .map((r) => r.method)
+              .filter(Boolean),
+          ),
+        ]
+        const label = view === 'module' ? 'Весь модуль' : method || labels.join(' · ') || 'Фрагмент'
+        html +=
+          '<section><div class="hunk"><span>' +
+          E(label) +
+          '</span><span>До ' +
+          (chunk.find((r) => r.old)?.old || '—') +
+          ' → После ' +
+          (chunk.find((r) => r.now)?.now || '—') +
+          '</span><button class="push" data-loc="' +
+          first.index +
+          '">Копировать место</button></div><div class="code ' +
+          (wrap || split ? 'wrap' : '') +
+          '">' +
+          renderRows(chunk) +
+          '</div></section>'
+      }
+      panel.innerHTML = html
+      const hits = term ? list(panel, '.src mark').map((m) => m.closest('[data-index]')) : []
+      const changeRows = u.rows.filter(
+        (r, i) => r.sign !== ' ' && (!i || u.rows[i - 1].sign === ' ' || u.rows[i - 1].section !== r.section),
+      )
+      const nodes = new Map(list(panel, '[data-index]').map((x) => [Number(x.dataset.index), x]))
+      steps = hits.length
+        ? [...new Set(hits.map((x) => nodes.get(+x.dataset.index)))]
+        : changeRows.map((r) => nodes.get(r.index)).filter(Boolean)
+      if (method && !steps.length) steps = [panel.querySelector('[data-index]')].filter(Boolean)
+      cursor = keep ? Math.min(old, steps.length - 1) : 0
+      $('up').onclick = () => jump(cursor - 1)
+      $('down').onclick = () => jump(cursor + 1)
+      $('pos').title = hits.length ? 'Строки с совпадениями' : 'Блоки изменений'
+      counter()
+      if (steps.length && (keep || hits.length || view === 'module')) jump(cursor)
+      if (!isMeta(u) && u.rows.length && $('pos')) $('pos').setAttribute('aria-live', 'polite')
+    }
+    function counter() {
+      if (!$('pos')) return
+      $('pos').textContent = steps.length ? cursor + 1 + ' / ' + steps.length : '—'
+      $('up').disabled = cursor <= 0
+      $('down').disabled = cursor >= steps.length - 1
+    }
+    function focusRow(index) {
+      const node = panel.querySelector('[data-index="' + index + '"]')
+      if (!node) return
+      panel.querySelector('.active-line')?.classList.remove('active-line')
+      node.classList.add('active-line')
+      panel.scrollTop +=
+        node.getBoundingClientRect().top - panel.getBoundingClientRect().top - Math.min(150, panel.clientHeight * 0.35)
+    }
+    function jump(i) {
+      if (steps[i]) {
+        cursor = i
+        focusRow(Number(steps[i].dataset.index))
+        counter()
+      }
+    }
+    let frame
+    panel.addEventListener('scroll', () => {
+      if (frame || !steps.length) return
+      frame = requestAnimationFrame(() => {
+        frame = null
+        if (!steps.length) return
+        const y = panel.getBoundingClientRect().top
+        const active = steps[cursor]?.getBoundingClientRect()
+        if (active && active.top >= y + 30 && active.bottom <= y + panel.clientHeight) return
+        let start = 0,
+          end = steps.length
+        while (start < end) {
+          const mid = (start + end) >> 1
+          if (steps[mid].getBoundingClientRect().top < y + 40) start = mid + 1
+          else end = mid
+        }
+        cursor = Math.min(start, steps.length - 1)
+        counter()
+      })
+    })
+
+    function modal(title, html) {
+      $('modalTitle').textContent = title
+      $('body').innerHTML = html
+      if (!$('modal').open) $('modal').showModal()
+    }
+    $('close').onclick = () => $('modal').close()
+    async function copy(txt, button) {
+      try {
+        await navigator.clipboard.writeText(txt)
+        button.textContent = 'Скопировано'
+      } catch {
+        modal('Скопируйте текст', '<textarea id="copyText" readonly></textarea>')
+        $('copyText').value = txt
+        $('copyText').select()
+      }
+    }
+    function editNote(line, index) {
+      const u = current,
+        existing = comments.find((c) => c.id === u.id && c.line === line)
+      modal(
+        'Комментарий',
+        '<p>' +
+          E(fullName(u)) +
+          '<br>' +
+          E(line) +
+          '</p><textarea id="comment" aria-label="Комментарий"></textarea><p class="muted">' +
+          (storage
+            ? 'Отметки и комментарии хранятся только в этом браузере.'
+            : 'Хранилище браузера недоступно. Скопируйте замечания до закрытия страницы.') +
+          '</p><div class="row">' +
+          btn('save', 'Сохранить', 'primary') +
+          (existing ? btn('remove', 'Удалить') : '') +
+          '</div>',
+      )
+      $('comment').value = existing?.text || ''
+      $('comment').focus()
+      function store(text) {
+        comments = comments.filter((c) => c !== existing)
+        if (text) comments.push({ id: u.id, line, index: index ?? existing?.index, text })
+        save()
+        $('modal').close()
+        const pos = panel.scrollTop
+        if (matches(u)) {
+          draw(false)
+          panel.scrollTop = pos
+        } else choose(null)
+        if (!storage)
+          modal('Только в этой вкладке', '<p>Браузер не сохранил данные. Скопируйте замечания до закрытия отчёта.</p>')
+      }
+      $('save').onclick = () => {
+        const text = $('comment').value.trim()
+        if (text) store(text)
+      }
+      if (existing) $('remove').onclick = () => store('')
+    }
+    function unitLink(u, label = fullName(u), attrs = '') {
+      return '<button class="statlink" data-unit="' + u.id + '" ' + attrs + '>' + E(label) + '</button>'
+    }
+    function issues() {
+      const lines = [],
+        entries = []
+      for (const u of ordered.filter(flagged)) {
+        const notes = comments.filter((c) => c.id === u.id)
+        if (!notes.length) notes.push({ line: '', text: 'Проверить' })
+        for (const c of notes) {
+          const label = [fullName(u), c.line, c.text].filter(Boolean).join(' · ')
+          lines.push(label)
+          entries.push(unitLink(u, label, 'data-comment="' + comments.indexOf(c) + '"'))
+        }
+      }
+      modal(
+        'Вопросы и замечания',
+        entries.length
+          ? entries.join('') + '<p>' + btn('copy', 'Скопировать список') + '</p>'
+          : '<p>Отметьте раздел флажком или нажмите «+» у строки, чтобы оставить комментарий.</p>',
+      )
+      if (entries.length) $('copy').onclick = () => copy([title, basis, ...lines].join('\n'), $('copy'))
+    }
+    function related(symbol) {
+      const u = current
+      const tokens = new Set(u.cards.flatMap((c) => c.name.split('.').slice(-1)))
+      for (const name of u.methods.keys()) tokens.add(name)
+      modal(
+        'Связанные изменения',
+        '<p>Поиск по именам и изменённым строкам BSL и XML в обеих частях отчёта. Совпадение текста не доказывает вызов или зависимость.</p><input id="symbol" type="search" aria-label="Идентификатор" list="suggest" placeholder="Реквизит, метод или имя объекта"><datalist id="suggest">' +
+          [...tokens].map((s) => '<option value="' + E(s) + '"></option>').join('') +
+          '</datalist><div id="results"></div>',
+      )
+      const input = $('symbol')
+      input.value = symbol || method || [...u.methods.keys()][0] || [...tokens][0]
+      function find() {
+        const q = lower(input.value.trim())
+        const matches = q ? ordered.filter((v) => v.names.includes(q) || v.changes.includes(q)) : []
+        $('results').innerHTML =
+          '<p>Разделов: ' +
+          matches.length +
+          '</p>' +
+          matches.map((v) => unitLink(v, fullName(v), 'data-search="true"')).join('')
+      }
+      input.oninput = find
+      find()
+      input.select()
+    }
+    function info() {
+      let html = '<p>' + E(basis) + '</p>'
+      for (const i of [0, 1]) {
+        const a = units.filter((u) => u.scope === i),
+          count = cards.filter((c) => c.scope === i).length
+        if (!count) continue
+        html +=
+          '<h3>' +
+          scopes[i] +
+          '</h3><div class="stats">' +
+          [
+            [count, 'карточек'],
+            [new Set(a.map((u) => u.group)).size, 'объектов'],
+            [a.filter((u) => u.kind === 'BSL').length, 'модулей BSL'],
+            [a.filter((u) => u.kind === 'XML').length, 'файлов XML'],
+          ]
+            .map(([n, s]) => '<div><strong>' + n + '</strong>' + s + '</div>')
+            .join('') +
+          '</div>'
+      }
+      html +=
+        '<p>Риски — подсказки по видимым изменениям, без проверки зависимостей. Отметки просмотра и вопросы не меняют состав и не согласуют перенос.</p>'
+      const warnings = ordered.filter((u) => u.risks.length)
+      html +=
+        '<details><summary>Проверить · ' +
+        warnings.length +
+        '</summary>' +
+        warnings.map((u) => unitLink(u, fullName(u) + ' · ' + u.risks.join(', '))).join('') +
+        '</details>'
+      html +=
+        '<h3>Наибольший объём правок</h3>' +
+        units
+          .filter((u) => u.rows.length)
+          .sort((a, b) => b.plus + b.minus - a.plus - a.minus)
+          .slice(0, 3)
+          .map((u) => unitLink(u, fullName(u) + ' · +' + u.plus + ' −' + u.minus))
+          .join('')
+      html +=
+        '<p>J / K — разделы, N / P — правки, / — поиск. Дважды нажмите на идентификатор в коде для поиска связей. «Лента» открывает исходное представление.</p>'
+      html +=
+        '<p>' +
+        source.querySelector('footer').innerHTML +
+        '</p><p>' +
+        (storage
+          ? 'Отметки и комментарии хранятся в этом браузере для данной версии отчёта.'
+          : 'Хранилище браузера недоступно. Скопируйте замечания до закрытия.') +
+        '</p>' +
+        btn('clear', 'Очистить отметки и комментарии')
+      modal(title, html)
+      $('clear').onclick = () => {
+        if (confirm('Удалить отметки и комментарии этого отчёта?')) {
+          progress = {}
+          comments = []
+          save()
+          $('modal').close()
+          reset()
+        }
+      }
+    }
+    function filter() {
+      term = lower($('query').value.trim())
+      pattern = term ? new RegExp('(' + escRx(term) + ')', 'giu') : null
+      $('limit').hidden = !term
+      choose(current)
+    }
+    function reset() {
+      kind = 'Все'
+      onlyRisk = false
+      $('query').value = ''
+      $('state').value = 'all'
+      $('changed').checked = false
+      filter()
+    }
+    function classic(id) {
+      const target = document.getElementById(id)
+      inClassic = true
+      host.hidden = true
+      source.hidden = false
+      back.hidden = false
+      if (target) {
+        const search = document.getElementById('object-search')
+        search.value = ''
+        search.dispatchEvent(new Event('input'))
+        target.open = true
+        target.scrollIntoView({ block: 'start' })
+      }
+    }
+    const back = document.createElement('button')
+    back.textContent = '← Вернуться к разбору'
+    back.className = 'review-return'
+    back.hidden = true
+    back.onclick = () => {
+      back.hidden = true
+      source.hidden = true
+      host.hidden = false
+      inClassic = false
+      window.scrollTo(0, 0)
+    }
+    root.addEventListener('click', (e) => {
+      const b = e.target.closest('button')
+      if (!b) return
+      const d = b.dataset
+      if (d.unit !== undefined) {
+        const u = units[+d.unit],
+          q = d.search ? $('symbol').value : '',
+          note = comments[+d.comment]
+        $('modal').close()
+        $('side').classList.remove('show')
+        if (d.search || d.comment !== undefined || !visible.includes(u)) {
+          scope = u.scope
+          kind = 'Все'
+          onlyRisk = false
+          $('state').value = 'all'
+          $('query').value = q
+          $('changed').checked = !!q
+          current = u
+          filter()
+        } else choose(u, !b.closest('#tree'))
+        if (note) {
+          if (Number.isInteger(note.index)) {
+            if (u.full) {
+              view = 'module'
+              renderPane()
+            }
+            focusRow(note.index)
+          }
+          editNote(note.line, note.index)
+        }
+      }
+      if (d.scope !== undefined) {
+        scope = Number(d.scope)
+        choose(null)
+      }
+      if (d.kind) {
+        kind = d.kind
+        choose(null)
+      }
+      if (d.card) classic(d.card)
+      if (d.ref) related(d.ref)
+      if (d.note !== undefined) {
+        const row = b.closest('[data-index]')
+        editNote(d.note, row ? Number(row.dataset.index) : undefined)
+      }
+      if (d.row !== undefined) {
+        b.closest('details').open = false
+        focusRow(Number(d.row))
+      }
+      if (d.loc !== undefined) {
+        const r = current.rows[+d.loc]
+        copy([basis, fullName(current), locationOf(r)].join(' · '), b)
+      }
+    })
+    panel.ondblclick = (e) => {
+      const x = e.target.closest('.src')
+      if (!x) return
+      const caret = document.caretPositionFromPoint?.(e.clientX, e.clientY, { shadowRoots: [root] })
+      const range = caret || document.caretRangeFromPoint?.(e.clientX, e.clientY)
+      const node = caret?.offsetNode || range?.startContainer,
+        pos = caret?.offset ?? range?.startOffset
+      if (!node || !x.contains(node)) return
+      const text = node.textContent
+      const symbol =
+        (text.slice(0, pos).match(/[\p{L}\d_]+$/u)?.[0] || '') + (text.slice(pos).match(/^[\p{L}\d_]+/u)?.[0] || '')
+      if (symbol) related(symbol)
+    }
+    $('query').oninput = filter
+    $('changed').onchange = filter
+    $('state').onchange = filter
+    $('reset').onclick = reset
+    $('risk').onclick = () => {
+      onlyRisk = !onlyRisk
+      choose(null)
+    }
+    $('classic').onclick = () => classic(current?.cards[0].id)
+    $('navbtn').onclick = () => $('side').classList.toggle('show')
+    $('info').onclick = info
+    $('issues').onclick = issues
+    document.addEventListener('keydown', (e) => {
+      if (
+        inClassic ||
+        e.ctrlKey ||
+        e.altKey ||
+        e.metaKey ||
+        $('modal').open ||
+        root.activeElement?.matches('input,textarea,select')
+      )
+        return
+      if (e.code === 'Slash') {
+        e.preventDefault()
+        $('side').classList.add('show')
+        $('query').focus()
+      }
+      if (e.code === 'KeyJ') move(1)
+      if (e.code === 'KeyK') move(-1)
+      if (e.code === 'KeyN') jump(cursor + 1)
+      if (e.code === 'KeyP') jump(cursor - 1)
+      if (e.key === 'Escape') $('side').classList.remove('show')
+    })
+    // Commit the switch only after the initial render succeeded.
+    choose(ordered.find((u) => u.scope === scope && u.kind === 'BSL'))
+    source.before(back)
+    source.hidden = true
+    host.hidden = false
+    if (location.hash && document.getElementById(location.hash.slice(1))) classic(location.hash.slice(1))
+  })()
+</script>
