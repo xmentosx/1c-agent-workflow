@@ -925,6 +925,26 @@
         outline-color: var(--a);
       }
     }
+    .thread {
+      border-top: 1px solid var(--line);
+      margin: 12px 0;
+      padding-top: 10px;
+    }
+    .thread p {
+      margin: 6px 0;
+    }
+    #comment {
+      margin-top: 10px;
+    }
+    #body pre {
+      max-height: 36vh;
+      overflow: auto;
+    }
+    #body summary {
+      cursor: pointer;
+      color: var(--a);
+      margin: 8px 0;
+    }
   </style>
   <header>
     <span class="logo">±</span>
@@ -955,6 +975,7 @@
             <option value="all">Любой статус</option>
             <option value="todo">Осталось</option>
             <option value="done">Просмотрено</option>
+            <option value="fixed">Исправлено</option>
             <option value="flag">С вопросом</option></select
           ><button id="risk" title="Показать изменения, требующие внимания">Риски</button
           ><button id="reset" class="push">Сбросить</button>
@@ -988,7 +1009,6 @@
         String(s).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
     const list = (root, selector) => Array.from(root.querySelectorAll(selector))
     const has = (text, q) => lower(text).includes(q)
-    const key = 'itl-review-v1-__REVIEW_ID__'
     const scopes = ['В составе переноса', 'Вне состава']
     const kinds = ['Все', 'BSL', 'XML', 'Метаданные']
 
@@ -1158,7 +1178,99 @@
         [i, b.length - j],
       ]
     }
+    // A thread is anchored to the original evidence. Row ordinals and unit IDs are local to one rendering.
+    function reviewContext(u, line, index, property) {
+      const row = u.rows[index],
+        card = u.cards.find((c) => c.name === line) || u.cards[0]
+      const target = {
+        scope: u.scope ? 'excluded' : 'selected',
+        object: line || !isMeta(u) ? card.name : u.root,
+        path: u.path,
+        kind: u.kind,
+        property: property || '',
+        method: row?.method || '',
+        side: '',
+        number: null,
+        text: '',
+        before: [],
+        after: [],
+      }
+      if (row) {
+        const side = line === locationOf(row, 'old') ? 'old' : 'now'
+        target.side = side === 'old' ? 'before' : 'after'
+        target.number = row[side]
+        target.text = row.txt
+        // Include the opposite side of a replacement, even for long removed/added runs.
+        let start = index,
+          end = index
+        if (row.sign !== ' ') {
+          while (start > 0 && u.rows[start - 1].section === row.section && u.rows[start - 1].sign !== ' ') start--
+          while (end + 1 < u.rows.length && u.rows[end + 1].section === row.section && u.rows[end + 1].sign !== ' ')
+            end++
+        }
+        const rows = u.rows.slice(Math.max(start - 3, 0), end + 4).filter((r) => r.section === row.section)
+        for (const [key, field] of [
+          ['old', 'before'],
+          ['now', 'after'],
+        ]) {
+          const lines = rows.filter((r) => r[key]),
+            pos = lines.indexOf(row)
+          const first = pos < 0 ? 0 : Math.max(0, pos - 5)
+          target[field] = lines.slice(first, first + 12).map((r) => ({ number: r[key], text: r.txt }))
+        }
+      } else if (isMeta(u) && line) {
+        const props = card.properties.filter((p) => !property || p[0] === property)
+        target.before = props.map(([name, value]) => ({ name, text: value }))
+        target.after = props.map(([name, , value]) => ({ name, text: value }))
+        if (!props.length)
+          target.text = card.native
+            .map((p) => p.textContent)
+            .join('\n')
+            .slice(0, 2000)
+      } else if (line) {
+        target.method = line
+      }
+      return target
+    }
+    function locateThread(thread, items, source) {
+      const a = thread.anchor
+      const candidates = items.filter(
+        (u) =>
+          (u.scope ? 'excluded' : 'selected') === a.scope &&
+          u.path === a.path &&
+          u.kind === a.kind &&
+          (u.root === a.object || u.cards.some((c) => c.name === a.object)),
+      )
+      if (candidates.length !== 1) return { id: -1, match: 'missing' }
+      const u = candidates[0],
+        id = u.id
+      if (!a.side) {
+        if (a.property && !u.cards.some((c) => c.name === a.object && c.properties.some((p) => p[0] === a.property)))
+          return { id, match: 'changed' }
+        if (a.method && !u.rows.some((r) => r.method === a.method)) return { id, match: 'changed' }
+        return { id, match: 'object' }
+      }
+      const field = a.side === 'before' ? 'old' : 'now'
+      const rows = u.rows.filter((r) => r[field] && r.txt === a.text && r.method === a.method)
+      const same = thread.origin.fingerprint === source.fingerprint
+      const exact = same && rows.find((r) => r[field] === a.number)
+      const hit = exact || (rows.length === 1 && a.text.trim() ? rows[0] : null)
+      if (!hit) return { id, match: rows.length ? 'ambiguous' : 'changed' }
+      return { id, index: hit.index, match: hit[field] === a.number ? 'line' : 'moved', currentNumber: hit[field] }
+    }
+    function mergeThread(a, b) {
+      if (!a) return b
+      const latest = a.updated > b.updated ? a : b
+      const history = [...new Map([...a.history, ...b.history].map((e) => [e.eventId, e])).values()].sort(
+        (x, y) => x.at - y.at,
+      )
+      const response = history.filter((e) => e.actor === 'agent' && e.revision === latest.revision).at(-1)
+      return { ...latest, history, status: response && latest.status !== 'accepted' ? response.status : latest.status }
+    }
+
     // End of data transforms.
+    const packet = JSON.parse(document.getElementById('itl-feedback').textContent)
+    const key = 'itl-review-v1-__REVIEW_ID__' + (packet.source.reviewId ? '-' + packet.source.reviewId : '')
 
     const source = document.querySelector('.wrapper'),
       host = document.getElementById('review-app')
@@ -1294,7 +1406,11 @@
       if (saved.progress && typeof saved.progress === 'object') progress = saved.progress
       if (Array.isArray(saved.comments))
         comments = saved.comments.filter(
-          (c) => Number.isInteger(c.id) && units[c.id] && typeof c.text === 'string' && typeof c.line === 'string',
+          (c) =>
+            Number.isInteger(c.id) &&
+            (units[c.id] || c.uid) &&
+            typeof c.text === 'string' &&
+            typeof c.line === 'string',
         )
     } catch {
       storage = false
@@ -1306,7 +1422,163 @@
         storage = false
       }
     }
-    const noted = (u) => comments.some((c) => c.id === u.id)
+    const identity = packet.source
+    const filename = identity.view === 'now' ? 'review-comments-now.json' : 'review-comments.json'
+    const kindsOfNote = { question: 'Вопрос', error: 'Ошибка', suggestion: 'Предложение' }
+    const statuses = { new: 'Новое', discussion: 'Требует обсуждения', fixed: 'Исправлено', accepted: 'Принято' }
+    const reasons = {
+      changed: 'Фрагмент изменён или отсутствует. Сверьте вручную.',
+      missing: 'Объект не найден в текущем составе.',
+      ambiguous: 'Несколько совпадений. Сверьте вручную.',
+      moved: 'Строка переместилась.',
+    }
+    const uid = () =>
+      Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('')
+    function newThread(u, line, index, property, category, text) {
+      const anchor = reviewContext(u, line, index, property)
+      const now = Date.now(),
+        revision = uid()
+      return {
+        uid: uid(),
+        revision,
+        category,
+        text,
+        line,
+        status: 'new',
+        origin: identity,
+        updated: now,
+        anchor,
+        history: [{ actor: 'reviewer', eventId: uid(), revision, status: 'new', text, at: now, category }],
+      }
+    }
+    function attach(thread) {
+      const match = locateThread(thread, units, identity)
+      return { ...thread, index: undefined, ...match }
+    }
+    const threads = new Map()
+    for (const t of packet.comments) threads.set(t.uid, t)
+    for (const local of comments) {
+      const t = local.uid ? local : newThread(units[local.id], local.line, local.index, '', 'question', local.text)
+      threads.set(t.uid, mergeThread(threads.get(t.uid), t))
+    }
+    comments = [...threads.values()].map(attach)
+    const hasResponse = (c) => c.history.some((h) => h.actor === 'agent')
+    const isFlag = (u) => progress[u.id] === 'flag' && !comments.some((c) => c.id === u.id)
+    function fixedThreads(u) {
+      return $('state').value === 'fixed' ? comments.filter((c) => c.id === u.id && c.status === 'fixed') : []
+    }
+    function atLine(c, u, line, property) {
+      if (c.id !== u.id || c.anchor.property !== (property || '')) return false
+      if (c.anchor.side) {
+        const row = u.rows[c.index]
+        return row && line === locationOf(row, c.anchor.side === 'before' ? 'old' : 'now')
+      }
+      return c.line === line
+    }
+    function exportPacket() {
+      const list = comments.map(({ id, index, match, currentNumber, ...thread }) => thread)
+      return { ...packet, comments: list }
+    }
+    let fileHandle
+    function folderLabel() {
+      try {
+        return decodeURIComponent(location.pathname.slice(0, location.pathname.lastIndexOf('/') + 1))
+          .replace(/^\/([A-Z]:)/i, '$1')
+          .replaceAll('/', '\\')
+      } catch {
+        return ''
+      }
+    }
+    function handoff(message = '') {
+      const location = folderLabel() + filename
+      modal(
+        'Передать замечания агенту',
+        '<p>Сохраните файл рядом с HTML этой проверки. В него войдут замечания, их история и фрагменты кода. Разделы с флагом без комментария будут переданы как просьба проверить раздел.</p><pre>' +
+          E(location) +
+          '</pre>' +
+          '<p>Затем напишите в чате ветки «Изучи мои замечания по ревью». Для внесения изменений отдельно попросите «Исправь по замечаниям».</p>' +
+          '<div class="row">' +
+          btn('send', 'Сохранить JSON', 'primary') +
+          btn('download', 'Скачать файл') +
+          '</div><p id="delivery" aria-live="polite">' +
+          E(message) +
+          '</p>',
+      )
+      $('send').onclick = () => send(false)
+      $('download').onclick = () => send(true)
+    }
+    async function send(download) {
+      for (const u of units.filter(isFlag))
+        comments.push(attach(newThread(u, '', undefined, '', 'question', 'Проверить раздел')))
+      save()
+      const payload = exportPacket(),
+        json = JSON.stringify(payload, null, 2),
+        notice = $('delivery')
+      const finish = (message) => {
+        notice.textContent = message
+      }
+      if (!payload.comments.length && !confirm('Передать пустой список и снять все замечания к этой версии?')) return
+      if (download || !window.showSaveFilePicker) {
+        const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }))
+        const a = document.createElement('a')
+        a.href = url
+        a.download = filename
+        a.click()
+        setTimeout(() => URL.revokeObjectURL(url), 60000)
+        finish('Проверьте папку загрузок. Если файл попал туда, переместите его по указанному пути с точным именем.')
+        return
+      }
+      try {
+        $('send').disabled = true
+        const handle =
+          fileHandle ||
+          (await window.showSaveFilePicker({
+            suggestedName: filename,
+            types: [{ description: 'Замечания к ревью', accept: { 'application/json': ['.json'] } }],
+          }))
+        if (handle.name !== filename) {
+          finish('Выберите имя ' + filename + ' без суффиксов.')
+          return
+        }
+        const file = await handle.getFile()
+        if (file.size) {
+          const old = JSON.parse(await file.text())
+          if (
+            old.schema !== packet.schema ||
+            old.source?.reviewId !== identity.reviewId ||
+            old.source?.fingerprint !== identity.fingerprint ||
+            old.source?.view !== identity.view
+          ) {
+            finish('Файл относится к другому сравнению. Проверьте папку отчёта.')
+            return
+          }
+          if (
+            old.comments.some((t) => !payload.comments.some((c) => c.uid === t.uid && c.updated >= t.updated)) &&
+            !confirm('В сохранённом файле есть другие или более новые замечания. Заменить файл текущим списком?')
+          )
+            return
+        }
+        const writer = await handle.createWritable()
+        await writer.write(json)
+        await writer.close()
+        fileHandle = handle
+        finish(
+          'Сохранено замечаний: ' +
+            payload.comments.length +
+            '. Убедитесь, что выбрана папка отчёта. Файл читает агент по вашей просьбе.',
+        )
+      } catch (err) {
+        fileHandle = null
+        finish(
+          err.name === 'AbortError'
+            ? 'Сохранение отменено.'
+            : 'Файл не записан. Проверьте права и папку либо нажмите «Скачать файл».',
+        )
+      } finally {
+        if ($('send')) $('send').disabled = false
+      }
+    }
+    const noted = (u) => comments.some((c) => c.id === u.id && c.status !== 'accepted')
     const flagged = (u) => progress[u.id] === 'flag' || noted(u),
       done = (u) => progress[u.id] === 'done'
     const icon = (u) => (flagged(u) ? '⚑ ' : done(u) ? '✓ ' : '')
@@ -1337,7 +1609,16 @@
     }
     function matches(u) {
       if (u.scope !== scope || (kind !== 'Все' && u.kind !== kind) || (onlyRisk && !u.risks.length)) return false
-      if (!{ all: true, todo: !done(u), done: done(u), flag: flagged(u) }[$('state').value]) return false
+      if (
+        !{
+          all: true,
+          todo: !done(u),
+          done: done(u),
+          fixed: comments.some((c) => c.id === u.id && c.status === 'fixed'),
+          flag: flagged(u),
+        }[$('state').value]
+      )
+        return false
       return (
         !term ||
         u.names.includes(term) ||
@@ -1351,7 +1632,7 @@
       const n = cards.filter((c) => c.units.every(done)).length
       $('meter').textContent = 'Просмотрено ' + n + ' из ' + cards.length + ' карточек'
       $('fill').style.width = (n / cards.length) * 100 + '%'
-      $('issues').textContent = 'Вопросы · ' + units.filter(flagged).length
+      $('issues').textContent = 'Вопросы · ' + (comments.length + units.filter(isFlag).length)
       $('scopes').innerHTML = scopes
         .map((label, i) =>
           btn(
@@ -1481,7 +1762,7 @@
       $('original').onclick = () => classic(u.cards[0].id)
       $('flag').onclick = () => mark('flag')
       $('mark').onclick = () => mark('done')
-      $('note').onclick = () => editNote('')
+      $('note').onclick = () => editNote(method || '')
       $('refs').onclick = () => related()
       $('skip').disabled = !following()
       $('skip').onclick = () => choose(following())
@@ -1515,7 +1796,7 @@
       }
     }
 
-    function table(entries) {
+    function table(entries, card) {
       const cell = (x) => (x === null ? '—' : hi(x))
       return (
         '<table><thead><tr><th>Свойство</th><th>Было</th><th>Стало</th></tr></thead><tbody>' +
@@ -1524,7 +1805,9 @@
             ([key, b, a, index]) =>
               '<tr><td>' +
               hi(key) +
-              (index === undefined ? '' : ' <button data-row="' + index + '">↗</button>') +
+              (index === undefined
+                ? annotate(card.name, key)
+                : annotate(locationOf(current.rows[index])) + ' <button data-row="' + index + '">↗</button>') +
               '</td><td class="del">' +
               cell(b) +
               '</td><td class="add">' +
@@ -1537,12 +1820,14 @@
     }
     const warning = (u) =>
       u.risks.length ? '<div class="alert warning">Проверить · ' + u.risks.map(E).join(' · ') + '</div>' : ''
-    function annotate(line) {
-      const saved = comments.some((c) => c.id === current.id && c.line === line)
+    function annotate(line, property = '') {
+      const saved = comments.some((c) => atLine(c, current, line, property))
       return (
         '<button class="annotate ' +
         (saved ? 'saved' : '') +
-        '" title="Комментарий" aria-label="Комментарий к строке" data-note="' +
+        '" title="Комментарий" aria-label="Комментарий к строке" data-property="' +
+        E(property) +
+        '" data-note="' +
         E(line) +
         '">' +
         (saved ? '●' : '+') +
@@ -1552,7 +1837,9 @@
     function metadata(u) {
       let out = '',
         prev = ''
+      const fixed = fixedThreads(u)
       for (const c of u.cards) {
+        if (fixed.length && !fixed.some((t) => t.anchor.object === c.name || t.anchor.object === u.root)) continue
         const parts = c.name.split('.'),
           title = parts.slice(2, -1).join(' · '),
           name = parts.at(-1)
@@ -1576,7 +1863,7 @@
           '">Связи</button><button class="push" data-card="' +
           c.id +
           '">Лента ↗</button></div>'
-        if (c.properties.length) out += table(c.properties)
+        if (c.properties.length) out += table(c.properties, c)
         const native = c.native.filter((p) => p.textContent.trim() !== tag)
         if (native.length) {
           const detail = native.map((p) => p.outerHTML).join('')
@@ -1676,6 +1963,18 @@
     function sectionRows(u) {
       if (view === 'module') return [u.rows]
       if (method) return [u.rows.filter((r) => r.method === method)]
+      const fixed = fixedThreads(u)
+      if (fixed.length) {
+        const ranges = intervals(u.rows, (r) =>
+          fixed.some(
+            (c) =>
+              c.index === r.index ||
+              (c.index === undefined && c.anchor.method && c.anchor.method === r.method && r.sign !== ' '),
+          ),
+        )
+        if (ranges.length) return ranges
+        if (fixed.some((c) => c.anchor.side || c.anchor.method)) return []
+      }
       if (u.full) return intervals(u.rows, (r) => r.sign !== ' ' || (term && !changed() && has(r.txt, term)))
       const chunks = []
       for (const r of u.rows) {
@@ -1766,7 +2065,23 @@
         split = !split
         renderPane(true)
       }
-      let html = warning(u)
+      const fixed = fixedThreads(u)
+      let html =
+        warning(u) +
+        fixed
+          .map(
+            (c) =>
+              '<div class="meta"><button class="statlink" data-thread="' +
+              comments.indexOf(c) +
+              '">' +
+              E(c.text) +
+              '</button><p>' +
+              E(c.history.filter((h) => h.actor === 'agent').at(-1)?.text || '') +
+              '</p>' +
+              (reasons[c.match] ? '<small>' + E(reasons[c.match]) + '</small>' : '') +
+              '</div>',
+          )
+          .join('')
       if (u.kind === 'XML') {
         const props = xmlProperties(u.rows)
         if (props.length)
@@ -1881,67 +2196,230 @@
         $('copyText').select()
       }
     }
-    function editNote(line, index) {
+    function historyView(c) {
+      if (!c) return ''
+      const a = c.anchor
+      const lines = (items) => items.map((r) => (r.name ?? r.number) + '  ' + r.text).join('\n')
+      const context = [
+        a.before.length ? 'До\n' + lines(a.before) : '',
+        a.after.length ? 'После\n' + lines(a.after) : '',
+        !a.side ? a.text : '',
+      ]
+        .filter(Boolean)
+        .join('\n')
+      return (
+        '<p class="badge label">' +
+        E(statuses[c.status]) +
+        '</p>' +
+        (reasons[c.match]
+          ? '<p class="warning alert">' +
+            E(reasons[c.match]) +
+            (c.currentNumber ? ' Сейчас строка ' + c.currentNumber : '') +
+            '</p>'
+          : '') +
+        '<details><summary>Исходное место и контекст</summary><p>' +
+        E([a.object, a.path, c.line, a.property, c.origin.branch, c.origin.head].filter(Boolean).join(' · ')) +
+        '</p><pre>' +
+        E(context) +
+        '</pre></details>' +
+        c.history
+          .map(
+            (e) =>
+              '<div class="thread"><small>' +
+              (e.actor === 'agent' ? 'Агент' : 'Рецензент') +
+              ' · ' +
+              E(statuses[e.status]) +
+              ' · ' +
+              E(new Date(e.at).toLocaleString('ru')) +
+              '</small><p>' +
+              E(e.text) +
+              '</p></div>',
+          )
+          .join('')
+      )
+    }
+    function editNote(line, index, property = '', note = null) {
       const u = current,
-        existing = comments.find((c) => c.id === u.id && c.line === line)
+        existing = note || comments.find((c) => atLine(c, u, line, property))
+      const label = existing
+        ? [existing.anchor.object, existing.anchor.path, existing.line, existing.anchor.property]
+            .filter(Boolean)
+            .join(' · ')
+        : [fullName(u), line, property].filter(Boolean).join(' · ')
       modal(
         'Комментарий',
         '<p>' +
-          E(fullName(u)) +
-          '<br>' +
-          E(line) +
-          '</p><textarea id="comment" aria-label="Комментарий"></textarea><p class="muted">' +
+          E(label) +
+          '</p>' +
+          historyView(existing) +
+          '<label>Тип <select id="category">' +
+          Object.entries(kindsOfNote)
+            .map(([v, s]) => '<option value="' + v + '">' + s + '</option>')
+            .join('') +
+          '</select></label>' +
+          '<textarea id="comment" aria-label="Комментарий" placeholder="Что нужно проверить или изменить?"></textarea><p class="muted">' +
           (storage
-            ? 'Отметки и комментарии хранятся только в этом браузере.'
-            : 'Хранилище браузера недоступно. Скопируйте замечания до закрытия страницы.') +
+            ? 'Черновик хранится в браузере. Для агента сохраните JSON через «Вопросы».'
+            : 'Браузер не сохраняет черновики. Перед закрытием выгрузите замечания в JSON.') +
           '</p><div class="row">' +
           btn('save', 'Сохранить', 'primary') +
-          (existing ? btn('remove', 'Удалить') : '') +
+          (existing
+            ? btn('resolve', existing.status === 'accepted' ? 'Открыть снова' : 'Принять замечание') +
+              btn('remove', 'Удалить')
+            : '') +
           '</div>',
       )
+      $('category').value = existing?.category || 'question'
       $('comment').value = existing?.text || ''
       $('comment').focus()
-      function store(text) {
+      function store(status) {
+        const text = $('comment').value.trim(),
+          category = $('category').value
+        if (status && !text) {
+          $('comment').focus()
+          return
+        }
+        if (
+          !status &&
+          existing &&
+          hasResponse(existing) &&
+          !confirm('Удалить замечание и историю ответов из этого списка?')
+        )
+          return
         comments = comments.filter((c) => c !== existing)
-        if (text) comments.push({ id: u.id, line, index: index ?? existing?.index, text })
+        if (status) {
+          const t = existing || newThread(u, line, index, property, category, text)
+          if (existing && (text !== t.text || category !== t.category || status !== t.status)) {
+            Object.assign(t, { text, category, status, updated: Date.now(), revision: uid() })
+            t.history.push({
+              actor: 'reviewer',
+              eventId: uid(),
+              revision: t.revision,
+              status,
+              text,
+              category,
+              at: t.updated,
+            })
+          }
+          comments.push(attach(t))
+        }
         save()
         $('modal').close()
         const pos = panel.scrollTop
-        if (matches(u)) {
+        if (u && matches(u)) {
           draw(false)
           panel.scrollTop = pos
         } else choose(null)
-        if (!storage)
-          modal('Только в этой вкладке', '<p>Браузер не сохранил данные. Скопируйте замечания до закрытия отчёта.</p>')
+        if (!storage) handoff('Браузер не сохранил черновик. Сохраните файл до закрытия.')
       }
-      $('save').onclick = () => {
-        const text = $('comment').value.trim()
-        if (text) store(text)
+      $('save').onclick = () =>
+        store(
+          existing && existing.text === $('comment').value.trim() && existing.category === $('category').value
+            ? existing.status
+            : 'new',
+        )
+      if (existing) {
+        $('resolve').onclick = () => store(existing.status === 'accepted' ? 'new' : 'accepted')
+        $('remove').onclick = () => store(null)
       }
-      if (existing) $('remove').onclick = () => store('')
+    }
+    function openThread(i, inspect) {
+      const note = comments[i],
+        u = units[note.id]
+      if (!u) {
+        editNote(note.line, note.index, note.anchor.property, note)
+        return
+      }
+      scope = u.scope
+      current = u
+      reset()
+      const a = note.anchor
+      if (Number.isInteger(note.index)) {
+        if (u.full) {
+          view = 'module'
+          renderPane()
+        }
+        focusRow(note.index)
+      } else if (a.method && u.methods.has(a.method) && u.full) {
+        method = a.method
+        renderPane()
+      } else if (isMeta(u)) {
+        const card = u.cards.find((c) => c.name === a.object)
+        if (card) $('card-' + card.id).scrollIntoView({ block: 'center' })
+      }
+      if (inspect || note.match === 'changed' || note.match === 'ambiguous')
+        editNote(note.line, note.index, a.property, note)
     }
     function unitLink(u, label = fullName(u), attrs = '') {
       return '<button class="statlink" data-unit="' + u.id + '" ' + attrs + '>' + E(label) + '</button>'
     }
-    function issues() {
+    function issues(fixedOnly = false) {
       const lines = [],
         entries = []
-      for (const u of ordered.filter(flagged)) {
-        const notes = comments.filter((c) => c.id === u.id)
-        if (!notes.length) notes.push({ line: '', text: 'Проверить' })
-        for (const c of notes) {
-          const label = [fullName(u), c.line, c.text].filter(Boolean).join(' · ')
+      comments.forEach((c, i) => {
+        if (fixedOnly && c.status !== 'fixed') return
+        const a = c.anchor
+        const label = [
+          kindsOfNote[c.category],
+          scopes[a.scope === 'selected' ? 0 : 1],
+          a.object,
+          a.path,
+          c.line,
+          a.property,
+          c.text,
+        ]
+          .filter(Boolean)
+          .join(' · ')
+        const answer = c.history.filter((h) => h.actor === 'agent').at(-1)
+        lines.push([statuses[c.status], label, answer?.text].filter(Boolean).join(' · '))
+        entries.push(
+          '<div class="thread"><div class="row"><b>' +
+            E(statuses[c.status]) +
+            '</b>' +
+            (units[c.id] ? '<button class="push" data-go="' + i + '">К изменению ↗</button>' : '') +
+            '</div>' +
+            '<button class="statlink" data-thread="' +
+            i +
+            '">' +
+            E(label) +
+            '</button>' +
+            (reasons[c.match] ? '<small>' + E(reasons[c.match]) + '</small>' : '') +
+            (answer ? '<p><b>Агент</b> · ' + E(answer.text) + '</p>' : '') +
+            '</div>',
+        )
+      })
+      if (!fixedOnly)
+        for (const u of ordered.filter(isFlag)) {
+          const label = fullName(u) + ' · Проверить'
+          entries.push(unitLink(u, label))
           lines.push(label)
-          entries.push(unitLink(u, label, 'data-comment="' + comments.indexOf(c) + '"'))
         }
-      }
       modal(
         'Вопросы и замечания',
-        entries.length
-          ? entries.join('') + '<p>' + btn('copy', 'Скопировать список') + '</p>'
-          : '<p>Отметьте раздел флажком или нажмите «+» у строки, чтобы оставить комментарий.</p>',
+        '<div class="row">' +
+          btn('allNotes', 'Все', fixedOnly ? '' : 'on') +
+          btn(
+            'fixes',
+            'Только исправления · ' + comments.filter((c) => c.status === 'fixed').length,
+            fixedOnly ? 'on' : '',
+          ) +
+          '</div>' +
+          (entries.length
+            ? entries.join('')
+            : '<p>' +
+              (fixedOnly
+                ? 'Нет замечаний со статусом «Исправлено».'
+                : 'Нажмите «+» у строки кода или свойства, чтобы написать замечание.') +
+              '</p>') +
+          '<div class="row">' +
+          btn('handoff', 'Передать замечания агенту', 'primary') +
+          btn('copy', 'Скопировать список') +
+          '</div><small>Принятие замечаний не согласует перенос в хранилище.</small>',
       )
-      if (entries.length) $('copy').onclick = () => copy([title, basis, ...lines].join('\n'), $('copy'))
+      $('copy').onclick = () => copy([title, basis, ...lines].join('\n'), $('copy'))
+      $('allNotes').onclick = () => issues(false)
+      $('fixes').onclick = () => issues(true)
+      $('handoff').onclick = () => handoff()
     }
     function related(symbol) {
       const u = current
@@ -2018,9 +2496,9 @@
         btn('clear', 'Очистить отметки и комментарии')
       modal(title, html)
       $('clear').onclick = () => {
-        if (confirm('Удалить отметки и комментарии этого отчёта?')) {
+        if (confirm('Сбросить локальные отметки и черновики? Переданные файлы и встроенная история сохранятся.')) {
           progress = {}
-          comments = []
+          comments = packet.comments.map(attach)
           save()
           $('modal').close()
           reset()
@@ -2070,13 +2548,16 @@
       const b = e.target.closest('button')
       if (!b) return
       const d = b.dataset
+      if (d.thread !== undefined || d.go !== undefined) {
+        $('modal').close()
+        openThread(Number(d.thread ?? d.go), d.thread !== undefined)
+      }
       if (d.unit !== undefined) {
         const u = units[+d.unit],
-          q = d.search ? $('symbol').value : '',
-          note = comments[+d.comment]
+          q = d.search ? $('symbol').value : ''
         $('modal').close()
         $('side').classList.remove('show')
-        if (d.search || d.comment !== undefined || !visible.includes(u)) {
+        if (d.search || !visible.includes(u)) {
           scope = u.scope
           kind = 'Все'
           onlyRisk = false
@@ -2086,16 +2567,6 @@
           current = u
           filter()
         } else choose(u, !b.closest('#tree'))
-        if (note) {
-          if (Number.isInteger(note.index)) {
-            if (u.full) {
-              view = 'module'
-              renderPane()
-            }
-            focusRow(note.index)
-          }
-          editNote(note.line, note.index)
-        }
       }
       if (d.scope !== undefined) {
         scope = Number(d.scope)
@@ -2109,7 +2580,12 @@
       if (d.ref) related(d.ref)
       if (d.note !== undefined) {
         const row = b.closest('[data-index]')
-        editNote(d.note, row ? Number(row.dataset.index) : undefined)
+        const xmlIndex = b.parentNode.querySelector('[data-row]')?.dataset.row
+        editNote(
+          d.note,
+          row ? Number(row.dataset.index) : xmlIndex !== undefined ? Number(xmlIndex) : undefined,
+          d.property,
+        )
       }
       if (d.row !== undefined) {
         b.closest('details').open = false
@@ -2144,7 +2620,7 @@
     $('classic').onclick = () => classic(current?.cards[0].id)
     $('navbtn').onclick = () => $('side').classList.toggle('show')
     $('info').onclick = info
-    $('issues').onclick = issues
+    $('issues').onclick = () => issues()
     document.addEventListener('keydown', (e) => {
       if (
         inClassic ||

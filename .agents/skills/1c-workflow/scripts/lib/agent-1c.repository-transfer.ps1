@@ -955,9 +955,153 @@ function ConvertTo-RepositoryTransferReviewDetails {
     return $html.ToString()
 }
 
+function ConvertTo-RepositoryReviewPacketJson {
+    param([object]$Packet)
+    # This JSON is data in an HTML script element, including user and agent text.
+    return (ConvertTo-Json -InputObject $Packet -Depth 20 -Compress).Replace('&','\u0026').Replace('<','\u003c').Replace('>','\u003e')
+}
+
+function Get-RepositoryReviewFeedback {
+    param([string]$ReportPath, [string]$ExpectedReviewId, [string]$ExpectedView)
+    $html = Read-Utf8Text -Path $ReportPath
+    $marker = [regex]::Match($html, '(?s)<script id="itl-feedback" type="application/json">(?<data>.*?)</script>')
+    if (-not $marker.Success) { throw 'REVIEW_COMMENTS_UNSUPPORTED: create a new report with the current workflow.' }
+    $packet = $marker.Groups['data'].Value | ConvertFrom-Json
+    $source = $packet.source
+    if ($packet.schema -cne 'itl-review-comments-v1' -or $source.view -cnotin @('total','now') -or $source.fingerprint -cnotmatch '^[a-f0-9]{64}$' -or
+        ($ExpectedReviewId -and $source.reviewId -cne $ExpectedReviewId) -or ($ExpectedView -and $source.view -cne $ExpectedView)) {
+        throw 'REVIEW_COMMENTS_REPORT_MISMATCH: use the report from the current branch review.'
+    }
+    $dir = Split-Path -Parent $ReportPath
+    $suffix = if ($source.view -ceq 'now') { '-now' } else { '' }
+    $commentsPath = Join-Path $dir "review-comments$suffix.json"
+    $repliesPath = Join-Path $dir "review-replies$suffix.json"
+    $exported = Test-Path -LiteralPath $commentsPath -PathType Leaf
+    $answers = @()
+    foreach ($path in @($commentsPath,$repliesPath)) {
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { continue }
+        $file = Read-Utf8Text -Path $path | ConvertFrom-Json
+        $kind = if ($path -eq $commentsPath) { 'itl-review-comments-v1' } else { 'itl-review-replies-v1' }
+        if ($file.schema -cne $kind) { throw "REVIEW_COMMENTS_SCHEMA: save a fresh export next to the correct report. $path" }
+        foreach ($field in @('fingerprint','reviewId','view','branch','head','cfSha256','baseVersion')) {
+            if ([string]$file.source.$field -cne [string]$source.$field) {
+                throw "REVIEW_COMMENTS_MISMATCH: wrong $field. Keep this file with its own report and export again. $path"
+            }
+        }
+        if ($path -eq $commentsPath) { $packet.comments = $file.comments }
+        else { $answers = @($file.answers) }
+    }
+    $ids = @{}
+    if ($packet.comments -isnot [array]) { throw "REVIEW_COMMENTS_INVALID: expected a list in $commentsPath" }
+    foreach ($note in $packet.comments) {
+        if ($note.uid -cnotmatch '^[a-f0-9]{32}$' -or $ids.ContainsKey($note.uid) -or
+            $note.revision -cnotmatch '^[a-f0-9]{32}$' -or $note.category -cnotin @('error','question','suggestion') -or
+            $note.status -cnotin @('new','discussion','fixed','accepted') -or $note.text -isnot [string] -or
+            [string]::IsNullOrWhiteSpace($note.text) -or $note.history -isnot [array] -or
+            $note.anchor.scope -cnotin @('selected','excluded') -or -not $note.anchor.object -or
+            $note.anchor.before -isnot [array] -or $note.anchor.after -isnot [array] -or
+            $note.origin.fingerprint -cnotmatch '^[a-f0-9]{64}$') {
+            throw "REVIEW_COMMENTS_INVALID: export the comments again from the report. $commentsPath"
+        }
+        $ids[$note.uid] = $true
+        foreach ($answer in $answers) {
+            if ($answer.uid -cne $note.uid -or $answer.eventId -in @($note.history | ForEach-Object eventId)) { continue }
+            $note.history = @($note.history) + $answer
+            if ($answer.revision -ceq $note.revision -and $note.status -cne 'accepted') { $note.status = $answer.status }
+        }
+    }
+    return @{
+        packet = $packet; answers = $answers; path = $commentsPath; repliesPath = $repliesPath; exported = $exported
+        html = $html; data = $marker.Groups['data']; reportPath = $ReportPath
+    }
+}
+
+function Get-RepositoryReviewComments {
+    param([object]$Previous, [string]$View)
+    if (-not $Previous -or $Previous.stage -in @('completed','cancelled','committed','master-updated')) { return }
+    $path = Get-RepositoryTransferValue -Record $Previous -Name ($View + 'ReviewPath')
+    if (-not $path -or ($View -eq 'now' -and $path -eq $Previous.totalReviewPath)) { return }
+    try {
+        $feedback = Get-RepositoryReviewFeedback -ReportPath $path -ExpectedReviewId $Previous.reviewId -ExpectedView $View
+        return $feedback.packet.comments
+    } catch {
+        # An unreadable sidecar cannot change the approved scope or prevent preparing a comparison.
+        Write-Host "ITL review history unavailable ($path): $($_.Exception.Message)"
+    }
+}
+
+function Invoke-RepositoryReviewFeedback {
+    param([string]$ReportPath, [string]$Token, [string]$Reply, [string]$Status)
+    $targets = @()
+    $head = ''
+    if ($ReportPath) {
+        $targets += @{ ReportPath = (Get-Item -LiteralPath $ReportPath -ErrorAction Stop).FullName }
+    } else {
+        $state = Read-DevBranchState
+        Assert-DevelopmentBranchWorktreeContext -State $state -Operation 'repository-review'
+        $record = Get-RepositoryTransferRecord -State $state
+        if (-not (Get-RepositoryTransferValue -Record $record -Name 'totalReviewPath')) { throw 'REVIEW_COMMENTS_NOT_FOUND: open the current HTML review or specify -ReportPath.' }
+        $head = Get-CurrentCommit
+        foreach ($view in @('total','now')) {
+            $path = Get-RepositoryTransferValue -Record $record -Name ($view + 'ReviewPath')
+            if (-not $path -or ($view -eq 'now' -and $path -eq $record.totalReviewPath)) { continue }
+            $targets += @{ ReportPath = $path; ExpectedReviewId = $record.reviewId; ExpectedView = $view }
+        }
+    }
+    if (-not $Token) { return Invoke-RepositoryReviewExchange -Targets $targets -Head $head }
+    # Serialize only replies for this review. A competing writer must reread the
+    # current revision. Never acquire a transfer operation or modify its record.
+    $lockPath = Join-Path (Split-Path -Parent $targets[0].ReportPath) '.review-replies.lock'
+    try {
+        $writer = [IO.FileStream]::new($lockPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None, 1, [IO.FileOptions]::DeleteOnClose)
+    } catch [IO.IOException] {
+        throw 'REVIEW_COMMENTS_BUSY: another reply is being saved. Reread comments before replying.'
+    }
+    try {
+        return Invoke-RepositoryReviewExchange -Targets $targets -Head $head -Token $Token -Reply $Reply -Status $Status
+    } finally { $writer.Dispose() }
+}
+
+function Invoke-RepositoryReviewExchange {
+    param([object[]]$Targets, [string]$Head, [string]$Token, [string]$Reply, [string]$Status)
+    $reports = [Collections.Generic.List[object]]::new()
+    foreach ($target in $targets) {
+        $feedback = Get-RepositoryReviewFeedback @target
+        $packet = $feedback.packet
+        $items = [Collections.Generic.List[object]]::new()
+        foreach ($note in $packet.comments) {
+            # Bind a reply to the exact exported thread and revision that the agent inspected.
+            $digest = Get-DotEnvPolicyTextHash -Text ((ConvertTo-RepositoryReviewPacketJson $packet.source) + (ConvertTo-RepositoryReviewPacketJson $note))
+            if ($Token -and $digest -cne $Token) { continue }
+            if ($Token) {
+                $answer = [ordered]@{
+                    uid = $note.uid; revision = $note.revision; eventId = [guid]::NewGuid().ToString('N')
+                    actor = 'agent'; text = $Reply; status = $Status; head = $head
+                    at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+                }
+                $note.history = @($note.history) + $answer
+                $note.status = $Status
+                $response = @{ schema = 'itl-review-replies-v1'; source = $packet.source; answers = @($feedback.answers) + $answer }
+                Write-Utf8TextAtomic -Path $feedback.repliesPath -Value (ConvertTo-RepositoryReviewPacketJson $response)
+                $output = [IO.Path]::ChangeExtension(($feedback.reportPath -replace '\.answers\.html$', '.html'), 'answers.html')
+                $html = $feedback.html.Remove($feedback.data.Index, $feedback.data.Length).Insert($feedback.data.Index, (ConvertTo-RepositoryReviewPacketJson $packet))
+                Write-Utf8TextAtomic -Path $output -Value $html
+                return [pscustomobject]@{ report = $output; comment = $note.uid; status = $Status }
+            }
+            $items.Add([pscustomobject]@{ token = $digest; comment = $note })
+        }
+        $reports.Add([pscustomobject]@{
+            source = $packet.source; currentHead = $head; report = $feedback.reportPath
+            commentsFile = $feedback.path; exported = $feedback.exported; items = $items.ToArray()
+        })
+    }
+    if ($Token) { throw 'REVIEW_COMMENTS_STALE: reread the current comments and use the token of the intended revision.' }
+    return [pscustomobject]@{ reports = $reports.ToArray() }
+}
+
 function Write-RepositoryTransferReviewHtml {
     param([object]$Report, [object]$Partition, [string]$Title, [string]$Basis, [string]$TextPath,
-        [hashtable]$Modules = @{}, [object[]]$Supplemental = @())
+        [hashtable]$Modules = @{}, [object[]]$Supplemental = @(), [hashtable]$Binding = @{}, [object]$Previous, [string]$View = 'total')
     $path = [IO.Path]::ChangeExtension($TextPath, '.html')
     $htmlTitle = [Net.WebUtility]::HtmlEncode($Title)
     $htmlBasis = [Net.WebUtility]::HtmlEncode($Basis)
@@ -1145,7 +1289,14 @@ for (const link of document.querySelectorAll('.source-jump')) link.addEventListe
     try {
         $template = Read-Utf8Text -Path (Join-Path $PSScriptRoot '../../assets/repository-review.html')
         $identity = Get-DotEnvPolicyTextHash -Text ("$Title`n$Basis`n" + $content.ToString())
-        $viewer = $template.Replace('__REVIEW_ID__', $identity)
+        $source = [ordered]@{
+            view = $View; reviewId = [string]$Binding['reviewId']; branch = [string]$Binding['branch']
+            head = [string]$Binding['head']; baseVersion = [string]$Binding['baseVersion']
+            cfSha256 = [string]$Binding['cfSha256']; fingerprint = $identity
+        }
+        $packet = @{ schema = 'itl-review-comments-v1'; source = $source; comments = @(Get-RepositoryReviewComments -Previous $Previous -View $View) }
+        $data = ConvertTo-RepositoryReviewPacketJson $packet
+        $viewer = '<script id="itl-feedback" type="application/json">' + $data + '</script>' + $template.Replace('__REVIEW_ID__', $identity)
     } catch {
         Write-Host "ITL repository transfer viewer: $($_.Exception.Message)"
     }
@@ -1568,12 +1719,13 @@ function New-RepositoryTransferReviewRecord {
     $nowReportPath = if ($null -ne $applied) { Write-RepositoryTransferScopedComparison -Report $now -Partition $nowPartition } else { $totalReportPath }
     $totalReviewPath = ''
     $nowReviewPath = ''
+    $binding = @{ reviewId = $Review.reviewId; branch = $State.devBranch; head = $result.head; baseVersion = $Latest; cfSha256 = $result.sha256 }
     try {
         $totalModules = Get-RepositoryReviewModules -Scope $scope -Base ([string](Get-RepositoryTransferValue -Record $scope -Name 'baseCommit' -Default '')) -Head $result.head -ExcludeOwners @($supplemental | ForEach-Object name)
-        $totalReviewPath = Write-RepositoryTransferReviewHtml -Report $total -Partition $partition -Title 'Итог относительно хранилища' -Basis "Версия хранилища $latest и CF ветки" -TextPath $totalReportPath -Modules $totalModules -Supplemental $supplemental
+        $totalReviewPath = Write-RepositoryTransferReviewHtml -Report $total -Partition $partition -Title 'Итог относительно хранилища' -Basis "Версия хранилища $latest и CF ветки" -TextPath $totalReportPath -Modules $totalModules -Supplemental $supplemental -Binding $binding -Previous $Existing
         $nowReviewPath = if ($null -ne $applied) {
             $nowModules = Get-RepositoryReviewModules -Scope $scope -Base ([string](Get-RepositoryTransferValue -Record $applied -Name 'head' -Default '')) -Head $result.head
-            Write-RepositoryTransferReviewHtml -Report $now -Partition $nowPartition -Title 'Изменения в подключённой ИБ' -Basis 'Текущая конфигурация подключённой ИБ и CF ветки' -TextPath $nowReportPath -Modules $nowModules
+            Write-RepositoryTransferReviewHtml -Report $now -Partition $nowPartition -Title 'Изменения в подключённой ИБ' -Basis 'Текущая конфигурация подключённой ИБ и CF ветки' -TextPath $nowReportPath -Modules $nowModules -Binding $binding -Previous $Existing -View now
         } else { $totalReviewPath }
     } catch {
         Write-Host "ITL repository transfer HTML report: $($_.Exception.Message)"
