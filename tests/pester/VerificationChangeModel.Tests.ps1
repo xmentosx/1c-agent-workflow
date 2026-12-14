@@ -509,6 +509,67 @@ Describe 'Change mode recovery and reuse boundaries' {
         }
     }
 
+    It 'rechecks an accepted <ProofKind> change and classifies the next edit without a Vanessa runner' -ForEach @(
+        @{ProofKind='loaded-target'}
+        @{ProofKind='runtime-observation'}
+    ) {
+        $root=Join-Path $TestDrive "План без Vanessa $ProofKind"; New-ChangeFixture $root -WithoutCatalog
+        Enter-ChangeFixture $root {
+            $state=$script:ChangeTestState
+            $state.PSObject.Properties.Remove('vanessaServiceInfoBaseGeneration')
+            Write-Utf8TextAtomic -Path (Join-Path $root 'src/cf/current.bsl') -Value 'First edit'
+            $state.lastConfigDesignerFingerprint=(Get-ConfigSourceFingerprint -ExportPath 'src/cf').fingerprint
+            $file=Write-CurrentPlan -Finish
+            $plan=Read-Utf8Text -Path (Join-Path $root $file)|ConvertFrom-Json
+            $plan.checks[0].admissibleProof=@($ProofKind)
+            Write-Utf8TextAtomic -Path (Join-Path $root $file) -Value ($plan|ConvertTo-Json -Depth 10)
+            Start-VerificationChange -EvidencePath $file | Out-Null
+            if ($ProofKind -eq 'runtime-observation') { Set-CurrentObservation first }
+            Set-CurrentEventEvidence
+            (Complete-VerificationChange).taskAccepted | Should -BeTrue
+            $accepted=Read-VerificationChange
+            $accepted.targetIdentity | Should -BeNullOrEmpty
+            $accepted.unboundTargetIdentity | Should -Match '^[a-f0-9]{64}$'
+            $catalog=Read-YAxUnitSuiteCatalog -ModuleFiles @()
+            $again=Get-YAxUnitProductionApplicability -Catalog $catalog -State $state -ReadOnly
+            $again.classificationComplete | Should -BeTrue
+            (Get-VerificationChangeAssessment -State $state -Fingerprint (Get-VerificationFingerprint)).passed | Should -BeTrue
+            Write-Utf8TextAtomic -Path (Join-Path $root 'src/cf/other.bsl') -Value 'Second edit'
+            $next=Get-YAxUnitProductionApplicability -Catalog $catalog -State $state -ReadOnly
+            $next.classificationComplete | Should -BeFalse
+            ($next.issues -join ' ') | Should -Match 'other\.bsl'
+            ($next.issues -join ' ') | Should -Not -Match 'current\.bsl'
+            Start-VerificationChange -EvidencePath (Write-CurrentPlan -Id second -Path 'src/cf/other.bsl' -Finish) | Out-Null
+            $inventory=Get-YAxUnitProductionApplicability -Catalog $catalog -State $state -OneOffObligations @(Get-VerificationOneOffObligations)
+            $inventory.classificationComplete | Should -BeTrue
+            $state.toolingInfoBaseGeneration='different'
+            $foreign=Get-YAxUnitProductionApplicability -Catalog $catalog -State $state -ReadOnly
+            ($foreign.issues -join ' ') | Should -Match 'current\.bsl'
+            $state.toolingInfoBaseGeneration=''
+            { Get-YAxUnitProductionApplicability -Catalog $catalog -State $state -ReadOnly } | Should -Throw '*VERIFICATION_RETAINED_TARGET_UNVERIFIED*toolingInfoBaseGeneration*'
+            $state.toolingInfoBaseGeneration | Should -BeNullOrEmpty
+            $state.PSObject.Properties['vanessaServiceInfoBaseGeneration'] | Should -BeNullOrEmpty
+        }
+    }
+
+    It 'does not project a bound accepted change onto a lost or replaced Vanessa runner' {
+        $root=Join-Path $TestDrive 'Принято с Vanessa'; New-ChangeFixture $root -WithoutCatalog
+        Enter-ChangeFixture $root {
+            $state=$script:ChangeTestState
+            Write-Utf8TextAtomic -Path (Join-Path $root 'src/cf/current.bsl') -Value 'Accepted on a specific target'
+            $state.lastConfigDesignerFingerprint=(Get-ConfigSourceFingerprint -ExportPath 'src/cf').fingerprint
+            Start-VerificationChange -EvidencePath (Write-CurrentPlan -Finish) | Out-Null
+            Set-CurrentObservation first; Set-CurrentEventEvidence
+            (Complete-VerificationChange).taskAccepted | Should -BeTrue
+            $catalog=Read-YAxUnitSuiteCatalog -ModuleFiles @()
+            $state.vanessaServiceInfoBaseGeneration='different'
+            $different=Get-YAxUnitProductionApplicability -Catalog $catalog -State $state -ReadOnly
+            ($different.issues -join ' ') | Should -Match 'current\.bsl'
+            $state.vanessaServiceInfoBaseGeneration=''
+            { Get-YAxUnitProductionApplicability -Catalog $catalog -State $state -ReadOnly } | Should -Throw '*VERIFICATION_RETAINED_TARGET_UNVERIFIED*vanessaServiceInfoBaseGeneration*'
+        }
+    }
+
     It 'drafts covering retained checks for review and refuses an unreviewed draft' {
         $root=Join-Path $TestDrive 'Черновик плана с пробелами'; New-ChangeFixture $root -Retained
         Enter-ChangeFixture $root {
