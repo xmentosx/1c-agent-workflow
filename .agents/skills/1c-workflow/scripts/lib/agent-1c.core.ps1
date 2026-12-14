@@ -703,6 +703,10 @@ function Set-RunFailureContextFromMessage {
         Set-RunFailureContext -Category "infobase-readiness" -RequiredAction "update-dev-branch-base"
         return
     }
+    if ($Message -match '^ITL_AUTO_UPDATE_SECURITY_DENIED:') {
+        Set-RunFailureContext -Category "infobase-readiness" -RequiredAction "configure-dev-branch-unsafe-action-protection"
+        return
+    }
     if ($Message -match '^(?i:ITL_ENTERPRISE_AUTO_UPDATE_FAILED)\b') {
         $recovery = if ($RequestedAction -like "*auxiliary-contour*") {
             "fix-update-handler-then-run-update-auxiliary-contour"

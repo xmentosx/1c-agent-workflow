@@ -3320,6 +3320,66 @@ function Get-DevBranchAutoUpdateTimeoutSeconds {
     return $value
 }
 
+function New-AutoUpdateSecurityWatch {
+    param([object]$State, [string]$EpfPath, [string]$ResultPath)
+
+    # Only an unconfirmed hidden branch launch can leave this question
+    # unattended. Do not monitor interactive users or server logs.
+    if ($State.infoBaseKind -ne 'file' -or
+        (Get-StateValue $State 'unsafeActionProtectionResolution' '') -ne 'skip' -or
+        (Get-StateValue $State 'unsafeActionProtectionConfirmed' $false) -or
+        (Get-OneCWindowMode) -ne 'hidden') { return }
+    try {
+        $directory = Get-DevBranchEventLogDirectory -State $State
+        $header = Get-Item -LiteralPath (Join-Path $directory '1Cv8.lgf') -ErrorAction Stop
+        if ($header.Length -gt 1MB) { return }
+        $tail = Get-ChildItem -LiteralPath $directory -Filter '*.lgp' -File -ErrorAction Stop |
+            Sort-Object Name | Select-Object -Last 1
+        if (-not $tail) { return }
+        [pscustomobject]@{
+            state = $State; epf = $EpfPath; result = $ResultPath; header = $header
+            tail = $tail; nextPoll = 2; observed = ''; denied = $false
+        }
+    } catch { return }
+}
+
+function Test-AutoUpdateSecurityDenial {
+    param([object]$Watch, [object]$Probe)
+    # This optional diagnostic never supplies success proof. Use only a
+    # complete, newly appended event for the launched EPF in this file IB.
+    try {
+        if ($Probe.launcherExited -or $Probe.elapsedSeconds -lt $Watch.nextPoll -or
+            $Probe.elapsedSeconds -gt 120 -or -not $Probe.processStartTimeUtc) { return $false }
+        $Watch.nextPoll = $Probe.elapsedSeconds + 2
+        if (Test-Path -LiteralPath $Watch.result) { return $false }
+        $start = [DateTimeOffset]::Parse($Probe.processStartTimeUtc).LocalDateTime
+        $start = $start.AddTicks(-($start.Ticks % [TimeSpan]::TicksPerSecond))
+        $header = Get-Item -LiteralPath $Watch.header.FullName -ErrorAction Stop
+        if ($header.Length -gt 1MB -or $header.CreationTimeUtc -ne $Watch.header.CreationTimeUtc) { return $false }
+        $tail = Get-ChildItem -LiteralPath $header.DirectoryName -Filter '*.lgp' -File -ErrorAction Stop |
+            Sort-Object Name | Select-Object -Last 1
+        if (-not $tail -or $tail.Name -lt $Watch.tail.Name) { return $false }
+        $offset = 0L
+        if ($tail.Name -eq $Watch.tail.Name) {
+            if ($tail.CreationTimeUtc -ne $Watch.tail.CreationTimeUtc) { return $false }
+            $offset = $Watch.tail.Length
+        } elseif ($tail.CreationTime -lt $start) { return $false }
+        $stamp = "$($tail.Name)/$($tail.Length)/$($header.Length)"
+        if ($tail.Length -le $offset -or $tail.Length - $offset -gt 128KB -or $Watch.observed -eq $stamp) { return $false }
+        $selection = [pscustomobject]@{path=$tail.FullName;startOffset=$offset;endOffset=$tail.Length}
+        $errors = @(Read-OneCEventLogDirectCore -State $Watch.state -Levels @('Error') -SegmentSelections @($selection) -StartTime $start -EndTime (Get-Date))
+        $Watch.observed = $stamp
+        foreach ($event in $errors) {
+            if ($event.event -ceq '_$Session$_.ExternalDataProcessorConnectError' -and
+                $event.comment.StartsWith('Предупреждение безопасности') -and
+                $event.comment.Contains('"' + $Watch.epf + '"') -and
+                $event.comment.Contains('Разрешить открывать данный файл?') -and
+                -not (Test-Path -LiteralPath $Watch.result)) { return $true }
+        }
+    } catch { return $false }
+    return $false
+}
+
 function Invoke-DevBranchEnterpriseAutoUpdate {
     param(
         [object]$State,
@@ -3341,6 +3401,19 @@ function Invoke-DevBranchEnterpriseAutoUpdate {
     if ($ApplicationTitle) { $runParams["applicationTitle"] = $ApplicationTitle }
     Write-Utf8TextAtomic -Path $paramsPath -Value (($runParams | ConvertTo-Json -Compress) + [Environment]::NewLine)
     $script:LastEnterpriseAutoUpdateResultPath = $resultPath
+    $autoUpdateWatch = New-AutoUpdateSecurityWatch -State $State -EpfPath $epfPath -ResultPath $resultPath
+    $autoUpdateProbeOptions = @{}
+    if ($autoUpdateWatch) {
+        $autoUpdateProbeOptions.CompletionGraceSeconds = 0
+        $autoUpdateProbeOptions.CompletionProbe = {
+            param($sample)
+            if (Test-AutoUpdateSecurityDenial -Watch $autoUpdateWatch -Probe $sample) {
+                $autoUpdateWatch.denied = $true
+                throw 'ITL_AUTO_UPDATE_SECURITY_DENIED'
+            }
+            return $true
+        }
+    }
     Write-Host "Running development branch Enterprise auto-update: $epfPath"
     Write-Host "Development branch Enterprise auto-update timeout: $timeoutSeconds seconds"
     $nativeError = $null
@@ -3352,11 +3425,16 @@ function Invoke-DevBranchEnterpriseAutoUpdate {
             -Password $Password `
             -EnterpriseArgs @("/Execute", $epfPath, "/C$paramsPath") `
             -RequireOwnedProcessRelease `
-            -TimeoutSeconds $timeoutSeconds | Out-Null
+            -TimeoutSeconds $timeoutSeconds @autoUpdateProbeOptions | Out-Null
     } catch {
         $nativeError = $_.Exception.Message
     }
 
+    if ($autoUpdateWatch -and $autoUpdateWatch.denied -and
+        $nativeError -match '^ENTERPRISE_COMPLETION_PROBE_FAILED .*ITL_AUTO_UPDATE_SECURITY_DENIED.*terminationConfirmed=True' -and
+        -not (Test-Path -LiteralPath $resultPath)) {
+        throw "ITL_AUTO_UPDATE_SECURITY_DENIED: 1C blocked the auto-update EPF in the copied branch. Use configure-dev-branch-unsafe-action-protection there with the developer, then repeat the original operation. log='$script:LastLogPath'"
+    }
     $proof = $null
     try {
         if (-not (Test-Path -LiteralPath $resultPath -PathType Leaf)) {

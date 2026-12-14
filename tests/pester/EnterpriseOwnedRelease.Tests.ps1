@@ -61,6 +61,53 @@
 }
 
 Describe 'Enterprise normalization requires its owned native processes to finish' {
+    It 'recognizes only fresh complete security denials of this EPF in the unconfirmed hidden branch' {
+        & {
+            $root = Join-Path $TestDrive 'Автономная база'
+            $dir = Join-Path $root '1Cv8Log'
+            [void][IO.Directory]::CreateDirectory($dir)
+            . $EnterpriseReleaseHelper -ProjectRoot $root -Action help *> $null
+            function Get-OneCWindowMode { 'hidden' }
+            $ib = [pscustomobject]@{infoBaseKind='file';devBranchInfoBasePath=$root;unsafeActionProtectionResolution='skip';unsafeActionProtectionConfirmed=$false}
+            $epf = Join-Path $root 'Обработка обновления.epf'
+            $proofPath = Join-Path $root 'result.json'
+            $lgp = Join-Path $dir '20261207000000.lgp'
+            $lgf = Join-Path $dir '1Cv8.lgf'
+            $utf8 = [Text.UTF8Encoding]::new($false)
+            [IO.File]::WriteAllText($lgf, '1CV8LOG(ver 2.0)' + [Environment]::NewLine + '{4,"_$Session$_.ExternalDataProcessorConnectError",4}', $utf8)
+            $now = Get-Date
+            $record = '{' + $now.ToString('yyyyMMddHHmmss') + ',N,{0,0},1,1,2,1,4,E,"Предупреждение безопасности. Открывается ""' + $epf + '"". Разрешить открывать данный файл?",0,{"U"},"",0,0,0,1,0,{0}}'
+            [IO.File]::WriteAllText($lgp, '1CV8LOG(ver 2.0)' + [Environment]::NewLine + $record, $utf8)
+            $watch = New-AutoUpdateSecurityWatch $ib $epf $proofPath
+            $sample = [pscustomobject]@{launcherExited=$false;elapsedSeconds=2;processStartTimeUtc=$now.AddSeconds(-1).ToUniversalTime().ToString('o')}
+            (Test-AutoUpdateSecurityDenial $watch $sample) | Should -BeFalse
+            foreach($other in @($record.Replace($epf,$epf+'.other'),$record.Replace('1,4,E','1,5,E'),$record.Replace('Предупреждение безопасности','Другая ошибка'),$record.Replace($now.ToString('yyyyMMddHHmmss'),'20200101000000'))){
+                [IO.File]::AppendAllText($lgp, ',' + $other, $utf8)
+                $sample.elapsedSeconds+=2
+                (Test-AutoUpdateSecurityDenial $watch $sample) | Should -BeFalse
+            }
+            [IO.File]::AppendAllText($lgp, ',' + $record.Substring(0,$record.Length-1), $utf8)
+            $sample.elapsedSeconds+=2
+            (Test-AutoUpdateSecurityDenial $watch $sample) | Should -BeFalse
+            [IO.File]::AppendAllText($lgp, '}', $utf8)
+            $sample.elapsedSeconds+=2
+            (Test-AutoUpdateSecurityDenial $watch $sample) | Should -BeTrue
+            $sample.elapsedSeconds+=2
+            [IO.File]::WriteAllText($proofPath, '{}', $utf8)
+            [IO.File]::AppendAllText($lgp, ',' + $record, $utf8)
+            (Test-AutoUpdateSecurityDenial $watch $sample) | Should -BeFalse
+            $ib.unsafeActionProtectionConfirmed=$true
+            New-AutoUpdateSecurityWatch $ib $epf $proofPath | Should -BeNullOrEmpty
+            $ib.unsafeActionProtectionConfirmed=$false
+            $ib.infoBaseKind='server'
+            New-AutoUpdateSecurityWatch $ib $epf $proofPath | Should -BeNullOrEmpty
+            $ib.infoBaseKind='file'
+            function Get-OneCWindowMode { 'visible' }
+            New-AutoUpdateSecurityWatch $ib $epf $proofPath | Should -BeNullOrEmpty
+            Set-RunFailureContextFromMessage -Message 'ITL_AUTO_UPDATE_SECURITY_DENIED: fixture' -RequestedAction 'new-dev-branch'
+            $script:RunRequiredAction | Should -BeExactly 'configure-dev-branch-unsafe-action-protection'
+        }
+    }
     It 'completes with an unrelated client still present and preserves the application probe' {
         $result = Invoke-EnterpriseReleaseFixture -ApplicationProbe -GraceSeconds 0
         $result.error | Should -Be ''

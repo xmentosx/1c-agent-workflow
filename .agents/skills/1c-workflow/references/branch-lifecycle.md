@@ -55,6 +55,8 @@ Run `fork-dev-branch` from the active ready `itldev/*` worktree when one line of
 
 Source `1Cv8Log`, its signature boundary, branch state, and referenced verification/Vanessa reports and logs are copied into immutable target `.agent-1c/fork-history/<fork-id>/`. The target event log remains separate; the inherited signatures form its baseline so pre-fork errors are historical rather than new. `fresh passed` is inherited only when the source proof was fresh and the canonical verification fingerprint, dependency/platform environment fingerprint, and restored base snapshot identity all match. Otherwise evidence is still retained and linked, but verification is marked `stale`. New verification-scope edits naturally make inherited proof stale. Repeat the same fork command after interruption; a completed identical fork is idempotent, while a mismatched existing branch or snapshot fails closed.
 
+For a hidden file-branch launch with skipped protection setup, `ITL_AUTO_UPDATE_SECURITY_DENIED` means the branch event log recorded a new security refusal for the launched auto-update EPF. Keep the failed state, follow the confirmation route below, then repeat the original operation. A missing or unreadable event never confirms readiness.
+
 If branch creation used `DEV_BRANCH_UNSAFE_ACTION_PROTECTION_SETUP=skip` before protection was actually disabled, recover from the branch worktree through the monitored `configure-dev-branch-unsafe-action-protection` helper action. It reopens the normal visible Designer confirmation flow and can record an empty-password local user through `-InfoBaseUser`; do not recreate the branch or mark protection confirmed without the developer's explicit UI action and confirmation.
 
 ## SYNC_DEV_BRANCHES
