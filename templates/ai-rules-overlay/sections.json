@@ -249,10 +249,10 @@
       "path": "content/agents/analytic.md",
       "requirementId": "ITL-R65",
       "disposition": "resolved",
-      "reason": "R65 intake, r66 correction: Preserve role boundaries, risk approval, diagnostic checkpoints, parent scope, explicit reviewer model and cold input. Check ManagedIntake, ClientModelTiers and WorkflowHardening.",
+      "reason": "R65 intake, r66 correction: Preserve role boundaries, risk approval, diagnostic checkpoints, parent scope, explicit reviewer model and cold input. Check ManagedIntake, ClientModelTiers and WorkflowHardening. R67. Describe assigned analysis without triggering a second investigation by role name.",
       "upstreamSha256": "d2b5da71baea85a951117a6941b1bec670bde24c5cbe44eeda4575a5e043a707",
       "baselineSha256": "0d042708db03fbc057c30c7d3ba7058e3b8dc79aacfcd313cb26dea2070ace4d",
-      "resultSha256": "7f0a6e04d70f39c94d2898631180b47045431015c533f731291fb41c4ed643bf"
+      "resultSha256": "518d1bc11a73fc0110e7afca4f97ec667ad970d6eb16712bc122c73a141cb9be"
     },
     {
       "path": "content/agents/arch-reviewer.md",
@@ -284,29 +284,29 @@
     {
       "path": "content/agents/cold-reader.md",
       "requirementId": "ITL-R65",
-      "disposition": "take-upstream",
-      "reason": "R65 intake, r66 correction: Preserve role boundaries, risk approval, diagnostic checkpoints, parent scope, explicit reviewer model and cold input. Check ManagedIntake, ClientModelTiers and WorkflowHardening.",
+      "disposition": "resolved",
+      "reason": "R65 intake, r66 correction: Preserve role boundaries, risk approval, diagnostic checkpoints, parent scope, explicit reviewer model and cold input. Check ManagedIntake, ClientModelTiers and WorkflowHardening. R67. Keep the reviewer model and authorization gate visible at selection, and restrict input to diff and paths.",
       "upstreamSha256": "b73e55a856fe38baa46796bdb9b67c3af3d863aa47aebffb32b61d23d7350064",
       "baselineSha256": "<absent>",
-      "resultSha256": "b73e55a856fe38baa46796bdb9b67c3af3d863aa47aebffb32b61d23d7350064"
+      "resultSha256": "0916263612a19e772c17e854016ac1bf05003240e8ccf997c50ec1a7ddd79496"
     },
     {
       "path": "content/agents/developer.md",
       "requirementId": "ITL-AI-RULES-R42",
       "disposition": "resolved",
-      "reason": "Resolve ITL-CODECHECKER-LATENCY-001 for r31 by restoring standalone syntax evidence and routing logic/performance to check_1c_logic with check_1c_code fallback. r35 adds ITL-AI-REVIEW-EVIDENCE-001 while preserving the existing contract. R42: carry-forward against published r41; retain managed ITL ownership and on-demand routing. R46: preserve the exact prepared r45/r44 owner behavior against the new upstream baseline. R65 intake, r66 correction: Preserve role boundaries, risk approval, diagnostic checkpoints, parent scope, explicit reviewer model and cold input. Check ManagedIntake, ClientModelTiers and WorkflowHardening.",
+      "reason": "Resolve ITL-CODECHECKER-LATENCY-001 for r31 by restoring standalone syntax evidence and routing logic/performance to check_1c_logic with check_1c_code fallback. r35 adds ITL-AI-REVIEW-EVIDENCE-001 while preserving the existing contract. R42: carry-forward against published r41; retain managed ITL ownership and on-demand routing. R46: preserve the exact prepared r45/r44 owner behavior against the new upstream baseline. R65 intake, r66 correction: Preserve role boundaries, risk approval, diagnostic checkpoints, parent scope, explicit reviewer model and cold input. Check ManagedIntake, ClientModelTiers and WorkflowHardening. R67. Keep trivial edits direct and the whole form with one authorized author under the metadata skill.",
       "upstreamSha256": "9f149529484c2e9af834eecc3663575442a5e550f9c3371eaa706bd4edf99442",
       "baselineSha256": "febbeb1537b6d822dedcd7d7a2dc419cd5c567add62488246c102127af6a0beb",
-      "resultSha256": "60c56cbde6d6d543c69ec1a03ed4b9464fb660df13b630f576ec54c6725480f6"
+      "resultSha256": "7f84e420eb584baca0e7622cf76c67b833e772a73510cf9ede4a55fba70e6908"
     },
     {
       "path": "content/agents/doc-writer.md",
       "requirementId": "ITL-R65",
-      "disposition": "take-upstream",
-      "reason": "R65 intake, r66 correction: Preserve role boundaries, risk approval, diagnostic checkpoints, parent scope, explicit reviewer model and cold input. Check ManagedIntake, ClientModelTiers and WorkflowHardening.",
+      "disposition": "resolved",
+      "reason": "R65 intake, r66 correction: Preserve role boundaries, risk approval, diagnostic checkpoints, parent scope, explicit reviewer model and cold input. Check ManagedIntake, ClientModelTiers and WorkflowHardening. R67. Defer optional delegation to the catalog and retain the developer boundary for inline comments.",
       "upstreamSha256": "34f66b5f7f760b71ee533c7863fc404176068057eba52856f90121345a0932f3",
       "baselineSha256": "9dcb4885e014cbbac5baf64e27ff31287d237044712ea3d904c2198de6fd2aa9",
-      "resultSha256": "34f66b5f7f760b71ee533c7863fc404176068057eba52856f90121345a0932f3"
+      "resultSha256": "deefa72e849ee0dad29e67f054eae234f951a11f434e4dc454ed096b6d51197b"
     },
     {
       "path": "content/agents/error-fixer.md",
@@ -321,19 +321,19 @@
       "path": "content/agents/explorer.md",
       "requirementId": "ITL-R65",
       "disposition": "resolved",
-      "reason": "R65 intake, r66 correction: Preserve role boundaries, risk approval, diagnostic checkpoints, parent scope, explicit reviewer model and cold input. Check ManagedIntake, ClientModelTiers and WorkflowHardening.",
+      "reason": "R65 intake, r66 correction: Preserve role boundaries, risk approval, diagnostic checkpoints, parent scope, explicit reviewer model and cold input. Check ManagedIntake, ClientModelTiers and WorkflowHardening. R67. Preserve the exclusive read-only discovery agent and remove an unconditional launch hint.",
       "upstreamSha256": "e57546a15c40252f13cf4d459b0de086953c5ba026a74ac21e9fd91366dcee47",
       "baselineSha256": "94bfd9262f8c397e11f5fa969449eec95cad924ac0a1e7f3399da62845bb8b5d",
-      "resultSha256": "77028d0eae79ce72f5e2da19b2d5711be62453ad47ff3dd79f659e9a5348a0f3"
+      "resultSha256": "0f3c95a14ff8305b447acc7361716df68d68e0ceed61412ec2160dd159ff8db9"
     },
     {
       "path": "content/agents/metadata-manager.md",
       "requirementId": "ITL-R65",
       "disposition": "resolved",
-      "reason": "R65 intake, r66 correction: Preserve role boundaries, risk approval, diagnostic checkpoints, parent scope, explicit reviewer model and cold input. Check ManagedIntake, ClientModelTiers and WorkflowHardening.",
+      "reason": "R65 intake, r66 correction: Preserve role boundaries, risk approval, diagnostic checkpoints, parent scope, explicit reviewer model and cold input. Check ManagedIntake, ClientModelTiers and WorkflowHardening. R67. Let the catalog assess benefit rather than impose a second object threshold.",
       "upstreamSha256": "121193467836b8d8734c2d822ba80ab75ab9eca1d2262187054f47ef2ef177ef",
       "baselineSha256": "a787cf2301b57cbd0327839c71fb08ffb089327c611f09990a19ef63de9315c5",
-      "resultSha256": "a7e102ce4cee7b70f3c9314f07fef04e1908ccfcff8b42997ec3b5d8d1a2d76c"
+      "resultSha256": "729f5def9fcb9388aa5aefeb77630086cfd450f80ef6cc5a284aca53fef2ae9f"
     },
     {
       "path": "content/agents/performance-optimizer.md",
@@ -348,10 +348,10 @@
       "path": "content/agents/planner.md",
       "requirementId": "ITL-REVIEW-CRITERIA-001",
       "disposition": "resolved",
-      "reason": "R52 ITL-REVIEW-CRITERIA-001: make the change-review contract effective without the reviewer subagent; review scope comes from the project (ITL get-review-scope), else a user-named base, else CONFUSION. The minimal/extend line points to the Plan check. R65 intake, r66 correction: Upstream already defers risk-based approval to the parent. Keep ITL plan check and do not add another approval gate.",
+      "reason": "R52 ITL-REVIEW-CRITERIA-001: make the change-review contract effective without the reviewer subagent; review scope comes from the project (ITL get-review-scope), else a user-named base, else CONFUSION. The minimal/extend line points to the Plan check. R65 intake, r66 correction: Upstream already defers risk-based approval to the parent. Keep ITL plan check and do not add another approval gate. R67. Reuse an approved plan. A feature does not require a separate planning launch.",
       "upstreamSha256": "5538cc5a1a086e1f726872d84b43f35c89a9a46dbc53a11aabe250e5429f999f",
       "baselineSha256": "8d060b9702f5dd6b4fa0460d5a022e70b72047f5e6f2b8f1370abcbabc4bba7c",
-      "resultSha256": "456d6851cd6071e9fbe356e51b13f2835bbd9937e2fd2d0fc8be81ada3f39bb7"
+      "resultSha256": "2a006f6d24edd05114dfba22853c147d551edbc37fbf30eb071b19015d19fdd0"
     },
     {
       "path": "content/agents/refactoring.md",
@@ -447,10 +447,10 @@
       "path": "content/commands/economymode.md",
       "requirementId": "ITL-AI-RULES-R42",
       "disposition": "resolved",
-      "reason": "Previous carry-forward: Carry forward the exact qualified r23 implementation of ITL-ECONOMY-001. Now resolved: adopt-upstream-with-semantic-routing; candidate bytes and requirement owner reviewed against new upstream and r36. R42: carry-forward against published r41; retain managed ITL ownership and on-demand routing. R46: preserve the exact prepared r45/r44 owner behavior against the new upstream baseline. R65 intake, r66 correction: Keep the upstream command where applicable. Delegate managed operations and enforce project command filters in the installer.",
+      "reason": "Previous carry-forward: Carry forward the exact qualified r23 implementation of ITL-ECONOMY-001. Now resolved: adopt-upstream-with-semantic-routing; candidate bytes and requirement owner reviewed against new upstream and r36. R42: carry-forward against published r41; retain managed ITL ownership and on-demand routing. R46: preserve the exact prepared r45/r44 owner behavior against the new upstream baseline. R65 intake, r66 correction: Keep the upstream command where applicable. Delegate managed operations and enforce project command filters in the installer. R67. Preserve the selected client and tier choices without promising savings from a model name.",
       "upstreamSha256": "817c6fde8b24499d57d9d094a6ff84fb877f9b45a82a2e93b00c001e37fe93a5",
       "baselineSha256": "b42440d1718167b23d12de699be5525865c081dd48a65725a251ad36fa00dd12",
-      "resultSha256": "8b63d42055b0089402f9641e90f5b31425f000100129475b06710438eec3ee6a"
+      "resultSha256": "9440fc46289ef3ec0eba0574df4443fbbb27bf29c94f1a29730480b0998f6b82"
     },
     {
       "path": "content/commands/evolve.md",
@@ -1509,10 +1509,10 @@
       "path": "content/rules/model-fable5.md",
       "requirementId": "ITL-MODEL-NEUTRAL-COMPLETION-001",
       "disposition": "resolved",
-      "reason": "R51: completion, legitimate stopping points and the two-attempt route change are model-neutral in the ITL root appendix; profiles keep model-specific technique with a pointer; Gate 1 final text evidence is the complete saved module. R65 intake, r66 correction: Adopt split rule routing, preserving managed verification, model, scope and memory ownership on applicable paths.",
+      "reason": "R51: completion, legitimate stopping points and the two-attempt route change are model-neutral in the ITL root appendix; profiles keep model-specific technique with a pointer; Gate 1 final text evidence is the complete saved module. R65 intake, r66 correction: Adopt split rule routing, preserving managed verification, model, scope and memory ownership on applicable paths. R67. Use the shared routing criteria, actual context cost and a checked continuation.",
       "upstreamSha256": "5a5c78d3493780d7cff586a090bafc71fc94c6741e44fd7ce86ce9362d71558d",
       "baselineSha256": "012ba6ce510f4d7efdd20226e394f871d82aaa31ea49d3eeb3f63a284006da73",
-      "resultSha256": "e1efc81961aac3062f8c6551741923184b35268e0da0b235460cd299866e0d1b"
+      "resultSha256": "3b957544c2417fada425b1c319adfa57f9fd8ab6845b0206eb3d5246b62a5575"
     },
     {
       "path": "content/rules/model-gpt56.md",
@@ -1527,10 +1527,10 @@
       "path": "content/rules/model-gpt6.md",
       "requirementId": "ITL-MODEL-NEUTRAL-COMPLETION-001",
       "disposition": "resolved",
-      "reason": "R51: completion, legitimate stopping points and the two-attempt route change are model-neutral in the ITL root appendix; profiles keep model-specific technique with a pointer; Gate 1 final text evidence is the complete saved module. R65 intake, r66 correction: Adopt split rule routing, preserving managed verification, model, scope and memory ownership on applicable paths.",
+      "reason": "R51: completion, legitimate stopping points and the two-attempt route change are model-neutral in the ITL root appendix; profiles keep model-specific technique with a pointer; Gate 1 final text evidence is the complete saved module. R65 intake, r66 correction: Adopt split rule routing, preserving managed verification, model, scope and memory ownership on applicable paths. R67. Remove the automatic parallel launch instruction while keeping readable briefs and explicit economy mode.",
       "upstreamSha256": "47861d8bb0d62d05f19802b813d7fe524ae4e76d1361c53dcda212b7545bb5dd",
       "baselineSha256": "0abfbe3c496a5e170b7a12637064c24024922dfb14188af8aeffed4243cc720b",
-      "resultSha256": "b714babb24828c74d82501b20cd36b96e4222c35eb0b40de16228ee2c4119952"
+      "resultSha256": "f3b384b77aadd823382e3785d410795abd94ac1ee10d9b6baa6f964d0a96038b"
     },
     {
       "path": "content/rules/model-opus5.md",
@@ -1563,10 +1563,10 @@
       "path": "content/rules/orchestrator-economy.md",
       "requirementId": "ITL-AI-RULES-R42",
       "disposition": "resolved",
-      "reason": "Resolve ITL-CODECHECKER-LATENCY-001 for r31 by restoring standalone syntax evidence and routing logic/performance to check_1c_logic with check_1c_code fallback. Resolved direct Gate 2 routing: selected roles and command entrypoints now prefer check_1c_logic, keep check_1c_code only as compatibility fallback, and defer gate selection and budget to verification-policy.md. c1 intake: reconcile this preserved qualified 9ec behavior with the new upstream; previous decision text is retained as historical semantic provenance. R42: carry-forward against published r41; retain managed ITL ownership and on-demand routing. R46: preserve the exact prepared r45/r44 owner behavior against the new upstream baseline. R65 intake, r66 correction: Adopt split rule routing, preserving managed verification, model, scope and memory ownership on applicable paths.",
+      "reason": "Resolve ITL-CODECHECKER-LATENCY-001 for r31 by restoring standalone syntax evidence and routing logic/performance to check_1c_logic with check_1c_code fallback. Resolved direct Gate 2 routing: selected roles and command entrypoints now prefer check_1c_logic, keep check_1c_code only as compatibility fallback, and defer gate selection and budget to verification-policy.md. c1 intake: reconcile this preserved qualified 9ec behavior with the new upstream; previous decision text is retained as historical semantic provenance. R42: carry-forward against published r41; retain managed ITL ownership and on-demand routing. R46: preserve the exact prepared r45/r44 owner behavior against the new upstream baseline. R65 intake, r66 correction: Adopt split rule routing, preserving managed verification, model, scope and memory ownership on applicable paths. R67. Keep explicit economy routing, escalation and limits. Account for all participants and preserve independence.",
       "upstreamSha256": "dcc6e49337488a4890d6fcdfc9287ea957d70e284058bebf7104b88d13c5298f",
       "baselineSha256": "2ce8f9961e41e862c0cd8bea730918bd9a641b2c42a4ec8ae7bd699fe15435a1",
-      "resultSha256": "a3cdeb556396c76544338b240ece059be415b011f38a194be65649f53c4bc32d"
+      "resultSha256": "a3a404ce3fb3e2bc3f695119b75921061c9824509beb09638b3683e4996ac41a"
     },
     {
       "path": "content/rules/platform-solutions.md",
@@ -1689,28 +1689,28 @@
       "path": "content/rules/subagent-core.md",
       "requirementId": "ITL-AI-RULES-R42",
       "disposition": "resolved",
-      "reason": "adopt-upstream-with-semantic-routing; exact candidate audited against upstream and r36 baseline. Resolved direct Gate 2 routing: selected roles and command entrypoints now prefer check_1c_logic, keep check_1c_code only as compatibility fallback, and defer gate selection and budget to verification-policy.md. R42: carry-forward against published r41; retain managed ITL ownership and on-demand routing. R46: preserve the exact prepared r45/r44 owner behavior against the new upstream baseline. R53 ITL-REVIEW-MINOR-001: the parent fixes local minor findings in the task's own lines and lists other minor findings with a reason; subagent and separate review only report and mark them. Report vocabulary: minor is non-blocking and routed to Actions by role instead of informational. R65 intake, r66 correction: Preserve role boundaries, risk approval, diagnostic checkpoints, parent scope, explicit reviewer model and cold input. Check ManagedIntake, ClientModelTiers and WorkflowHardening.",
+      "reason": "adopt-upstream-with-semantic-routing; exact candidate audited against upstream and r36 baseline. Resolved direct Gate 2 routing: selected roles and command entrypoints now prefer check_1c_logic, keep check_1c_code only as compatibility fallback, and defer gate selection and budget to verification-policy.md. R42: carry-forward against published r41; retain managed ITL ownership and on-demand routing. R46: preserve the exact prepared r45/r44 owner behavior against the new upstream baseline. R53 ITL-REVIEW-MINOR-001: the parent fixes local minor findings in the task's own lines and lists other minor findings with a reason; subagent and separate review only report and mark them. Report vocabulary: minor is non-blocking and routed to Actions by role instead of informational. R65 intake, r66 correction: Preserve role boundaries, risk approval, diagnostic checkpoints, parent scope, explicit reviewer model and cold input. Check ManagedIntake, ClientModelTiers and WorkflowHardening. R67. Require progress or an evidenced blocker and keep related form work under one author.",
       "upstreamSha256": "fd88674bd869650ccdb6521fdb4c952414ebdb2697b7cb6a27fe0c5050b48551",
       "baselineSha256": "47803b052716d74a60c5cebbf48ea49ba1849470c6775e5ade745803d92638b4",
-      "resultSha256": "45c2bcd4b9c44fdb6cb3bfa77ac4de60ec2dd4fa315ca87bb00726d4deb42c56"
+      "resultSha256": "a708480c5d8437fe4c9dedaf19514c03efc3c208785f8dcf00f09f9603565a12"
     },
     {
       "path": "content/rules/subagent-pipeline.md",
       "requirementId": "ITL-REVIEW-CRITERIA-001",
       "disposition": "resolved",
-      "reason": "R52 ITL-REVIEW-CRITERIA-001: make the change-review contract effective without the reviewer subagent; review scope comes from the project (ITL get-review-scope), else a user-named base, else CONFUSION. Stage 2 acceptance points to the Plan check; Stage 4b keeps launch conditions and points to review-criteria.md. R53 ITL-REVIEW-MINOR-001: the parent fixes local minor findings in the task's own lines and lists other minor findings with a reason; subagent and separate review only report and mark them. Stage 4b routes minor issues to Actions by role instead of calling them informational. R65 intake, r66 correction: Preserve role boundaries, risk approval, diagnostic checkpoints, parent scope, explicit reviewer model and cold input. Check ManagedIntake, ClientModelTiers and WorkflowHardening.",
+      "reason": "R52 ITL-REVIEW-CRITERIA-001: make the change-review contract effective without the reviewer subagent; review scope comes from the project (ITL get-review-scope), else a user-named base, else CONFUSION. Stage 2 acceptance points to the Plan check; Stage 4b keeps launch conditions and points to review-criteria.md. R53 ITL-REVIEW-MINOR-001: the parent fixes local minor findings in the task's own lines and lists other minor findings with a reason; subagent and separate review only report and mark them. Stage 4b routes minor issues to Actions by role instead of calling them informational. R65 intake, r66 correction: Preserve role boundaries, risk approval, diagnostic checkpoints, parent scope, explicit reviewer model and cold input. Check ManagedIntake, ClientModelTiers and WorkflowHardening. R67. Apply launch criteria separately to each stage. Preserve one form author and verified follow-ups.",
       "upstreamSha256": "b33d1f9308f0ab316408db4e6c5a1a15597a14811f2ff7ddb092b4a021c4857c",
       "baselineSha256": "8b3d2d39c1c8fa33e6a72ed73aa761c103644a9f6fa9b4355235c5e84ad3889f",
-      "resultSha256": "3a771c8db56e5e5fb6fc1ba6432f35dde6a80cd68d7294a2674372d673326aa8"
+      "resultSha256": "81e2d0304a52c5d440d74dc4a72e33a5927dbefe08002f5a9b45fd6cb9962425"
     },
     {
       "path": "content/rules/subagents.md",
       "requirementId": "ITL-AI-RULES-R42",
       "disposition": "resolved",
-      "reason": "Apply a session-only named UI test override while preserving persistent off, broad no-UI priority, and correction for invalid settings. Prior qualified behavior: Resolve ITL-CODECHECKER-LATENCY-001 for r31 by restoring standalone syntax evidence and routing logic/performance to check_1c_logic with check_1c_code fallback. Resolved direct Gate 2 routing: selected roles and command entrypoints now prefer check_1c_logic, keep check_1c_code only as compatibility fallback, and defer gate selection and budget to verification-policy.md. c1 intake: reconcile this preserved qualified 9ec behavior with the new upstream; previous decision text is retained as historical semantic provenance. R42: carry-forward against published r41; retain managed ITL ownership and on-demand routing. R46: preserve the exact prepared r45/r44 owner behavior against the new upstream baseline. R52 ITL-REVIEW-CRITERIA-001: make the change-review contract effective without the reviewer subagent; review scope comes from the project (ITL get-review-scope), else a user-named base, else CONFUSION. reviewer-risk template reviews by review-criteria.md with its scope contract. R65 intake, r66 correction: Preserve role boundaries, risk approval, diagnostic checkpoints, parent scope, explicit reviewer model and cold input. Check ManagedIntake, ClientModelTiers and WorkflowHardening.",
+      "reason": "Apply a session-only named UI test override while preserving persistent off, broad no-UI priority, and correction for invalid settings. Prior qualified behavior: Resolve ITL-CODECHECKER-LATENCY-001 for r31 by restoring standalone syntax evidence and routing logic/performance to check_1c_logic with check_1c_code fallback. Resolved direct Gate 2 routing: selected roles and command entrypoints now prefer check_1c_logic, keep check_1c_code only as compatibility fallback, and defer gate selection and budget to verification-policy.md. c1 intake: reconcile this preserved qualified 9ec behavior with the new upstream; previous decision text is retained as historical semantic provenance. R42: carry-forward against published r41; retain managed ITL ownership and on-demand routing. R46: preserve the exact prepared r45/r44 owner behavior against the new upstream baseline. R52 ITL-REVIEW-CRITERIA-001: make the change-review contract effective without the reviewer subagent; review scope comes from the project (ITL get-review-scope), else a user-named base, else CONFUSION. reviewer-risk template reviews by review-criteria.md with its scope contract. R65 intake, r66 correction: Preserve role boundaries, risk approval, diagnostic checkpoints, parent scope, explicit reviewer model and cold input. Check ManagedIntake, ClientModelTiers and WorkflowHardening. R67. Own benefit, history, deliberate exceptions, independence and default direct execution on uncertainty.",
       "upstreamSha256": "e672421eb125ad95251b175c56bea73de17cf221baae3d735bc5d70cf8ee4769",
       "baselineSha256": "50f920744db698571395820b789d64c67b23173e589f1bfde04785d4537bfb59",
-      "resultSha256": "85e3c6af90c08bc52d02daf2f44a3f2f665d3b5db769cc66f6f0bb6865c24ff0"
+      "resultSha256": "28ee35efb952666e69e77f946de1eeadd616a3a81ba0744b60c8bc00626cf22e"
     },
     {
       "path": "content/rules/support-feedback.md",
@@ -1914,10 +1914,10 @@
       "path": "content/skills/1c-metadata-manage/SKILL.md",
       "requirementId": "ITL-AI-RULES-R42",
       "disposition": "resolved",
-      "reason": "Previous carry-forward: Carry forward the exact qualified r23 implementation of ITL-METADATA-001. Now resolved: adopt-upstream-with-semantic-routing; candidate bytes and requirement owner reviewed against new upstream and r36. R42: resolved against published r41; retain managed ITL ownership and on-demand routing. R46: adopt audited upstream 2f640143 with the agreed support endpoint and metadata/KD20 fixes; retain ITL lifecycle, ROCTUP/Vanessa routing and qualified metadata writer repairs where shared. R65 intake, r66 correction: Adopt upstream metadata tools and contracts with ITL lifecycle guards, UUID-preserving edits and writer regressions where applicable.",
+      "reason": "Previous carry-forward: Carry forward the exact qualified r23 implementation of ITL-METADATA-001. Now resolved: adopt-upstream-with-semantic-routing; candidate bytes and requirement owner reviewed against new upstream and r36. R42: resolved against published r41; retain managed ITL ownership and on-demand routing. R46: adopt audited upstream 2f640143 with the agreed support endpoint and metadata/KD20 fixes; retain ITL lifecycle, ROCTUP/Vanessa routing and qualified metadata writer repairs where shared. R65 intake, r66 correction: Adopt upstream metadata tools and contracts with ITL lifecycle guards, UUID-preserving edits and writer regressions where applicable. R67. Use the catalog for dispatch and keep mandatory domain reading for the linked change.",
       "upstreamSha256": "f3d3f07f4233a9a647b976f5496838514a61400c540d34bc735d4c3e954def15",
       "baselineSha256": "5649cce3d641bdd2bf4f80b0898f6ab4c0aee53acb3639a880a4931d4fd5e601",
-      "resultSha256": "bd417254f31b63ef2fa6d2c82cb9b44540e59f6e692d24ddfa33cb713bfc08eb"
+      "resultSha256": "9e8250cb3e5babeac36cca0a00d7bff0c4489cc8a365683ce04c2239cbd6c05a"
     },
     {
       "path": "content/skills/1c-metadata-manage/docs/CHANGELOG.md",
@@ -2102,11 +2102,11 @@
     {
       "path": "content/skills/1c-metadata-manage/docs/web-manage.md",
       "requirementId": "ITL-R65",
-      "disposition": "take-upstream",
-      "reason": "R65 intake, r66 correction: Adopt upstream metadata tools and contracts with ITL lifecycle guards, UUID-preserving edits and writer regressions where applicable.",
+      "disposition": "resolved",
+      "reason": "R65 intake, r66 correction: Adopt upstream metadata tools and contracts with ITL lifecycle guards, UUID-preserving edits and writer regressions where applicable. R67. Retain the publication owner and gated UI route without forcing a test agent.",
       "upstreamSha256": "0d9f54658975596078f569b2031ef9623bb19cc301c473de90ed17b7dc0b42a3",
       "baselineSha256": "71c622268a7eeafe5a99f3dfb93dc814426fb0e425b1fabf71edf7183e24f32d",
-      "resultSha256": "0d9f54658975596078f569b2031ef9623bb19cc301c473de90ed17b7dc0b42a3"
+      "resultSha256": "b46ce3af2a98594f29b50c21bc731bed693b917f6640ae86ae641dc5c08c1767"
     },
     {
       "path": "content/skills/1c-metadata-manage/docs/xdto-manage.md",
@@ -8979,10 +8979,10 @@
       "path": "docs/DOWNSTREAM-PATCHES.md",
       "requirementId": "ITL-AI-RULES-R42",
       "disposition": "resolved",
-      "reason": "Previous resolved: Resolve ITL-GRILLING-001 for r29 by recording the grilling skill family while preserving prior patch ownership. r34 preserves this behavior and adds ITL-FORM-COMMAND-ADVISORY-001. r35 adds ITL-AI-REVIEW-EVIDENCE-001 while preserving the existing contract. Now carry-forward: adopt-upstream-with-semantic-routing; candidate bytes and requirement owner reviewed against new upstream and r36. c1 resolved: replace the historical release header and stale current-treatment rows with the exact c1 candidate and preserved 9ec provenance, retaining every existing requirement ID and r36 baseline. Current rows describe shared client ownership, native Codex/OpenSpec phases, byte-preserving overlay repair, model maps, Caveman session semantics, independent saved verification and physical QA, guarded lifecycle/publication, and preserved metadata/Template/UUID behavior. Installer preservation of all four OpenCode files remains under ITL-INSTALL-001; host multi-layer MCP configuration has a separate checkpoint. R42: carry-forward against published r41; retain managed ITL ownership and on-demand routing. R46: preserve the exact prepared r45/r44 owner behavior against the new upstream baseline. R65 intake, r66 correction: Reconcile upstream instructions with the controlled release and preserve ITL scope.",
+      "reason": "Previous resolved: Resolve ITL-GRILLING-001 for r29 by recording the grilling skill family while preserving prior patch ownership. r34 preserves this behavior and adds ITL-FORM-COMMAND-ADVISORY-001. r35 adds ITL-AI-REVIEW-EVIDENCE-001 while preserving the existing contract. Now carry-forward: adopt-upstream-with-semantic-routing; candidate bytes and requirement owner reviewed against new upstream and r36. c1 resolved: replace the historical release header and stale current-treatment rows with the exact c1 candidate and preserved 9ec provenance, retaining every existing requirement ID and r36 baseline. Current rows describe shared client ownership, native Codex/OpenSpec phases, byte-preserving overlay repair, model maps, Caveman session semantics, independent saved verification and physical QA, guarded lifecycle/publication, and preserved metadata/Template/UUID behavior. Installer preservation of all four OpenCode files remains under ITL-INSTALL-001; host multi-layer MCP configuration has a separate checkpoint. R42: carry-forward against published r41; retain managed ITL ownership and on-demand routing. R46: preserve the exact prepared r45/r44 owner behavior against the new upstream baseline. R65 intake, r66 correction: Reconcile upstream instructions with the controlled release and preserve ITL scope. R67. Record correction provenance and the invariants to recheck at the next intake.",
       "upstreamSha256": "<absent>",
       "baselineSha256": "8ac4675c185ebc8927347ee1f0a2a86cd730080d253c6dc5323eb63a0ac6bfe9",
-      "resultSha256": "3798366e738236ca57bd59f6f87fa0c61018cf0997a5d9b69f3ad4fe0f05a571"
+      "resultSha256": "1db2b65e0b1549d3d7583009d69fd188c57b35b0546d3e4c4415f9fa1b230c15"
     },
     {
       "path": "docs/FORK-POLICY.md",
@@ -9579,10 +9579,10 @@
       "path": "tests/ManagedIntake.Tests.ps1",
       "requirementId": "ITL-R65",
       "disposition": "downstream-only",
-      "reason": "R65 intake, r66 correction: Keep upstream regression coverage and exercise the additional managed installer, context and validation contracts.",
+      "reason": "R65 intake, r66 correction: Keep upstream regression coverage and exercise the additional managed installer, context and validation contracts. R67. Exercise the catalog, common obligations, profiles and role selection on Codex and Claude installations.",
       "upstreamSha256": "<absent>",
       "baselineSha256": "<absent>",
-      "resultSha256": "87451967a57b3bc6130cd8ca120c8e37c4fc1fb44c5ae914105ff6d324129a54"
+      "resultSha256": "3317cb88c0898aef05a9e9227879a1899b5c8e647070a7ac7526ae32aed94f23"
     },
     {
       "path": "tests/ManagedPluginDispatch.Tests.ps1",

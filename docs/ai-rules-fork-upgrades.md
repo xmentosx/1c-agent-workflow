@@ -43,7 +43,37 @@ runs had median preparation times of 0.40 s before and 0.99 s after these checks
 This is local filesystem/Git evidence, not a remote fetch estimate. No always-on
 client instructions or tool schemas are added.
 
-## Current candidate — 4469d29f intake, local r66
+## Current candidate — bounded assignments, local r67
+
+The correction `itl-main-4469d29f-r67` at
+`57a7a13adc55ca4bdbf198efbcb7e39d05078e7d` uses the same reviewed upstream
+`4469d29f430fe8cbf75079d2b64dbed0650e310a` and published r64 baseline
+as r66. Keep r65 and r66 intact. The catalog assesses benefit before optional
+delegation. Roles share progress, history and handoff rules. In a managed
+installation, preserve per-client overrides and use the optional ITL route.
+Independent review requirements and validator gates still apply.
+
+For future intakes recheck the catalog, profiles, role descriptions, metadata
+dispatch, economy mode and installed role restrictions. Preserving a model ID
+alone does not establish a fresh session or predictable subscription usage.
+The ITL lock remains pending publication qualification.
+
+On 2026-12-14, upstream main reached `0439a8a188a75dade55424a1271926dfeaa46314`.
+The 54 later commits affect 522 paths. Seven commits since the r66 review
+affect 25 paths, including a GPT-6.3 profile, resume guidance and extension
+updates. This correction retains the previously audited source. Account for
+those changes in the next upstream intake.
+
+Local qualification verified all 1,106 decisions, including 18 updated paths.
+The exact clean fork passed 19 Full stages and 192 Pester tests. Three external
+symlink cases were skipped on Windows and the optional standards corpus was
+unavailable. The twelve fresh installs and both twelve-client transitions
+from r64 and r66 used clean clones with no ignored content. Do not feed a
+development checkout directly to the installer after Full. Its local
+`md-to-docx/node_modules` can contaminate a fixture even when Git reports
+a clean tracked tree. Use the existing exact clone and source-cache routes.
+
+## Earlier candidate — 4469d29f intake, local r66
 
 The [r65 change](../openspec/changes/upgrade-ai-rules-r65/evidence/qualification.md)
 retains its original name. Its corrected local candidate `itl-main-4469d29f-r66`
