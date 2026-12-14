@@ -5,6 +5,30 @@
 }
 
 Describe 'Git worktree inventory for workflow rollout' {
+    It 'does not resume in a different linked checkout or a copy of the registered gitfile' {
+        $root = Join-Path $TestDrive 'Копия ветки'
+        $branch = Join-Path $TestDrive 'Исходная ветка'
+        $copy = Join-Path $TestDrive 'Ложная ветка'
+        [void][IO.Directory]::CreateDirectory($root)
+        [void][IO.Directory]::CreateDirectory($copy)
+        & git -C $root init --quiet -b master
+        & git -C $root -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet --allow-empty -m base
+        & git -C $root worktree add --quiet -b itldev/resume $branch master
+        $LASTEXITCODE | Should -Be 0
+        Copy-Item -LiteralPath (Join-Path $branch '.git') -Destination $copy -Force
+        & {
+            . $HelperPath -ProjectRoot $root -Action help *> $null
+            $registered=(Find-GitWorktreeByBranch -Branch 'itldev/resume').path
+            Test-RegisteredWorktreeAlias $branch $registered -Linked | Should -BeTrue
+            Test-RegisteredWorktreeAlias $root $registered -Linked | Should -BeFalse
+            $previous=[Environment]::GetEnvironmentVariable('GIT_WORK_TREE','Process')
+            try {
+                $env:GIT_WORK_TREE=$registered
+                Test-RegisteredWorktreeAlias $copy $registered -Linked | Should -BeFalse
+            } finally { [Environment]::SetEnvironmentVariable('GIT_WORK_TREE',$previous,'Process') }
+        }
+    }
+
     It 'checks the actual Git directory for a drive alias and rejects a different master or a subdirectory' {
         $root = Join-Path $TestDrive 'Копия с пробелами'
         $other = Join-Path $TestDrive 'Чужая копия'

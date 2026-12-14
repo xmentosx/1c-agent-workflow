@@ -10401,6 +10401,26 @@ function Get-WorkflowUpdateRootWriteSetConflicts {
         @($ownedContentConflicts) | Select-Object -Unique)
 }
 
+function Test-RegisteredWorktreeAlias {
+    param([string]$Root, [string]$RegisteredRoot, [switch]$Linked)
+
+    # Git for Windows expands SUBST. Pin discovery to this checkout even if
+    # GIT_DIR/GIT_WORK_TREE point elsewhere. A copied .git file alone cannot
+    # prove a linked worktree's identity.
+    $dotGit = Join-Path $Root '.git'
+    $type = if ($Linked) { 'Leaf' } else { 'Container' }
+    if (-not (Test-Path -LiteralPath $dotGit -PathType $type) -or
+        ([IO.File]::GetAttributes($dotGit) -band [IO.FileAttributes]::ReparsePoint)) { return $false }
+    if ($Linked) {
+        $actual = (Get-GitOutputAt -Root $Root -Arguments @('--git-dir=.git','--work-tree=.','rev-parse','--show-toplevel')).Trim()
+        $expected = $RegisteredRoot
+    } else {
+        $actual = (Get-GitOutputAt -Root $Root -Arguments @('--git-dir=.git','rev-parse','--absolute-git-dir')).Trim()
+        $expected = Join-Path $RegisteredRoot '.git'
+    }
+    return ([IO.Path]::IsPathRooted($actual) -and [IO.Path]::GetFullPath($actual) -ieq [IO.Path]::GetFullPath($expected))
+}
+
 function Get-WorkflowUpdateWorktreeInventory {
     param([string]$TargetCommit = '', [string[]]$SelectedRoot = @())
 
@@ -10408,17 +10428,9 @@ function Get-WorkflowUpdateWorktreeInventory {
     $worktrees = @(Get-GitWorktrees)
     $masters = @($worktrees | Where-Object { $_.branch -eq (Get-MasterBranch) })
     $registeredMaster = if ($masters.Count -eq 1) { [IO.Path]::GetFullPath([string]$masters[0].path).TrimEnd('\', '/') }
-    if ($registeredMaster -and $registeredMaster -ine $mainRoot) {
-        # Git for Windows expands SUBST in worktree inventory. Only accept the
-        # checkout's own .git directory, never a parent repo or a linked branch.
-        $dotGit = Join-Path $mainRoot '.git'
-        if ((Test-Path -LiteralPath $dotGit -PathType Container) -and
-            -not ([IO.File]::GetAttributes($dotGit) -band [IO.FileAttributes]::ReparsePoint)) {
-            $actual = (Get-GitOutputAt -Root $mainRoot -Arguments @('--git-dir=.git','rev-parse','--absolute-git-dir')).Trim()
-            if ([IO.Path]::IsPathRooted($actual) -and [IO.Path]::GetFullPath($actual) -ieq (Join-Path $registeredMaster '.git')) {
-                $mainRoot = $registeredMaster
-            }
-        }
+    if ($registeredMaster -and $registeredMaster -ine $mainRoot -and
+        (Test-RegisteredWorktreeAlias -Root $mainRoot -RegisteredRoot $registeredMaster)) {
+        $mainRoot = $registeredMaster
     }
     if (-not $registeredMaster -or $registeredMaster -ine $mainRoot) {
         throw "WORKFLOW_UPDATE_MASTER_INVENTORY_MISSING: '$mainRoot' must be the registered master worktree."
@@ -17947,7 +17959,8 @@ function Get-ResumableDevBranchState {
     }
 
     $stateWorktreePath = Get-StateValue -State $state -Name "worktreePath" -Default (Get-StateValue -State $state -Name "stateProjectRoot" -Default "")
-    if ($stateWorktreePath -and ((Get-FullPathNormalized $stateWorktreePath) -ne (Get-FullPathNormalized $worktree.path))) {
+    if ($stateWorktreePath -and ((Get-FullPathNormalized $stateWorktreePath) -ne (Get-FullPathNormalized $worktree.path)) -and
+        -not (Test-RegisteredWorktreeAlias -Root $stateWorktreePath -RegisteredRoot $worktree.path -Linked)) {
         throw "Existing development branch state points to a different worktree. State: $stateWorktreePath. Git worktree: $($worktree.path)."
     }
 
