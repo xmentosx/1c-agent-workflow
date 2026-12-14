@@ -23724,6 +23724,24 @@ function Export-DevBranchResult {
     Add-RunUserReportLine -Lines $reportLines -Label "Ветка" -Value $state.devBranch
     Add-RunUserReportLine -Lines $reportLines -Label "Проверка" -Value $(if ($RepositoryTransferAsIs) { "Помещение как есть по решению пользователя. Статус проверок ветки: $($verificationAfterExport.effectiveStatus)" } elseif ($scopedExport) { "Проверен состав переноса. Открытые пункты задачи: $($verificationAfterExport.acceptanceRemaining -join ', ')" } elseif ($verificationDecision -eq "warn-unverified") { "ВНИМАНИЕ: fresh passed отсутствует; выгружено по политике warn" } else { "fresh passed" })
     Add-RunUserReportLine -Lines $reportLines -Label 'Назначение' -Value $(if ($platformPreparation.purpose -eq 'production') { 'Подготовка к рабочей ИБ' } else { 'Промежуточный результат' })
+    if ($verificationDecision -eq 'warn-unverified') {
+        # Report the same assessment used for the manifest, without rerunning checks.
+        $reason = ConvertTo-RunUserReportValue -Value $verificationAfterExport.reason -Default 'см. манифест'
+        if ($reason.Length -gt 320) { $reason = $reason.Substring(0, 317) + '… (подробнее в манифесте)' }
+        Add-RunUserReportLine -Lines $reportLines -Label 'Статус проверки' -Value "$($verificationAfterExport.effectiveStatus) — $reason"
+        $remaining = @(Get-StateValue $verificationAfterExport 'acceptanceRemaining' @())
+        if ($remaining.Count) {
+            $open = ($remaining | Select-Object -First 8) -join ', '
+            if ($remaining.Count -gt 8) { $open += " (ещё $($remaining.Count - 8))" }
+            Add-RunUserReportLine -Lines $reportLines -Label 'Остаток приёмки' -Value $open
+        }
+        $next = if (Get-StateValue $verificationAfterExport 'changeFreshPassed' $false) {
+            'Проверки текущего изменения пройдены. Завершите приёмку задачи. После новой правки повторите /itl-check.'
+        } else {
+            'Устраните причину, выполните недостающие проверки и повторите /itl-check перед подтверждением готовности.'
+        }
+        Add-RunUserReportLine -Lines $reportLines -Label 'Продолжение' -Value $next
+    }
     if ((Get-VerificationModel) -eq 'change') {
         # Information for the person accepting the result; it never blocks export.
         $coverage = Get-ItlBranchSuiteCoverageSummary -State $state
