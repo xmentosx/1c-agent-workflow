@@ -2085,6 +2085,7 @@
       "primaryTest": "tests/pester/RepositoryTransfer.Tests.ps1",
       "paths": [
         ".agents/skills/1c-workflow/scripts/lib/agent-1c.repository-transfer.ps1",
+        ".agents/skills/1c-workflow/assets/repository-review.html",
         "tests/pester/RepositoryTransfer.Tests.ps1"
       ],
       "tests": ["tests/pester/RepositoryTransfer.Tests.ps1"]
