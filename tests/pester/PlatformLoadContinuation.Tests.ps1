@@ -174,7 +174,6 @@ Describe 'Checked load continuation with development and production cadence' {
         $script:Fast=$true
         function Get-PlatformPath { (Get-Process -Id $PID).Path }
         function Test-ItlPreviewTarget { $true }
-        function Test-ItlPreviewModuleSyntax { $true }
         $old=Read-DevBranchStateFile $f.statePath
         $oldSource="Функция Значение() Экспорт`r`n    Возврат 1;`r`nКонецФункции"
         Write-ContinuationSource $f.root $f.module $oldSource
@@ -186,8 +185,8 @@ Describe 'Checked load continuation with development and production cadence' {
         $result=Load-ConfigFromFiles @load -State (Read-DevBranchStateFile $f.statePath)
         $result.configLoadStatus | Should -BeExactly 'intermediate'
         $result.gate6Evidence.steps[0].nativePassed | Should -BeFalse
-        $result.gate6Evidence.steps[0].localAnalysis.oneScript | Should -Be 1
-        $result.gate6Evidence.steps[0].localAnalysis.structureOnly | Should -Be 0
+        $result.gate6Evidence.steps[0].localAnalysis.structureOnly | Should -Be 1
+        $result.gate6Evidence.steps[0].localAnalysis.ContainsKey('oneScript') | Should -BeFalse
         $result.sourceFingerprint | Should -Match '^intermediate\|v2\|'
         @($f.calls|ForEach-Object {$_.arguments[0]}) | Should -Be @('/LoadConfigFromFiles','/UpdateDBCfg')
         $applied=Read-DevBranchStateFile $f.statePath
@@ -280,7 +279,6 @@ Describe 'Checked load continuation with development and production cadence' {
     }
 
     It 'keeps interface and directive drift native while admitting a new private helper' {
-        function Test-ItlPreviewModuleSyntax { $true }
         $text="Функция Пример() Экспорт`nВозврат 1;`nКонецФункции"
         $utf=[Text.UTF8Encoding]::new($false)
         $argsPair=@{Path='CommonModules/Пример/Ext/Module.bsl';SourceRoot=$TestDrive;Before=$utf.GetBytes($text)}
@@ -314,8 +312,8 @@ Describe 'Checked load continuation with development and production cadence' {
         $script:RunUserReport | Should -Not -Match 'old-result\.xml|fresh passed'
     }
 
-    It 'keeps native checking on an unexpected adapter failure' {
-        function Test-ItlPreviewModuleSyntax { throw 'unavailable compiler' }
+    It 'keeps native checking on an unexpected structural analysis failure' {
+        function Assert-ItlPreviewStructure { throw 'unavailable analyzer' }
         $f=$script:continuationFixture
         $script:Action='check-dev-branch'
         $script:Fast=$true
@@ -333,7 +331,6 @@ Describe 'Checked load continuation with development and production cadence' {
     }
 
     It 'checks every file in a large mixed preview and rejects a bad tail or metadata wiring' {
-        function Test-ItlPreviewModuleSyntax { $null }
         $f=$script:continuationFixture
         $list=Join-Path $f.root 'Список загрузки.txt'
         $form='DataProcessors/Пример/Forms/Основная/Ext/Form/Module.bsl'
@@ -364,13 +361,15 @@ Describe 'Checked load continuation with development and production cadence' {
         Test-ItlEquivalentLoadDelta @pair -Preview | Should -BeFalse
     }
 
-    It 'distinguishes an inconclusive compiler from a rejection and screens platform contexts' {
+    It 'uses the same structural checks across platform contexts without a compiler' {
         $utf=[Text.UTF8Encoding]::new($false)
         $text="Функция Пример() Экспорт`nВозврат 1;`nКонецФункции"
         $pair=@{Path='CommonModules/Пример/Ext/Module.bsl';SourceRoot=$TestDrive;Before=$utf.GetBytes($text)}
-        function Test-ItlPreviewModuleSyntax { $false }
-        Test-ItlPreviewModuleEdit @pair -After $utf.GetBytes($text.Replace('1','2')) | Should -BeFalse
-        function Test-ItlPreviewModuleSyntax { $null }
+        (Get-Command Test-ItlPreviewModuleSyntax -CommandType Function -ErrorAction SilentlyContinue) | Should -BeNullOrEmpty
+        Test-ItlPreviewModuleEdit @pair -After $utf.GetBytes($text.Replace('1',';')) | Should -BeFalse
+        Test-ItlPreviewModuleEdit @pair -After $utf.GetBytes($text.Replace('1','')) | Should -BeFalse
+        Test-ItlPreviewModuleEdit @pair -After $utf.GetBytes($text.Replace('Возврат 1;','Если Истина Тогда Возврат; КонецЕсли;')) | Should -BeFalse
+        Test-ItlPreviewModuleEdit @pair -After $utf.GetBytes($text+"`nПроцедура ВыходСразу() Возврат; КонецПроцедуры") | Should -BeTrue
         Test-ItlPreviewModuleEdit @pair -After $utf.GetBytes($text.Replace('1','2')) | Should -BeTrue
         $conditional="#Если Сервер Тогда`n"+$text+"`n#КонецЕсли"
         $pair.Before=$utf.GetBytes($conditional)
@@ -386,6 +385,29 @@ Describe 'Checked load continuation with development and production cadence' {
         }
         $pair.Path='Ext/ManagedApplicationModule.bsl'
         Test-ItlPreviewModuleEdit @pair -After $utf.GetBytes($text.Replace('1','2')) | Should -BeFalse
+    }
+
+    It 'ignores only balanced region markers during preview and keeps normal evidence strict' {
+        $utf=[Text.UTF8Encoding]::new($false)
+        $text="Функция Пример() Экспорт`nВозврат 1;`nКонецФункции"
+        $pair=@{Path='CommonModules/Пример/Ext/Module.bsl';SourceRoot=$TestDrive;Before=$utf.GetBytes($text)}
+        $branch="Если А = 1 Тогда`nВозврат 2;`nИначеЕсли Б Тогда`nВозврат 3;`nКонецЕсли;"
+        $wrapped="#Область Внешняя // текст`n#Region Inner`n"+$text.Replace('Возврат 1;', $branch)+"`n#EndRegion`n#КонецОбласти"
+        Test-ItlPreviewModuleEdit @pair -After $utf.GetBytes($wrapped) | Should -BeTrue
+        Test-ItlPreviewModuleEdit @pair -After $utf.GetBytes($text.Replace('Возврат 1;', "#Область Внутри`nВозврат 2;`n#КонецОбласти")) | Should -BeTrue
+        $legacy=Get-ItlPlatformImpactBslSurface -Text $text
+        (Get-ItlPlatformImpactBslSurface -Text $wrapped).surface | Should -Not -BeExactly $legacy.surface
+        $pair.Before=$utf.GetBytes($wrapped)
+        $renamed=$wrapped.Replace('Внешняя','Другая')
+        Test-ItlPreviewModuleEdit @pair -After $utf.GetBytes($renamed) | Should -BeTrue
+        Test-ItlEquivalentModuleFile -Path $pair.Path -Before $pair.Before -After $utf.GetBytes($renamed) | Should -BeFalse
+        foreach($unsafe in @($wrapped.Replace('#EndRegion',''),$wrapped.Replace('#Region Inner','#Region'),
+            $wrapped.Replace('#Region Inner','#Region Inner ;'),$wrapped.Replace('#EndRegion','#EndRegion Объект'),
+            $wrapped.Replace('А = 1 Тогда','А = 1'), $wrapped.Replace('Б Тогда','Тогда'),
+            $wrapped.Replace('Пример()','Пример(Знач А)'),$wrapped.Replace('#EndRegion','#КонецЕсли'),
+            ("#Если Сервер Тогда`n"+$wrapped+"`n#КонецЕсли"))) {
+            Test-ItlPreviewModuleEdit @pair -After $utf.GetBytes($unsafe) | Should -BeFalse -Because $unsafe
+        }
     }
 
     It 'requires exact list membership, source bytes and a complete immutable tree delta' {

@@ -8,6 +8,7 @@ The [vatest pilot](../allow-intermediate-bsl-checks/evidence.md) spent 661 secon
 
 - Teach the installed agent to choose Fast when a runtime observation determines the next implementation step. Keep the unqualified direct command and final check ordinary.
 - Evaluate the complete batch of existing modules and supported presentation edits on the isolated branch. Support managed forms, additional BSL module types and larger source files without silently accepting a partial list.
+- Use one structural BSL check across supported contexts. Remove the optional OneScript compiler and support balanced region edits. Do not construct a second configuration.
 - Preserve the existing pending marker, ordinary validation, proof, rollback and export boundaries.
 
 ## Capabilities

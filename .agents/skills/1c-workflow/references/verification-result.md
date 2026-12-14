@@ -37,9 +37,10 @@ refresh and production preparation stay on their original paths.
 
 The helper assesses the whole partial load. Existing common, form, object,
 manager and record-set modules can change together with supported display
-values. Only an intermediate load can use local structural checks on BSL
-that the optional compiler does not support. These checks do not prove
-native success. Ineligible changes keep native verification.
+values. The helper checks BSL structure locally, including balanced regions,
+without OneScript. This cannot verify types, calls or runtime contexts.
+Existing signatures and conditional directives must remain stable.
+Ineligible changes keep native verification.
 
 A deferred check appears as `partial`. The updated branch may run selected
 tests but cannot be accepted, exported or closed, even with a warning
