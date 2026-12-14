@@ -10,7 +10,7 @@
   "openApiSha256": "b863f72d912c07ceb4bb914d790152659427c0ad33863d553d38b5fa64e24171",
   "rulesBaselineCommit": "c91682404a498f356810b179ce8336711a411170",
   "candidateStatus": "local-source; MO and publication pending",
-  "rulesCandidateCommit": "61171be8137e33c4e10aedeaf098b2354fd2ef90",
+  "rulesCandidateCommit": "57a7a13adc55ca4bdbf198efbcb7e39d05078e7d",
   "searchTypes": [
     "CHUNKS",
     "CHUNKS_LEXICAL"
