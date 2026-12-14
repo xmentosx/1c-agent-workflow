@@ -186,6 +186,43 @@
         Get-ItlProductProjectOperationContext | Should -BeNullOrEmpty
         Test-Path -LiteralPath (Get-ItlProductProjectPath applied) | Should -BeFalse
     }
+    It 'continues locally without reusing a different <Changed> during a catalog outage' -ForEach @(
+        @{Changed='projectId';Value='other'}
+        @{Changed='profileId';Value='special'}
+    ) {
+        $candidate=Select-ItlProductProjectCandidate five
+        $context=$candidate.context
+        Write-ItlProductProjectRecord applied @{
+            schemaVersion=1;projectRoot=$root;catalogRevision=$snapshot.catalogRevision
+            context=$context;contextHash=(Get-ItlCatalogHash $context);configurationState='configured'
+        }
+        $next=@{}+$candidate.binding
+        $next[$Changed]=$Value
+        Set-ItlProductProjectBinding -Binding $next -Expected $null
+        $saved=(Get-FileHash -LiteralPath (Get-ItlProductProjectPath applied)).Hash
+        Mock Write-ItlClientMcpEndpointSet {throw 'No client writes on an offline startup'}
+        Mock Update-Vibecoding1cMcpRegistryCheckout {throw [TimeoutException]::new('registry timeout')}
+        Mock Read-ItlProductCatalogSnapshot {if(!$cached){throw 'no cache'};return [pscustomobject]$snapshot}
+        foreach($cached in $true,$false){
+            $script:ItlMcpRegistryOperation=@{attempted=$false;snapshot=$null;error=$null;catalogPinnedRevision=$snapshot.catalogRevision}
+            foreach($actionName in 'check-dev-branch','export-dev-branch-result'){
+                $messages=@(Initialize-ItlProductProjectContext -StartupAction $actionName 3>&1)
+                ($messages -join ' ') | Should -Match 'Catalog offline'
+                Get-ItlProductProjectOperationContext | Should -BeNullOrEmpty
+            }
+            {Initialize-ItlProductProjectContext -StartupAction sync-client-mcp} | Should -Throw '*CATALOG_REFRESH_UNAVAILABLE*'
+            {Get-ItlProductProjectSetupContext} | Should -Throw '*CATALOG_BINDING_CONFLICT*'
+            (Get-ItlProductProjectBinding)[$Changed] | Should -BeExactly $Value
+            (Get-FileHash -LiteralPath (Get-ItlProductProjectPath applied)).Hash | Should -BeExactly $saved
+        }
+        Should -Invoke Update-Vibecoding1cMcpRegistryCheckout -Times 2 -Exactly
+        Should -Invoke Write-ItlClientMcpEndpointSet -Times 0 -Exactly
+        # A new operation can resolve the selected identity when access returns.
+        $snapshot.catalog.projects+=@{projectId='other';name='Other';productId='pm5'}
+        $snapshot.catalog.profiles=@(@{profileId='special';productId='pm5';name='Special'})
+        $script:ItlMcpRegistryOperation=@{attempted=$true;snapshot=$snapshot.registry;error=$null;catalogAttempted=$true;catalogSnapshot=$snapshot;catalogError=$null}
+        (Get-ItlProductProjectOperationContext)[$Changed] | Should -BeExactly $Value
+    }
     It 'exposes applied project and registry source differences without network or state writes' {
         $snapshot.registry.hosts=@(@{hostId='source';configurations=@(@{id='typical';configurationName='PM5 CORP';configurationVersion='5.0.3.59';indexedAt='2026-10-21T00:00:00Z';nightlyIndexStatus='succeeded'});servers=@(@{id='code';scope='project';configId='typical';family='vibecoding1c';url='http://source.invalid:22100/mcp'})})
         $snapshot.catalog.sources=@(@{sourceId='typical-code';role='code';endpoint=@{hostId='source';serverId='code';configId='typical'};origin=@{productId='pm5'}})
