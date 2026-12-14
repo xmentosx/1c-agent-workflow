@@ -114,6 +114,19 @@
         })} | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $catalogPath -Encoding UTF8
         $params=@{InputPath=$inputFile;CatalogPath=$catalogPath;CandidateVariant='B'}
         (Measure-Study).variants.Count | Should -Be $count
+        # The previous report stays readable. It has no history evidence for a new launch.
+        { & $measure @params } | Should -Throw '*not-qualified*'
+        Add-Member -InputObject $study.profile -NotePropertyName history -NotePropertyValue fresh
+        foreach ($row in $study.observations) {
+            $mode=if ($row.variant -eq 'A') { 'none' } else { 'fresh' }
+            Add-Member -InputObject $row -NotePropertyName history -NotePropertyValue $mode
+        }
+        $workerRow=$study.observations | Where-Object variant -EQ B | Select-Object -First 1
+        $workerRow.history='inherited'
+        $null=Measure-Study
+        { & $measure @params } | Should -Throw '*not-qualified*'
+        $workerRow.history='fresh'
+        (Measure-Study).variants.Count | Should -Be $count
         $entry=& $measure @params
         $entry.summary.savingLower | Should -Be 0.2
         $entry.profile.worker | Should -Be $study.profile.leader
@@ -131,6 +144,128 @@
         $study.observations=@($study.observations | Where-Object variant -NE 'D-B')
         $study.observations | Where-Object variant -EQ B | ForEach-Object { $_.spend=70 }
         (Measure-Study).variants[1].reason | Should -Be 'partial-study'
+    }
+
+    Context 'History trial' {
+        BeforeEach {
+            $study=Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $PSScriptRoot 'fixtures/adaptive-delegation/history.json') | ConvertFrom-Json
+            $fresh=@($study.observations | Where-Object variant -EQ L2)
+        }
+
+        It 'separates history and model effects, counts the whole task once and never exports' {
+            $fresh[0].participants+=$fresh[0].participants[0].PSObject.Copy()
+            $fresh[0].participants+=$fresh[0].participants[1].PSObject.Copy()
+            $r=Measure-Study
+            $r.schema | Should -Be 2
+            ($r.variants.variant -join ',') | Should -Be 'L0,L1,L2,L3,L4'
+            ($r.contrasts.comparison -join ',') | Should -Be 'L0/L1,L1/L2,L0/L2,L2/L3,L0/L3,L0/L4,L3/L4'
+            $r.variants[1].usage.firstFresh | Should -Be 31400
+            $r.variants[1].usage.compactionFresh | Should -Be 29000
+            $s=$r.variants[2]
+            $s.meanParentTokens | Should -Be 2500
+            $s.usage.workers | Should -Be 2
+            $s.usage.attempted | Should -Be 2
+            $s.usage.launched | Should -Be 2
+            $s.usage.input | Should -Be 7200
+            $s.usage.cached | Should -Be 6000
+            $s.usage.fresh | Should -Be 1200
+            $s.usage.output | Should -Be 300
+            $s.usage.clientMedian | Should -Be 90
+            $s.median | Should -Be 110
+            $s.savingLower | Should -Be 0.2
+            $s.reason | Should -Be 'observation-only'
+            $r.variants[3].reason | Should -Be 'observation-only'
+            $study.origin='live'
+            (Measure-Study).variants[2].reason | Should -Be 'history-report-only'
+            { & $measure -InputPath $inputFile -CandidateVariant B } | Should -Throw '*history-report-only*'
+            { & $measure -InputPath $inputFile -CatalogPath $inputFile } | Should -Throw '*history-report-only*'
+        }
+
+        It 'allows a declared same-model stage without inferring one from an incomplete trial' {
+            $study.observations=@($study.observations | Where-Object { $_.variant -in 'L0','L1','L2' })
+            (Measure-Study).variants[2].reason | Should -Be 'partial-study'
+            $study.profile.worker=$study.profile.leader
+            $report=Measure-Study
+            ($report.variants.variant -join ',') | Should -Be 'L0,L1,L2'
+            $report.contrasts.Count | Should -Be 3
+            $report.variants[2].reason | Should -Be 'observation-only'
+            $study.profile.workerEffort='persistent'
+            { Measure-Study } | Should -Throw '*invalid-history-profile*'
+        }
+
+        It 'leaves missing usage unknown, counts retries, retains failed cost and rejects a mixed meter' {
+            $fresh[0].participants[1].cached=$null
+            $fresh[1].participants[1].firstFresh=$null
+            $fresh[0].accepted=$false
+            $fresh[0].retries=2
+            $s=(Measure-Study).variants[2]
+            $s.usage.fresh | Should -BeNullOrEmpty
+            $s.usage.firstFresh | Should -BeNullOrEmpty
+            $s.usage.input | Should -Be 7200
+            $s.reason | Should -Be 'acceptance'
+            $s.cost | Should -Be 160
+            $s.retries | Should -Be 2
+            $fresh[0].accepted=$true
+            $study.meter='contaminated'
+            $s=(Measure-Study).variants[2]
+            $s.savingLower | Should -BeNullOrEmpty
+            $s.reason | Should -Be 'unknown-cost'
+            $fresh[0].participants=$null
+            $fresh[0].launched=$null
+            $s=(Measure-Study).variants[2]
+            $s.usage.workers | Should -BeNullOrEmpty
+            $s.usage.launched | Should -BeNullOrEmpty
+            $s.comparable | Should -BeFalse
+        }
+
+        It 'requires matching launch, history, model, checks, timing and conservative spend' {
+            foreach ($case in @(
+                @{history='inherited'},@{history=$null},@{launched=$false},@{attempted=$null},@{confirmed=$false},
+                @{role='general'},@{leader='other'},@{leaderEffort='low'},@{worker='secret'},@{effort='persistent'},
+                @{conditions='c'*64},@{participants=@($fresh[0].participants[0])}
+            )) {
+                $key=@($case.Keys)[0]
+                $old=$fresh[0].$key
+                $fresh[0].$key=$case[$key]
+                $check=Measure-Study
+                $check.variants[2].reason | Should -Be 'incomplete-or-incomparable' -Because $key
+                ($check | ConvertTo-Json -Depth 10) | Should -Not -Match 'secret'
+                $fresh[0].$key=$old
+            }
+            $fresh[0].checks=$false
+            (Measure-Study).variants[2].reason | Should -Be 'acceptance'
+            $fresh[0].checks=$true
+            $fresh[0].spend=80.02
+            (Measure-Study).variants[2].reason | Should -Be 'saving'
+            $fresh[0].spend=80
+            $fresh[0].error=0.01
+            (Measure-Study).variants[2].reason | Should -Be 'saving'
+            $fresh[0].error=0
+            $fresh[0].seconds=101
+            (Measure-Study).variants[2].reason | Should -Be 'time'
+            $fresh[0].seconds=100
+            $study.observations[0].error=200
+            (Measure-Study).variants[2].reason | Should -Be 'unknown-cost'
+        }
+
+        It 'rejects invalid snapshots, privacy leaks, mixed formats and inconsistent time' {
+            $changed=$fresh[0].participants[0].PSObject.Copy()
+            $changed.input++
+            $fresh[0].participants+=$changed
+            { Measure-Study } | Should -Throw '*conflicting-session-totals*'
+            $fresh[0].participants=$fresh[0].participants[0..1]
+            $fresh[0].participants[1].cached=1201
+            { Measure-Study } | Should -Throw '*invalid-token-counter*'
+            $fresh[0].participants[1].cached=1000
+            $fresh[0].variant='C'
+            { Measure-Study } | Should -Throw '*unplanned-or-duplicate*'
+            $fresh[0].variant='L2'
+            $fresh[0].clientSeconds=1000
+            { Measure-Study } | Should -Throw '*invalid-interval*'
+            $fresh[0].clientSeconds=80
+            Add-Member -InputObject $fresh[0].participants[0] -NotePropertyName prompt -NotePropertyValue private
+            { Measure-Study } | Should -Throw '*invalid-study-fields*'
+        }
     }
 
     It 'rejects duplicate pairs, strings impersonating flags, and unexpected private fields' {

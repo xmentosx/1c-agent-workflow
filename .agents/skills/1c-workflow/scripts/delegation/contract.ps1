@@ -14,18 +14,30 @@ function Test-ItlDelegationRoute {
     return $Client -is [string] -and $Route -is [string] -and $Client -cin $routes.Keys -and $routes[$Client] -ceq $Route
 }
 
+function Test-ItlDelegationLabel {
+    param($Value)
+    return $Value -is [string] -and $Value -cmatch '^[a-zA-Z0-9][a-zA-Z0-9_./:+-]{0,119}\z' -and
+        $Value -notin 'unknown','unset','inherit','unverified'
+}
+
 function Get-ItlDelegationProfileId {
     param($Profile)
     if (-not (Test-ItlDelegationRoute $Profile.client $Profile.route) -or
         $Profile.work -cnotin @('search','bsl','metadata','form') -or
         $Profile.launch -cnotin @('call','role') -or $Profile.role -cnotmatch '^1c-[a-z0-9-]+$' -or
         ($Profile.work -ceq 'search') -ne ($Profile.role -ceq '1c-explorer') -or
-        $Profile.role -match '(reviewer|cold-reader)$') { throw 'unsupported-profile' }
+        $Profile.role -match '(reviewer|cold-reader|planner)$') { throw 'unsupported-profile' }
     $parts = foreach ($key in 'client','version','route','boundary','leader','leaderEffort','worker','workerEffort','access','launch','work','role') {
         $value = $Profile.$key
-        if ($value -isnot [string] -or $value -cnotmatch '^[a-zA-Z0-9][a-zA-Z0-9_./:+-]{0,119}\z' -or
-            $value -in 'unknown','unset','inherit','unverified') { throw 'unknown-profile' }
+        if (-not (Test-ItlDelegationLabel $value)) { throw 'unknown-profile' }
         $value
+    }
+    # Keep historical profiles readable, but never let their IDs attest a clean start.
+    $hasHistory = if ($Profile -is [Collections.IDictionary]) { $Profile.Contains('history') }
+        else { $null -ne $Profile.PSObject.Properties['history'] }
+    if ($hasHistory) {
+        if ($Profile.history -isnot [string] -or $Profile.history -cne 'fresh') { throw 'unknown-profile' }
+        $parts += 'history=fresh'
     }
     return Get-ItlDelegationDigest $parts
 }

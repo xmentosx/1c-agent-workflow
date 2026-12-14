@@ -60,6 +60,9 @@
                 Add-ManifestFile "$dir/agents/explorer.toml" 'name = "1c-explorer"' 'content/agents/explorer.md' $client
             }
         }
+        foreach ($name in 'metadata-manager','planner','arch-reviewer','cold-reader') {
+            Add-ManifestFile ".codex/agents/$name.toml" ('name = "1c-' + $name + '"') "content/agents/$name.md" 'codex'
+        }
         Write-FixtureJson $configPath @{aiRules=@{tools=$clients;modelTiersByClient=@{}}}
         Write-FixtureJson $manifestPath @{version='test'; tools=$clients; files=$files; modelTiersByClient=$map}
         Write-FixtureJson (Join-Path $root '.agent-1c/dependency-lock.json') @{dependencies=@{aiRules1c=@{ref='test';commit=$commit}}}
@@ -72,6 +75,11 @@
             # Exercise the live-import branch on an isolated fake host, never in the package.
             $study=Get-Content -LiteralPath (Join-Path $PSScriptRoot 'fixtures/adaptive-delegation/search.json') -Raw -Encoding UTF8 | ConvertFrom-Json
             $study.origin='live'
+            Add-Member -InputObject $study.profile -NotePropertyName history -NotePropertyValue fresh
+            foreach ($row in $study.observations) {
+                $mode=if ($row.variant -eq 'A') { 'none' } else { 'fresh' }
+                Add-Member -InputObject $row -NotePropertyName history -NotePropertyValue $mode
+            }
             $p=$study.profile
             $p.client=$client; $p.route=$routes[$i]; $p.boundary="pool-$i"; $p.worker="worker-$i"
             $study.observations | Where-Object variant -EQ D-B | ForEach-Object { $_.worker=$p.worker }
@@ -83,6 +91,7 @@
                 choice='auto'; path='full-cycle'; risk='bounded'; eligible=$true; hostAllowed=$true
                 available=$true; routeConfirmed=$true; perCall=$true; offers=@("worker-$i@medium")
                 required=@('Read'); granted=@('Read','MCP')
+                benefit='parallel'; history='fresh'; historyConfirmed=$true
             }
         }
     }
@@ -157,7 +166,187 @@
         (& $helper -Context $c).reason | Should -Be 'scope-conflict'
         foreach ($key in 'client','boundary','role','model','effort') { $facts[$key]=$d.$key }
         $facts.result='returned'
-        (& $helper -Decision $d -Observation $facts).model | Should -Be 'confirmed'
+        $unknown=& $helper -Decision $d -Observation $facts
+        $unknown.model | Should -Be 'confirmed'
+        $unknown.history | Should -Be 'unknown'
+        $unknown.suppressAutomatic | Should -BeTrue
+        $facts.history='fresh'
+        $verified=& $helper -Decision $d -Observation $facts
+        $verified.history | Should -Be 'confirmed'
+        $verified.effort | Should -Be 'confirmed'
+        $verified.role | Should -Be 'confirmed'
+        $verified.continuation | Should -Be 'verify'
+        $verified.suppressAutomatic | Should -BeFalse
+        foreach ($key in 'model','effort','role','boundary','client','history') {
+            $bad=$facts.Clone()
+            $bad[$key]=if ($key -eq 'history') { 'inherited' } else { 'secret' }
+            $mismatch=& $helper -Decision $d -Observation $bad
+            $mismatch.suppressAutomatic | Should -BeTrue -Because $key
+            if ($key -eq 'history') { $mismatch.history | Should -Be 'mismatch' }
+            ($mismatch | ConvertTo-Json) | Should -Not -Match 'secret|private'
+        }
+    }
+
+    It 'does not copy unknown history or turn file counts into a launch, even with a model map' {
+        foreach ($choice in 'standard','native','auto') {
+            $trial=$c.Clone()
+            $trial.choice=$choice
+            foreach ($fact in $false,'true',1,@($true)) {
+                $trial.historyConfirmed=$fact
+                (& $helper -Context $trial).reason | Should -Be 'unknown-history'
+            }
+            $trial.historyConfirmed=$true
+            $trial.Remove('history')
+            (& $helper -Context $trial).reason | Should -Be 'unknown-history'
+            $trial.history='paginated'
+            (& $helper -Context $trial).reason | Should -Be 'unknown-history'
+        }
+        $c.choice='standard'
+        $c.Remove('benefit')
+        $c.files=5; $c.objects=2; $c.modules=3
+        (& $helper -Context $c).reason | Should -Be 'no-clear-benefit'
+        Write-FixtureText $modePath 'ORCHESTRATION=economy'
+        $c.historyConfirmed=$false
+        (& $helper -Context $c).action | Should -Be 'direct'
+    }
+
+    It 'uses the current native role with no model selection and refuses unverified access' {
+        Write-FixtureJson $policy @{schema=1;entries=@()}
+        foreach ($i in 0..2) {
+            $trial=$contexts[$i].Clone()
+            $trial.choice='standard'
+            foreach ($benefit in 'parallel','context') {
+                $trial.benefit=$benefit
+                $d=& $helper -Context $trial
+                $d.action | Should -Be 'native'
+                $d.history | Should -Be 'fresh'
+                $d.client | Should -Be $clients[$i]
+                $d.PSObject.Properties.Name | Should -Not -Contain 'model'
+                $facts=@{attempted=$true;launched=$true;client=$d.client;role=$d.role;boundary=$d.boundary
+                    history='fresh';model='native';effort='high';result='returned'}
+                $observation=& $helper -Decision $d -Observation $facts
+                $observation.continuation | Should -Be 'verify'
+                $observation.model | Should -Be 'observed'
+            }
+            foreach ($case in @(@{routeConfirmed=$false},@{hostAllowed=$false},@{suppressAutomatic=$true},
+                @{choice='invalid'},@{version='unknown'},@{access=''},@{boundary='unknown'},@{benefit='count'},
+                @{granted=@('Read','MCP','Write')},@{granted=@('Read')},@{history='unknown'},@{role='explore'})) {
+                $bad=$trial.Clone()
+                foreach ($key in $case.Keys) { $bad[$key]=$case[$key] }
+                (& $helper -Context $bad).action | Should -Be 'direct' -Because ($case.Keys -join ',')
+            }
+        }
+        $c.choice='auto'
+        (& $helper -Context $c).reason | Should -Be 'no-evidence'
+    }
+
+    It 'runs the installed PowerShell example with real input bindings and a missing capability' {
+        $doc=[IO.File]::ReadAllText((Join-Path $root "$skill/references/adaptive-delegation.md"))
+        $sample=[regex]::Match($doc,'(?s)```powershell\s+(.+?)```').Groups[1].Value
+        $example=[scriptblock]::Create($sample)
+        $client=$c.client; $build=$c.version; $route=$c.route; $subscriptionProfile=$c.boundary
+        $parentModel=$c.leader; $parentEffort=$c.leaderEffort; $permissionProfile=$c.access
+        $work='search'; $risk='bounded'; $choice='standard'; $projectAgent=$c.role
+        $permitted=$fitsRoleAndRules=$verifiedSubscription=$hasQuotaAndModel=$true
+        $exclusive=$needsReconciliation=$previousMismatch=$canChooseModel=$false
+        $modelEffortPairs=@(); $neededTools=$c.required; $effectiveTools=$c.granted
+        $benefit='context'; $history='fresh'; $sameCheckedAssignment=$false; $reason=$null
+        Push-Location -LiteralPath $root
+        try {
+            foreach ($canEnforceHistory in $true,$false) {
+                $decision=$null
+                . $example
+                $expected=if ($canEnforceHistory) { 'native' } else { 'direct' }
+                $decision.action | Should -Be $expected
+            }
+        } finally { Pop-Location }
+    }
+
+    It 'limits an explicit mode and native model expectations to one assignment' {
+        $c.choice='standard'; $c.Remove('benefit')
+        $c.sessionMode='economy'
+        $c.nativeModel='configured'; $c.nativeEffort='persistent'
+        $d=& $helper -Context $c
+        $d.action | Should -Be 'native'
+        $d.history | Should -Be 'fresh'
+        $facts=@{client=$d.client;role=$d.role;boundary=$d.boundary;history='fresh'
+            attempted=$true;launched=$true;result='returned';model='configured';effort='persistent'}
+        $observed=& $helper -Decision $d -Observation $facts
+        $observed.model | Should -Be 'confirmed'
+        $observed.effort | Should -Be 'confirmed'
+        $observed.continuation | Should -Be 'verify'
+        $facts.effort='high'
+        $mismatch=& $helper -Decision $d -Observation $facts
+        $mismatch.effort | Should -Be 'mismatch'
+        $mismatch.suppressAutomatic | Should -BeTrue
+        $facts.effort='persistent'; $facts.attempted=$false
+        (& $helper -Decision $d -Observation $facts).suppressAutomatic | Should -BeTrue
+        $other=$contexts[1].Clone()
+        $other.choice='standard'; $other.Remove('benefit')
+        (& $helper -Context $other).reason | Should -Be 'no-clear-benefit'
+        [IO.File]::ReadAllText($modePath) | Should -Be 'ORCHESTRATION=standard'
+        Write-FixtureText $modePath 'ORCHESTRATION=economy'
+        $c.sessionMode='standard'
+        (& $helper -Context $c).reason | Should -Be 'no-clear-benefit'
+        $c.sessionMode='foreign-mode'
+        (& $helper -Context $c).reason | Should -Be 'unknown-mode'
+        [IO.File]::ReadAllText($modePath) | Should -Be 'ORCHESTRATION=economy'
+    }
+
+    It 'keeps intentional inheritance separate from resuming the same checked assignment' {
+        $c.choice='standard'; $c.history='inherited'
+        (& $helper -Context $c).reason | Should -Be 'inheritance-not-requested'
+        foreach ($reason in 'quality','explicit') {
+            $c.historyReason=$reason
+            (& $helper -Context $c).history | Should -Be 'inherited'
+        }
+        $c.choice='auto'
+        (& $helper -Context $c).action | Should -Be 'direct'
+        $c.choice='standard'; $c.history='resume'; $c.Remove('benefit')
+        (& $helper -Context $c).action | Should -Be 'reconcile'
+        $c.resumeVerified='true'
+        (& $helper -Context $c).action | Should -Be 'reconcile'
+        $c.resumeVerified=$true
+        (& $helper -Context $c).history | Should -Be 'resume'
+        $c.interrupted=$true
+        (& $helper -Context $c).action | Should -Be 'reconcile'
+    }
+
+    It 'keeps incomplete or conflicting form work with one writer and out of review routing' {
+        $c.choice='standard'; $c.work='form'; $c.soleWriter=$true
+        $c.granted=@('Read','MCP','Edit','Write')
+        foreach ($role in '1c-planner','1c-cold-reader','1c-arch-reviewer') {
+            $c.role=$role
+            (& $helper -Context $c).reason | Should -Be 'special-role'
+        }
+        $c.role='1c-metadata-manager'
+        $d=& $helper -Context $c
+        $d.action | Should -Be 'native'
+        $facts=@{attempted=$true;launched=$true;client=$d.client;role=$d.role;boundary=$d.boundary
+            history='fresh';result='returned'}
+        (& $helper -Decision $d -Observation $facts).continuation | Should -Be 'verify'
+        foreach ($case in @(@{result='interrupted'},@{result='failed'},@{role='other'},@{history='inherited'},
+            @{uncertainEffects=$true},@{result='unknown'},@{launched=$false})) {
+            $changed=$facts.Clone()
+            foreach ($key in $case.Keys) { $changed[$key]=$case[$key] }
+            (& $helper -Decision $d -Observation $changed).continuation | Should -Be 'reconcile'
+        }
+        $c.granted=@('Read','MCP','Edit')
+        (& $helper -Context $c).action | Should -Be 'direct'
+        $c.soleWriter=$false
+        (& $helper -Context $c).action | Should -Be 'reconcile'
+        $c.choice='direct'
+        (& $helper -Context $c).action | Should -Be 'reconcile'
+    }
+
+    It 'rejects a previous qualification without history even if all other identifiers match' {
+        $old=$entries[0] | ConvertTo-Json -Depth 10 | ConvertFrom-Json
+        $old.profile.PSObject.Properties.Remove('history')
+        . (Join-Path $repo "$scripts/delegation/contract.ps1")
+        $old.profileId=Get-ItlDelegationProfileId $old.profile
+        $old.profileId | Should -Not -Be $entries[0].profileId
+        Write-FixtureJson $policy @{schema=1;entries=@($old)}
+        (& $helper -Context $c).reason | Should -Be 'outside-evidence'
     }
 
     It 'keeps one writer for a linked form and does not repeat an interrupted mutation' {

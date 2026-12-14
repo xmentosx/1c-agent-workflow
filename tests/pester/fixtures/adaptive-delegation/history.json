@@ -1,0 +1,52 @@
+{
+  "schema": 2,
+  "origin": "synthetic",
+  "selection": "controlled",
+  "profile": {
+    "client": "codex",
+    "version": "test-2",
+    "route": "omega-pool",
+    "boundary": "test-subscription",
+    "leader": "primary",
+    "leaderEffort": "high",
+    "worker": "alternate",
+    "workerEffort": "high",
+    "access": "read-v1",
+    "launch": "call",
+    "work": "search",
+    "role": "1c-explorer"
+  },
+  "meter": "isolated",
+  "plan": [
+    {
+      "pair": "p1",
+      "conditions": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "pair": "p2",
+      "conditions": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+  ],
+  "observations": [
+    {"pair":"p1","conditions":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","variant":"L0","leader":"primary","leaderEffort":"high","role":"parent","worker":"primary","effort":"high","history":"none","attempted":false,"launched":false,"confirmed":true,"clientSeconds":80,"seconds":100,"spend":100,"error":0,"completeMeter":true,"retries":0,"accepted":true,"checks":true,"equivalent":true,
+     "participants": [{"id":"s1","part":"parent","input":3000,"cached":2000,"output":100,"firstFresh":200,"compactionFresh":0}]},
+    {"pair":"p1","conditions":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","variant":"L1","leader":"primary","leaderEffort":"high","role":"1c-explorer","worker":"primary","effort":"high","history":"inherited","attempted":true,"launched":true,"confirmed":true,"clientSeconds":80,"seconds":100,"spend":110,"error":0,"completeMeter":true,"retries":0,"accepted":true,"checks":true,"equivalent":true,
+     "participants": [{"id":"s1","part":"parent","input":2400,"cached":2000,"output":100,"firstFresh":200,"compactionFresh":0},{"id":"s2","part":"worker","input":31200,"cached":1000,"output":50,"firstFresh":15500,"compactionFresh":14500}]},
+    {"pair":"p1","conditions":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","variant":"L2","leader":"primary","leaderEffort":"high","role":"1c-explorer","worker":"primary","effort":"high","history":"fresh","attempted":true,"launched":true,"confirmed":true,"clientSeconds":80,"seconds":100,"spend":80,"error":0,"completeMeter":true,"retries":0,"accepted":true,"checks":true,"equivalent":true,
+     "participants": [{"id":"s1","part":"parent","input":2400,"cached":2000,"output":100,"firstFresh":200,"compactionFresh":0},{"id":"s2","part":"worker","input":1200,"cached":1000,"output":50,"firstFresh":150,"compactionFresh":0}]},
+    {"pair":"p1","conditions":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","variant":"L3","leader":"primary","leaderEffort":"high","role":"1c-explorer","worker":"alternate","effort":"high","history":"fresh","attempted":true,"launched":true,"confirmed":true,"clientSeconds":80,"seconds":100,"spend":70,"error":0,"completeMeter":true,"retries":0,"accepted":true,"checks":true,"equivalent":true,
+     "participants": [{"id":"s1","part":"parent","input":2400,"cached":2000,"output":100,"firstFresh":200,"compactionFresh":0},{"id":"s2","part":"worker","input":1200,"cached":1000,"output":50,"firstFresh":150,"compactionFresh":0}]},
+    {"pair":"p1","conditions":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","variant":"L4","leader":"alternate","leaderEffort":"high","role":"parent","worker":"alternate","effort":"high","history":"none","attempted":false,"launched":false,"confirmed":true,"clientSeconds":80,"seconds":100,"spend":75,"error":0,"completeMeter":true,"retries":0,"accepted":true,"checks":true,"equivalent":true,
+     "participants": [{"id":"s1","part":"parent","input":3000,"cached":2000,"output":100,"firstFresh":200,"compactionFresh":0}]},
+    {"pair":"p2","conditions":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","variant":"L4","leader":"alternate","leaderEffort":"high","role":"parent","worker":"alternate","effort":"high","history":"none","attempted":false,"launched":false,"confirmed":true,"clientSeconds":100,"seconds":120,"spend":75,"error":0,"completeMeter":true,"retries":0,"accepted":true,"checks":true,"equivalent":true,
+     "participants": [{"id":"s1","part":"parent","input":3000,"cached":2000,"output":100,"firstFresh":200,"compactionFresh":0}]},
+    {"pair":"p2","conditions":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","variant":"L3","leader":"primary","leaderEffort":"high","role":"1c-explorer","worker":"alternate","effort":"high","history":"fresh","attempted":true,"launched":true,"confirmed":true,"clientSeconds":100,"seconds":120,"spend":70,"error":0,"completeMeter":true,"retries":0,"accepted":true,"checks":true,"equivalent":true,
+     "participants": [{"id":"s1","part":"parent","input":2400,"cached":2000,"output":100,"firstFresh":200,"compactionFresh":0},{"id":"s2","part":"worker","input":1200,"cached":1000,"output":50,"firstFresh":150,"compactionFresh":0}]},
+    {"pair":"p2","conditions":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","variant":"L2","leader":"primary","leaderEffort":"high","role":"1c-explorer","worker":"primary","effort":"high","history":"fresh","attempted":true,"launched":true,"confirmed":true,"clientSeconds":100,"seconds":120,"spend":80,"error":0,"completeMeter":true,"retries":0,"accepted":true,"checks":true,"equivalent":true,
+     "participants": [{"id":"s1","part":"parent","input":2400,"cached":2000,"output":100,"firstFresh":200,"compactionFresh":0},{"id":"s2","part":"worker","input":1200,"cached":1000,"output":50,"firstFresh":150,"compactionFresh":0}]},
+    {"pair":"p2","conditions":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","variant":"L1","leader":"primary","leaderEffort":"high","role":"1c-explorer","worker":"primary","effort":"high","history":"inherited","attempted":true,"launched":true,"confirmed":true,"clientSeconds":100,"seconds":120,"spend":110,"error":0,"completeMeter":true,"retries":0,"accepted":true,"checks":true,"equivalent":true,
+     "participants": [{"id":"s1","part":"parent","input":2400,"cached":2000,"output":100,"firstFresh":200,"compactionFresh":0},{"id":"s2","part":"worker","input":31200,"cached":1000,"output":50,"firstFresh":15500,"compactionFresh":14500}]},
+    {"pair":"p2","conditions":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","variant":"L0","leader":"primary","leaderEffort":"high","role":"parent","worker":"primary","effort":"high","history":"none","attempted":false,"launched":false,"confirmed":true,"clientSeconds":100,"seconds":120,"spend":100,"error":0,"completeMeter":true,"retries":0,"accepted":true,"checks":true,"equivalent":true,
+     "participants": [{"id":"s1","part":"parent","input":3000,"cached":2000,"output":100,"firstFresh":200,"compactionFresh":0}]}
+  ]
+}
