@@ -20,6 +20,10 @@ python -B -m unittest discover -s "$pilot/service" -v
 cargo test --locked --manifest-path "$pilot/native/Cargo.toml"
 ```
 
+Для отдельной проверки того же API клиентом на Go выполните
+`go test -count=1 -timeout 20s ./tests/fixtures/mixed-plan/service/contract_go_test.go`.
+Тест сам запускает Python-сервис, проверяет повтор и конфликт ключа и завершает свой процесс.
+
 Откройте `web/dist/page.html` локально. Автономный режим сохраняет состояние
 в памяти страницы. Для теста жестов нужен доступный `playwright-core` и Chromium.
 Можно задать `NODE_PATH` на существующий каталог `node_modules` и `CHROMIUM_PATH`
