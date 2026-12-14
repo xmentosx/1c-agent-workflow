@@ -205,3 +205,54 @@ Describe 'Shared gateway file' {
         }
     }
 }
+
+Describe 'Automatic product projection and eligibility' {
+    BeforeEach {
+        $base=@{kind='configuration';id='local';root='src/cf';catalogMode='local';baseProductId='bundle'}
+        $p=@{components=@($base)}
+        $corp=@{productId='corp';name='Suite';roles=@{code=@{mode='own';sourceId='corp-code'};graph=@{mode='own';sourceId='corp-graph'}}}
+        $prof=@{productId='prof';name='Lite';roles=@{}}
+        $bundle=@{productId='bundle';name='Composite';roles=@{}}
+        $edges=@(@{type='contains';productId='bundle';componentProductId='prof'},@{type='derivedFrom';productId='prof';fromProductId='corp'})
+        $areas=@{risk=@{title='Risk';availableIn=@('corp');memoryHomeProductId='corp'};plan=@{title='Plan';availableIn=@('corp','prof','bundle');requiresProducts=@('prof')}}
+        $sources=@();$servers=@();$contracts=@{}
+        foreach ($role in 'code','graph') {
+            $sources+=@{sourceId="corp-$role";role=$role;endpoint=@{hostId='main';serverId=$role;configId='corp'};binding=@{mode='dedicated';nativeProjectId='exact'};origin=@{productId='corp'}}
+            $servers+=@{id=$role;family='vibecoding1c';configId='corp';scope='project';url="https://invalid.example/$role"}
+            $contracts[$role]=@{server=$role;policy="TOOL_$role";read=@('verify_xml','search');write=@('mutate')}
+        }
+        $snap=@{catalogRevision=('b'*40);catalog=@{profiles=@();products=@($corp,$prof,$bundle);sources=$sources}
+            relations=@{relations=$edges;knowledgeAreas=$areas}
+            registry=@{hosts=@(@{hostId='main';configurations=@(@{id='corp'});servers=$servers})}}
+    }
+    It 'keeps local identity separate from the reference, with the same area decisions as memory' {
+        $out=Get-ItlCodeModeProjectSelection -Project $p -Snapshot $snap -OwnerSelection @{} -AutomaticContracts $contracts
+        $out.sources.Count | Should -Be 2
+        foreach ($s in $out.sources) {
+            $s.target | Should -BeExactly reference/corp
+            $s.read | Should -Be @('search')
+            $s.write.Count | Should -Be 0
+            $s.intersect | Should -BeTrue
+        }
+        $out.guide.components.local.product | Should -BeExactly bundle
+        $out.guide.products.prof.relations[0].type | Should -BeExactly derivedFrom
+        $out.guide.areas.plan.components.local.status | Should -BeExactly applicable
+        $out.guide.areas.risk.products.Contains('bundle') | Should -BeFalse
+        $out.guide.areas.risk.memoryHome | Should -BeExactly corp
+        ($out.guide|ConvertTo-Json -Depth 10) | Should -Not -Match 'invalid.example|hostId|nativeProjectId|grants|projectId|productReadCandidates'
+    }
+    It 'respects source and project opt-outs and never infers a local product from the only online reference' {
+        $base.Remove('baseProductId')
+        $out=Get-ItlCodeModeProjectSelection -Project $p -Snapshot $snap -OwnerSelection @{servers=@(@{id='graph';enabled=$false})} -AutomaticContracts $contracts
+        $out.guide.components.Count | Should -Be 0
+        $out.sources.Count | Should -Be 1
+        $out.sources[0].family | Should -BeExactly code
+        $off=Get-ItlCodeModeProjectSelection -Project $p -Snapshot $snap -OwnerSelection @{codeMode=@{references=$false}} -AutomaticContracts $contracts
+        $off.sources.Count | Should -Be 0
+        $off.Contains('guide') | Should -BeFalse
+        Test-ItlCodeModeReferencesAllowed @{codeMode=@{references='false'}} | Should -BeFalse
+        Test-ItlCodeModeReferencesAllowed @{codeMode=@{references=$null}} | Should -BeFalse
+        $base.baseProductId='absent'
+        { Get-ItlCodeModeProjectSelection -Project $p -Snapshot $snap -OwnerSelection @{} -AutomaticContracts $contracts } | Should -Throw '*ITL_COMPONENT_PRODUCT*'
+    }
+}

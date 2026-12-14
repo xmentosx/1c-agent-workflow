@@ -289,7 +289,7 @@ func (g *gateway) execute(parent context.Context, session, program string) Repor
 	if !g.catalog.current() {
 		return failure("catalog changed: refresh the owner snapshot and reload the client")
 	}
-	boot := bootstrap{Code: program, Operations: [][2]string{}}
+	boot := bootstrap{Guide: g.catalog.Guide, Routes: g.catalog.routes(), Code: program, Operations: [][2]string{}}
 	seen := map[[2]string]bool{}
 	for _, t := range g.catalog.Targets {
 		if t.Kind == "component" {

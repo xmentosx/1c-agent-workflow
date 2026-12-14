@@ -61,9 +61,20 @@ func prepareOwnerSnapshot(ctx context.Context, path, sha string, local bool) ([]
 		if !raw.current() {
 			return nil, errors.New("selection changed during discovery: reload the owner snapshot")
 		}
-		tools, err := discoverGranted(ctx, s.Endpoint.URL, plan.binding.Grants)
+		tools, err := discoverGranted(ctx, s.Endpoint.URL, plan.binding.Grants, s.Intersect && plan.mode != "required")
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", s.Provider, err)
+		}
+		if s.Intersect {
+			s.Read, s.Write = nil, nil
+			for _, tool := range tools {
+				if plan.binding.Grants[tool.Name].Effect == "read" {
+					s.Read = append(s.Read, tool.Name)
+				} else {
+					s.Write = append(s.Write, tool.Name)
+				}
+			}
+			s.Intersect = false
 		}
 		s.Tools = tools
 		sources = append(sources, s)
@@ -72,6 +83,11 @@ func prepareOwnerSnapshot(ctx context.Context, path, sha string, local bool) ([]
 	if local {
 		for i, b := range raw.Bindings {
 			if len(b.Tools) > 0 {
+				if b.Intersect {
+					if err := narrowGrants(&raw.Bindings[i], b.Tools); err != nil {
+						return nil, err
+					}
+				}
 				continue
 			}
 			ep, ok := raw.Local[b.Provider]
@@ -102,11 +118,16 @@ func prepareOwnerSnapshot(ctx context.Context, path, sha string, local bool) ([]
 				cancel()
 				return nil, err
 			}
-			tools, err := listGranted(probe, session, b.Grants)
+			tools, err := listGranted(probe, session, b.Grants, b.Intersect && mode != "required")
 			session.Close()
 			cancel()
 			if err != nil {
 				return nil, fmt.Errorf("%s: %w", b.Family, err)
+			}
+			if b.Intersect {
+				if err := narrowGrants(&raw.Bindings[i], tools); err != nil {
+					return nil, err
+				}
 			}
 			raw.Bindings[i].Tools = tools
 		}
@@ -135,7 +156,21 @@ func prepareOwnerSnapshot(ctx context.Context, path, sha string, local bool) ([]
 	return result, nil
 }
 
-func discoverGranted(parent context.Context, endpoint string, grants map[string]Grant) ([]Descriptor, error) {
+func narrowGrants(b *Binding, tools []Descriptor) error {
+	eligible := map[string]Grant{}
+	for _, d := range tools {
+		if g, ok := b.Grants[d.Name]; ok {
+			eligible[d.Name] = g
+		}
+	}
+	if len(eligible) == 0 {
+		return errors.New("owner catalog has no eligible local methods")
+	}
+	b.Grants = eligible
+	b.Intersect = false
+	return nil
+}
+func discoverGranted(parent context.Context, endpoint string, grants map[string]Grant, intersect bool) ([]Descriptor, error) {
 	ctx, cancel := context.WithTimeout(parent, 20*time.Second)
 	defer cancel()
 	client := &http.Client{Timeout: 20 * time.Second, Transport: boundedTransport{http.DefaultTransport}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -145,9 +180,9 @@ func discoverGranted(parent context.Context, endpoint string, grants map[string]
 		return nil, errors.New("unable to initialize the selected source. Check its owner status")
 	}
 	defer session.Close()
-	return listGranted(ctx, session, grants)
+	return listGranted(ctx, session, grants, intersect)
 }
-func listGranted(ctx context.Context, session *mcp.ClientSession, grants map[string]Grant) ([]Descriptor, error) {
+func listGranted(ctx context.Context, session *mcp.ClientSession, grants map[string]Grant, intersect bool) ([]Descriptor, error) {
 	var tools []Descriptor
 	seen := map[string]bool{}
 	for t, err := range session.Tools(ctx, nil) {
@@ -167,8 +202,11 @@ func listGranted(ctx context.Context, session *mcp.ClientSession, grants map[str
 		}
 		tools = append(tools, Descriptor{Name: t.Name, Description: t.Description, Input: schema})
 	}
+	if intersect && len(tools) == 0 {
+		return nil, errors.New("no reviewed method in this selection")
+	}
 	for name := range grants {
-		if !seen[name] {
+		if !seen[name] && !intersect {
 			return nil, fmt.Errorf("%s missing from tools/list: reconcile owner grants", name)
 		}
 	}

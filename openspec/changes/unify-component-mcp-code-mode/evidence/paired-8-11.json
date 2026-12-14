@@ -1,0 +1,52 @@
+{
+  "date": "2026-12-15",
+  "client": "Codex CLI 0.177.4",
+  "candidate": "d3c721052537080ac5a269e42ea254039bb87e8c17b05720415b7fdaba7d0294",
+  "series": {
+    "controlled": [
+      ["gpt-6.3-astra", "B", true, 39.29, 211637, 187178, 1114, 6, 0, 8, 64493, 3, "north.search_code, north.search_function"],
+      ["gpt-6.2-sol", "A", true, 74.34, 510269, 459583, 2747, 6, 0, 22, 159834, 3, "north.list_graph_projects, south.list_graph_projects, north.search_code, south.search_code, north.search_code, south.search_code"],
+      ["gpt-6.2-sol", "A", true, 53.48, 393168, 358045, 1935, 5, 0, 12, 135986, 8, "south.list_graph_projects, north.list_graph_projects, north.search_code, south.search_code, north.search_function"],
+      ["gpt-6.3-astra", "A", true, 43.66, 320221, 291494, 1161, 5, 0, 8, 85942, 3, "south.list_graph_projects, north.list_graph_projects, north.search_code"],
+      ["gpt-6.3-astra", "A", false, 121.33, 428559, 401890, 1415, 4, 0, 8, 85659, 4, "north.list_graph_projects, south.list_graph_projects"],
+      ["gpt-6.3-astra", "B", true, 38.72, 245001, 214689, 1118, 5, 0, 6, 95493, 1, "north.list_graph_projects, north.search_code"],
+      ["gpt-6.2-sol", "B", true, 40.91, 226120, 194157, 1414, 5, 0, 11, 156738, 4, "north.search_code, north.search_function"],
+      ["gpt-6.2-sol", "B", true, 56.57, 443842, 407782, 1939, 8, 0, 20, 154996, 6, "north.search_code, north.search_function"]
+    ],
+    "trial": [
+      ["gpt-6.3-astra", "A", true, 34.19, 180560, 153309, 845, 5, 0, 7, 99900, 1, "south.list_graph_projects, north.list_graph_projects, north.search_code, south.search_code"],
+      ["gpt-6.2-sol", "A", true, 31.82, 186793, 157985, 1083, 7, 0, 6, 127761, 2, "south.list_graph_projects, north.list_graph_projects, south.search_code, north.search_code, north.search_function, south.search_function"],
+      ["gpt-6.2-sol", "B", true, 41.79, 290406, 255534, 1450, 7, 0, 7, 160010, 1, "north.search_code, south.search_code, south.search_function, north.search_function"],
+      ["gpt-6.3-astra", "B", true, 41.7, 298747, 258100, 1030, 7, 0, 5, 125958, 2, "south.list_graph_projects, north.list_graph_projects, north.search_code, south.search_code, south.search_function, north.search_function"],
+      ["gpt-6.2-sol", "B", true, 39.33, 287630, 252927, 1217, 7, 0, 7, 113622, 2, "south.search_code, north.search_code, south.search_function, north.search_function"],
+      ["gpt-6.3-astra", "B", true, 41.9, 334141, 299908, 1052, 7, 0, 7, 115315, 2, "north.list_graph_projects, south.list_graph_projects, north.search_code, south.search_code, south.search_function, north.search_function"],
+      ["gpt-6.2-sol", "A", true, 48.33, 260689, 217746, 1695, 8, 0, 13, 126722, 5, "south.list_graph_projects, north.list_graph_projects, south.search_code, north.search_code, south.search_function, north.search_function"],
+      ["gpt-6.3-astra", "A", true, 32.32, 199300, 169767, 761, 5, 0, 5, 97973, 1, "north.list_graph_projects, south.list_graph_projects, south.search_code, north.search_code"]
+    ],
+    "lineage": [
+      ["gpt-6.2-sol", "A", true, 67.31, 453839, 418864, 2547, 8, 2, 16, 169762, 9, "north.list_graph_projects, south.list_graph_projects, south.search_code, north.search_code, north.search_code, north.search_function"],
+      ["gpt-6.3-astra", "B", true, 39.86, 228310, 199378, 996, 7, 0, 5, 82317, 2, "north.list_graph_projects, north.search_code, north.search_function"],
+      ["gpt-6.3-astra", "A", true, 53.95, 380676, 349504, 1430, 7, 2, 11, 100907, 3, "south.list_graph_projects, north.list_graph_projects, north.search_code"],
+      ["gpt-6.2-sol", "B", true, 60.73, 403367, 365941, 2045, 7, 0, 15, 170419, 6, "north.search_code, north.search_function"]
+    ],
+    "paired": [
+      ["gpt-6.2-sol", "A", true, 57.19, 299291, 262912, 1497, 7, 1, 11, 129455, 3, "north.list_graph_projects, south.list_graph_projects, north.search_code, south.search_code, south.search_code, north.search_code"],
+      ["gpt-6.2-sol", "B", true, 37.27, 280969, 247514, 1147, 8, 0, 7, 118688, 1, "south.search_code, north.search_code, south.search_function, north.search_function"]
+    ]
+  },
+  "columns": [
+    "model",
+    "variant",
+    "expectedProcedure",
+    "seconds",
+    "input",
+    "cachedInput",
+    "output",
+    "mcpCalls",
+    "failedMcpCalls",
+    "shellCommands",
+    "shellOutputBytes",
+    "commandsWithTextSearch",
+    "indexTrace"
+  ]
+}

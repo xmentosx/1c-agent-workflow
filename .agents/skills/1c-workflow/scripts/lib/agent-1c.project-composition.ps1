@@ -25,7 +25,7 @@ function Get-ItlProjectComposition {
         $binding = Get-ItlCatalogField $Project 'productProject'
         $id = Get-ItlCatalogField $binding 'productId' 'primary'
         $items += @{id=$id; kind='configuration'; root=(Get-ItlCatalogField $Project 'exportPath' 'src/cf')
-            productProject=$binding; catalogMode=$(if ($binding) {'registry'}else{Get-ItlCatalogField $Project 'catalogMode' 'local'}); version=(Get-ItlCatalogField $Project 'baseConfigurationVersion' '')}
+            productProject=$binding; baseProductId=(Get-ItlCatalogField $Project 'baseProductId' ''); catalogMode=$(if ($binding) {'registry'}else{Get-ItlCatalogField $Project 'catalogMode' 'local'}); version=(Get-ItlCatalogField $Project 'baseConfigurationVersion' '')}
         $extensions = @{}
         $path = Get-ItlCatalogField $Project 'extensionsPath' 'src/cfe'
         if ($path) { $extensions[(Get-ItlProjectRelativeRoot $path)] = @($id) }
@@ -62,10 +62,13 @@ function Get-ItlProjectComposition {
             throw 'ITL_COMPONENT_CATALOG_MODE: local components have no productProject. Registry components require an explicit binding.'
         }
         if ($binding) { Assert-ItlProductProjectBindingValue $binding }
+        $baseId = [string](Get-ItlCatalogField $item 'baseProductId' '')
+        if ($binding) { $baseId=$binding.productId }
+        if ($baseId -and $baseId -cnotmatch '^[a-z0-9][a-z0-9._-]{0,89}$') { throw 'ITL_COMPONENT_PRODUCT: choose a stable base product id.' }
         $version = [string](Get-ItlCatalogField $item 'version' '')
         if ($version.Length -gt 100 -or $version -match '[\x00-\x1f]') { throw 'ITL_COMPONENT_VERSION: invalid version.' }
         $byId[$id] = [ordered]@{id=$id; kind=$kind; root=(Get-ItlProjectRelativeRoot (Get-ItlCatalogField $item 'root'))
-            version=$version;catalogMode=$mode;productProject=$binding;appliesTo=(Get-ItlCatalogField $item 'appliesTo' @())}
+            version=$version;baseProductId=$baseId;catalogMode=$mode;productProject=$binding;appliesTo=(Get-ItlCatalogField $item 'appliesTo' @())}
     }
     foreach ($item in $byId.Values) {
         if ($item.kind -ceq 'extension' -and !$item.appliesTo.Count) { throw 'ITL_EXTENSION_TARGET: declare the applicable configurations.' }

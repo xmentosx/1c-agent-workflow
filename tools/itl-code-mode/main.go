@@ -3,10 +3,12 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -54,6 +56,7 @@ func main() {
 	discover := flag.Bool("discover", false, "print a selected remote snapshot with granted schemas only and exit")
 	probeLocal := flag.Bool("local-schemas", false, "during owner preparation only, list tools of already pinned non-IB local services")
 	show := flag.Bool("map", false, "print compact route map and exit")
+	contracts := flag.Bool("contracts", false, "print reviewed operations for owner selection without starting providers")
 	ver := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
 	if *ver {
@@ -64,6 +67,17 @@ func main() {
 	if e != nil || *binary == "" || !verifiedFile(exe, *binary) {
 		fmt.Fprintln(os.Stderr, "verify the executable against the owner build before use")
 		os.Exit(1)
+	}
+	if *contracts {
+		out := Object{}
+		for family, f := range families() {
+			e := knownEffects[family]
+			out[family] = Object{"server": f.Server, "policy": f.Policy, "read": strings.Fields(e.read), "write": strings.Fields(e.mutate)}
+		}
+		if json.NewEncoder(os.Stdout).Encode(out) != nil {
+			os.Exit(1)
+		}
+		return
 	}
 	if (*state != "" || *client != "") && (*state == "" || *client == "" || *path != "" || *hash != "" || *discover) {
 		fmt.Fprintln(os.Stderr, "use the managed owner or one explicit owner snapshot")

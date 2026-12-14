@@ -68,6 +68,7 @@ type Category struct {
 	Route   string `json:"route"`
 }
 type Catalog struct {
+	Guide           *productGuide `json:"guide,omitempty"`
 	owner           *ownerSelection
 	invalidPolicies map[string]bool
 	MemoryAtStart   bool                     `json:"memoryAtStart,omitempty"`
@@ -165,6 +166,9 @@ func (c *Catalog) validate() error {
 		}
 		c.targets[t.key()] = t
 	}
+	if err := c.validateGuide(); err != nil {
+		return err
+	}
 	if c.Selected != "" && c.targets["component/"+c.Selected].ID == "" {
 		return errors.New("unknown selected component")
 	}
@@ -222,7 +226,7 @@ func (c *Catalog) validate() error {
 			}
 		}
 		cat, ok := c.Categories[m.Category]
-		if !ok || m.Category == "project" || m.Category == "component" || m.Category == "catalog" || m.Category == "environment" || m.Category == "shared" || !validID(m.Category) || !validID(m.Name) || len(cat.Purpose) == 0 || len(cat.Route) == 0 || len(cat.Route)+len(cat.Purpose) > 512 || len(m.Description) == 0 || len(m.Description)+len(m.Example) > 2048 || !label.MatchString(m.Tool) {
+		if !ok || m.Category == "products" || m.Category == "project" || m.Category == "component" || m.Category == "catalog" || m.Category == "environment" || m.Category == "shared" || !validID(m.Category) || !validID(m.Name) || len(cat.Purpose) == 0 || len(cat.Route) == 0 || len(cat.Route)+len(cat.Purpose) > 512 || len(m.Description) == 0 || len(m.Description)+len(m.Example) > 2048 || !label.MatchString(m.Tool) {
 			return fmt.Errorf("invalid method %d", i)
 		}
 		t, ok := c.targets[m.Target]
@@ -417,6 +421,7 @@ func (c *Catalog) instructions() string {
 		lines = append(lines, "Invalid "+key+": correct the selected policy and refresh. Only its dependent operations are blocked.")
 	}
 	sort.Strings(lines)
+	lines = append(lines, c.productMap()...)
 	sort.Strings(index)
 	// Some clients show only a short prefix of initialize.instructions to
 	// deferred models. Keep the category index before any guidance.
