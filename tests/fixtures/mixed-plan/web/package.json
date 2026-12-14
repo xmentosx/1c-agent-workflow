@@ -1,0 +1,9 @@
+{
+  "name": "itl-plan-pilot",
+  "private": true,
+  "scripts": {
+    "build": "node build.mjs",
+    "check": "node --check ui.js && node --check host.js && node build.mjs --check && node --test host.test.cjs",
+    "browser": "node browser.cjs"
+  }
+}

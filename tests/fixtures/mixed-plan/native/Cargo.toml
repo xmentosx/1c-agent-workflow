@@ -1,0 +1,14 @@
+[package]
+name = "itl_plan"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+addin1c = "=0.7.0"
+
+[profile.release]
+panic = "unwind"
