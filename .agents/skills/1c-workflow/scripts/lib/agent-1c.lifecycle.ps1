@@ -8007,7 +8007,9 @@ function Invoke-WorkflowManagedPathReplace {
         [string]$SourcePath,
         [string]$TargetPath,
         [switch]$Directory,
-        [switch]$PackageContentOnly
+        [switch]$PackageContentOnly,
+        [string]$ReviewedFileState = '',
+        [string]$BackupFileState = ''
     )
 
     Assert-WorkflowManagedTargetPath -Path $TargetPath
@@ -8024,6 +8026,7 @@ function Invoke-WorkflowManagedPathReplace {
     $stagingPath = Join-Path $stagingRoot $name
     $backupPath = Join-Path $backupRoot $name
     $movedAside = $false
+    $preserveOriginal = $false
     try {
         if ($Directory) {
             if ($PackageContentOnly) {
@@ -8039,8 +8042,19 @@ function Invoke-WorkflowManagedPathReplace {
             $movedAside = $true
         }
         try {
+            # Inspect the bytes actually moved out of the way. A writer may
+            # have replaced the file after the last preflight check.
+            if ($ReviewedFileState) {
+                if (-not $movedAside -or
+                    ((Get-Item -LiteralPath $backupPath -Force).Attributes -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) -or
+                    ('file:' + (Get-FileHash -LiteralPath $backupPath -Algorithm SHA256).Hash.ToLowerInvariant()) -cne $ReviewedFileState -or
+                    ('file:' + (Get-FileHash -LiteralPath $stagingPath -Algorithm SHA256).Hash.ToLowerInvariant()) -cne $BackupFileState) {
+                    throw "WORKFLOW_UPDATE_RECONCILIATION_CHANGED: '$TargetPath' or its backup changed. Preserve both versions and repeat -Recovery status before reconciliation."
+                }
+            }
             Move-WorkflowManagedPathAtomic -SourcePath $stagingPath -DestinationPath $TargetPath
         } catch {
+            if ($ReviewedFileState) { $preserveOriginal = $true }
             if ($movedAside -and -not (Test-Path -LiteralPath $TargetPath -ErrorAction SilentlyContinue) -and (Test-Path -LiteralPath $backupPath -ErrorAction SilentlyContinue)) {
                 Move-WorkflowManagedPathAtomic -SourcePath $backupPath -DestinationPath $TargetPath
                 $movedAside = $false
@@ -8053,7 +8067,7 @@ function Invoke-WorkflowManagedPathReplace {
     } finally {
         Remove-WorkflowUpdateCopyStagingRoot -StagingRoot $stagingRoot
         # A moved-aside original that could not return stays as the only copy.
-        if (-not $movedAside -or (Test-Path -LiteralPath $TargetPath -ErrorAction SilentlyContinue)) {
+        if (-not $movedAside -or (-not $preserveOriginal -and (Test-Path -LiteralPath $TargetPath -ErrorAction SilentlyContinue))) {
             Remove-WorkflowUpdateCopyStagingRoot -StagingRoot $backupRoot
         }
     }
@@ -9962,6 +9976,19 @@ function Complete-WorkflowUpdateReconciliation {
             throw "WORKFLOW_UPDATE_RECONCILIATION_CHANGED: '$($row.relativePath)' changed during owner verification; regenerate the report."
         }
     }
+    # Keep explicit acknowledgement separate from pathState: that field
+    # also contains ordinary checkpoints with no human review.
+    $confirmed = ConvertTo-Agent1cHashtable (Get-ConfigValueFromObject $pending.receipt 'confirmedInstallerOutputs' @{})
+    foreach ($row in $report.paths) {
+        $relative = [string]$row.relativePath
+        $confirmed.Remove($relative)
+        if ($reviewed[$relative].decision -ceq 'resume-confirmed-helper-output' -and
+            $row.observedState -cmatch '^file:[a-f0-9]{64}$' -and
+            $row.beforeState -cmatch '^file:[a-f0-9]{64}$' -and $row.observedState -cne $row.beforeState) {
+            $confirmed[$relative] = [string]$row.observedState
+        }
+    }
+    if ($confirmed.Count -or $receipt.Contains('confirmedInstallerOutputs')) { $receipt['confirmedInstallerOutputs'] = $confirmed }
     $receipt['pathState'] = $expected
     $receipt['updatedAt'] = (Get-Date).ToString('o')
     $audit = @{ schemaVersion=1; snapshotId=$SnapshotId; reportSha256=[string]$decision.reportSha256; decisions=$decision.paths; compatibleHelperCommit=[string]$source.commit }
@@ -11454,6 +11481,7 @@ function Invoke-WorkflowPackageFilePostCopyCore {
         } elseif ($ReuseCurrentRules) {
             Write-Host 'ai_rules_1c: verified the installed release, clients and files; reusing the current installation.'
         } else {
+            Restore-AiRulesInterruptedPlacement -Pending $policyPending
             $migration = Invoke-AiRulesBaselineMigration
             Assert-AiRulesBaselineMigrationResult -Migration $migration
             if (-not $migration.migrated -and -not $migration.suppressRegularUpdate) {

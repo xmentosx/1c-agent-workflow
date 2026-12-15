@@ -272,7 +272,14 @@ Describe "controlled ai_rules_1c release overlay" {
         $userRules | Should -Match ([regex]::Escape('Quick-fix obeys `QUICKFIX_MAX_LINES`'))
         $userRules | Should -Match 'sufficient current evidence'
         $userRules | Should -Match 'retaining a regression and its cadence are separate risk-based decisions'
-        $userRules | Should -Match ([regex]::Escape('Run fresh unfiltered `/itl-check` after the last relevant edit'))
+        # A template offering the intermediate -Fast route must explicitly
+        # exclude it from the fresh final check. Keep the legacy contract too.
+        $finalCheck = if ($userRules.Contains('-Fast')) {
+            'Run fresh unfiltered `/itl-check` without `-Fast` after the last relevant edit'
+        } else {
+            'Run fresh unfiltered `/itl-check` after the last relevant edit'
+        }
+        $userRules | Should -Match ([regex]::Escape($finalCheck))
         $userRules | Should -Match 'fragment-only proof remains partial'
         $userRules | Should -Match ([regex]::Escape('Execution `off` does not prohibit authoring needed tests'))
         $userRules | Should -Not -Match 'Do not author an `off` test layer'
