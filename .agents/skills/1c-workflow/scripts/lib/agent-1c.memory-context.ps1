@@ -39,7 +39,9 @@ function Get-ItlMemoryPolicyProof {
     $text=Read-Utf8Text $full
     $match=[regex]::Match($text,'(?s)<!-- ITL-SCOPED-MEMORY-V1 -->\s*(.*?)\s*<!-- /ITL-SCOPED-MEMORY-V1 -->')
     $contract=Read-ItlMemoryJson (Join-Path $PSScriptRoot '../../assets/scoped-memory-policy.json')
-    $manifest=Read-ItlMemoryJson (Join-Path $ProjectRoot '.ai-rules.json') -MaxBytes 4194304
+    # Only the selected file and client list are read. Keep checking the live
+    # manifest every call without normalizing thousands of unrelated entries.
+    $manifest=Read-ItlMemoryJson (Join-Path $ProjectRoot '.ai-rules.json') -MaxBytes 4194304 -ReadOnlyObject
     $lock=Read-ItlMemoryJson (Join-Path $ProjectRoot '.agent-1c/dependency-lock.json')
     $pin=Get-ItlCatalogField (Get-ItlCatalogField $lock 'dependencies') 'aiRules1c'
     $relative=$full.Substring($prefix.Length).Replace('\','/')
