@@ -24278,7 +24278,7 @@ function Export-DevBranchResult {
             Add-RunUserReportLine -Lines $reportLines -Label 'Остаток приёмки' -Value $open
         }
         $next = if (Get-StateValue $verificationAfterExport 'changeFreshPassed' $false) {
-            'Проверки текущего изменения пройдены. Завершите приёмку задачи. После новой правки повторите /itl-check.'
+            'Проверки текущего изменения пройдены. После новой правки повторите /itl-check. Когда все критерии подтверждены, завершите приёмку через complete-verification-change.'
         } else {
             'Устраните причину, выполните недостающие проверки и повторите /itl-check перед подтверждением готовности.'
         }

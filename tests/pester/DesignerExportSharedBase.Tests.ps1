@@ -256,7 +256,11 @@ Describe 'Designer exports with another infobase session' {
         $warn.report | Should -Match "Migration: $Failure"
         $warn.report | Should -Match 'AC-02'
         $warn.report | Should -Match '/itl-check'
-        if ($Failure -eq 'task-pending') { $warn.report | Should -Match 'Проверки текущего изменения пройдены' }
+        if ($Failure -eq 'task-pending') {
+            $warn.report | Should -Match 'complete-verification-change'
+        } else {
+            $warn.report | Should -Not -Match 'complete-verification-change'
+        }
         $blocked = Invoke-SharedBaseExportFixture -Operation public-export -Failure $Failure -StrictPolicy
         $blocked.error | Should -Match 'verificationPolicy=block'
         $blocked.manifestFiles.Count | Should -Be 0
