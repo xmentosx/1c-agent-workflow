@@ -3,12 +3,27 @@
     "itlCodeMode": {
       "version": "0.1.0-dev",
       "assetName": "itl-code-mode.exe",
-      "sha256": "c044dd623a2337e7ccd3aa4b8474f758c6f890747488b5f0c8b641869c4ff536",
+      "sha256": "609d6405c4b510bb4d2911a01d454a33ed77186f7f8a72090829ef041b10b979",
       "catalogVersion": 1,
       "rulesCommit": "238a780d5e76e18cd2973e241ad02a89ea938f30",
       "os": "windows",
       "arch": "amd64",
-      "source": "local candidate"
+      "source": "local candidate",
+      "codexRoleHashes": {
+        "1c-analytic": "2793d7db039675a41592563ae52dd2a0d77fc8d510936a9c31bf765d5e763ca1",
+        "1c-arch-reviewer": "7ca46524d97bc2ea911060c837120db4269a07a005c1a35ac9b5cabff13ce909",
+        "1c-architect": "8796a63d7af0514354d5294126224e9c4e5a49c9bee37f437f8dd6bac579ba78",
+        "1c-cold-reader": "2e9a442b929bb9c15439bcfe9d167f95836706711252149ad17d8480648a176e",
+        "1c-developer": "685fc821038645f110ec4fb5f1ab59867b93ae057cbdb778216335d571f0b910",
+        "1c-doc-writer": "a53f7b830ed8278b74e2d8ab7f5631e43b3e2638a4d47727851c83783402907b",
+        "1c-error-fixer": "c751b26fc808fb4b8902eb12a46bc91d5a391f2f095979d3f901d711abd1657c",
+        "1c-explorer": "758524798ef1a665498f39387f274a85b7aa2818099bf91c79825d8963f36ee4",
+        "1c-metadata-manager": "dd224f21c252cb16d7e69b6ce253af34f6a46e71d97d74c13eba69d05b063b6c",
+        "1c-performance-optimizer": "772d3fac171da980aff77090944e3696f9eb2f510ca598ab5da2e444f13af76f",
+        "1c-planner": "abdf55d1d0615dc15994c372a23b2a62519fea8f9f9758082fb36b1ce492ae33",
+        "1c-refactoring": "2edec4dcc3158cdc46c9840e53e42cd2955a14d680fb2c453bea2a80553898b9",
+        "1c-tester": "eb5803c60868dfdf4cf29ca44d006cb9b2362c8c1d2e91bfdc14879294a2bb0f"
+      }
     },
     "aiRules1c": {
       "repo": "https://github.com/xmentosx/itl_ai_rules_1c.git",

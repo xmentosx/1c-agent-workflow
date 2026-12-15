@@ -272,9 +272,10 @@ func (c *Catalog) validate() error {
 }
 
 type Search struct {
-	Query  string `json:"query,omitempty" jsonschema:"Category, method, purpose or target. Separate alternatives with commas."`
-	Target string `json:"target,omitempty" jsonschema:"Exact kind/id, for example component/pm5"`
-	Offset int    `json:"offset,omitempty"`
+	Query   string   `json:"query,omitempty" jsonschema:"Category, purpose or comma-separated methods, e.g. graph.search_code,code.search_function."`
+	Target  string   `json:"target,omitempty" jsonschema:"One exact kind/id, for example component/pm5."`
+	Targets []string `json:"targets,omitempty" jsonschema:"Several exact kind/id values instead of target. Omit both to search all granted routes."`
+	Offset  int      `json:"offset,omitempty"`
 }
 type Card struct {
 	Target      Target          `json:"target"`
@@ -293,20 +294,59 @@ func (c *Catalog) search(in Search) (Object, error) {
 	if in.Offset < 0 || len(in.Query) > 256 {
 		return nil, errors.New("use a shorter query and nonnegative offset")
 	}
+	// Scope discovery to the requested union. Never treat an empty selection
+	// as the unfiltered catalog, or expand it to a related product.
+	var targets map[string]bool
+	if in.Targets != nil {
+		if in.Target != "" || len(in.Targets) == 0 || len(in.Targets) > maxCalls {
+			return nil, fmt.Errorf("use target or 1 to %d exact targets, not both", maxCalls)
+		}
+		targets = make(map[string]bool, len(in.Targets))
+		for _, id := range in.Targets {
+			if id == "" || targets[id] {
+				return nil, errors.New("use distinct nonempty kind/id values in targets")
+			}
+			targets[id] = true
+		}
+	}
 	var keys []string
 	familiesByName := families()
 	queries := strings.Split(strings.ToLower(in.Query), ",")
 	if len(queries) > 8 {
 		return nil, errors.New("use at most eight comma-separated alternatives")
 	}
+	// A provider may mention a different method in its description. An exact
+	// operation query should not fill the page with those incidental matches.
+	// Resolve each alternative separately, inside the caller's target filter.
+	inScope := func(m *Method) bool {
+		return (in.Target == "" || m.Target == in.Target) && (targets == nil || targets[m.Target])
+	}
+	exact := make(map[string]bool)
 	var sets [][]string
 	for _, q := range queries {
-		if terms := strings.Fields(q); len(terms) > 0 {
+		q = strings.TrimSpace(q)
+		if q == "" {
+			continue
+		}
+		for _, m := range c.index {
+			if inScope(m) && (strings.EqualFold(q, m.Name) || strings.EqualFold(q, m.Category+"."+m.Name)) {
+				exact[q] = true
+				break
+			}
+		}
+		if terms := strings.Fields(q); !exact[q] && len(terms) > 0 {
 			sets = append(sets, terms)
 		}
 	}
 	for k, m := range c.index {
-		if in.Target != "" && m.Target != in.Target {
+		if !inScope(m) {
+			continue
+		}
+		if exact[strings.ToLower(m.Name)] || exact[strings.ToLower(m.Category+"."+m.Name)] {
+			keys = append(keys, k)
+			continue
+		}
+		if len(sets) == 0 && len(exact) != 0 {
 			continue
 		}
 		f := familiesByName[m.Family]

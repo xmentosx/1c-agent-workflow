@@ -22,6 +22,16 @@ $skills=@(Get-ChildItem (Join-Path $fork 'content/skills') -Directory | ForEach-
 })
 if (!$skills.Count -or $skills.Count -ne $audit.skills) { throw 'Review the complete skill inventory against the committed fork.' }
 $clients=Get-ItlClientAdapterRegistry
+$inventory=Get-Content (Join-Path $CompatibilityRoot 'delegation/codex.json') -Raw | ConvertFrom-Json
+$profiles=(Get-Content (Join-Path $PSScriptRoot '../candidate-lock.json') -Raw | ConvertFrom-Json -AsHashtable).dependencies.itlCodeMode.codexRoleHashes
+$admitted=@($inventory.roles|Where-Object { $_.tools -ccontains 'MCP' })
+if ($inventory.commit -cne $pin.commit -or !$admitted.Count -or (Compare-Object @($profiles.Keys) @($admitted.name) -CaseSensitive)) {
+    throw 'Reconcile the Codex role inventory with the pinned fork and review delegated MCP permissions.'
+}
+foreach ($role in $admitted) {
+    $file=Join-Path $CompatibilityRoot ('project-codex/.codex/agents/'+$role.name.Substring(3)+'.toml')
+    if ($profiles[$role.name] -cne $role.hash -or $role.hash -ine (Get-FileHash $file).Hash) { throw "Changed Codex role $($role.name)." }
+}
 foreach ($name in $clients.Keys) {
     $project=Join-Path $CompatibilityRoot "project-$name"
     $manifest=Get-Content (Join-Path $project '.ai-rules.json') -Raw | ConvertFrom-Json -AsHashtable

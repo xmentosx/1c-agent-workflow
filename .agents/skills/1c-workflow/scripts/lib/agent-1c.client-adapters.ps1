@@ -1291,6 +1291,33 @@ function Sync-ItlClientMcpApproval {
     if ($approvals.Count -gt 0) { $State["approvals"] = $approvals } elseif ($State.Contains("approvals")) { $State.Remove("approvals") }
 }
 
+function Get-ItlCodexRoleMaps {
+    param([object]$Pointer)
+    $roles=ConvertTo-Vibecoding1cMcpHashtable (Get-Vibecoding1cMcpObjectValue $Pointer 'roleMaps' @{})
+    foreach ($name in @($roles.Keys | Sort-Object)) {
+        $item=$roles[$name]
+        if ($name -cnotmatch '^1c-[a-z0-9-]+$' -or $item.profile -cnotmatch '^[0-9a-f]{64}$' -or $item.source -cnotmatch '^[0-9a-f]{64}$') {
+            throw 'ITL_CODE_MODE_ROLE_PIN: restore the pinned Codex role catalog and repeat sync.'
+        }
+        [pscustomobject]@{name=$name;source=$item.source;profile=$item.profile
+            original=('.codex/agents/'+$name.Substring(3)+'.toml');path=(".agent-1c/mcp/code-mode/"+$item.profile+'.toml')}
+    }
+}
+
+function Get-ItlCodexRoleInputs {
+    param([object]$Pointer,[switch]$Verify)
+    foreach ($role in @(Get-ItlCodexRoleMaps $Pointer)) {
+        $source=Join-Path $script:ProjectRoot $role.original
+        $profile=Join-Path $script:ProjectRoot $role.path
+        if ($Verify -and ((Get-ItlMcpFileState $source) -cne ('file:'+$role.source) -or
+            (Get-ItlMcpFileState $profile) -cne ('file:'+$role.profile))) {
+            throw "ITL_CODE_MODE_ROLE_CHANGED: preserve edits to $($role.name), restore the approved role and repeat sync-client-mcp."
+        }
+        $source
+        $profile
+    }
+}
+
 function Get-ItlCodeModeStartupBlock {
     param([object]$Pointer)
     if (!$Pointer -or !(Get-Vibecoding1cMcpObjectValue $Pointer 'startup' $false)) { return '' }
@@ -1300,7 +1327,11 @@ function Get-ItlCodeModeStartupBlock {
         throw 'ITL_CODE_MODE_MAP: regenerate the compact startup map before sync.'
     }
     $value=(ConvertTo-Vibecoding1cMcpTomlString $map).Replace([string][char]10,'\n').Replace([string][char]9,'\t')
-    return "# ITL startup map" + [Environment]::NewLine + "developer_instructions = $value" + [Environment]::NewLine
+    $block="# ITL startup map" + [Environment]::NewLine + "developer_instructions = $value" + [Environment]::NewLine
+    foreach ($role in @(Get-ItlCodexRoleMaps $Pointer)) {
+        $block+='agents."'+$role.name+'".config_file = "../'+$role.path+'"'+[Environment]::NewLine
+    }
+    return $block
 }
 
 function Set-ItlCodeModeStartupBlock {
@@ -1308,8 +1339,14 @@ function Set-ItlCodeModeStartupBlock {
     $prior=Get-ItlCodeModeStartupBlock $Previous
     $desired=Get-ItlCodeModeStartupBlock $Next
     if ($prior -and $Content.StartsWith($prior,[StringComparison]::Ordinal)) { $Content=$Content.Substring($prior.Length) }
-    elseif ($desired -and $Content.StartsWith($desired,[StringComparison]::Ordinal)) { return $Content }
-    elseif ($prior -or $Content -match '(?m)^\s*(?:# ITL startup map|["'']?developer_instructions["'']?\s*=)') {
+    elseif ($desired -and $Content.StartsWith($desired,[StringComparison]::Ordinal)) { $Content=$Content.Substring($desired.Length) }
+    elseif ($prior) {
+        throw 'ITL_CODE_MODE_INSTRUCTIONS_CONFLICT: preserve local instructions, resolve the startup block through the client owner and repeat sync.'
+    }
+    if ($desired.Contains('agents."') -and $Content -match '(?m)^\s*\[?\s*["'']?agents["'']?\s*(?:\]|=|\.\s*["'']?1c-)') {
+        throw 'ITL_CODE_MODE_INSTRUCTIONS_CONFLICT: preserve custom roles. Move [agents] settings to equivalent root keys such as agents.max_threads and reconcile overlapping 1c role overrides before repeating sync.'
+    }
+    if ($Content -match '(?m)^\s*(?:# ITL startup map|["'']?developer_instructions["'']?\s*=)') {
         throw 'ITL_CODE_MODE_INSTRUCTIONS_CONFLICT: preserve local instructions, resolve the startup block through the client owner and repeat sync.'
     }
     return $desired+$Content
@@ -1838,6 +1875,16 @@ function Write-ItlClientMcpEndpointSet {
         }
         foreach ($name in @(@($owned) + @($request.endpoints | ForEach-Object { ConvertTo-ItlClientMcpKey -Name $_.name -Client $request.client }) | Select-Object -Unique)) {
             $signature = Get-StringSha256 -Value (Get-ItlMcpOwnedSemanticSignature -Container $entries -Names @($name) -IgnoreReferenceSwitch)
+            # A Codex user may toggle the existing endpoint. Preserve that
+            # toggle only if the previous signature proves every other field.
+            if ($protectLegacy -and $ownerKey -ceq 'codex/itl-code-mode' -and $name -ceq 'itl' -and
+                $name -in $owned -and $entries.Contains($name) -and $baseline.Contains($name) -and
+                $baseline[$name] -cne $signature -and $entries[$name].Contains('enabled') -and $entries[$name].enabled -is [bool] -and
+                (Get-Vibecoding1cMcpObjectValue $request 'codeMode' $null)) {
+                $flipped=ConvertTo-ItlMcpSemanticCanonicalValue $entries[$name]
+                $flipped.enabled=!$flipped.enabled
+                $signature=Get-StringSha256 (Get-ItlMcpOwnedSemanticSignature @{itl=$flipped} @('itl'))
+            }
             # A retired key can have a historical baseline but no current owner
             # or entry. Re-adding that absent key cannot overwrite a user edit.
             # A manual deletion still has an owner and must remain protected.
@@ -1932,6 +1979,13 @@ function Write-ItlClientMcpEndpointSet {
                 throw 'ITL_CODE_MODE_INPUT_CHANGED: prepare the approved snapshot and binary again before sync.'
             }
             $AdditionalInputPaths+=@($snapshot,$binary)
+            if ($request.client -eq 'codex') {
+                $suspended='itl' -in (Get-ItlClientMcpEnablementObservation -Client codex).disabledServerIds
+                if ($suspended -ne [bool](Get-Vibecoding1cMcpObjectValue $pointer 'suspended' $false)) {
+                    throw 'ITL_CODE_MODE_SWITCH_CHANGED: preserve the client switch and repeat sync-client-mcp before opening a new chat.'
+                }
+                $AdditionalInputPaths+=@(Get-ItlCodexRoleInputs $pointer -Verify)
+            }
             if ($request.client -eq 'mimocode') {
                 $link=Get-ItlMiMoStartupPath $pointer
                 if ($link) {

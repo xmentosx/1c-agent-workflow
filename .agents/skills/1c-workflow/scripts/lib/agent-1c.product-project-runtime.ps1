@@ -105,6 +105,13 @@ function Assert-ItlProductProjectClientProof {
             if ((Get-ItlCatalogHash $pointer) -cne (Get-ItlCatalogField $entry 'pointerHash')) {
                 throw "CATALOG_CLIENT_CONFLICT: $key catalog changed after its receipt. Preserve it and reconcile the client before resume/restore."
             }
+            if ($key -eq 'codex/itl-code-mode' -and (Get-ItlCatalogField $pointer 'startup' $false)) {
+                $null=Get-ItlCodexRoleInputs $pointer -Verify
+                $configPath=Join-Path $script:ProjectRoot (Get-ItlClientAdapter 'codex').mcpPath
+                if (!(Read-Utf8Text $configPath).StartsWith((Get-ItlCodeModeStartupBlock $pointer),[StringComparison]::Ordinal)) {
+                    throw 'CATALOG_CLIENT_CONFLICT: preserve edits and reconcile the Codex startup block before resume/restore.'
+                }
+            }
             if ($key -eq 'mimocode/itl-code-mode' -and ($link=Get-ItlMiMoStartupPath $pointer)) {
                 $configPath=Join-Path $script:ProjectRoot (Get-ItlClientAdapter 'mimocode').mcpPath
                 $config=ConvertTo-Vibecoding1cMcpHashtable (Read-Utf8Text $configPath | ConvertFrom-Json)

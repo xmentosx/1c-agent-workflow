@@ -130,6 +130,43 @@ Describe 'Managed client snapshot and initial instructions' {
     BeforeAll {
         $helper=Join-Path $repo '.agents/skills/1c-workflow/scripts/agent-1c.ps1'
     }
+    It 'honors a local Codex switch without accepting a change of command' {
+        $root=Join-Path $TestDrive 'disabled codex gateway'
+        [void][IO.Directory]::CreateDirectory((Join-Path $root '.agent-1c/mcp/code-mode'))
+        & {
+            . $helper -ProjectRoot $root -Action help *> $null
+            . (Join-Path $lib 'agent-1c.product-catalog.ps1')
+            . (Join-Path $lib 'agent-1c.code-mode.ps1')
+            $cmd=Join-Path $root 'pinned.exe'
+            Write-Utf8TextAtomic $cmd 'test only'
+            $artifact=@{path=$cmd;sha256=(Get-FileHash $cmd).Hash.ToLowerInvariant();rulesCommit=('a'*40)}
+            $path=Join-Path $root '.codex/config.toml'
+            Mock Invoke-ItlNativeProcessCapture { @{exitCode=0;stdout="ITL [memory]`nmemory - scoped"} }
+            $req=New-ItlCodeModePreparedRequest $artifact codex '{}'
+            $null=Write-ItlClientMcpEndpointSet @($req) -PreserveUserChanges
+            $enabled=Read-Utf8Text $path
+            $off=$enabled.Replace('enabled = true','enabled = false')
+            Write-Utf8TextAtomic $path $off
+            { Write-ItlClientMcpEndpointSet @($req) -PreserveUserChanges } | Should -Throw '*ITL_CODE_MODE_SWITCH_CHANGED*'
+            $req=New-ItlCodeModePreparedRequest $artifact codex '{}'
+            $req.codeMode.suspended | Should -BeTrue
+            $req.codeMode.memory | Should -BeFalse
+            $null=Write-ItlClientMcpEndpointSet @($req) -PreserveUserChanges
+            $actual=Read-Utf8Text $path
+            $actual | Should -Match 'ITL is disabled'
+            $actual | Should -Not -Match 'memory - scoped'
+            (Read-ItlClientMcpEntries codex).itl.enabled | Should -BeFalse
+            Write-Utf8TextAtomic $path ($actual.Replace('enabled = false','enabled = true'))
+            $req=New-ItlCodeModePreparedRequest $artifact codex '{}'
+            $null=Write-ItlClientMcpEndpointSet @($req) -PreserveUserChanges
+            Read-Utf8Text $path | Should -BeExactly $enabled
+            $changed=$off.Replace('pinned.exe','different.exe')
+            Write-Utf8TextAtomic $path $changed
+            $req=New-ItlCodeModePreparedRequest $artifact codex '{}'
+            { Write-ItlClientMcpEndpointSet @($req) -PreserveUserChanges } | Should -Throw '*ITL_CODE_MODE_OWNER_CONFLICT*'
+            Read-Utf8Text $path | Should -BeExactly $changed
+        }
+    }
     It 'publishes a single owned endpoint and retains an unchanged config on an index-only refresh for <client>' -ForEach @('codex','claude-code','kilocode','cursor','opencode','kimi','qwen','command-code','cline','zcode','mimocode','pi'|ForEach-Object {@{client=$_}}) {
         $root=Join-Path $TestDrive ("client fixture $client")
         [void][IO.Directory]::CreateDirectory((Join-Path $root '.agent-1c/mcp/code-mode'))
@@ -147,12 +184,30 @@ Describe 'Managed client snapshot and initial instructions' {
             if ($selected -eq 'mimocode') {
                 Write-Utf8TextAtomic $planPath '{"instructions":["own notes.md"],"theme":"custom"}'
             }
+            if ($selected -eq 'codex') {
+                $profile=Join-Path $root '.codex/agents/explorer.toml'
+                $source=@'
+name = "1c-explorer"
+description = "Read only"
+developer_instructions = """
+Do not write.
+"""
+'@
+                Write-Utf8TextAtomic $profile $source
+                $pins=@{'1c-explorer'=(Get-StringSha256 $source)}
+                Write-Utf8TextAtomic $planPath ("agents.max_threads = 2"+[Environment]::NewLine)
+            }
             foreach ($revision in 1,2) {
                 $json='{"format":1,"test":'+$revision+'}'
                 $hash=Get-StringSha256 $json
                 $snapshot=Join-Path $root ".agent-1c/mcp/code-mode/$hash.json"
                 Write-Utf8TextAtomic $snapshot $json
                 $ptr=@{sha256=$hash;binarySha256=$sha;startup=($selected -eq 'codex');map="ITL [graph]`ngraph - scope";memory=$false}
+                if ($selected -eq 'codex') {
+                    $ptr.roleMaps=New-ItlCodexRoleMaps $pins $ptr.map
+                    $role=@(Get-ItlCodexRoleMaps $ptr)[0]
+                    $generated=Join-Path $root $role.path
+                }
                 if ($selected -eq 'mimocode') {
                     $ptr.startupFileHash=Get-StringSha256 $ptr.map
                     $relative=Get-ItlMiMoStartupPath $ptr
@@ -167,6 +222,14 @@ Describe 'Managed client snapshot and initial instructions' {
                 (Get-ItlCatalogField $owner.codeMode $key).sha256 | Should -BeExactly $hash
                 $keys=Read-ItlClientMcpEntries $selected
                 $keys.Contains('itl') | Should -BeTrue
+                if ($selected -eq 'codex') {
+                    $plan.fileStates.ContainsKey($profile) | Should -BeTrue
+                    $plan.fileStates.ContainsKey($generated) | Should -BeTrue
+                    Read-Utf8Text $planPath | Should -Match 'agents\."1c-explorer"\.config_file'
+                    Read-Utf8Text $planPath | Should -Match 'agents\.max_threads = 2'
+                    Read-Utf8Text $generated | Should -Match '(?s)Do not write\..*graph - scope'
+                    Read-Utf8Text $profile | Should -BeExactly $source
+                }
                 if ($selected -eq 'mimocode') {
                     $settings=Read-Utf8Text $planPath | ConvertFrom-Json
                     $settings.instructions | Should -Be @('own notes.md',$relative)
@@ -206,8 +269,27 @@ Describe 'Managed client snapshot and initial instructions' {
                 Read-Utf8Text $planPath | Should -BeExactly $edited
             }
             if ($selected -eq 'codex') {
+                $original=Read-Utf8Text $generated
+                Write-Utf8TextAtomic $generated 'manual'
+                { Assert-ItlProductProjectClientProof $proof } | Should -Throw '*ITL_CODE_MODE_ROLE_CHANGED*'
+                { Write-ItlClientMcpEndpointSet @($req) -ReturnPlan } | Should -Throw '*ITL_CODE_MODE_ROLE_CHANGED*'
+                Read-Utf8Text $generated | Should -BeExactly 'manual'
+                Write-Utf8TextAtomic $generated $original
+                $old=Get-ItlCatalogField (Read-ItlManagedMcpState).codeMode $key
+                $ptr.map='ITL [code]'
+                $ptr.roleMaps=New-ItlCodexRoleMaps $pins $ptr.map
+                $null=Write-ItlClientMcpEndpointSet @($req)
+                Read-Utf8Text $planPath | Should -Not -Match ([regex]::Escape($role.path))
+                $null=Write-ItlClientMcpEndpointSet $restore
+                Assert-ItlProductProjectClientProof $proof
+                { Set-ItlCodeModeStartupBlock '[agents."1c-explorer"]' $null $ptr } | Should -Throw '*ITL_CODE_MODE_INSTRUCTIONS_CONFLICT*'
+                Write-Utf8TextAtomic $profile 'manual'
+                { New-ItlCodexRoleMaps $pins $ptr.map } | Should -Throw '*ITL_CODE_MODE_ROLE_CHANGED*'
+                Write-Utf8TextAtomic $profile $source
+                $req.codeMode=$old
                 $edited=(Read-Utf8Text $planPath).Replace('graph - scope','manual change')
                 Write-Utf8TextAtomic $planPath $edited
+                { Assert-ItlProductProjectClientProof $proof } | Should -Throw '*CATALOG_CLIENT_CONFLICT*'
                 { Write-ItlClientMcpEndpointSet @($req) -PreserveUserChanges } | Should -Throw '*ITL_CODE_MODE_INSTRUCTIONS_CONFLICT*'
                 Read-Utf8Text $planPath | Should -BeExactly $edited
             }
@@ -264,6 +346,8 @@ Describe 'Automatic product projection and eligibility' {
     It 'keeps local identity separate from the reference, with the same area decisions as memory' {
         $out=Get-ItlCodeModeProjectSelection -Project $p -Snapshot $snap -OwnerSelection @{} -AutomaticContracts $contracts
         $out.sources.Count | Should -Be 2
+        $out.sources[0].domain | Should -BeExactly $out.sources[1].domain
+        $out.sources[0].domain | Should -BeExactly ('index-'+(Get-ItlCatalogHash @('main',$true)))
         foreach ($s in $out.sources) {
             $s.target | Should -BeExactly reference/corp
             $s.read | Should -Be @('search')

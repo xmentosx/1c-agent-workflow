@@ -66,8 +66,9 @@ type gateway struct {
 }
 type execution struct {
 	*gateway
-	domain string
-	report Report
+	domain     string
+	stopReason string
+	report     Report
 }
 
 func (x *execution) resolve(r request) (*Method, string) {
@@ -149,14 +150,49 @@ func (x *execution) plan(r request, o *Outcome) (action, string) {
 	if m.resolved.Validate(args) != nil {
 		return action{}, "invalid arguments: search the exact schema"
 	}
-	provider := x.catalog.Providers[m.Provider]
-	// Even transformed material can influence future arguments. Default to one
-	// authorized disclosure domain across all reads and writes in a program.
-	if x.domain != "" && provider.Domain != x.domain {
-		return action{}, "cross-domain transfer denied: use the owner's approved data path"
+	return action{current: x.catalog.current, ID: o.ID, Method: m, Args: args, Provider: x.catalog.Providers[m.Provider]}, ""
+}
+
+// Only the first frame can be independent of all provider responses. The
+// worker supplies every argument before the broker returns any data. Limit
+// this exception to either the local facades or registry-backed indexes.
+func (x *execution) independentReads(calls []request) bool {
+	if len(x.report.Outcomes) != 0 || len(calls) < 2 {
+		return false
 	}
-	x.domain = provider.Domain
-	return action{current: x.catalog.current, ID: o.ID, Method: m, Args: args, Provider: provider}, ""
+	var group string
+	for _, call := range calls {
+		m, _ := x.resolve(call)
+		if m == nil || m.Effect != "read" || call.Target != m.Target {
+			return false
+		}
+		switch m.Family {
+		case "roctup", "vanessa-ui":
+			if group == "index" || x.catalog.Local[m.Provider].Family != m.Family ||
+				x.catalog.Providers[m.Provider].Transport != "stdio" || x.catalog.targets[m.Target].Kind != "environment" {
+				return false
+			}
+			group = "local"
+		case "code", "graph":
+			if group == "local" || x.catalog.Providers[m.Provider].Transport != "mcp" {
+				return false
+			}
+			found := false
+			for _, s := range x.catalog.Sources {
+				if s.Provider == m.Provider && s.Family == m.Family && s.Target == m.Target && s.Source != nil {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return false
+			}
+			group = "index"
+		default:
+			return false
+		}
+	}
+	return true
 }
 func (x *execution) dispatch(ctx context.Context, a action, o *Outcome) reply {
 	fail := func(status, reason string) reply { o.Status = status; o.Reason = reason; return reply{Error: reason} }
@@ -168,7 +204,7 @@ func (x *execution) dispatch(ctx context.Context, a action, o *Outcome) reply {
 	}
 	o.NativeID = nativeOperationID(a)
 	if a.Method.Family == "mantis" && a.Method.Tool == "execute_write" && o.NativeID == "" {
-		return fail("denied", "set a stable Mantis operation_id and keep it for status checks")
+		return fail("denied", "set a stable Mantis operation_id (8-100 ASCII letters, digits, _ or -) and keep it for status checks")
 	}
 	if a.Method.Effect == "write" && x.authorize == nil {
 		return fail("denied", "use the owner confirmation flow for this exact action")
@@ -202,6 +238,9 @@ func (x *execution) dispatch(ctx context.Context, a action, o *Outcome) reply {
 	}
 	o.Status = "returned"
 	if reason := assess(a.Method, result.Value, o); reason != "" {
+		if a.Method.Effect == "write" {
+			return fail("unknown", reason)
+		}
 		return fail("failed", reason)
 	}
 	if o.Status == "returned" {
@@ -211,6 +250,8 @@ func (x *execution) dispatch(ctx context.Context, a action, o *Outcome) reply {
 }
 func (x *execution) batch(ctx context.Context, calls []request) []reply {
 	start := len(x.report.Outcomes)
+	independent := x.independentReads(calls)
+	mixed := false
 	x.report.Outcomes = append(x.report.Outcomes, make([]Outcome, len(calls))...)
 	replies := make([]reply, len(calls))
 	var wg sync.WaitGroup
@@ -227,7 +268,23 @@ func (x *execution) batch(ctx context.Context, calls []request) []reply {
 		if validID(r.Method) && validID(r.Category) {
 			o.Operation = r.Category + "." + r.Method
 		}
+		if x.stopReason != "" {
+			o.Status, o.Reason = "skipped", x.stopReason
+			replies[i].Error = x.stopReason
+			continue
+		}
 		a, why := x.plan(r, o)
+		if why == "" {
+			if x.domain == "" {
+				x.domain = a.Provider.Domain
+			} else if a.Provider.Domain != x.domain {
+				if independent {
+					mixed = true
+				} else {
+					why = "cross-domain transfer denied: use the owner's approved data path"
+				}
+			}
+		}
 		if why != "" {
 			o.Status = "denied"
 			o.Reason = why
@@ -238,6 +295,9 @@ func (x *execution) batch(ctx context.Context, calls []request) []reply {
 		if a.Method.Effect == "write" {
 			wg.Wait()
 			replies[i] = x.dispatch(ctx, a, o)
+			if o.Status == "unknown" {
+				x.stopReason = "reconcile uncertain write " + o.ID + " with its owner in a separate request; do not replay this program"
+			}
 			continue
 		}
 		var prior <-chan struct{}
@@ -265,6 +325,9 @@ func (x *execution) batch(ctx context.Context, calls []request) []reply {
 		}()
 	}
 	wg.Wait()
+	if mixed {
+		x.stopReason = "independent reads completed: reduce results locally; start a separate scoped program for further operations"
+	}
 	for i := range replies {
 		keepImages(&x.report, &x.report.Outcomes[start+i], calls[i].ReturnImages, replies[i].images)
 		replies[i].images = nil

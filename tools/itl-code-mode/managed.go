@@ -9,8 +9,9 @@ import (
 )
 
 type ownerPointer struct {
-	SHA    string `json:"sha256"`
-	Binary string `json:"binarySha256"`
+	SHA       string `json:"sha256"`
+	Binary    string `json:"binarySha256"`
+	Suspended bool   `json:"suspended,omitempty"`
 }
 
 type ownerSelection struct{ path, client, binary string }
@@ -40,7 +41,7 @@ func (o ownerSelection) resolve() (string, string, error) {
 			keys = append(keys, state.PathOwners[key][path]...)
 		}
 	}
-	if len(keys) != 1 || keys[0] != "itl" || !shaPattern.MatchString(entry.SHA) || entry.Binary != o.binary {
+	if entry.Suspended || len(keys) != 1 || keys[0] != "itl" || !shaPattern.MatchString(entry.SHA) || entry.Binary != o.binary {
 		return "", "", invalid
 	}
 	return filepath.Join(filepath.Dir(o.path), "code-mode", entry.SHA+".json"), entry.SHA, nil

@@ -162,7 +162,7 @@ function Install-ItlCodeModeArtifact {
     if ((Get-FileHash -LiteralPath $path).Hash -ine $pin.sha256) { throw 'ITL_CODE_MODE_HASH: restore the pinned executable before sync.' }
     $result=Invoke-ItlNativeProcessCapture -FilePath $path -Arguments @('--version') -TimeoutSeconds 10
     if ($result.exitCode -or $result.stdout.Trim() -cne $pin.version) { throw 'ITL_CODE_MODE_VERSION: reconcile build and dependency lock.' }
-    return [ordered]@{path=$path;sha256=$pin.sha256;rulesCommit=$pin.rulesCommit}
+    return [ordered]@{path=$path;sha256=$pin.sha256;rulesCommit=$pin.rulesCommit;codexRoleHashes=(Get-ItlCatalogField $pin 'codexRoleHashes')}
 }
 
 function New-ItlCodeModeClientRequest {
@@ -183,6 +183,34 @@ function New-ItlCodeModeClientRequest {
     New-ItlCodeModePreparedRequest $Artifact $Client $result.stdout
 }
 
+function New-ItlCodexRoleMaps {
+    param([object]$Hashes,[string]$Map)
+    # Independent turns replace the parent's developer_instructions. Project
+    # only verified MCP roles; the client's inherited tool grants do not change.
+    $files=[ordered]@{}
+    $quoted=ConvertTo-Vibecoding1cMcpTomlString $Map
+    foreach ($name in @(Get-ItlCatalogKeys $Hashes | Sort-Object)) {
+        $expected=Get-ItlCatalogField $Hashes $name
+        if ($name -cnotmatch '^1c-[a-z0-9-]+$' -or $expected -cnotmatch '^[0-9a-f]{64}$') {
+            throw 'ITL_CODE_MODE_ROLE_PIN: restore the verified rules and role catalog before sync.'
+        }
+        $source=Join-Path $script:ProjectRoot ('.codex/agents/'+$name.Substring(3)+'.toml')
+        $text=if (Test-Path -LiteralPath $source -PathType Leaf) { Read-Utf8Text $source }
+        if (!$text -or (Get-StringSha256 $text) -cne $expected -or
+            !$text.StartsWith(('name = "'+$name+'"'),[StringComparison]::Ordinal) -or
+            $text -cnotmatch '(?s)\A[^\r\n]+\r?\ndescription = "[^\r\n]+"\r?\ndeveloper_instructions = """\r?\n.*\n"""\s*\z' -or
+            [regex]::Matches($text,'"""').Count -ne 2) {
+            throw "ITL_CODE_MODE_ROLE_CHANGED: preserve local edits to $name, restore the pinned fork role through the rules owner and repeat sync."
+        }
+        $body=$text.Insert($text.LastIndexOf('"""'),$quoted.Substring(1,$quoted.Length-2)+[char]10)
+        $hash=Get-StringSha256 $body
+        $file=Join-Path $script:ProjectRoot ".agent-1c/mcp/code-mode/$hash.toml"
+        if (!(Test-Path -LiteralPath $file)) { Write-Utf8TextAtomic -Path $file -Value $body }
+        $files[$name]=[ordered]@{source=$expected;profile=$hash}
+    }
+    return $files
+}
+
 function New-ItlCodeModePreparedRequest {
     param([object]$Artifact,[string]$Client,[string]$Content)
     $statePath=Get-ItlManagedMcpStatePath
@@ -194,6 +222,16 @@ function New-ItlCodeModePreparedRequest {
     $map = Invoke-ItlNativeProcessCapture -FilePath $Artifact.path -Arguments ($common+@('--catalog',$catalog,'--sha256',$sha,'--map')) -TimeoutSeconds 15
     if ($map.exitCode -or !$map.stdout) { throw 'ITL_CODE_MODE_MAP: no usable verified map. Inspect grants and sync again.' }
     $pointer = [ordered]@{sha256=$sha;binarySha256=$Artifact.sha256;rulesCommit=$Artifact.rulesCommit;startup=($Client -eq 'codex');memory=($map.stdout -match '(?m)^memory ');map=$map.stdout.TrimEnd()}
+    if ($Client -eq 'codex') {
+        $pointer['suspended']='itl' -in (Get-ItlClientMcpEnablementObservation -Client codex).disabledServerIds
+        if ($pointer.suspended) {
+            $pointer.map='ITL is disabled for this Codex project. Preserve the choice. After explicit enablement, run sync-client-mcp and open a new chat.'
+            $pointer.memory=$false
+        }
+        if ($roles=Get-ItlCatalogField $Artifact 'codexRoleHashes') {
+            $pointer['roleMaps']=New-ItlCodexRoleMaps $roles $pointer.map
+        }
+    }
     if ($Client -eq 'mimocode') {
         # MiMo defers even search. Reuse an immutable local card on index-only
         # refreshes and keep prior versions available for owner rollback.
@@ -581,7 +619,6 @@ function Get-ItlCodeModeDefaultSources {
         $key=$item.target+'/'+$family
         if ($seen.ContainsKey($key)) { throw "ITL_SOURCE_AMBIGUOUS: reconcile multiple bindings for $key." }
         $seen[$key]=$true
-        $domain=if($family -in 'code','graph'){'corporate-index'}else{$family}
         $borrowed=$false
         if (!$reference -and $family -in 'code','graph') {
             $ctx=$Contexts[$item.target.Substring(10)]
@@ -589,6 +626,9 @@ function Get-ItlCodeModeDefaultSources {
             $origin=Get-ItlCatalogField (Get-ItlCatalogField $role.source 'origin') 'productId'
             $borrowed=($origin -and $origin -cne $ctx.productId) -or $role.usage -in 'base-product','reference-product'
         }
+        $domain=if ($family -in 'code','graph') {
+            'index-'+(Get-ItlCatalogHash @($intent.hostId,($reference -or $borrowed)))
+        } else { $family }
         $grant=New-ItlCodeModeDefaultGrant $contract $domain -Reference:($reference -or $borrowed)
         $grant['target']=$item.target
         $grant['sourceId']=$intent.sourceId
