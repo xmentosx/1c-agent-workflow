@@ -24,11 +24,15 @@ if (!$skills.Count -or $skills.Count -ne $audit.skills) { throw 'Review the comp
 $clients=Get-ItlClientAdapterRegistry
 $inventory=Get-Content (Join-Path $CompatibilityRoot 'delegation/codex.json') -Raw | ConvertFrom-Json
 $profiles=(Get-Content (Join-Path $PSScriptRoot '../candidate-lock.json') -Raw | ConvertFrom-Json -AsHashtable).dependencies.itlCodeMode.codexRoleHashes
-$admitted=@($inventory.roles|Where-Object { $_.tools -ccontains 'MCP' })
-if ($inventory.commit -cne $pin.commit -or !$admitted.Count -or (Compare-Object @($profiles.Keys) @($admitted.name) -CaseSensitive)) {
-    throw 'Reconcile the Codex role inventory with the pinned fork and review delegated MCP permissions.'
+$roles=@($inventory.roles)
+if ($inventory.commit -cne $pin.commit -or !$roles.Count -or (Compare-Object @($profiles.Keys) @($roles.name) -CaseSensitive)) {
+    throw 'Reconcile all Codex project map profiles with the pinned fork role inventory.'
 }
-foreach ($role in $admitted) {
+$reviewer=@($roles|Where-Object name -CEQ '1c-code-reviewer')
+if ($reviewer.Count -ne 1 -or (Compare-Object @('Glob','Grep','Read') @($reviewer[0].tools) -CaseSensitive)) {
+    throw 'Sharing the project map must preserve file-only review.'
+}
+foreach ($role in $roles) {
     $file=Join-Path $CompatibilityRoot ('project-codex/.codex/agents/'+$role.name.Substring(3)+'.toml')
     if ($profiles[$role.name] -cne $role.hash -or $role.hash -ine (Get-FileHash $file).Hash) { throw "Changed Codex role $($role.name)." }
 }
@@ -51,7 +55,16 @@ foreach ($name in $clients.Keys) {
             if ($lines.Count -ne 1 -or $lines[0] -cne 'allowed-tools: mcp__itl__search, mcp__itl__execute') { throw "Review delegated tools in $name/$path." }
             $found+=$entry.source
         } else {
-            if ($entry.source -like '*/subagent-core.md' -and $body -cnotmatch 'itl-code-mode') { throw "Missing role routing in $name/$path." }
+            if ($entry.source -like '*/subagent-core.md' -and
+                ($body -cnotmatch 'itl-code-mode' -or $body -cnotmatch 'shared `execute` for reads only')) {
+                throw "Missing role routing in $name/$path."
+            }
+            if ($entry.source -like '*/itl-code-mode.md' -and
+                ($body -cnotmatch 'Delegation grants no additional access' -or
+                 $body -cnotmatch 'Never request a write or approval from a read-only role' -or
+                 $body -cnotmatch 'A file-only reviewer must not call MCP')) {
+                throw "Missing managed delegation limits in $name/$path."
+            }
             $routing+=$entry.source
         }
     }

@@ -49,7 +49,7 @@ def environment(home, project):
 
 
 def prepare(project, env, names):
-    # A new category and a withheld one have unrelated, unpredictable markers.
+    # Model a parent with a mixed grant. The responder never calls a provider.
     target = "component/scope" + secrets.token_hex(4)
     catalog = dict(
         format=1, targets=[dict(kind="component", id=target.split("/")[1])],
@@ -64,15 +64,37 @@ def prepare(project, env, names):
             description="Read fixture", effect="read", input=dict(type="object"),
             policy="required" if name == names[0] else "off",
         ))
+    catalog["methods"].append(dict(
+        category=names[0], name="save", provider="fixture", target=target, tool="save",
+        description="Write fixture", effect="write", input=dict(type="object"), policy="auto",
+    ))
     (project / "input.json").write_text(json.dumps(catalog), encoding="utf-8")
     subprocess.run(["pwsh", "-NoProfile", "-Command", RENDER], cwd=ROOT, env=env, check=True, timeout=60)
-    config = tomllib.loads((project / ".codex/config.toml").read_text(encoding="utf-8-sig"))
+    path = project / ".codex/config.toml"
+    first = path.read_bytes()
+    # The second host must recognize the first host's exact owned block.
+    # In particular, "arch-reviewer" and "architect" sort differently by culture.
+    subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", RENDER],
+        cwd=ROOT, env=env, check=True, timeout=60,
+    )
+    assert path.read_bytes() == first, "Codex role config changed across PowerShell hosts"
+    config = tomllib.loads(first.decode("utf-8-sig"))
     assert set(config["agents"]) == set(PIN["codexRoleHashes"])
     assert set(config["mcp_servers"]) == {"itl"}
-    return target
+    assert "--read-only" not in config["mcp_servers"]["itl"]["args"]
+    card = config["developer_instructions"]
+    assert "This session has read-only ITL methods." not in card
+    for role, link in config["agents"].items():
+        src = project / ".codex/agents" / (role[3:] + ".toml")
+        original = tomllib.loads(src.read_text(encoding="utf-8-sig"))
+        projected = tomllib.loads((project / ".codex" / link["config_file"]).read_text(encoding="utf-8-sig"))
+        original["developer_instructions"] += card + "\n"
+        assert projected == original, role
+    return target, card
 
 
-def observe(exe, home, project, env, role, names, target):
+def observe(exe, home, project, env, role, names, target, card):
     seen = {}
     ready = threading.Event()
     marker = "CHILD_" + secrets.token_hex(8)
@@ -90,9 +112,13 @@ def observe(exe, home, project, env, role, names, target):
             text = json.dumps(body, ensure_ascii=False)
             first = not seen
             child = marker in text and parent not in text
-            seen.setdefault(child, (
-                "Locate " + names[0] in text and "Verify " + names[0] in text,
-                target in text, names[1] in text, "mcp__itl" in text,
+            seen.setdefault(child, dict(
+                route="Locate " + names[0] in text and "Verify " + names[0] in text,
+                component=target in text,
+                withheld=names[1] in text,
+                namespace="mcp__itl" in text,
+                full_map=json.dumps(card, ensure_ascii=False)[1:-1] in text,
+                file_only="Never call MCP, even if the host exposes it" in text,
             ))
             if first:
                 args = dict(agent_type=role, message=marker, task_name="probe", fork_turns="none")
@@ -151,12 +177,16 @@ trust_level="trusted"
         finally:
             server.shutdown()
             thread.join(5)
-    assert seen.get(False) == (True, True, False, True) and ready.is_set(), (role, seen)
-    admitted = role in PIN["codexRoleHashes"]
-    assert seen[True][:3] == (admitted, admitted, False), (role, seen)
-    if admitted:
-        assert seen[True][3], role
-    print(role, "map", seen[True][0], "namespace", seen[True][3], flush=True)
+    assert ready.is_set() and set(seen) == {False, True}, (role, seen)
+    for request in seen.values():
+        assert request["route"] and request["component"] and request["full_map"], (role, seen)
+        assert not request["withheld"], (role, seen)
+    assert seen[False]["namespace"], (role, seen)
+    if role == "1c-code-reviewer":
+        assert seen[True]["file_only"], "file-only role lost its MCP prohibition"
+    else:
+        assert seen[True]["namespace"], role
+    print(role, "map", seen[True]["full_map"], "namespace", seen[True]["namespace"], flush=True)
 
 
 def main():
@@ -168,7 +198,7 @@ def main():
     assert base.is_relative_to((ROOT / "build/agent-artifacts").resolve())
     inventory = json.loads((base / "delegation/codex.json").read_text(encoding="utf-8-sig"))
     assert inventory["commit"] == PIN["rulesCommit"]
-    with tempfile.TemporaryDirectory(dir=base, prefix="role test ") as directory:
+    with tempfile.TemporaryDirectory(dir=base, prefix="роль тест ") as directory:
         project = Path(directory) / "project"
         home = Path(directory) / "home"
         home.mkdir()
@@ -183,13 +213,14 @@ def main():
         env = environment(home, project)
         subprocess.run(["git", "init", "-q"], env=env, cwd=project, check=True)
         names = ["probe" + secrets.token_hex(6) for _ in range(2)]
-        target = prepare(project, env, names)
+        target, card = prepare(project, env, names)
         for role in inventory["roles"]:
-            observe(opts.cli.resolve(), home, project, env, role["name"], names, target)
+            observe(opts.cli.resolve(), home, project, env, role["name"], names, target, card)
         names.reverse()
-        target = prepare(project, env, names)
-        observe(opts.cli.resolve(), home, project, env, "1c-explorer", names, target)
-        print("Changed grants verified. Namespace presence does not establish role isolation.")
+        target, card = prepare(project, env, names)
+        for role in ("1c-explorer", "1c-code-reviewer"):
+            observe(opts.cli.resolve(), home, project, env, role, names, target, card)
+        print("Project map and role instructions verified before and after the selection change.")
 
 
 if __name__ == "__main__":

@@ -476,6 +476,16 @@ Describe 'Code Mode package and client continuity' {
         $lockPath=Join-Path $root '.agent-1c/dependency-lock.json'
         Mock Get-WorkflowDependencyPlan { @{manifest=@{dependencies=@{itlCodeMode=$entry;aiRules1c=$rules}};blocked=@()} }
     }
+    It 'keeps the complete executable digest within the Windows launch limit for a deep project' {
+        $prefix='C:\' + [char]0x0418 + [char]0x0411 + ' '
+        $suffix='\.agent-1c\mcp\code-mode\'+$entry.sha256+'\'+$entry.assetName
+        $deep=$prefix + ('x' * (261-$prefix.Length-$suffix.Length))
+        ($deep+$suffix).Length | Should -Be 261
+        $actual=Get-ItlCodeModeExecutablePath $entry.sha256 $deep
+        $actual | Should -BeExactly (Join-Path $deep ('.agent-1c/mcp/code-mode/'+$entry.sha256+'.exe'))
+        $actual.Length | Should -BeLessThan 260
+        { Get-ItlCodeModeExecutablePath '../other' } | Should -Throw '*ITL_CODE_MODE_PIN*'
+    }
     It 'keeps unqualified, swapped and incompatible records out of the selected package' {
         $manifest=@{dependencies=@{itlCodeMode=$entry.Clone();aiRules1c=$rules.Clone()}}
         Write-Utf8TextAtomic $lockPath ($manifest | ConvertTo-Json -Depth 8)

@@ -140,14 +140,13 @@ function Install-ItlCodeModeArtifact {
         $pin.rulesCommit -cne $Dependencies.aiRules1c.commit -or $pin.os -cne 'windows' -or $pin.arch -cne 'amd64') {
         throw 'ITL_CODE_MODE_PIN: restore the matching executable, catalog and rules lock before sync.'
     }
-    $dir = Join-Path $script:ProjectRoot ('.agent-1c/mcp/code-mode/' + $pin.sha256)
-    $path = Join-Path $dir $pin.assetName
+    $path = Get-ItlCodeModeExecutablePath $pin.sha256
     if (!(Test-Path -LiteralPath $path -PathType Leaf)) {
         if ($SourcePath) {
             if (!(Test-Path -LiteralPath $SourcePath -PathType Leaf) -or (Get-FileHash -LiteralPath $SourcePath).Hash -ine $pin.sha256) {
                 throw 'ITL_CODE_MODE_BUILD: supply the exact pinned local build through ITL_CODE_MODE_SOURCE_BUILD_EXE and repeat preparation.'
             }
-            [void][IO.Directory]::CreateDirectory($dir)
+            [void][IO.Directory]::CreateDirectory((Split-Path -Parent $path))
             [IO.File]::Copy($SourcePath,$path,$false)
         } else {
             $tag=Get-ItlCatalogField $pin 'releaseTag'
@@ -185,11 +184,14 @@ function New-ItlCodeModeClientRequest {
 
 function New-ItlCodexRoleMaps {
     param([object]$Hashes,[string]$Map)
-    # Independent turns replace the parent's developer_instructions. Project
-    # only verified MCP roles; the client's inherited tool grants do not change.
+    # Independent turns replace the parent's developer_instructions. Every
+    # pinned role gets the project map, including roles limited to file review.
+    # Keep the original instructions and the client's native tool grants.
     $files=[ordered]@{}
     $quoted=ConvertTo-Vibecoding1cMcpTomlString $Map
-    foreach ($name in @(Get-ItlCatalogKeys $Hashes | Sort-Object)) {
+    [string[]]$names=@(Get-ItlCatalogKeys $Hashes)
+    [Array]::Sort($names,[StringComparer]::Ordinal)
+    foreach ($name in $names) {
         $expected=Get-ItlCatalogField $Hashes $name
         if ($name -cnotmatch '^1c-[a-z0-9-]+$' -or $expected -cnotmatch '^[0-9a-f]{64}$') {
             throw 'ITL_CODE_MODE_ROLE_PIN: restore the verified rules and role catalog before sync.'

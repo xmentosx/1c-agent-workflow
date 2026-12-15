@@ -5,7 +5,7 @@
       "assetName": "itl-code-mode.exe",
       "sha256": "609d6405c4b510bb4d2911a01d454a33ed77186f7f8a72090829ef041b10b979",
       "catalogVersion": 1,
-      "rulesCommit": "238a780d5e76e18cd2973e241ad02a89ea938f30",
+      "rulesCommit": "df6c515d279544be6a80c2cc538cbe89d0bf050f",
       "os": "windows",
       "arch": "amd64",
       "source": "local candidate",
@@ -13,6 +13,7 @@
         "1c-analytic": "2793d7db039675a41592563ae52dd2a0d77fc8d510936a9c31bf765d5e763ca1",
         "1c-arch-reviewer": "7ca46524d97bc2ea911060c837120db4269a07a005c1a35ac9b5cabff13ce909",
         "1c-architect": "8796a63d7af0514354d5294126224e9c4e5a49c9bee37f437f8dd6bac579ba78",
+        "1c-code-reviewer": "bcc7cc6d04908c5ed7543205e21c4b89f7f1ea37a99c5dc6bf22f8dc7c0bcdd5",
         "1c-cold-reader": "2e9a442b929bb9c15439bcfe9d167f95836706711252149ad17d8480648a176e",
         "1c-developer": "685fc821038645f110ec4fb5f1ab59867b93ae057cbdb778216335d571f0b910",
         "1c-doc-writer": "a53f7b830ed8278b74e2d8ab7f5631e43b3e2638a4d47727851c83783402907b",
@@ -28,7 +29,7 @@
     "aiRules1c": {
       "repo": "https://github.com/xmentosx/itl_ai_rules_1c.git",
       "ref": "upgrade/code-mode-14c47d34",
-      "commit": "238a780d5e76e18cd2973e241ad02a89ea938f30",
+      "commit": "df6c515d279544be6a80c2cc538cbe89d0bf050f",
       "upstreamCommit": "14c47d34b70e0140fd78e6b1345cd90eedfc2dc1",
       "compatibilityStatus": "pending",
       "compatibilityCheckedAt": ""

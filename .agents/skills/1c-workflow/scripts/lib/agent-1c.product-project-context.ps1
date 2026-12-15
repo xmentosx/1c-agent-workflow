@@ -748,7 +748,7 @@ function Get-ItlProductProjectNoOpInputs {
             $pointer=Get-ItlCatalogField (Get-ItlCatalogField (Read-ItlManagedMcpState) 'codeMode') $key
             if ($pointer -and $pointer.sha256 -cmatch '^[0-9a-f]{64}$' -and $pointer.binarySha256 -cmatch '^[0-9a-f]{64}$') {
                 $paths+=Join-Path $script:ProjectRoot ('.agent-1c/mcp/code-mode/'+$pointer.sha256+'.json')
-                $paths+=Join-Path $script:ProjectRoot ('.agent-1c/mcp/code-mode/'+$pointer.binarySha256+'/itl-code-mode.exe')
+                $paths+=Get-ItlCodeModeExecutablePath $pointer.binarySha256
                 if ($key -eq 'codex/itl-code-mode') { $paths+=@(Get-ItlCodexRoleInputs $pointer) }
                 if ($key -eq 'mimocode/itl-code-mode') {
                     $startup=Get-ItlMiMoStartupPath $pointer

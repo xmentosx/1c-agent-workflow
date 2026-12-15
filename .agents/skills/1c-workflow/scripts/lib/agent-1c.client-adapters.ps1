@@ -1291,10 +1291,23 @@ function Sync-ItlClientMcpApproval {
     if ($approvals.Count -gt 0) { $State["approvals"] = $approvals } elseif ($State.Contains("approvals")) { $State.Remove("approvals") }
 }
 
+function Get-ItlCodeModeExecutablePath {
+    param([string]$Sha256,[string]$ProjectRoot=$script:ProjectRoot)
+    if ($Sha256 -cnotmatch '^[a-f0-9]{64}$') { throw 'ITL_CODE_MODE_PIN: restore the verified gateway digest before sync.' }
+    # A nested <hash>/itl-code-mode.exe can exceed the Windows process
+    # launch limit even when the catalog and role profiles fit. Use the
+    # same full digest as the basename, with a distinct extension.
+    Join-Path $ProjectRoot ".agent-1c/mcp/code-mode/$Sha256.exe"
+}
+
 function Get-ItlCodexRoleMaps {
     param([object]$Pointer)
     $roles=ConvertTo-Vibecoding1cMcpHashtable (Get-Vibecoding1cMcpObjectValue $Pointer 'roleMaps' @{})
-    foreach ($name in @($roles.Keys | Sort-Object)) {
+    # Startup blocks are compared byte for byte. Windows PowerShell and
+    # PowerShell 7 sort hyphenated role names differently by culture.
+    [string[]]$names=@($roles.Keys)
+    [Array]::Sort($names,[StringComparer]::Ordinal)
+    foreach ($name in $names) {
         $item=$roles[$name]
         if ($name -cnotmatch '^1c-[a-z0-9-]+$' -or $item.profile -cnotmatch '^[0-9a-f]{64}$' -or $item.source -cnotmatch '^[0-9a-f]{64}$') {
             throw 'ITL_CODE_MODE_ROLE_PIN: restore the pinned Codex role catalog and repeat sync.'
