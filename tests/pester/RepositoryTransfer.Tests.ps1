@@ -666,6 +666,16 @@ Describe 'Repository transfer stages' {
             $accepted = [pscustomobject]@{criteria=@(@{id='older';passed=$false});checks=@(@{inputPaths=$paths})}
             $proof = [pscustomobject]@{acceptedSha256='accepted';outside=@(@{id='older';reason='The changed modules affect calendar calculation only.'})}
             { Assert-RepositoryTransferScopeProof $null $v $proof } | Should -Not -Throw
+            $evidencePath = Join-Path $TestDrive 'Область переноса.json'
+            Write-Utf8Text -Path $evidencePath -Value ($proof | ConvertTo-Json -Depth 4)
+            $proof = Read-Utf8Text -Path $evidencePath | ConvertFrom-Json
+            { Assert-RepositoryTransferScopeProof $null $v $proof } | Should -Not -Throw
+
+            $accepted.criteria += @{id='second';passed=$false}
+            { Assert-RepositoryTransferScopeProof $null $v $proof } | Should -Throw "*CRITERION_DUE*'second'*"
+            $proof.outside += @{id='second';reason='Only reporting uses this behavior.'}
+            $proof = $proof | ConvertTo-Json -Depth 4 | ConvertFrom-Json
+            { Assert-RepositoryTransferScopeProof $null $v $proof } | Should -Not -Throw
             $paths += 'src/cf/third.bsl'
             { Assert-RepositoryTransferScopeProof $null $v $proof } | Should -Throw '*PATH_UNCHECKED*'
             $proof.outside = @()
