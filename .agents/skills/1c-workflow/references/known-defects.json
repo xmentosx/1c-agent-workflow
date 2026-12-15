@@ -12,6 +12,15 @@
       "regression": "tests/pester/RepositoryTransfer.Tests.ps1"
     },
     {
+      "incidentKey": "REPOSITORY_TRANSFER_CRITERION_DUE@repository-transfer-scope-proof",
+      "generation": 1,
+      "affects": ["develop", "master"],
+      "codes": ["REPOSITORY_TRANSFER_CRITERION_DUE"],
+      "symptom": "Scoped repository export rejects documented exclusions because Windows PowerShell 5.1 reads the outside array of JSON objects as blank during validation.",
+      "fixedIn": "develop (commit: Preserve outside criteria from JSON in repository transfer scope checks)",
+      "regression": "tests/pester/RepositoryTransfer.Tests.ps1"
+    },
+    {
       "incidentKey": "REPOSITORY_TRANSFER_EMPTY_COMPARISON@repository-transfer",
       "generation": 2,
       "affects": ["develop", "master"],

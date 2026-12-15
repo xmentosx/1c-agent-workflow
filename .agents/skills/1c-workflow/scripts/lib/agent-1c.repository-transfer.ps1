@@ -364,7 +364,7 @@ function Assert-RepositoryTransferScopeProof {
         throw 'REPOSITORY_TRANSFER_CHECKS_DUE: assess the complete transfer against the current accepted change receipt.'
     }
     $remaining = @($accepted.criteria | Where-Object { -not $_.passed } | ForEach-Object id)
-    $outside = @(Get-StateValue $Proof 'outside' @())
+    $outside = @(Get-RepositoryTransferValue $Proof 'outside' @())
     foreach ($id in $remaining) {
         $decision = @($outside | Where-Object { $_.id -ceq $id })
         if ($decision.Count -ne 1 -or [string]::IsNullOrWhiteSpace($decision[0].reason)) {
