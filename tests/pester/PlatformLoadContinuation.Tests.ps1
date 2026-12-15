@@ -410,6 +410,73 @@ Describe 'Checked load continuation with development and production cadence' {
         }
     }
 
+    It 'checks only opted-in intermediate loads and keeps ordinary recovery after <Case>' -ForEach @(
+        @{Case='confirmed'}
+        @{Case='unavailable'}
+        @{Case='wrong-digest'}
+        @{Case='one-source'}
+        @{Case='foreign-file'}
+    ) {
+        $f=$script:continuationFixture
+        $script:Action='check-dev-branch'
+        $script:Fast=$true
+        $script:edtCalls=0
+        $script:edtCase=$Case
+        function Test-ItlPreviewTarget { $true }
+        function Get-ItlEdtSettings { [pscustomobject]@{enabled=$true} }
+        function Invoke-ItlEdtMcp {
+            param($Settings,$Request)
+            $script:edtCalls++
+            if ($script:edtCase -eq 'unavailable') { throw 'service down' }
+            $path=$Request.targets[0]
+            if ($script:edtCase -eq 'foreign-file') { $path='CommonModules/Foreign/Ext/Module.bsl' }
+            $items=@(foreach($name in 'edt','syntaxcheck'){
+                [pscustomobject]@{tool=$name;line=3;path=$path;syntax=$true;confirmed=$true;message='Ожидается выражение'}
+            })
+            if ($script:edtCase -eq 'one-source') { $items=@($items[0]) }
+            $digest=if ($script:edtCase -eq 'wrong-digest') { 'mismatch' } else { $Request.digest }
+            [pscustomobject]@{protocol=1;digest=$digest;requestId=$Request.id;status='observed';nativeVerified=$false
+                coverage=[pscustomobject]@{edt=$true;syntaxcheck=$true};incompleteContext=$false;count=$items.Count;findings=$items}
+        }
+        $load=@{InfoBasePath=$f.infoBase;InfoBaseKind='file';ExportPath='src/cf'}
+        $original=Read-DevBranchStateFile $f.statePath
+        if ($Case -eq 'confirmed') {
+            { Load-ConfigFromFiles @load -State $original } | Should -Throw '*ITL_EDT_SYNTAX*'
+            $f.calls.Count | Should -Be 0
+            (Read-DevBranchStateFile $f.statePath).lastConfigDesignerFingerprint | Should -BeExactly $original.lastConfigDesignerFingerprint
+            $script:Fast=$false
+        }
+        $result=Load-ConfigFromFiles @load -State (Read-DevBranchStateFile $f.statePath)
+        $script:edtCalls | Should -Be 1
+        $result.configLoadStatus | Should -BeExactly 'passed'
+        @($f.calls|ForEach-Object {$_.arguments[0]}) | Should -Be @('/LoadConfigFromFiles','/CheckModules','/UpdateDBCfg')
+    }
+
+    It 'sends actual export declarations without dependency bodies and refuses stale context' {
+        $f=$script:continuationFixture
+        $other='CommonModules/Прежний/Ext/Module.bsl'
+        $old="Функция Значение() Экспорт`nВозврат 1;`nКонецФункции"
+        Write-ContinuationSource $f.root $f.module $old
+        Write-ContinuationSource $f.root $other "Функция Помощник(Знач Аргумент) Экспорт`nВозврат 987654;`nКонецФункции"
+        $from=Get-ConfigSourceFingerprint 'src/cf'
+        Write-ContinuationSource $f.root $f.module ($old.Replace('Возврат 1','Возврат Прежний.Помощник(2)'))
+        $to=Get-ConfigSourceFingerprint 'src/cf'
+        $cs=[pscustomobject]@{absoluteExportPath=$f.sourceRoot;previousTreeObjectId=$from.treeObjectId;currentTreeObjectId=$to.treeObjectId;files=@($f.module)}
+        $req=New-ItlEdtRequest $cs
+        $data=$req.payload|ConvertFrom-Json
+        $data.files[0].before | Should -Match 'Возврат 1'
+        $data.files[0].after | Should -Match 'Прежний.Помощник'
+        $data.context.$other | Should -Match 'Помощник\(Знач Аргумент\)'
+        $req.payload | Should -Not -Match '987654'
+        $reply=[pscustomobject]@{protocol=1;digest=$req.digest;requestId=$req.id;status='partial';nativeVerified=$false
+            coverage=[pscustomobject]@{edt=$true;syntaxcheck=$false};incompleteContext=$true;count=0;findings=@()}
+        (Get-ItlEdtObservation $req $reply).stop | Should -BeFalse
+        Write-ContinuationSource $f.root $other '// изменены зависимости'
+        { Get-ItlEdtObservation $req $reply } | Should -Throw '*Changed EDT input*'
+        Write-ContinuationSource $f.root $f.module $old
+        { New-ItlEdtRequest $cs } | Should -Throw '*EDT input drift*'
+    }
+
     It 'requires exact list membership, source bytes and a complete immutable tree delta' {
         $f=$script:continuationFixture
         $list=Join-Path $f.root 'Список загрузки.txt'

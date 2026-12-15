@@ -533,6 +533,7 @@ $script:Agent1cModuleFiles = @(
     "agent-1c.platform-evidence.ps1",
     "agent-1c.platform-diagnostics.ps1",
     "agent-1c.platform-impact.ps1",
+    "agent-1c.edt-validation.ps1",
     "agent-1c.lifecycle.ps1",
     "agent-1c.jsonc.ps1",
     "agent-1c.client-adapters.ps1",

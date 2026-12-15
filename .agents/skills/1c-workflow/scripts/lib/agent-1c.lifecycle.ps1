@@ -4857,6 +4857,10 @@ function Load-ConfigFromFiles {
             -AdditionalRelativePaths $sourceIntegrityRelativePaths
     }
 
+    if ($ContentKind -eq 'configuration' -and $Mode -ne 'Full' -and (Test-ItlIntermediateCheck)) {
+        Invoke-ItlEdtPreflight -State $State -ChangeSet $changeSet -InfoBasePath $InfoBasePath -InfoBaseKind $InfoBaseKind
+    }
+
     # All loads keep the checked-apply path. Only proven equivalent inputs
     # can use an existing native module result. Static analysis cannot waive it.
     $checkProfile = Get-PlatformCheckProfile
@@ -14047,6 +14051,8 @@ function Write-DevBranchVerificationRunUserReport {
     if ($null -eq $Failure -and $null -eq $Verification) { $Verification = Get-VerificationState -State $State }
     $lines = [System.Collections.Generic.List[string]]::new()
     $lines.Add('## Проверка доработок')
+    $edtNote = Get-Variable ItlEdtObservation -Scope Script -ValueOnly -ErrorAction SilentlyContinue
+    if ($edtNote -and (Test-ItlIntermediateCheck)) { Add-RunUserReportLine -Lines $lines -Label 'Ранняя диагностика BSL' -Value $edtNote }
     Add-RunUserReportLine -Lines $lines -Label 'Ветка' -Value (Get-StateValue -State $State -Name 'devBranch' -Default '')
     $status = if ($null -ne $Failure) { 'failed' } elseif ([bool](Get-StateValue -State $verification -Name 'isFreshPassed' -Default $false)) { 'fresh passed' } else {
         [string](Get-StateValue -State $verification -Name 'effectiveStatus' -Default (Get-StateValue -State $verification -Name 'status' -Default 'unknown'))
@@ -23772,6 +23778,7 @@ function Write-DevBranchMemoryUsageNote {
 
 function Invoke-DevBranchCheck {
     $script:ItlIntermediateReport = ''
+    $script:ItlEdtObservation = ''
     $trigger = $(if ($VerificationTrigger) { $VerificationTrigger } else { "command" })
     $explicit = $(if ($ExplicitVerificationComponent) { @($ExplicitVerificationComponent) } else { @() })
     $dumpInfoSnapshot = $null

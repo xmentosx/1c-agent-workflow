@@ -42,6 +42,12 @@ without OneScript. This cannot verify types, calls or runtime contexts.
 Existing signatures and conditional directives must remain stable.
 Ineligible changes keep native verification.
 
+Only explicitly enrolled worktrees can send saved BSL and supporting XML to
+the optional shared EDT service. The helper owns that call during Fast.
+On `ITL_EDT_SYNTAX`, correct the reported source and repeat the intermediate
+check. An ordinary unfiltered check remains available for a platform verdict.
+Other early findings are advisory. Incomplete diagnostics never prove success.
+
 A deferred check appears as `partial`. The updated branch may run selected
 tests but cannot be accepted, exported or closed, even with a warning
 override. Run ordinary unfiltered `/itl-check` without `-Fast`. It validates
