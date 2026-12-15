@@ -271,6 +271,19 @@ def exercise(path, srv):
         print("Automatic session status delivered once without repeating recall")
     finally:
         auto.close()
+    disabled = Client(
+        [exe, "--binary-sha256", sha, "--catalog", snapshot, "--sha256", checksum(snapshot)],
+        {**env, "TOOL_COGNEE": "off"},
+        path,
+    )
+    try:
+        instructions = disabled.init.get("instructions", "")
+        assert "memory —" not in instructions and "itl.memory.status" not in instructions, instructions
+        disabled.execute("return itl.memory.status({})", incomplete=True)
+        assert len(srv.seen) == count and not srv.records
+        print("Disabled memory suppresses even a previously prepared auto-start request")
+    finally:
+        disabled.close()
 
 
 if __name__ == "__main__":

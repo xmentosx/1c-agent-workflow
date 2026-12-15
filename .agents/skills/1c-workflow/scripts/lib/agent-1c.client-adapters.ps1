@@ -1315,6 +1315,44 @@ function Set-ItlCodeModeStartupBlock {
     return $desired+$Content
 }
 
+function Get-ItlMiMoStartupPath {
+    param([object]$Pointer)
+    if (!$Pointer) { return '' }
+    $hash=Get-Vibecoding1cMcpObjectValue $Pointer 'startupFileHash' ''
+    if (!$hash) { return '' }
+    if ($hash -cnotmatch '^[a-f0-9]{64}$' -or $hash -cne (Get-StringSha256 $Pointer.map)) {
+        throw 'ITL_CODE_MODE_MAP: regenerate the MiMo startup map with sync-client-mcp.'
+    }
+    return ".agent-1c/mcp/code-mode/$hash.md"
+}
+
+function Get-ItlMiMoStartupLinks {
+    param([object]$Config)
+    if (!$Config.Contains('instructions')) { return }
+    if ($Config['instructions'] -isnot [array] -or @($Config['instructions'] | Where-Object { $_ -isnot [string] }).Count) {
+        throw 'ITL_CODE_MODE_INSTRUCTIONS_CONFLICT: preserve the MiMo instructions as a JSON array of paths and repeat sync-client-mcp.'
+    }
+    $Config['instructions'] | Where-Object { $_ -match '^\.agent-1c/mcp/code-mode/[a-f0-9]{64}\.md$' }
+}
+
+function Set-ItlMiMoStartupLink {
+    param([string]$Content,[object]$Config,[object]$Previous,[object]$Next)
+    $old=Get-ItlMiMoStartupPath $Previous
+    $new=Get-ItlMiMoStartupPath $Next
+    if (!$old -and !$new) { return $Content }
+    $conflict='ITL_CODE_MODE_INSTRUCTIONS_CONFLICT: preserve custom MiMo instructions, reconcile the owned map link and repeat sync-client-mcp.'
+    $owned=@(Get-ItlMiMoStartupLinks $Config)
+    $items=@(if ($Config.Contains('instructions')) { $Config['instructions'] })
+    if ($owned.Count -ne [int][bool]$old -or ($old -and $owned[0] -cne $old)) { throw $conflict }
+    if ($old -ceq $new) { return $Content }
+    $updated=@(foreach ($item in $items) {
+        if ($old -and $item -ceq $old) { if ($new) { $new } } else { $item }
+    })
+    if (!$old) { $updated+=@($new) }
+    if (!$updated.Count) { return Remove-ItlJsoncObjectProperty -Text $Content -PropertyPath @('instructions') }
+    return Set-ItlJsoncObjectProperty -Text $Content -PropertyPath @('instructions') -Value $updated
+}
+
 function Write-ItlClientMcpEndpoints {
     param(
         [object[]]$Endpoints,
@@ -1637,6 +1675,10 @@ function Write-ItlClientMcpEndpoints {
             }
         }
     }
+    if ($Client -eq 'mimocode' -and $Owner -eq 'itl-code-mode') {
+        $pointers=ConvertTo-Vibecoding1cMcpHashtable (Get-Vibecoding1cMcpObjectValue $state 'codeMode' @{})
+        $content=Set-ItlMiMoStartupLink $content $config $pointers[$stateKey] $CodeModePointer
+    }
     $newReferences = @($written | Where-Object { $_ -like 'itl-ref-*' -and $_ -notin @($owners[$stateKey]) -and -not $RestoreEntries.Contains($_) })
     $referenceAliases = @{}
     foreach ($endpoint in $normalized) {
@@ -1890,6 +1932,16 @@ function Write-ItlClientMcpEndpointSet {
                 throw 'ITL_CODE_MODE_INPUT_CHANGED: prepare the approved snapshot and binary again before sync.'
             }
             $AdditionalInputPaths+=@($snapshot,$binary)
+            if ($request.client -eq 'mimocode') {
+                $link=Get-ItlMiMoStartupPath $pointer
+                if ($link) {
+                    $startup=Join-Path $script:ProjectRoot $link
+                    if (!(Test-Path -LiteralPath $startup -PathType Leaf) -or (Get-FileHash -LiteralPath $startup).Hash -ine $pointer.startupFileHash) {
+                        throw 'ITL_CODE_MODE_MAP: preserve edits to the MiMo map separately and regenerate it with sync-client-mcp.'
+                    }
+                    $AdditionalInputPaths+=@($startup)
+                }
+            }
         } elseif ($request.endpoints.Count) { throw 'ITL_CODE_MODE_SNAPSHOT_REQUIRED: repeat the full client sync.' }
         $codeModePointers[$request.client]=$pointer
     }

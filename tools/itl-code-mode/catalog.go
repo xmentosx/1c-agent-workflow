@@ -394,6 +394,15 @@ func (c *Catalog) restrictReads() {
 }
 
 // Render from the authorized projection only. Never include full schemas or endpoints.
+func (c *Catalog) hasMemoryStatus() bool {
+	for _, m := range c.index {
+		if m.Family == "cognee" && m.Name == "status" && m.Tool == "memory_status" && m.Effect == "read" {
+			return true
+		}
+	}
+	return false
+}
+
 func (c *Catalog) instructions() string {
 	names := map[string]bool{}
 	for _, m := range c.index {
@@ -429,7 +438,7 @@ func (c *Catalog) instructions() string {
 	if c.isReadOnly() {
 		head += " This session has read-only ITL methods."
 	}
-	if names["memory"] {
+	if c.hasMemoryStatus() {
 		head += " At session start use itl.memory.status({}) unless a scoped status was delivered. Do not substitute recall."
 	}
 	if names["graph"] || names["code"] || names["syntax"] || names["checker"] {

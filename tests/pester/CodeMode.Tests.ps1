@@ -144,12 +144,21 @@ Describe 'Managed client snapshot and initial instructions' {
             $cmd=@{name='itl';transport='stdio';command=$bin;args=@('--binary-sha256',$sha,'--managed-state',(Get-ItlManagedMcpStatePath),'--client',$selected)}
             $key="$selected/itl-code-mode"
             $planPath=Join-Path $root (Get-ItlClientAdapter $selected).mcpPath
+            if ($selected -eq 'mimocode') {
+                Write-Utf8TextAtomic $planPath '{"instructions":["own notes.md"],"theme":"custom"}'
+            }
             foreach ($revision in 1,2) {
                 $json='{"format":1,"test":'+$revision+'}'
                 $hash=Get-StringSha256 $json
                 $snapshot=Join-Path $root ".agent-1c/mcp/code-mode/$hash.json"
                 Write-Utf8TextAtomic $snapshot $json
                 $ptr=@{sha256=$hash;binarySha256=$sha;startup=($selected -eq 'codex');map="ITL [graph]`ngraph - scope";memory=$false}
+                if ($selected -eq 'mimocode') {
+                    $ptr.startupFileHash=Get-StringSha256 $ptr.map
+                    $relative=Get-ItlMiMoStartupPath $ptr
+                    $file=Join-Path $root $relative
+                    Write-Utf8TextAtomic $file $ptr.map
+                }
                 $req=[pscustomobject]@{client=$selected;owner='itl-code-mode';endpoints=@($cmd);codeMode=$ptr}
                 $plan=Write-ItlClientMcpEndpointSet @($req) -ReturnPlan -PreserveUserChanges
                 $null=Write-ItlClientMcpEndpointSet @($req) -ExpectedInputStates $plan.fileStates -ExpectedOwnerState $plan.ownerState -PreserveUserChanges
@@ -158,6 +167,12 @@ Describe 'Managed client snapshot and initial instructions' {
                 (Get-ItlCatalogField $owner.codeMode $key).sha256 | Should -BeExactly $hash
                 $keys=Read-ItlClientMcpEntries $selected
                 $keys.Contains('itl') | Should -BeTrue
+                if ($selected -eq 'mimocode') {
+                    $settings=Read-Utf8Text $planPath | ConvertFrom-Json
+                    $settings.instructions | Should -Be @('own notes.md',$relative)
+                    $settings.theme | Should -BeExactly 'custom'
+                    $plan.fileStates.ContainsKey($file) | Should -BeTrue
+                }
                 if ($revision -eq 1) {
                     $initial=Get-ItlMcpFileState $planPath
                     $proof=Get-ItlProductProjectClientProof @($req)
@@ -169,6 +184,27 @@ Describe 'Managed client snapshot and initial instructions' {
             }
             $null=Write-ItlClientMcpEndpointSet $restore
             Assert-ItlProductProjectClientProof $proof
+            if ($selected -eq 'mimocode') {
+                $initialText=Read-Utf8Text $planPath
+                Write-Utf8TextAtomic $file 'changed after sync'
+                { Assert-ItlProductProjectClientProof $proof } | Should -Throw '*CATALOG_CLIENT_CONFLICT*'
+                { Write-ItlClientMcpEndpointSet @($req) -ReturnPlan } | Should -Throw '*ITL_CODE_MODE_MAP*'
+                Read-Utf8Text $planPath | Should -BeExactly $initialText
+                Write-Utf8TextAtomic $file $ptr.map
+                $ptr.map='ITL [code]'
+                $ptr.startupFileHash=Get-StringSha256 $ptr.map
+                $newRelative=Get-ItlMiMoStartupPath $ptr
+                Write-Utf8TextAtomic (Join-Path $root $newRelative) $ptr.map
+                $null=Write-ItlClientMcpEndpointSet @($req)
+                (Read-Utf8Text $planPath | ConvertFrom-Json).instructions | Should -Be @('own notes.md',$newRelative)
+                $null=Write-ItlClientMcpEndpointSet $restore
+                (Read-Utf8Text $planPath | ConvertFrom-Json).instructions | Should -Be @('own notes.md',$relative)
+                $edited=(Read-Utf8Text $planPath).Replace($relative,'local.md')
+                Write-Utf8TextAtomic $planPath $edited
+                { Assert-ItlProductProjectClientProof $proof } | Should -Throw '*CATALOG_CLIENT_CONFLICT*'
+                { Write-ItlClientMcpEndpointSet @($req) } | Should -Throw '*ITL_CODE_MODE_INSTRUCTIONS_CONFLICT*'
+                Read-Utf8Text $planPath | Should -BeExactly $edited
+            }
             if ($selected -eq 'codex') {
                 $edited=(Read-Utf8Text $planPath).Replace('graph - scope','manual change')
                 Write-Utf8TextAtomic $planPath $edited

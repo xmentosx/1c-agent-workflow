@@ -194,6 +194,13 @@ function New-ItlCodeModePreparedRequest {
     $map = Invoke-ItlNativeProcessCapture -FilePath $Artifact.path -Arguments ($common+@('--catalog',$catalog,'--sha256',$sha,'--map')) -TimeoutSeconds 15
     if ($map.exitCode -or !$map.stdout) { throw 'ITL_CODE_MODE_MAP: no usable verified map. Inspect grants and sync again.' }
     $pointer = [ordered]@{sha256=$sha;binarySha256=$Artifact.sha256;rulesCommit=$Artifact.rulesCommit;startup=($Client -eq 'codex');memory=($map.stdout -match '(?m)^memory ');map=$map.stdout.TrimEnd()}
+    if ($Client -eq 'mimocode') {
+        # MiMo defers even search. Reuse an immutable local card on index-only
+        # refreshes and keep prior versions available for owner rollback.
+        $pointer['startupFileHash']=Get-StringSha256 $pointer.map
+        $file=Join-Path $script:ProjectRoot (Get-ItlMiMoStartupPath $pointer)
+        if (!(Test-Path -LiteralPath $file)) { Write-Utf8TextAtomic -Path $file -Value $pointer.map }
+    }
     $endpoint = [ordered]@{name='itl';transport='stdio';command=$Artifact.path;args=($common+@('--managed-state',$statePath,'--client',$Client))
         startupTimeoutSeconds=30;toolTimeoutSeconds=86400}
     return [pscustomobject]@{owner='itl-code-mode';client=$Client;endpoints=@($endpoint);codeMode=$pointer}

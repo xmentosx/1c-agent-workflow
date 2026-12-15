@@ -105,6 +105,15 @@ function Assert-ItlProductProjectClientProof {
             if ((Get-ItlCatalogHash $pointer) -cne (Get-ItlCatalogField $entry 'pointerHash')) {
                 throw "CATALOG_CLIENT_CONFLICT: $key catalog changed after its receipt. Preserve it and reconcile the client before resume/restore."
             }
+            if ($key -eq 'mimocode/itl-code-mode' -and ($link=Get-ItlMiMoStartupPath $pointer)) {
+                $configPath=Join-Path $script:ProjectRoot (Get-ItlClientAdapter 'mimocode').mcpPath
+                $config=ConvertTo-Vibecoding1cMcpHashtable (Read-Utf8Text $configPath | ConvertFrom-Json)
+                $links=@(Get-ItlMiMoStartupLinks $config)
+                if ($links.Count -ne 1 -or $links[0] -cne $link -or
+                    (Get-ItlMcpFileState (Join-Path $script:ProjectRoot $link)) -cne ('file:'+$pointer.startupFileHash)) {
+                    throw 'CATALOG_CLIENT_CONFLICT: preserve local MiMo instructions and reconcile the map with sync-client-mcp before resume/restore.'
+                }
+            }
         }
         foreach($name in @($entry.names)){
             $current=Get-ItlMcpOwnedSemanticSignature -Container $entries -Names @($name)

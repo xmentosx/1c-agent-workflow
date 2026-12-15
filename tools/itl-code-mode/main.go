@@ -14,12 +14,13 @@ import (
 )
 
 func server(g *gateway) *mcp.Server {
-	s := mcp.NewServer(&mcp.Implementation{Name: "itl", Version: version}, &mcp.ServerOptions{Instructions: g.initialInstructions()})
+	instructions, search := g.startupChannels()
+	s := mcp.NewServer(&mcp.Implementation{Name: "itl", Version: version}, &mcp.ServerOptions{Instructions: instructions})
 	session := rand.Text()
 	closed := false
 	// Annotations describe the actual owner projection, never a request flag.
 	readOnly := g.catalog.isReadOnly()
-	mcp.AddTool(s, &mcp.Tool{Name: "search", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed}, Description: "Discover allowed ITL operations by category, text or target. Use next as offset. No provider startup."}, func(ctx context.Context, r *mcp.CallToolRequest, in Search) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(s, &mcp.Tool{Name: "search", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed}, Description: search}, func(ctx context.Context, r *mcp.CallToolRequest, in Search) (*mcp.CallToolResult, any, error) {
 		if !g.catalog.current() {
 			return nil, nil, errors.New("catalog changed: refresh the owner snapshot")
 		}

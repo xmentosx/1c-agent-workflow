@@ -1,0 +1,49 @@
+{
+  "date": "2026-12-15",
+  "categories": [
+    "browser",
+    "checker",
+    "code",
+    "data",
+    "desktop",
+    "docs",
+    "graph",
+    "mantis",
+    "memory",
+    "platform",
+    "sppr",
+    "ssl",
+    "syntax",
+    "templates",
+    "ui"
+  ],
+  "components": [
+    "sample",
+    "extension",
+    "pm5corp"
+  ],
+  "columns": [
+    "clientAndMode",
+    "binaryPrefix",
+    "categoryLines",
+    "components",
+    "graphMarkerCount"
+  ],
+  "cases": [
+    ["claude", "c044dd623a23", 15, 3, 1],
+    ["cline", "3f204de998a8", 0, 0, 0],
+    ["cline-std", "c044dd623a23", 15, 3, 1],
+    ["codex-codex-config", "c044dd623a23", 15, 3, 1],
+    ["codex-gateway", "c044dd623a23", 0, 0, 0],
+    ["kilocode", "c044dd623a23", 15, 3, 1],
+    ["kimi", "c044dd623a23", 15, 3, 1],
+    ["mimocode", "c044dd623a23", 15, 3, 1],
+    ["opencode", "c044dd623a23", 15, 3, 1],
+    ["pi", "c044dd623a23", 15, 3, 1],
+    ["qwen", "c044dd623a23", 15, 3, 1],
+    ["zcode", "3f204de998a8", 0, 0, 0],
+    ["zcode-feature", "3f204de998a8", 0, 0, 0],
+    ["zcode-profile", "c044dd623a23", 15, 3, 1],
+    ["zcode-root", "3f204de998a8", 0, 0, 0]
+  ]
+}
