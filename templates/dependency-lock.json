@@ -38,8 +38,8 @@
       "upstreamRef": "refs/heads/main",
       "upstreamCommit": "4469d29f430fe8cbf75079d2b64dbed0650e310a",
       "downstreamRevision": 67,
-      "compatibilityStatus": "pending",
-      "compatibilityCheckedAt": ""
+      "compatibilityStatus": "passed",
+      "compatibilityCheckedAt": "2026-12-15T08:30:16Z"
     },
     "openSpecCli": {
       "version": "1.13.1",
