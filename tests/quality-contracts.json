@@ -43,6 +43,7 @@
     "tests/pester/VanessaTestClientPorts.Tests.ps1": ["onescript","windows","git-local"],
     "tests/pester/VanessaBuildRuntime.Tests.ps1": ["onescript","windows"],
     "tests/pester/HostNativeTransport.Tests.ps1": ["python-native","windows"],
+    "tests/pester/HostEdtValidation.Tests.ps1": ["python-native","windows"],
     "tests/pester/HostLinux.Tests.ps1": ["python-linux","windows"],
     "tests/pester/HostCodeChecker.Tests.ps1": ["python-codechecker","windows"],
     "tests/pester/HostAnswerAcceptance.Tests.ps1": ["python-codechecker","windows"],
@@ -1195,6 +1196,7 @@
         ".agents/skills/1c-workflow/scripts/lib/agent-1c.platform-diagnostics.ps1",
         ".agents/skills/1c-workflow/scripts/lib/agent-1c.platform-evidence.ps1",
         ".agents/skills/1c-workflow/scripts/lib/agent-1c.platform-impact.ps1",
+        ".agents/skills/1c-workflow/scripts/lib/agent-1c.edt-validation.ps1",
         ".agents/skills/1c-workflow/scripts/lib/agent-1c.ports.ps1",
         ".agents/skills/1c-workflow/scripts/lib/agent-1c.sessions.ps1",
         ".agents/skills/1c-workflow/scripts/lib/agent-1c.ui-tools.ps1",
@@ -2111,6 +2113,7 @@
         ".agents/skills/1c-workflow/scripts/lib/agent-1c.platform-evidence.ps1",
         ".agents/skills/1c-workflow/scripts/lib/agent-1c.platform-diagnostics.ps1",
         ".agents/skills/1c-workflow/scripts/lib/agent-1c.platform-impact.ps1",
+        ".agents/skills/1c-workflow/scripts/lib/agent-1c.edt-validation.ps1",
         ".agents/skills/1c-workflow/scripts/lib/agent-1c.artifact-retention.ps1",
         ".agents/skills/1c-workflow/scripts/lib/agent-1c.branch-deletion.ps1",
         ".agents/skills/1c-workflow/scripts/lib/agent-1c.review-scope.ps1",
@@ -2386,6 +2389,16 @@
       "paths": ["vibecoding1c-mcp-host/storage-retention.ps1", "vibecoding1c-mcp-host/install-vibecoding1c-mcp-host.ps1", "vibecoding1c-mcp-host/beta-cutover.ps1", "vibecoding1c-mcp-host/host.config.example.json", "tests/pester/HostStorageRetention.Tests.ps1", "docs/mcp-storage-retention.md", "vibecoding1c-mcp-host/mantis-ticket-mcp/storage-owner-repair.py", "tests/python/qualify_mantis_storage_owner.py"],
       "reuseInputPaths": ["vibecoding1c-mcp-host/*.ps1", "vibecoding1c-mcp-host/host.config.example.json", "vibecoding1c-mcp-host/mantis-ticket-mcp/storage-owner-repair.py", "tests/python/qualify_mantis_storage_owner.py"],
       "tests": ["tests/pester/HostStorageRetention.Tests.ps1"]
+    },
+    {
+      "id": "host-edt-validation",
+      "owner": "Shared EDT diagnostics and service isolation",
+      "gate": "targeted",
+      "budgetSeconds": 90,
+      "primaryTest": "tests/pester/HostEdtValidation.Tests.ps1",
+      "paths": ["vibecoding1c-mcp-host/edt-validation-mcp/*", "tests/pester/HostEdtValidation.Tests.ps1"],
+      "reuseInputPaths": ["scripts/host-test-runtime.ps1", "vibecoding1c-mcp-host/*.ps1"],
+      "tests": ["tests/pester/HostEdtValidation.Tests.ps1"]
     },
     {
       "id": "host-native-transport",

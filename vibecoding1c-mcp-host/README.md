@@ -16,6 +16,8 @@ For opt-in Windows capacity checks, accepted snapshot retention and scheduled
 Docker VHD reclaim, see [storage retention](../docs/mcp-storage-retention.md).
 The canonical upstream MCP behavior and environment contract is documented at [OneRPA MCP servers for 1C](https://docs.onerpa.ru/mcp-servery-1c).
 
+For optional pre-load BSL diagnostics on a private Windows host, see [shared EDT validation](edt-validation-mcp/README.md).
+
 ## Setup
 
 1. Copy `host.config.example.json` to `host.config.json`.
