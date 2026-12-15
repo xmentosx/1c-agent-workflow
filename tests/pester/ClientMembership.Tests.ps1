@@ -241,6 +241,33 @@ Describe 'ITL client membership planning' {
             }
         }
 
+        It 'repairs only a complete legacy cross-line signature during a Code Mode transition' {
+            $root = Join-Path $TestDrive 'old tier migration'
+            [void][IO.Directory]::CreateDirectory((Join-Path $root '.agent-1c'))
+            $utf8=[Text.UTF8Encoding]::new($false)
+            $file=Join-Path $root '.agent-1c/project.json'
+            $tiers=@{coding='SUBAGENT_MODEL_ANALYSIS=';analysis='SUBAGENT_MODEL_LIGHT=';light='# off (default)'}
+            $doc=@{aiRules=@{tools=@('codex');modelTiersByClient=@{codex=$tiers}}}
+            $lines=@('SUBAGENT_MODEL_CODING=', 'SUBAGENT_MODEL_ANALYSIS=', 'SUBAGENT_MODEL_LIGHT=', '# off (default)')
+            foreach ($eol in @("`r`n","`n")) {
+                [IO.File]::WriteAllText((Join-Path $root '.dev.env'), ($lines -join $eol), $utf8)
+                foreach ($choice in @('custom/light','# different comment','# off (default)')) {
+                    $tiers.light=$choice
+                    [IO.File]::WriteAllText($file,($doc|ConvertTo-Json -Depth 6),$utf8)
+                    & {
+                        . $helperPath -ProjectRoot $root -Action help *> $null
+                        Initialize-ItlClientModelTiers | Should -BeFalse
+                        $repair=$choice -ceq '# off (default)'
+                        Initialize-ItlClientModelTiers -RepairCodeModeLegacyMap | Should -Be $repair
+                        $map=(Read-Utf8Text $file|ConvertFrom-Json).aiRules.modelTiersByClient.codex
+                        if ($repair) {
+                            @($map.coding,$map.analysis,$map.light) | Should -Be @('','','')
+                        } else { $map.light | Should -BeExactly $choice }
+                        Initialize-ItlClientModelTiers -RepairCodeModeLegacyMap | Should -BeFalse
+                    }
+                }
+            }
+        }
         It 'keeps blank legacy model tiers on their own lines with <Ending> and never imports the following setting' -TestCases @(
             @{ Ending = 'CRLF'; Eol = "`r`n" }
             @{ Ending = 'LF'; Eol = "`n" }

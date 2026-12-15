@@ -47,7 +47,7 @@ the blocker with its raw errors; rewording an attempt is not a new route.
 
 ## ITL tool routing
 
-Managed names are logical. Use the initial map and ITL MCP `search` and `execute` under `tool-policy.md`. A missing legacy name never waives a check. The map grants no rights. Parents supply required evidence and actions outside a role, including memory.
+Managed names are logical. Use ITL `search`, `execute` for reads and `execute_write` for writes under `tool-policy.md`. A missing legacy name never waives a check. The map grants no rights. Parents supply required evidence and actions outside a role, including memory.
 
 ## Scoped project memory
 

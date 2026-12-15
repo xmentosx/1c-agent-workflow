@@ -52,7 +52,11 @@ foreach ($name in $clients.Keys) {
         $body=Get-Content -LiteralPath $file -Raw
         if ($skill) {
             $lines=@($body -split '\r?\n' | Where-Object { $_ -cmatch '^allowed-tools:' })
-            if ($lines.Count -ne 1 -or $lines[0] -cne 'allowed-tools: mcp__itl__search, mcp__itl__execute') { throw "Review delegated tools in $name/$path." }
+            $expected='allowed-tools: mcp__itl__search, mcp__itl__execute'
+            if ($entry.source -cin 'content/skills/1c-live-ib','content/skills/1c-templates-memory') {
+                $expected+=', mcp__itl__execute_write'
+            }
+            if ($lines.Count -ne 1 -or $lines[0] -cne $expected) { throw "Review delegated tools in $name/$path." }
             $found+=$entry.source
         } else {
             if ($entry.source -like '*/subagent-core.md' -and
@@ -67,6 +71,11 @@ foreach ($name in $clients.Keys) {
             }
             $routing+=$entry.source
         }
+    }
+    if ($name -eq 'claude-code') {
+        $role=Get-Content (Join-Path $project '.claude/agents/explorer.md') -Raw
+        if ($role -cnotmatch '(?m)^disallowedTools:.*\bmcp__itl__execute_write\b' -or
+            $role -cmatch '(?m)^disallowedTools:.*\bmcp__itl__execute\b') { throw 'Check the Claude explorer read and write boundary.' }
     }
     if ((Compare-Object $skills $found -CaseSensitive) -or
         (Compare-Object @('content/rules/subagent-core.md','content/rules/itl-code-mode.md') $routing -CaseSensitive)) {

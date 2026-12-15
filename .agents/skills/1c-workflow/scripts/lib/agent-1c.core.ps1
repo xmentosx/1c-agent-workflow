@@ -5913,6 +5913,7 @@ function Set-ProjectAiRulesClients {
 }
 
 function Initialize-ItlClientModelTiers {
+    param([switch]$RepairCodeModeLegacyMap)
     # Bind legacy project-wide model ids to the sole original client before
     # an attach changes the desired set. The fork renderer reads this map and
     # never applies those ids to another client's agent files.
@@ -5920,10 +5921,26 @@ function Initialize-ItlClientModelTiers {
     $config = ConvertTo-Agent1cHashtable -Object (Read-Utf8Text -Path $script:ConfigPath | ConvertFrom-Json)
     if (-not $config.Contains('aiRules')) { return $false }
     $aiRules = ConvertTo-Agent1cHashtable -Object $config['aiRules']
-    if ($aiRules.Contains('modelTiersByClient')) { return $false }
+    $hasMap=$aiRules.Contains('modelTiersByClient')
+    if ($hasMap -and !$RepairCodeModeLegacyMap) { return $false }
     $clients = @(ConvertTo-AgentToolList -Value $aiRules['tools'])
     $models = [ordered]@{ coding = ''; analysis = ''; light = '' }
     $envPath = Join-Path $script:ProjectRoot '.dev.env'
+    if ($hasMap) {
+        # A previous installer parsed blank assignments across lines. Only
+        # repair a complete, reproducible three-line signature. An explicit
+        # choice, a different owner or missing evidence must remain intact.
+        $existing=ConvertTo-Agent1cHashtable $aiRules['modelTiersByClient']
+        if ($clients.Count -ne 1 -or $existing.Count -ne 1 -or !$existing.Contains($clients[0]) -or
+            !(Test-Path -LiteralPath $envPath -PathType Leaf)) { return $false }
+        $old=ConvertTo-Agent1cHashtable $existing[$clients[0]]
+        if ($old.Count -ne 3 -or !$old.Contains('coding') -or !$old.Contains('analysis') -or !$old.Contains('light')) { return $false }
+        $envText=Read-Utf8Text $envPath
+        $broken=[regex]::Match($envText,'(?m)^[ \t]*SUBAGENT_MODEL_CODING[ \t]*=[ \t]*\r?\n[ \t]*(SUBAGENT_MODEL_ANALYSIS[ \t]*=[ \t]*)\r?\n[ \t]*(SUBAGENT_MODEL_LIGHT[ \t]*=[ \t]*)\r?\n[ \t]*(#[^\r\n]*)')
+        if (!$broken.Success -or $old.coding -cne $broken.Groups[1].Value.Trim() -or
+            $old.analysis -cne $broken.Groups[2].Value.Trim() -or $old.light -cne $broken.Groups[3].Value.Trim() -or
+            [regex]::Matches($envText,'(?m)^[ \t]*SUBAGENT_MODEL_(?:CODING|ANALYSIS|LIGHT)[ \t]*=').Count -ne 3) { return $false }
+    }
     if (Test-Path -LiteralPath $envPath -PathType Leaf) {
         $envText = Read-Utf8Text -Path $envPath
         # A blank assignment selects inheritance. Never consume a newline

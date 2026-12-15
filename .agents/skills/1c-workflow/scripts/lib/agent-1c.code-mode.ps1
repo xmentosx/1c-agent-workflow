@@ -183,12 +183,13 @@ function New-ItlCodeModeClientRequest {
 }
 
 function New-ItlCodexRoleMaps {
-    param([object]$Hashes,[string]$Map)
+    param([object]$Hashes,[string]$Map,[string]$RoleRoot=$script:ProjectRoot)
     # Independent turns replace the parent's developer_instructions. Every
     # pinned role gets the project map, including roles limited to file review.
     # Keep the original instructions and the client's native tool grants.
     $files=[ordered]@{}
     $quoted=ConvertTo-Vibecoding1cMcpTomlString $Map
+    $manifest=$null
     [string[]]$names=@(Get-ItlCatalogKeys $Hashes)
     [Array]::Sort($names,[StringComparer]::Ordinal)
     foreach ($name in $names) {
@@ -196,19 +197,42 @@ function New-ItlCodexRoleMaps {
         if ($name -cnotmatch '^1c-[a-z0-9-]+$' -or $expected -cnotmatch '^[0-9a-f]{64}$') {
             throw 'ITL_CODE_MODE_ROLE_PIN: restore the verified rules and role catalog before sync.'
         }
-        $source=Join-Path $script:ProjectRoot ('.codex/agents/'+$name.Substring(3)+'.toml')
+        $source=Join-Path $RoleRoot ('.codex/agents/'+$name.Substring(3)+'.toml')
         $text=if (Test-Path -LiteralPath $source -PathType Leaf) { Read-Utf8Text $source }
-        if (!$text -or (Get-StringSha256 $text) -cne $expected -or
-            !$text.StartsWith(('name = "'+$name+'"'),[StringComparison]::Ordinal) -or
-            $text -cnotmatch '(?s)\A[^\r\n]+\r?\ndescription = "[^\r\n]+"\r?\ndeveloper_instructions = """\r?\n.*\n"""\s*\z' -or
-            [regex]::Matches($text,'"""').Count -ne 2) {
+        $canonical=$text
+        $installed=Get-StringSha256 $text
+        # The fork may insert one model hint. Verify its exact installed
+        # identity and keep all other bytes bound to the reviewed role pin.
+        $model=[regex]::Match([string]$text,'\A[^\r\n]+\r?\n[^\r\n]+\r?\n(?<line>model = "(?<id>[^"\\\x00-\x1f]+)"\r?\n)')
+        if ($model.Success -or $installed -cne $expected) {
+            if (!$manifest) {
+                $manifestPath=Join-Path $RoleRoot '.ai-rules.json'
+                if (Test-Path -LiteralPath $manifestPath -PathType Leaf) { $manifest=Read-Utf8Text $manifestPath | ConvertFrom-Json }
+            }
+            $record=Get-ItlCatalogField (Get-ItlCatalogField $manifest 'files') ('.codex/agents/'+$name.Substring(3)+'.toml')
+            $modelId=$model.Groups['id'].Value
+            if ($modelId -match '^\s*(#|SUBAGENT_MODEL_[A-Z]+\s*=)' -or !$record -or
+                (Get-ItlCatalogField $record 'userModified' $false) -or
+                !(Test-AiRulesFileMatchesInstalledHash -Path $source -InstalledHash (Get-ItlCatalogField $record 'installedHash')) -or
+                'codex' -cnotin (Get-ItlCatalogField $record 'owners' @())) {
+                throw "ITL_CODE_MODE_ROLE_CHANGED: verify the configured model for $name and reinstall the pinned role before sync."
+            }
+            if ($model.Success) { $canonical=$text.Remove($model.Groups['line'].Index,$model.Groups['line'].Length) }
+            # The reviewed pin is the LF render. A Git checkout may have
+            # CRLF. Keep exact loaded bytes for the projection and receipt.
+            if ((Get-StringSha256 $canonical) -cne $expected) { $canonical=$canonical.Replace("`r`n","`n") }
+        }
+        if (!$text -or (Get-StringSha256 $canonical) -cne $expected -or
+            !$canonical.StartsWith(('name = "'+$name+'"'),[StringComparison]::Ordinal) -or
+            $canonical -cnotmatch '(?s)\A[^\r\n]+\r?\ndescription = "[^\r\n]+"\r?\ndeveloper_instructions = """\r?\n.*\n"""\s*\z' -or
+            [regex]::Matches($canonical,'"""').Count -ne 2) {
             throw "ITL_CODE_MODE_ROLE_CHANGED: preserve local edits to $name, restore the pinned fork role through the rules owner and repeat sync."
         }
         $body=$text.Insert($text.LastIndexOf('"""'),$quoted.Substring(1,$quoted.Length-2)+[char]10)
         $hash=Get-StringSha256 $body
         $file=Join-Path $script:ProjectRoot ".agent-1c/mcp/code-mode/$hash.toml"
         if (!(Test-Path -LiteralPath $file)) { Write-Utf8TextAtomic -Path $file -Value $body }
-        $files[$name]=[ordered]@{source=$expected;profile=$hash}
+        $files[$name]=[ordered]@{source=$installed;profile=$hash}
     }
     return $files
 }
@@ -231,7 +255,7 @@ function New-ItlCodeModePreparedRequest {
             $pointer.memory=$false
         }
         if ($roles=Get-ItlCatalogField $Artifact 'codexRoleHashes') {
-            $pointer['roleMaps']=New-ItlCodexRoleMaps $roles $pointer.map
+            $pointer['roleMaps']=New-ItlCodexRoleMaps $roles $pointer.map (Get-ItlCatalogField $Artifact 'rolePreviewRoot' $script:ProjectRoot)
         }
     }
     if ($Client -eq 'mimocode') {
@@ -283,6 +307,33 @@ function Get-ItlCodeModeProjectSelection {
     return New-ItlCodeModeSelection -Composition $composition -Snapshot $Snapshot -Contexts $contexts -Grants $Grants -OwnerSelection $OwnerSelection -SharedEndpoints $SharedEndpoints -DisabledKeys $DisabledKeys -ReferencePlan $ReferencePlan
 }
 
+function Get-ItlCodeModeLegacyFacadeProof {
+    param([object]$Previous,[string[]]$DisabledKeys)
+    # Older auxiliary-contour setup recorded ownership, but sometimes
+    # omitted lastWritten. Reproduce the entire original client file in
+    # memory. A historical signature, even a conflicting one, always wins.
+    if ($Previous.owner -cne 'ondemand-facade' -or $Previous.client -eq 'opencode' -or
+        !$Previous.endpoints.Count -or (Get-ItlCatalogField $Previous 'preserveOwnedKeys')) { return }
+    $client=$Previous.client
+    $key="$client/ondemand-facade"
+    $state=Read-ItlManagedMcpState
+    $recorded=Get-ItlCatalogField (Get-ItlCatalogField $state 'owners') $key @()
+    if (!$recorded.Count) { return }
+    $baseline=Get-ItlCatalogField (Get-ItlCatalogField $state 'lastWritten') $key
+    $missing=@($recorded | Where-Object { $_ -notin @(Get-ItlCatalogKeys $baseline) })
+    if (!$missing.Count) { return }
+    $expected=@(foreach($ep in $Previous.endpoints){ConvertTo-ItlClientMcpKey $ep.name $client})
+    if (Compare-Object $expected $recorded -CaseSensitive) { return }
+    # A normal refresh copies custom auth and policy from the old entry.
+    # Such a refresh would falsely prove a user's override as our own.
+    $plan=Write-ItlClientMcpEndpoints -Client $client -Owner 'ondemand-facade' -Endpoints $Previous.endpoints -PlanOnly -PreviewFacadeDefaults
+    if ($plan.beforeFileState -notlike 'file:*' -or $plan.afterFiles[$plan.path] -cne $plan.beforeFileState) { return }
+    foreach ($name in $missing) {
+        if (!$plan.entries.Contains($name) -or $name -in $DisabledKeys) { return }
+    }
+    return @{names=$missing;fileState=$plan.beforeFileState;ownerState=$plan.beforeOwnerState}
+}
+
 # One transition for all managed owners. Retire only endpoints explicitly
 # accounted for in the approved projection, never a user's override.
 function New-ItlCodeModeTransition {
@@ -314,7 +365,10 @@ function New-ItlCodeModeTransition {
                 throw "ITL_CODE_MODE_OWNER: reconcile missing or overridden '$name' with its current owner before transition."
             }
         }
-        [pscustomobject]@{client=$client;owner=$previous.owner;endpoints=@()}
+        $retirement=[ordered]@{client=$client;owner=$previous.owner;endpoints=@()}
+        $proof=Get-ItlCodeModeLegacyFacadeProof $previous $DisabledKeys
+        if ($proof) { $retirement['reproducedFacade']=$proof }
+        [pscustomobject]$retirement
     }
     $Request
 }
@@ -408,7 +462,7 @@ function Add-ItlCodeModeLocalBindings {
 
 function Get-ItlCodeModeClientPlans {
     param([object]$Dependencies,[object[]]$Requests,[object]$EndpointSet,[object]$Snapshot,
-        [object]$Context,[object]$OwnerSelection,[object]$Project,[object[]]$Auxiliary=@())
+        [object]$Context,[object]$OwnerSelection,[object]$Project,[object[]]$Auxiliary=@(),[string]$RolePreviewRoot='')
     if (!(Test-Path -LiteralPath 'Function:\Get-ItlProjectComposition')) { . (Join-Path $PSScriptRoot 'agent-1c.project-composition.ps1') }
     foreach ($role in @(Get-ItlCatalogKeys (Get-ItlCatalogField $EndpointSet 'roleOverrides'))) {
         $entry=Get-ItlCatalogField $EndpointSet.roleOverrides $role
@@ -417,6 +471,7 @@ function Get-ItlCodeModeClientPlans {
         }
     }
     $artifact=Install-ItlCodeModeArtifact $Dependencies
+    if ($RolePreviewRoot) { $artifact['rolePreviewRoot']=$RolePreviewRoot }
     $inventory=Invoke-ItlNativeProcessCapture -FilePath $artifact.path -Arguments @('--contracts','--binary-sha256',$artifact.sha256) -TimeoutSeconds 10
     if ($inventory.exitCode) { throw 'ITL_CODE_MODE_BUILD: restore the verified build and retry discovery.' }
     $contracts=$inventory.stdout|ConvertFrom-Json

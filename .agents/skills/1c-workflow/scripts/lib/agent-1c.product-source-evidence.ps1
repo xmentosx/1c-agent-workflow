@@ -33,7 +33,7 @@ function Get-ItlSourceToolPayload {
 function Test-ItlCodeModeSourceObservation {
     param([object]$Observation,[object]$Intent,[string]$Role)
     $client = Get-ItlCatalogField $Observation 'client'
-    $call = Get-ItlSourceToolPayload (Get-ItlCatalogField $Observation 'read') @('execute')
+    $call = Get-ItlSourceToolPayload (Get-ItlCatalogField $Observation 'read') @('execute','execute_write')
     $report = $call.payload
     if (!$call.native -or $call.server -cne 'itl' -or $client.serverName -cne 'itl' -or
         !$client.sessionId -or $call.sessionId -cne $client.sessionId -or $call.request.id -cnotin $client.requestIds -or

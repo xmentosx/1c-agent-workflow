@@ -839,7 +839,7 @@ function Get-AiRulesCandidateInstallInventory {
 
 function Get-AiRulesCandidateInstallInventoryCore {
     param([Parameter(Mandatory = $true)][object]$Checkout, [Parameter(Mandatory = $true)][string[]]$Tools,
-        [switch]$RenderedManifest)
+        [switch]$RenderedManifest,[scriptblock]$InspectCandidate=$null)
 
     $preflightRoot = Join-Path (Get-Agent1cTempRoot) ("itl-ai-rules-preflight-" + [guid]::NewGuid().ToString("N"))
     try {
@@ -876,6 +876,7 @@ function Get-AiRulesCandidateInstallInventoryCore {
             throw 'ITL_RULE_PACK_UNAVAILABLE: use the supported packs of the exact pinned rules release and repeat update-workflow.'
         }
         if ($null -eq $manifest.files) { throw "AI_RULES_CANDIDATE_PREFLIGHT_FAILED: isolated fork manifest has no file inventory. Repair the pinned fork installer, then repeat update-workflow; project files were not copied." }
+        if ($InspectCandidate) { return (& $InspectCandidate $preflightRoot) }
         if ($RenderedManifest) { return $manifest }
         $paths = [System.Collections.Generic.List[string]]::new()
         foreach ($entry in @($manifest.files.PSObject.Properties)) {

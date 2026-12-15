@@ -198,11 +198,11 @@ def exercise(path, srv):
         assert not srv.seen, "status or search performed unnecessary backend work"
         status = client.execute("return itl.memory.status({})")
         assert status["bindingState"] == "current", list(status)
-        progress = client.execute(
+        progress = client.execute_write(
             'return itl.memory.checkpoint({checkpoint:{goal:"fixture",nextStep:"read"}})'
         )
         assert progress["goal"] == "fixture" and progress["nextStep"] == "read"
-        saved = client.execute(
+        saved = client.execute_write(
             'return itl.memory.remember({data:"Record one confirmed decision",dataset_name:"project",note_id:"trial"})'
         )
         assert len(srv.records) == 1, saved
@@ -216,7 +216,7 @@ def exercise(path, srv):
             {"reason": "note_inapplicable", "count": 1}
         ]
         assert not first["cards"], "unverified candidate leaked into recall"
-        promoted = client.execute(
+        promoted = client.execute_write(
             'return itl.memory.remember({data:"Record one confirmed decision",dataset_name:"project",note_id:"trial",status:"verified",evidence:[{source:"test",reference:"loopback"}],data_id:'
             + json.dumps(key)
             + "})"
@@ -224,20 +224,20 @@ def exercise(path, srv):
         assert len(srv.records) == 1 and promoted.get("dataId") == key, promoted
         hits = client.execute('return itl.memory.recall({query:"decision",datasets:["project"]})')
         assert "Record one confirmed decision" in json.dumps(hits["cards"]), hits
-        changed = client.execute(
+        changed = client.execute_write(
             'return itl.memory.remember({data:"Corrected decision",status:"verified",evidence:[{source:"test",reference:"corrected fixture"}],dataset_name:"project",note_id:"trial",data_id:'
             + json.dumps(key)
             + "})"
         )
         assert len(srv.records) == 1 and b"Corrected decision" in srv.records[key][2], changed
-        retired = client.execute(
+        retired = client.execute_write(
             'return itl.memory.retire({dataset_name:"project",note_id:"trial",data_id:'
             + json.dumps(key)
             + "})"
         )
         assert retired["state"] == "retired" and not srv.records, retired
         subprocess.run([*init, "-Rotate"], env=env, check=True)
-        client.execute(
+        client.execute_write(
             'return itl.memory.remember({data:"Stale context",dataset_name:"project",note_id:"old"})',
             incomplete=True,
         )

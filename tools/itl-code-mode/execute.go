@@ -57,6 +57,7 @@ type action struct {
 	Provider Provider
 }
 type gateway struct {
+	readsOnly      bool
 	startupFile    string
 	catalog        *Catalog
 	executableHash string
@@ -132,6 +133,9 @@ func (x *execution) plan(r request, o *Outcome) (action, string) {
 	o.Version = t.Version
 	o.Layer = t.Layer
 	o.Freshness = t.Freshness
+	if x.readsOnly && m.Effect != "read" {
+		return action{}, "execute accepts reads only: no write sent. Use execute_write for the intended mutation alone if permitted"
+	}
 	if why := m.checkArguments(r.Args); why != "" {
 		return action{}, why
 	}

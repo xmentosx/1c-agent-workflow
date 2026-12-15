@@ -80,6 +80,15 @@ Describe 'Native ITL evidence' {
         $report.outcomes=@()
         (Compare-ItlProductSourceObservation $context graph $obs).clientActivation | Should -BeExactly unverified
     }
+    It 'counts only an independently verified read inside a write-capable program' {
+        $params.tool='execute_write'
+        (Compare-ItlProductSourceObservation $context graph $obs).clientActivation | Should -BeExactly matched
+        $action.effect='write'
+        (Compare-ItlProductSourceObservation $context graph $obs).clientActivation | Should -BeExactly unverified
+        $action.effect='read'
+        $params.tool='other'
+        (Compare-ItlProductSourceObservation $context graph $obs).clientActivation | Should -BeExactly unverified
+    }
 }
 
 Describe 'Local PROFESSIONAL with an independently authorized CORPORATE reference' {
@@ -129,6 +138,46 @@ Describe 'Local PROFESSIONAL with an independently authorized CORPORATE referenc
 Describe 'Managed client snapshot and initial instructions' {
     BeforeAll {
         $helper=Join-Path $repo '.agents/skills/1c-workflow/scripts/agent-1c.ps1'
+    }
+    It 'preserves a manifest-proven model hint while pinning the full original role body' {
+        $root=Join-Path $TestDrive 'model role'
+        [void][IO.Directory]::CreateDirectory((Join-Path $root '.agent-1c/mcp/code-mode'))
+        & {
+            . $helper -ProjectRoot $root -Action help *> $null
+            . Import-ItlProductProject
+            . (Join-Path $lib 'agent-1c.code-mode.ps1')
+            $file=Join-Path $root '.codex/agents/explorer.toml'
+            $original=@'
+name = "1c-explorer"
+description = "Read only"
+developer_instructions = """
+Do not write.
+"""
+'@
+            $original=$original.Replace("`r`n","`n")
+            $pins=@{'1c-explorer'=(Get-StringSha256 $original)}
+            $configured=$original.Replace('developer_instructions',('model = "provider/model#high"'+[char]10+'developer_instructions'))
+            $record=@{owners=@('codex');installedHash=(Get-StringSha256 $configured)}
+            $manifest=@{files=@{'.codex/agents/explorer.toml'=$record}}
+            Write-Utf8TextAtomic $file $configured
+            { New-ItlCodexRoleMaps $pins 'ITL' } | Should -Throw '*ITL_CODE_MODE_ROLE_CHANGED*'
+            Write-Utf8TextAtomic (Join-Path $root '.ai-rules.json') ($manifest|ConvertTo-Json -Depth 8)
+            $maps=New-ItlCodexRoleMaps $pins 'ITL'
+            $maps['1c-explorer'].source | Should -BeExactly $record.installedHash
+            $path=Join-Path $root ('.agent-1c/mcp/code-mode/'+$maps['1c-explorer'].profile+'.toml')
+            Read-Utf8Text $path | Should -Match 'model = "provider/model#high"'
+            $checkout=$configured.Replace("`n","`r`n")
+            Write-Utf8TextAtomic $file $checkout
+            $projected=New-ItlCodexRoleMaps $pins 'ITL'
+            $projected['1c-explorer'].source | Should -BeExactly (Get-StringSha256 $checkout)
+            Read-Utf8Text $file | Should -BeExactly $checkout
+            foreach ($changed in @($configured.Replace('Do not write.','Changed.'),$configured.Replace('provider/model#high','SUBAGENT_MODEL_LIGHT='))) {
+                $record.installedHash=Get-StringSha256 $changed
+                Write-Utf8TextAtomic $file $changed
+                Write-Utf8TextAtomic (Join-Path $root '.ai-rules.json') ($manifest|ConvertTo-Json -Depth 8)
+                { New-ItlCodexRoleMaps $pins 'ITL' } | Should -Throw '*ITL_CODE_MODE_ROLE_CHANGED*'
+            }
+        }
     }
     It 'honors a local Codex switch without accepting a change of command' {
         $root=Join-Path $TestDrive 'disabled codex gateway'
@@ -400,6 +449,31 @@ Describe 'Integrated Code Mode selection and revocation' {
         Write-Utf8TextAtomic (Get-Vibecoding1cMcpSelectionPath) '{"codeMode":{"references":false},"servers":[]}'
         Test-ItlLocalReferenceOnly | Should -BeFalse
     }
+    It 'plans Codex against candidate profiles before replacement but never applies from that temporary directory' {
+        $staged=Join-Path $TestDrive 'planned roles'
+        [void][IO.Directory]::CreateDirectory((Join-Path $staged '.codex/agents'))
+        $text=@'
+name = "1c-explorer"
+description = "Read only"
+developer_instructions = """
+Candidate.
+"""
+'@
+        $pins=@{'1c-explorer'=(Get-StringSha256 $text)}
+        $old=Join-Path $root '.codex/agents/explorer.toml'
+        Write-Utf8TextAtomic $old 'old role'
+        Write-Utf8TextAtomic (Join-Path $staged '.codex/agents/explorer.toml') $text
+        $roles=New-ItlCodexRoleMaps $pins 'ITL' $staged
+        $ptr=@{roleMaps=$roles}
+        @(Get-ItlCodexRoleInputs $ptr -RoleRoot $staged -Verify).Count | Should -Be 2
+        { Get-ItlCodexRoleInputs $ptr -Verify } | Should -Throw '*ITL_CODE_MODE_ROLE_CHANGED*'
+        { Write-Vibecoding1cMcpClientConfig -Client codex -RolePreviewRoot $staged } | Should -Throw '*ITL_CODE_MODE_PREVIEW_ONLY*'
+        { Write-Vibecoding1cMcpClientConfig -Client codex -PlanOnly -ReturnRequests -RolePreviewRoot $staged } | Should -Throw '*ITL_CODE_MODE_PREVIEW_ONLY*'
+        { Write-ItlClientMcpEndpointSet @(@{client='codex'}) -RolePreviewRoot $staged } | Should -Throw '*ITL_CODE_MODE_PREVIEW_ONLY*'
+        Read-Utf8Text $old | Should -BeExactly 'old role'
+        Write-Utf8TextAtomic $old $text
+        @(Get-ItlCodexRoleInputs $ptr -Verify).Count | Should -Be 2
+    }
     It 'does not contact the registry or produce a false product binding on first local installation' {
         Mock Get-ItlCodeModeDependencies { @{itlCodeMode=@{}} }
         Mock Read-ItlProductProjectSnapshot {throw 'no remote discovery'}
@@ -546,6 +620,47 @@ Describe 'Managed gateway writes after integration' {
             [pscustomobject]@{client='codex';owner='itl-code-mode';codeMode=$pointer;endpoints=@($ep)}
         })
         $ctx=@{settingsHash='fixture';catalogRevision=('c'*40)}
+    }
+    It 'retires unrecorded auxiliary signatures only on exact owner reproduction, then restores them' {
+        $file=Join-Path $root '.codex/config.toml'
+        $names=@('itl-roctup-data','itl-roctup-aux-second')
+        $direct=@(foreach($name in $names){@{name=$name;transport='stdio';command=$exe;args=@('--project-root',$root,'--server',$name)}})
+        $previous=@{client='codex';owner='ondemand-facade';endpoints=$direct}
+        $selection=@{sources=@();local=@{first=@{server=$names[0]};second=@{server=$names[1]}}}
+        $null=Write-ItlClientMcpEndpointSet @(@{client='codex';owner='ondemand-facade';endpoints=@($direct[0])})
+        $null=Write-ItlClientMcpEndpoints -Client codex -Owner ondemand-facade -Endpoints $direct
+        $original=Read-Utf8Text $file
+        $requests=@(New-ItlCodeModeTransition $versions[0] @($previous) $selection)
+        $requests[0].reproducedFacade.names | Should -Be @($names[1])
+        Read-Utf8Text $file | Should -BeExactly $original
+        { Write-ItlClientMcpEndpoints -Client codex -Owner ondemand-facade -Endpoints $direct -PreviewFacadeDefaults } | Should -Throw '*ITL_CODE_MODE_PREVIEW_ONLY*'
+        $header='[mcp_servers."itl-roctup-aux-second"]'
+        $policy=$original.Replace($header,$header+[Environment]::NewLine+'default_tools_approval_mode = "always"')
+        $policy | Should -Not -BeExactly $original
+        Write-Utf8TextAtomic $file $policy
+        $overridden=@(New-ItlCodeModeTransition $versions[0] @($previous) $selection)
+        { Write-ItlClientMcpEndpointSet $overridden -PreserveUserChanges } | Should -Throw '*ITL_CODE_MODE_OWNER_CONFLICT*'
+        Read-Utf8Text $file | Should -BeExactly $policy
+        Write-Utf8TextAtomic $file $original
+        Mock Get-Vibecoding1cMcpClientConfigEndpointSet { @{roleOverrides=@{};allEndpoints=@();referenceIntents=@()} }
+        Mock Write-Vibecoding1cMcpClientConfig { $requests }
+        $preview=New-ItlProductProjectPreview $ctx @('codex')
+        @($preview.changes|Where-Object status -eq 'retirement').Count | Should -Be 2
+        $edited=$original.Replace('never-run.exe','user-override.exe')
+        Write-Utf8TextAtomic $file $edited
+        { Write-ItlClientMcpEndpointSet $requests -PreserveUserChanges } | Should -Throw '*CLIENT_MCP_PREVIEW_CHANGED*'
+        $unproven=@(New-ItlCodeModeTransition $versions[0] @($previous) $selection)
+        { Write-ItlClientMcpEndpointSet $unproven -PreserveUserChanges } | Should -Throw '*ITL_CODE_MODE_OWNER_CONFLICT*'
+        Read-Utf8Text $file | Should -BeExactly $edited
+        Write-Utf8TextAtomic $file $original
+        (Invoke-ItlProductProjectClientApply $ctx $requests).status | Should -BeExactly configured
+        (Read-ItlClientMcpEntries codex).Keys | Should -Be @('itl')
+        $gatewayState=Get-ItlMcpFileState $file
+        { Write-ItlClientMcpEndpoints -Client codex -Owner ondemand-facade -Endpoints $direct } | Should -Throw '*ITL_CODE_MODE_OWNER_CONFLICT*'
+        { Write-ItlClientMcpEndpointSet @($previous) } | Should -Throw '*ITL_CODE_MODE_OWNER_CONFLICT*'
+        Get-ItlMcpFileState $file | Should -BeExactly $gatewayState
+        (Invoke-ItlProductProjectClientApply -Mode restore).status | Should -BeExactly restored
+        (Read-ItlClientMcpEntries codex).Keys | Sort-Object | Should -Be @($names|Sort-Object)
     }
     It 'recognizes a grant-only revision with an identical endpoint as a client change' {
         $null=Write-ItlClientMcpEndpointSet @($versions[0]) -PreserveUserChanges

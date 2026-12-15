@@ -6837,8 +6837,11 @@ function Invoke-AiRules1cInstaller {
     $packSelection = Get-ItlRulePackSelection
     $desiredTools = @(Get-AiRules1cTools)
     Assert-AiRules1cToolAdapters -RulesDir $rulesDir -Tools $desiredTools
-    if ($desiredTools.Count -gt 0) { Invoke-AiRules1cManagedMcpConfigReconcile -Operation "ai_rules_1c $Command preflight" -PlanOnly | Out-Null }
-    Initialize-ItlClientModelTiers | Out-Null
+    $gateway=Get-ItlCodeModeDependencies
+    if ($desiredTools.Count -gt 0) {
+        Invoke-AiRules1cManagedMcpConfigReconcile -Operation "ai_rules_1c $Command preflight" -PlanOnly -RulesCheckout $checkout | Out-Null
+    }
+    Initialize-ItlClientModelTiers -RepairCodeModeLegacyMap:([bool]$gateway) | Out-Null
     $installScript = Join-Path $rulesDir "install.ps1"
     if (-not (Test-Path -LiteralPath $installScript)) {
         throw "ai_rules_1c install.ps1 was not found: $installScript"
@@ -7275,7 +7278,7 @@ function Remove-StaleAiRules1cDataMcpConfig {
 }
 
 function Invoke-AiRules1cManagedMcpConfigReconcile {
-    param([string]$Operation = "MCP reconcile", [switch]$PlanOnly)
+    param([string]$Operation = "MCP reconcile", [switch]$PlanOnly, [object]$RulesCheckout=$null)
 
     $managedServerIds = @(Get-AiRules1cManagedMcpServerIds)
     if (-not (Test-Vibecoding1cMcpLegacySelectionPresent)) {
@@ -7325,7 +7328,17 @@ function Invoke-AiRules1cManagedMcpConfigReconcile {
     $replacementServerIds = @($readyClientNames | Where-Object { $managedServerIds -contains $_ } | Select-Object -Unique)
 
     if ($PlanOnly) {
-        Write-Vibecoding1cMcpClientConfig -Clients @(Get-AgentTargets) -ReplaceAiRulesServerIds $replacementServerIds -AdditionalInputPaths (Get-AiRules1cMcpReconcileSnapshotPaths) -PlanOnly
+        $clients=@(Get-AgentTargets)
+        $previewArgs=@{Clients=$clients;ReplaceAiRulesServerIds=$replacementServerIds;AdditionalInputPaths=(Get-AiRules1cMcpReconcileSnapshotPaths);PlanOnly=$true}
+        if ($RulesCheckout -and 'codex' -in $clients -and (Get-ItlCodeModeDependencies)) {
+            # The actual project still contains the previous fork (or none).
+            # Render the pinned base roles only for this non-writing preflight.
+            # Apply verifies the real installed roles and their model hints.
+            Get-AiRulesCandidateInstallInventoryCore -Checkout $RulesCheckout -Tools $clients -InspectCandidate {
+                param($candidateRoot)
+                Write-Vibecoding1cMcpClientConfig @previewArgs -RolePreviewRoot $candidateRoot
+            } | Out-Null
+        } else { Write-Vibecoding1cMcpClientConfig @previewArgs }
         return [pscustomobject]@{planned=$true;reconciled=$false;preserved=$true;replacements=@($replacementServerIds);pruned=@()}
     }
 

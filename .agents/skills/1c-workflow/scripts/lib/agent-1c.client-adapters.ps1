@@ -1318,9 +1318,9 @@ function Get-ItlCodexRoleMaps {
 }
 
 function Get-ItlCodexRoleInputs {
-    param([object]$Pointer,[switch]$Verify)
+    param([object]$Pointer,[switch]$Verify,[string]$RoleRoot=$script:ProjectRoot)
     foreach ($role in @(Get-ItlCodexRoleMaps $Pointer)) {
-        $source=Join-Path $script:ProjectRoot $role.original
+        $source=Join-Path $RoleRoot $role.original
         $profile=Join-Path $script:ProjectRoot $role.path
         if ($Verify -and ((Get-ItlMcpFileState $source) -cne ('file:'+$role.source) -or
             (Get-ItlMcpFileState $profile) -cne ('file:'+$role.profile))) {
@@ -1418,10 +1418,15 @@ function Write-ItlClientMcpEndpoints {
         [object[]]$FinalSetClaims = @(),
         [object]$RestoreEntries = @{},
         [object]$CodeModePointer = $null,
+        [switch]$PreviewFacadeDefaults,
         [switch]$ReturnReceipt
     )
 
     if (-not $Client) { $Client = Get-ItlActiveClient }
+    if ($PreviewFacadeDefaults -and (!$PlanOnly -or $Owner -cne 'ondemand-facade' -or
+        $RestoreEntries.Count -or $PreserveOwnedKeys.Count -or $Client -eq 'opencode')) {
+        throw 'ITL_CODE_MODE_PREVIEW_ONLY: compare a complete direct facade without writing it.'
+    }
     if ($Client -ne 'opencode') { Assert-ItlClientConfigWritable -Client $Client }
     $adapter = Get-ItlClientAdapter -Client $Client
     $path = Join-Path $script:ProjectRoot $adapter.mcpPath
@@ -1450,6 +1455,14 @@ function Write-ItlClientMcpEndpoints {
         }
     })
 
+    # A missing package lock during recovery cannot turn a managed gateway
+    # installation back into independent provider writes. Only the complete
+    # restore plan may install the old endpoints alongside gateway retirement.
+    if ($normalized.Count -and $Owner -in 'ondemand-facade','ui-tools','scoped-memory','vibecoding1c' -and
+        "$Client/itl-code-mode" -notin $FinalSetOwnerKeys -and
+        'itl' -in @(Get-ItlManagedMcpOwnerKeys -Client $Client -Owner itl-code-mode)) {
+        throw 'ITL_CODE_MODE_OWNER_CONFLICT: direct MCP write stopped. Restore the complete previous client set or finish update-workflow and repeat sync-client-mcp.'
+    }
     if ($Client -eq 'opencode') {
         return (Write-ItlOpenCodeMcpEndpoints -Endpoints $normalized -Owner $Owner -PreserveOwnedKeys $PreserveOwnedKeys -FinalSetOwnerKeys $FinalSetOwnerKeys -ExpectedInputStates $ExpectedInputStates -ExpectedOwnerState $ExpectedOwnerState -PreparedClaims $PreparedClaims -FinalSetClaims $FinalSetClaims -RestoreEntries $RestoreEntries -PlanOnly:$PlanOnly -ReturnReceipt:$ReturnReceipt)
     }
@@ -1515,7 +1528,9 @@ function Write-ItlClientMcpEndpoints {
             }
             $enabledDefault = if ($endpoint.name -like 'itl-ref-*') { $endpoint.enabled } else { $true }
             $previousName = if ($beforeEntries.Contains($endpoint.name) -or -not $endpoint.previousName) { $endpoint.name } else { $endpoint.previousName }
-            $enabled = Get-Vibecoding1cMcpObjectValue -Object $beforeEntries[$previousName] -Name "enabled" -Default $enabledDefault
+            $enabled = if ($PreviewFacadeDefaults) { $enabledDefault } else {
+                Get-Vibecoding1cMcpObjectValue -Object $beforeEntries[$previousName] -Name "enabled" -Default $enabledDefault
+            }
             $lines.Add("enabled = $(([string]$enabled).ToLowerInvariant())")
             $lines.Add("startup_timeout_sec = $($endpoint.startupTimeoutSeconds)")
             $lines.Add("tool_timeout_sec = $($endpoint.toolTimeoutSeconds)")
@@ -1527,6 +1542,7 @@ function Write-ItlClientMcpEndpoints {
                     $lines.Add("$(ConvertTo-Vibecoding1cMcpTomlString ([string]$key)) = $(ConvertTo-Vibecoding1cMcpTomlString ([string]$environment[$key]))")
                 }
             }
+            if ($PreviewFacadeDefaults) { $lines.Add(""); continue }
             $nameToken = '(?:' + [regex]::Escape((ConvertTo-Vibecoding1cMcpTomlString $previousName)) + '|' + [regex]::Escape($previousName) + '|''' + [regex]::Escape($previousName) + ''')'
             $rootMatch = [regex]::Match($existingText, '(?ms)^\s*\[mcp_servers\.' + $nameToken + '\][^\r\n]*\r?\n(?<body>.*?)(?=^\s*\[|^# >>>|^# <<<|\z)')
             $policyLines = [Collections.Generic.List[string]]::new()
@@ -1666,7 +1682,7 @@ function Write-ItlClientMcpEndpoints {
             if ($aliases.Count -gt 1) { throw "CLIENT_MCP_OWNER_CONFLICT: several previously owned keys map to '$($endpoint.name)'; preserve them and reconcile their policy before retrying." }
             if ($aliases.Count -eq 1) { $previousKey = [string]$aliases[0]; $ownedAlias = $true }
         }
-        if ($beforeContainer.Contains($previousKey)) {
+        if (!$PreviewFacadeDefaults -and $beforeContainer.Contains($previousKey)) {
             # Transport is helper-owned; preserve the user's policy/auth fields.
             $previous = ConvertTo-Vibecoding1cMcpHashtable -Object $beforeContainer[$previousKey]
             foreach ($key in @($previous.Keys)) {
@@ -1788,8 +1804,9 @@ function Set-ItlCodeModeOwnerPointer {
 function Write-ItlClientMcpEndpointSet {
     param([Parameter(Mandatory = $true)][object[]]$Requests, [string[]]$AdditionalInputPaths = @(), [switch]$PlanOnly, [switch]$PreserveUserChanges,
         [scriptblock]$OnPrepared = $null, [scriptblock]$OnReceipt = $null, [scriptblock]$OnBeforeWrite = $null,
-        [switch]$ReturnPlan,[object]$ExpectedInputStates=$null,[string]$ExpectedOwnerState='')
+        [switch]$ReturnPlan,[object]$ExpectedInputStates=$null,[string]$ExpectedOwnerState='',[string]$RolePreviewRoot='')
 
+    if ($RolePreviewRoot -and (!$PlanOnly -or $ReturnPlan -or $OnPrepared)) { throw 'ITL_CODE_MODE_PREVIEW_ONLY: regenerate the final plan from installed roles.' }
     if ($Requests.Count -eq 0) { return }
     if($ReturnPlan){$PlanOnly=$true}
     $protection = Get-Variable -Name ItlMcpPreserveUserChanges -Scope Script -ErrorAction SilentlyContinue
@@ -1864,6 +1881,19 @@ function Write-ItlClientMcpEndpointSet {
         $baseline = ConvertTo-Vibecoding1cMcpHashtable -Object $baselines[$ownerKey]
         $preserve = @(Get-Vibecoding1cMcpObjectValue -Object $request -Name 'preserveOwnedKeys' -Default @())
         $accepted=@(Get-Vibecoding1cMcpObjectValue -Object $request -Name 'acceptedOwnedKeys' -Default @())
+        $reproduced=Get-Vibecoding1cMcpObjectValue $request 'reproducedFacade' $null
+        if ($reproduced -and $protectLegacy) {
+            $path=Join-Path $script:ProjectRoot $adapter.mcpPath
+            $targetClient=$request.client
+            $pair=@($Requests|Where-Object {$_.client -ceq $targetClient -and $_.owner -ceq 'itl-code-mode' -and $_.endpoints.Count})
+            if ($request.owner -cne 'ondemand-facade' -or $request.endpoints.Count -or $pair.Count -ne 1 -or
+                $protectionInputs[$path] -cne $reproduced.fileState -or $protectionOwnerState -cne $reproduced.ownerState) {
+                throw 'CLIENT_MCP_PREVIEW_CHANGED: facade proof changed. Repeat sync-client-mcp with the current client and owner.'
+            }
+            foreach ($item in $reproduced.names) {
+                if (!$baseline.Contains($item) -and $item -cin $owned -and $entries.Contains($item)) { $accepted+=@($item) }
+            }
+        }
         foreach($name in $accepted){if($name -notin $owned){throw 'CLIENT_MCP_PREVIEW_INVALID: accepting catalog settings cannot take ownership of a user key.'}}
         $protected = @()
         $sharedReferences = @()
@@ -1997,7 +2027,8 @@ function Write-ItlClientMcpEndpointSet {
                 if ($suspended -ne [bool](Get-Vibecoding1cMcpObjectValue $pointer 'suspended' $false)) {
                     throw 'ITL_CODE_MODE_SWITCH_CHANGED: preserve the client switch and repeat sync-client-mcp before opening a new chat.'
                 }
-                $AdditionalInputPaths+=@(Get-ItlCodexRoleInputs $pointer -Verify)
+                $roleRoot=if ($RolePreviewRoot) { $RolePreviewRoot } else { $script:ProjectRoot }
+                $AdditionalInputPaths+=@(Get-ItlCodexRoleInputs $pointer -Verify -RoleRoot $roleRoot)
             }
             if ($request.client -eq 'mimocode') {
                 $link=Get-ItlMiMoStartupPath $pointer
@@ -3150,6 +3181,13 @@ function Sync-ItlClientMcpConfigCore {
     Write-Host "Synced managed ITL MCP families (vibecoding1c, on-demand facades, UI tools) for $target : $path"
     Write-Host "Active client is unchanged: $active. ai_rules_1c, skills, and generated command surfaces were not modified."
     $reload = [string](Get-StateValue -State $adapter -Name "mcpReloadUserReport" -Default "")
+    if ($target -in 'cline','zcode' -and 'itl' -in @(Get-ItlManagedMcpOwnerKeys -Client $target -Owner itl-code-mode)) {
+        if ($target -eq 'cline') {
+            $reload="Cline CLI: set CLINE_MCP_SETTINGS_PATH only for this process to '$path'. Restart and verify ITL search in the new session."
+        } else {
+            $reload="ZCode CLI: verify ITL in /mcp status. This build may ignore '$path'. Use a separate project profile with MCP enabled. Do not replace personal settings."
+        }
+    }
     if (-not $reload) {
         $reload = [string](Get-StateValue -State $adapter -Name "reloadUserReport" -Default "")
     }

@@ -174,6 +174,83 @@ func TestStreamableMCP(t *testing.T) {
 		t.Fatal(r)
 	}
 }
+func TestMixedMCPAdmission(t *testing.T) {
+	c := sample("http://unused.invalid")
+	c.Methods[0].Effect = "write"
+	g := fixture(t, c)
+	var prompts, writes, reads atomic.Int32
+	g.authorize = func(ctx context.Context, a action) bool {
+		if a.Method.Effect != "write" {
+			return true
+		}
+		prompts.Add(1)
+		return a.Args["query"] == "approved"
+	}
+	g.invoke = func(ctx context.Context, a action) reply {
+		if a.Method.Effect == "read" {
+			reads.Add(1)
+		} else {
+			writes.Add(1)
+		}
+		return reply{Value: json.RawMessage(`{"ok":true}`)}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	left, right := mcp.NewInMemoryTransports()
+	ss, err := server(g).Connect(ctx, left, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ss.Close()
+	s, err := mcp.NewClient(&mcp.Implementation{Name: "fixture", Version: "1"}, nil).Connect(ctx, right, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var names []string
+	for tool, err := range s.Tools(ctx, nil) {
+		if err != nil || tool.Annotations == nil || tool.Annotations.ReadOnlyHint != (tool.Name != "execute_write") {
+			t.Fatalf("wrong tool annotation: %+v %v", tool, err)
+		}
+		names = append(names, tool.Name)
+	}
+	if strings.Join(names, ",") != "execute,execute_write,search" || !strings.Contains(s.InitializeResult().Instructions, "execute_write") {
+		t.Fatal(names)
+	}
+	call := func(tool string) Report {
+		t.Helper()
+		// Both calls use the same SDK method name. Decide after target
+		// resolution even for computed access and caught rejections.
+		code := `const op = ["se","arch"].join("")
+		const read = await itl.component("erp").code[op]({query:"read"})
+		await Promise.allSettled(["approved","different"].map(query=>itl.component("pm5").code[op]({query})))
+		return read.ok`
+		result, err := s.CallTool(ctx, &mcp.CallToolParams{Name: tool, Arguments: Object{"code": code}})
+		if err != nil || result.IsError {
+			t.Fatal(result, err)
+		}
+		raw, _ := json.Marshal(result.StructuredContent)
+		var report Report
+		if json.Unmarshal(raw, &report) != nil || !report.Incomplete || len(report.Outcomes) != 3 ||
+			string(report.Result) != "true" || report.Outcomes[2].Status != "denied" {
+			t.Fatal(string(raw))
+		}
+		return report
+	}
+	r := call("execute")
+	if reads.Load() != 1 || prompts.Load() != 0 || writes.Load() != 0 || !strings.Contains(r.Outcomes[1].Reason, "execute_write") {
+		t.Fatal(r)
+	}
+	w := call("execute_write")
+	if reads.Load() != 2 || prompts.Load() != 2 || writes.Load() != 1 || w.Outcomes[1].Status != "returned" || r.Session != w.Session {
+		t.Fatal(w)
+	}
+	call("execute")
+	if reads.Load() != 3 || prompts.Load() != 2 || writes.Load() != 1 {
+		t.Fatal("write permission escaped its call")
+	}
+}
+
 func TestExternalEvidence(t *testing.T) {
 	c := sample("http://unused.invalid")
 	c.Providers["uso"] = Provider{"http", "http://unused.invalid", "other"}

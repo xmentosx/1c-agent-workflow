@@ -363,6 +363,10 @@ function New-ItlProductProjectPreview {
                 # A managed writer outside this apply (facade or MCP refresh) can
                 # move an owned entry past the applied proof; that is not a local edit.
                 $itlWritten=$entries.Contains($name) -and $name -in $owned -and (Get-ItlCatalogField $baseline $name) -ceq (Get-StringSha256 $current)
+                if (!$old -and $request.owner -eq 'ondemand-facade' -and $name -cin $owned -and
+                    $name -cin (Get-ItlCatalogField (Get-ItlCatalogField $plannedRequest 'reproducedFacade') 'names' @())) {
+                    $itlWritten=$true
+                }
                 $status='managed-change'
                 if($explicit){$status='local-override'}
                 elseif($old -and $current -cne $old -and -not $itlWritten){$status=if($desired -cne $old -and $current -cne $desired){'conflict'}else{'local-override'}}

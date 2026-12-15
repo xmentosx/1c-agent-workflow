@@ -18,8 +18,6 @@ func server(g *gateway) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "itl", Version: version}, &mcp.ServerOptions{Instructions: instructions})
 	session := rand.Text()
 	closed := false
-	// Annotations describe the actual owner projection, never a request flag.
-	readOnly := g.catalog.isReadOnly()
 	mcp.AddTool(s, &mcp.Tool{Name: "search", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed}, Description: search}, func(ctx context.Context, r *mcp.CallToolRequest, in Search) (*mcp.CallToolResult, any, error) {
 		if !g.catalog.current() {
 			return nil, nil, errors.New("catalog changed: refresh the owner snapshot")
@@ -27,17 +25,26 @@ func server(g *gateway) *mcp.Server {
 		result, e := g.catalog.search(in)
 		return nil, result, e
 	})
-	mcp.AddTool(s, &mcp.Tool{Name: "execute", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: readOnly}, Description: "Run local JS with the ITL SDK. Check incomplete and outcomes separately. Never replay an uncertain write. For native images pass {returnImages:true} as the method's second argument."}, func(ctx context.Context, r *mcp.CallToolRequest, in Program) (*mcp.CallToolResult, any, error) {
-		ctx, err := inherit(ctx, r.Params.Meta)
-		if err != nil {
-			return nil, nil, err
-		}
-		bound := *g
-		if bound.authorize == nil {
-			bound.authorize = func(ctx context.Context, a action) bool { return confirmMutation(ctx, r.Session, a) }
-		}
-		return response(bound.execute(ctx, session, in.Code))
-	})
+	// Bind the execution boundary to the registered tool, never to client
+	// metadata, a program argument or static inspection of JavaScript.
+	register := func(name, description string, readOnly bool) {
+		mcp.AddTool(s, &mcp.Tool{Name: name, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: readOnly}, Description: description}, func(ctx context.Context, r *mcp.CallToolRequest, in Program) (*mcp.CallToolResult, any, error) {
+			ctx, err := inherit(ctx, r.Params.Meta)
+			if err != nil {
+				return nil, nil, err
+			}
+			bound := *g
+			bound.readsOnly = readOnly
+			if bound.authorize == nil {
+				bound.authorize = func(ctx context.Context, a action) bool { return confirmMutation(ctx, r.Session, a) }
+			}
+			return response(bound.execute(ctx, session, in.Code))
+		})
+	}
+	register("execute", "Read via async ITL JavaScript. Check incomplete and outcomes. Request native images with {returnImages:true} as the method's second argument.", true)
+	if !g.catalog.isReadOnly() {
+		register("execute_write", "Run async ITL JavaScript containing writes. Each write requires consent. Check outcomes. Never replay an uncertain write.", false)
+	}
 	return s
 }
 func main() {

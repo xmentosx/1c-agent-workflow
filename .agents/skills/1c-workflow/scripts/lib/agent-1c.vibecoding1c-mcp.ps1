@@ -4196,7 +4196,9 @@ function Get-ItlCodeModeDependencies {
 }
 
 function Write-Vibecoding1cMcpClientConfig {
-    param([string]$Client = "", [string[]]$Clients = @(), [string[]]$ReplaceAiRulesServerIds = @(), [string[]]$AdditionalInputPaths = @(), [switch]$PlanOnly, [switch]$IncludeClientSurfaces, [switch]$PreserveUserChanges,[object]$EndpointSet=$null,[switch]$ReturnRequests,[switch]$UsePinnedCatalog,[scriptblock]$OnPrepared=$null)
+    param([string]$Client = "", [string[]]$Clients = @(), [string[]]$ReplaceAiRulesServerIds = @(), [string[]]$AdditionalInputPaths = @(), [switch]$PlanOnly, [switch]$IncludeClientSurfaces, [switch]$PreserveUserChanges,[object]$EndpointSet=$null,[switch]$ReturnRequests,[switch]$UsePinnedCatalog,[scriptblock]$OnPrepared=$null,[string]$RolePreviewRoot='')
+
+    if ($RolePreviewRoot -and (!$PlanOnly -or $ReturnRequests -or $OnPrepared)) { throw 'ITL_CODE_MODE_PREVIEW_ONLY: regenerate the final plan from installed roles.' }
 
     if (-not $PlanOnly -and -not $ReturnRequests) { Write-Section "Write vibecoding1c MCP client config" }
 
@@ -4331,10 +4333,10 @@ function Write-Vibecoding1cMcpClientConfig {
         }
         $appliedContext=Get-ItlCatalogField $endpointSet 'appliedProductContext'
         $project=Read-ItlProductProjectConfig
-        $requests=@(Get-ItlCodeModeClientPlans -Dependencies $codeModeDependencies -Requests $requests -EndpointSet $endpointSet -Snapshot $snapshot -Context $appliedContext -OwnerSelection (Read-Vibecoding1cMcpSelection) -Project $project -Auxiliary @(Get-AuxiliaryContourDefinitions))
+        $requests=@(Get-ItlCodeModeClientPlans -Dependencies $codeModeDependencies -Requests $requests -EndpointSet $endpointSet -Snapshot $snapshot -Context $appliedContext -OwnerSelection (Read-Vibecoding1cMcpSelection) -Project $project -Auxiliary @(Get-AuxiliaryContourDefinitions) -RolePreviewRoot $RolePreviewRoot)
     }
     if($ReturnRequests){return @($requests)}
-    $paths = @(Write-ItlClientMcpEndpointSet -Requests $requests -AdditionalInputPaths $AdditionalInputPaths -PlanOnly:$PlanOnly -PreserveUserChanges:$PreserveUserChanges -OnPrepared $OnPrepared)
+    $paths = @(Write-ItlClientMcpEndpointSet -Requests $requests -AdditionalInputPaths $AdditionalInputPaths -PlanOnly:$PlanOnly -PreserveUserChanges:$PreserveUserChanges -OnPrepared $OnPrepared -RolePreviewRoot $RolePreviewRoot)
     if (-not $PlanOnly) {
         Ensure-GitIgnore
         Write-Host "Project MCP configs for $($selectedClients -join ', '): $($paths -join ', ')"

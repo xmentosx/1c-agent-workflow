@@ -477,6 +477,8 @@ func (c *Catalog) instructions() string {
 	head := "ITL [" + strings.Join(index, ", ") + "] — search signatures, execute an async JavaScript body. Routes require live verification."
 	if c.isReadOnly() {
 		head += " This session has read-only ITL methods."
+	} else {
+		head += " Use execute for reads only, execute_write for programs containing writes. Each write requires consent."
 	}
 	if c.hasMemoryStatus() {
 		head += " At session start use itl.memory.status({}) unless a scoped status was delivered. Do not substitute recall."
