@@ -1006,6 +1006,10 @@ try {
         $recallTool.inputSchema.properties.project_id.type | Should -BeExactly string
         @($lines[1].result.tools|Where-Object name -EQ memory_status)[0].description | Should -Match 'once at session start and after a contextChanged notice'
         $retire.description | Should -Match 'outdated or contradicts a checked source'
+        $statusTool=@($lines[1].result.tools|Where-Object name -EQ memory_status)[0]
+        $statusTool.inputSchema.properties.applied_data_ids.maxItems | Should -Be 8
+        $statusTool.description | Should -Match 'applied_data_ids'
+        $recallTool.inputSchema.properties.query.type | Should -BeExactly string
         $lines[0].result.instructions | Should -Match 'Seven logical areas'
         $lines[0].result.instructions | Should -Match '\bmemory_status\b'
         $lines[0].result.instructions | Should -Match '\bremember\b'
@@ -2432,6 +2436,119 @@ try {
         # An explicit product label keeps its own customization rule.
         $b.context.projectContext.customized=$true
         {Invoke-ItlMemoryRemember $b 'Явно в продукт.' $product.label 'r7' @{knowledgeArea='planning'} $evidence verified} | Should -Throw '*MEMORY_PROJECT_CANDIDATE*'
+    }
+    It 'updates and retires a routed product original by full ID from a sibling copy' {
+        $reader=New-MemoryFixture -KeepBackend
+        $project=Get-ProjectDataset $b
+        $product=Get-ScopeDataset $b product
+        foreach($copy in @($b,$reader)){
+            $copy.context.projectContext.customized=$false
+            $copy.context.knowledgeContext.knowledgeAreas=@(@{areaId='planning';status='applicable';memoryHomeProductId='corp'})
+            $copy.memoryProjection.knowledgeAreas=@{planning=@{availableIn=@('prof');memoryHomeProductId='corp'}}
+        }
+        $proof=@(@{source='test';reference='PM5 closing a reused form'})
+        $saved=Invoke-ItlMemoryRemember $b 'Первоначальное правило.' $project.label 'close-form' @{knowledgeArea='planning'} $proof verified
+        $saved.routedTo | Should -BeExactly $product.label
+        $updated=Invoke-ItlMemoryRemember $reader 'Проверенная поправка.' $project.label $saved.noteId @{} $proof verified -DataId $saved.dataId
+        $updated.operation | Should -BeExactly updated
+        $updated.dataId | Should -BeExactly $saved.dataId
+        $updated.routedTo | Should -BeExactly $product.label
+        $updated.scopeKind | Should -BeExactly product
+        $script:Originals.Count | Should -Be 1
+        Mock-IndexedFixtureNotes
+        $found=Invoke-ItlMemoryRecall $b 'поправка'
+        $found.cards[0].fact | Should -BeExactly 'Проверенная поправка.'
+        $found.cards[0].applicability.knowledgeArea | Should -BeExactly planning
+        $found.cards[0].source.dataset | Should -BeExactly $product.label
+        {Invoke-ItlMemoryRemember $reader 'Duplicate' $project.label $saved.noteId @{} $proof verified} | Should -Throw '*MEMORY_EXACT_SOURCE_REQUIRED*'
+        (Invoke-ItlMemoryRetire $reader $project.label $saved.noteId -DataId $saved.dataId).state | Should -BeExactly retired
+        $script:Originals.Count | Should -Be 0
+        Should -Invoke Invoke-ItlMemoryHttp -Times 1 -Exactly -ParameterFilter {$Path -eq '/api/v1/remember'}
+        Should -Invoke Invoke-ItlMemoryHttp -Times 1 -Exactly -ParameterFilter {$Method -eq 'PATCH'}
+    }
+    It 'retries a rejected exact correction through the logical alias without creating a project note' {
+        $product=Get-ScopeDataset $b product
+        $project=Get-ProjectDataset $b
+        $b.context.projectContext.customized=$false
+        $b.context.knowledgeContext.knowledgeAreas=@(@{areaId='planning';status='applicable';memoryHomeProductId='corp'})
+        $id=Add-FixtureNote $product 'rejected-edit' 'Старая версия.' -Area planning
+        $argsForEdit=@{Binding=$b;DatasetName=$project.label;Data='Новая версия.';NoteId='rejected-edit';DataId=$id;Status='verified';Evidence=@(@{source='test'})}
+        $script:denyExact=$true
+        Mock Invoke-ItlMemoryHttp { @{status=403;body=@{}} } -ParameterFilter {$Method -eq 'PATCH' -and $script:denyExact}
+        (Invoke-ItlMemoryRemember @argsForEdit).state | Should -BeExactly rejected
+        $pending=(Invoke-ItlMemoryStatus $b -NoteId 'rejected-edit' -LocalOnly).pending[0]
+        $pending.datasetName | Should -BeExactly $product.label
+        $pending.dataId | Should -BeExactly $id
+        $pending.sent | Should -BeTrue
+        $script:denyExact=$false
+        $done=Invoke-ItlMemoryRemember @argsForEdit
+        $done.operation | Should -BeExactly updated
+        $done.dataId | Should -BeExactly $id
+        @((Invoke-ItlMemoryStatus $b -LocalOnly).pending).Count | Should -Be 0
+        Should -Invoke Invoke-ItlMemoryHttp -Times 0 -Exactly -ParameterFilter {$Path -eq '/api/v1/remember'}
+    }
+    It 'retains the exact target before checking the source and refuses a create on retry' {
+        $dataset=Get-ProjectDataset $b
+        $native=Add-FixtureNote $dataset 'long-original-id' 'Старая рекомендация.'
+        $proof=@(@{source='test';reference='F9'})
+        {Invoke-ItlMemoryRemember $b 'Поправка.' $dataset.label 'long' @{} $proof verified -DataId $native} | Should -Throw '*MEMORY_NOTE_ID_MISMATCH*'
+        $draft=(Invoke-ItlMemoryStatus $b -NoteId 'long' -LocalOnly).pending[0]
+        $draft.sent | Should -BeFalse
+        $draft.dataId | Should -BeExactly $native
+        {Invoke-ItlMemoryRemember $b 'Поправка.' $dataset.label 'long' @{} $proof verified} | Should -Throw '*MEMORY_EXACT_SOURCE_REQUIRED*data_id=*'
+        (Invoke-ItlMemoryRetire $b '' 'long').state | Should -BeExactly 'discarded-unsent'
+        $repaired=Invoke-ItlMemoryRemember $b 'Поправка.' $dataset.label 'long-original-id' @{} $proof verified -DataId $native
+        $repaired.operation | Should -BeExactly updated
+        Should -Invoke Invoke-ItlMemoryHttp -Times 0 -Exactly -ParameterFilter {$Path -eq '/api/v1/remember'}
+    }
+    It 'requires write admission and the stored knowledge area for a precise product correction' {
+        $product=Get-ScopeDataset $b product
+        $project=Get-ProjectDataset $b
+        $b.context.knowledgeContext.knowledgeAreas=@(@{areaId='planning';status='applicable';memoryHomeProductId='corp'})
+        $native=Add-FixtureNote $product 'shared-note' 'Старый факт.' -Area planning
+        $proof=@(@{source='test'})
+        {Invoke-ItlMemoryRemember $b 'Новый факт.' $project.label 'shared-note' @{knowledgeArea='wrong'} $proof verified -DataId $native} | Should -Throw '*MEMORY_AREA_MISMATCH*'
+        {Invoke-ItlMemoryRemember $b 'Новый факт.' $project.label 'shared-note' @{} $proof verified -DataId $native} | Should -Throw '*MEMORY_PROJECT_CANDIDATE*'
+        $product.permissions=@('read')
+        {Invoke-ItlMemoryRetire $b $project.label 'shared-note' -DataId $native} | Should -Throw '*MEMORY_DESTINATION_REQUIRED*'
+        $product.permissions=@('read','write')
+        (Invoke-ItlMemoryRetire $b $product.label 'shared-note' -DataId $native).state | Should -BeExactly retired
+        Should -Invoke Invoke-ItlMemoryHttp -Times 0 -Exactly -ParameterFilter {$Method -eq 'PATCH'}
+        Should -Invoke Invoke-ItlMemoryHttp -Times 1 -Exactly -ParameterFilter {$Path -eq '/api/v1/forget'}
+    }
+    It 'uses calibrated distance within a round and budgets distinct originals' {
+        $b.provider.profile='cognee-qwen4096-v1'
+        $project=Get-ProjectDataset $b
+        $org=Get-ScopeDataset $b organization
+        $one=Add-FixtureNote $project 'first' 'Тема проекта.'
+        $two=Add-FixtureNote $org 'closest' 'Самое близкое правило.'
+        $third=Add-FixtureNote $project 'third' 'Дополнение.'
+        $script:AuditChunks=@(@{dataset_id=$project.datasetId;score=0.36;metadata=@{data_id=$one}})*24
+        $script:AuditChunks+=@(@{dataset_id=$project.datasetId;score=0.37;metadata=@{data_id=$third}},@{dataset_id=$org.datasetId;score=0.19;metadata=@{data_id=$two}})
+        Mock Invoke-ItlMemoryHttp { @{status=200;body=$script:AuditChunks} } -ParameterFilter {$Path -eq '/api/v1/recall'}
+        $found=Invoke-ItlMemoryRecall $b 'проверка запроса'
+        @($found.cards|ForEach-Object {$_.noteId}) | Should -Be @('closest','first','third')
+        $found.sourceLookups | Should -Be 3
+        $chunks=@(@{text='Обход ITL: Дефект ITL_CLIENT_CODE_COMPLETION_UNKNOWN'},@{text='Обход ITL: Дефект ITL_CLIENT_CODE_COMPLETION_UNKNOWN_EXTRA'},@{text='Дефект ITL, обход другой ошибки'})
+        $filtered=Select-ItlMemoryRelevantChunks $chunks 'Обход Дефект ITL ITL_CLIENT_CODE_COMPLETION_UNKNOWN' CHUNKS_LEXICAL
+        $filtered.chunks.Count | Should -Be 1
+        $filtered.chunks[0].text | Should -BeExactly $chunks[0].text
+        # A query with multiple incident codes has no unique code to privilege.
+        $pair=Select-ItlMemoryRelevantChunks $chunks 'ITL_CLIENT_CODE_COMPLETION_UNKNOWN ITL_CLIENT_CODE_COMPLETION_UNKNOWN_EXTRA' CHUNKS_LEXICAL
+        $pair.chunks.Count | Should -Be 2
+    }
+    It 'counts distinct agent-reported applications separately from returned cards' {
+        $id=[guid]::NewGuid().ToString()
+        $recent=[ordered]@{}
+        $recent[$id]=$false
+        {Register-ItlMemoryApplication $recent @($id,'unknown')} | Should -Throw '*MEMORY_ARGUMENT_INVALID*'
+        $recent[$id] | Should -BeFalse
+        $result=Register-ItlMemoryApplication $recent @($id,$id)
+        $result.applied | Should -Be 1
+        (Register-ItlMemoryApplication $recent @($id)).applied | Should -Be 0
+        Add-ItlMemoryUsage $b memory_status fixture ok $result
+        (Get-ItlMemoryUsageSummary $b).reportedApplications | Should -Be 1
+        [IO.File]::ReadAllText((Get-ItlMemoryPath usage $b.identity.workspaceId)) | Should -Not -Match $id
     }
     It 'drops chunks above the calibrated distance inside each group and reports truncation apart from partial coverage' {
         $contract=Read-ItlMemoryJson (Join-Path $RepoRoot '.agents/skills/1c-workflow/assets/scoped-memory-policy.json')

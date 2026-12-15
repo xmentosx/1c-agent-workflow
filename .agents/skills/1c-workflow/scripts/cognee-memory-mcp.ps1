@@ -20,12 +20,13 @@ if($binding.mode -eq 'enabled' -and -not (Test-ItlMemoryIdentityComplete $bindin
 # One journal session per server process. The two values below live only in
 # this process: the context change still to be reported, and the hold on the
 # first write after a task cycle or project change.
+$recentCards=[ordered]@{}
 $sessionId=[guid]::NewGuid().ToString('N');$contextNotice=$null;$writeHold=$false
 $tools=@(
-    @{name='remember';description='After a correction or rejected approach save only a reusable decision or confirmed lesson in the same turn. Keep one-off permissions and expectations in context; technical predictions need verification. One fact up to 600 characters: rule, why, when, conditions/version; cite proofs in evidence. Never save progress, runs, SHAs, line numbers or what code, OpenSpec, evidence, Git or test results hold; task progress goes to the memory_status checkpoint. Choose dataset_name by future audience and lifetime: project for recurring project knowledge (applicability.knowledgeArea routes base-product behaviour to its product home; see routedTo), organization for knowledge across products, workplace for lasting personal practices, host for verified machine facts, task for user decisions expiring this cycle. Use status=verified for confirmed facts and conventions with evidence; candidate is only an unproven hypothesis and recall never returns it. Standing requires a user-imposed behavior rule with evidence {source:"user",reference:"chat <date>",quote:"exact user words"}. Correct with note_id and data_id from the recall card; finish an unsent pending draft by note_id. Reconcile unconfirmed IDs exactly.';inputSchema=@{type='object';properties=@{data=@{type='string';maxLength=16384};dataset_name=@{type='string';description='Needed to write: project, organization, workplace, host or task.'};note_id=@{type='string'};data_id=@{type='string'};status=@{type='string';enum=@('candidate','verified','standing');description='Terminology, naming, domain decisions and task handoffs use verified, even when meant for future tasks. Standing is shown at every session start: use only when the user explicitly requires ongoing agent behavior, e.g. always format reports this way. Future reuse alone never qualifies. At most 400 characters.'};title=@{type='string';maxLength=80;description='Index line: the claim, not its topic. Default: the first sentence of data.'};applicability=@{type='object'};evidence=@{type='array';items=@{type='object'}};source=@{type='string'};revision=@{type='string'}};required=@('data');additionalProperties=$false}},
-    @{name='recall';description='Before designing or first editing a 1C topic, including direct fixes or mid-chat connection, search unless already covered in this chat (even empty). Search new areas/objects or missing context, by tool/action before tests or stand setup, and by symptom before retrying a failure. Omit datasets for the admitted union. Use project_id alone for one admitted project as reference. CHUNKS for meaning, CHUNKS_LEXICAL for exact terms. Cards below the relevance threshold are omitted; no card is not proof of absence. Verify branch code before claiming a recalled fix is present. On temporary failure read the exact original or retry once if needed, then continue and report the gap. Coverage may be partial.';inputSchema=@{type='object';properties=@{query=@{type='string';maxLength=4096};datasets=@{type='array';items=@{type='string'}};project_id=@{type='string'};search_type=@{type='string';enum=@('CHUNKS','CHUNKS_LEXICAL')};top_k=@{type='integer';minimum=1;maximum=8}};required=@('query');additionalProperties=$false}},
-    @{name='memory_status';description='Call once at session start and after a contextChanged notice: private continuation and pending, standing rules in full, a title index of other notes, candidates marked. Destination scopeKind=dataset_name; readState admitted, not_created or unknown; see serverCoverage. local_only=true reads only private state, offline. With dataset_name and note_id or data_id reconcile the exact original. Optional checkpoint stores only goal/constraints/next step/proof refs.';inputSchema=@{type='object';properties=@{dataset_name=@{type='string'};note_id=@{type='string'};data_id=@{type='string'};local_only=@{type='boolean'};history=@{type='boolean'};checkpoint=@{type='object'}};additionalProperties=$false}},
-    @{name='retire_note';description='Call when a note is outdated or contradicts a checked source: note_id with dataset_name and data_id from its recall card retires that one note with native rights. note_id alone discards an own unsent pending draft and keeps a private audit copy. Never deletes a dataset.';inputSchema=@{type='object';properties=@{dataset_name=@{type='string'};note_id=@{type='string'};data_id=@{type='string'};knowledge_area=@{type='string'}};required=@('note_id');additionalProperties=$false}}
+    @{name='remember';description='After corrections or rejected approaches save only a reusable decision or confirmed lesson in the same turn. Keep permissions for one action and predictions in context until verified. One fact up to 600 characters with why, conditions and version. Never save progress, runs, SHAs, line numbers or facts already in code, specs or test results. Checkpoint progress. Choose dataset_name by future audience and lifetime: project for recurring project knowledge (use a listed applicability.knowledgeArea for product routing), organization across products, workplace for lasting personal practices, host for machine facts, task for user decisions expiring this cycle. Use status=verified for confirmed facts with evidence; candidate is only an unproven hypothesis and recall never returns it. Standing requires a rule with {source:"user",reference:"chat <date>",quote:"exact user words"}. Correct in source.dataset or routedTo with full note_id and data_id from the recall card. Keep the note_id of an unsent pending draft. Reconcile uncertain IDs exactly.';inputSchema=@{type='object';properties=@{data=@{type='string';maxLength=16384};dataset_name=@{type='string';description='project, organization, workplace, host or task.'};note_id=@{type='string'};data_id=@{type='string'};status=@{type='string';enum=@('candidate','verified','standing');description='Terms, decisions and handoffs use verified. Standing: explicit ongoing user requirement for agent behavior at session start, max 400 characters.'};title=@{type='string';maxLength=80;description='State the claim. Defaults to the first sentence.'};applicability=@{type='object'};evidence=@{type='array';items=@{type='object'}};source=@{type='string'};revision=@{type='string'}};required=@('data');additionalProperties=$false}},
+    @{name='recall';description='Before designing or first editing a 1C topic (including direct fixes or mid-chat connection), search unless already covered in this chat (even empty). Search new areas/objects or gaps, by tool/action before tests or stand setup and by symptom before retrying. One topic per query. Scope datasets if known, omit for union. project_id alone for one admitted reference project. CHUNKS for meaning, CHUNKS_LEXICAL for one exact code. Cards below the relevance threshold are omitted; no card is not proof of absence. Verify fixes in branch. On temporary failure read exact status or retry once if needed, then continue and report the gap. Coverage may be partial.';inputSchema=@{type='object';properties=@{query=@{type='string';maxLength=4096};datasets=@{type='array';items=@{type='string'}};project_id=@{type='string'};search_type=@{type='string';enum=@('CHUNKS','CHUNKS_LEXICAL')};top_k=@{type='integer';minimum=1;maximum=8}};required=@('query');additionalProperties=$false}},
+    @{name='memory_status';description='Call once at session start and after a contextChanged notice for pending, standing and index. scopeKind=dataset_name. See readState and serverCoverage. local_only=true works offline. Reconcile by dataset_name and note_id or data_id. Checkpoint goal, constraints, next step and proofs. Report applied_data_ids alone for recall cards that changed your action.';inputSchema=@{type='object';properties=@{dataset_name=@{type='string'};note_id=@{type='string'};data_id=@{type='string'};local_only=@{type='boolean'};history=@{type='boolean'};checkpoint=@{type='object'};applied_data_ids=@{type='array';items=@{type='string'};maxItems=8}};additionalProperties=$false}},
+    @{name='retire_note';description='When outdated or contradicts a checked source, retire by source.dataset, full note_id and data_id with native rights. note_id alone discards an own unsent pending draft with audit. Never deletes a dataset.';inputSchema=@{type='object';properties=@{dataset_name=@{type='string'};note_id=@{type='string'};data_id=@{type='string'};knowledge_area=@{type='string'}};required=@('note_id');additionalProperties=$false}}
 )
 while($null -ne ($line=[Console]::ReadLine())){
     $message=$null;$calledTool='';$recallWatch=$null;$recallBudget=$null;$trace=[ordered]@{}
@@ -38,7 +39,7 @@ while($null -ne ($line=[Console]::ReadLine())){
         if(-not $message.Contains('id')){continue}
         $result=$null
         switch([string]$message.method){
-            'initialize' {$result=@{protocolVersion='2025-03-26';serverInfo=@{name='itl-scoped-cognee';version='1'};capabilities=@{tools=@{}};instructions='Qualified scoped memory only. Seven logical areas, one write, one union recall. Call memory_status first for pending, standing rules and index. If connected mid-task, recall the current 1C topic before the next related edit or check unless already searched with coverage (even empty). Save durable lessons with remember, including in older Claude chats that still mention personal memory files. Configuration alone proves no durable write.'}}
+            'initialize' {$result=@{protocolVersion='2025-03-26';serverInfo=@{name='itl-scoped-cognee';version='1'};capabilities=@{tools=@{}};instructions='Seven logical areas, one write, one union recall. Call memory_status first. If connected mid-task, recall the 1C topic before the next related edit or check unless already covered (even empty). Use remember for durable lessons even in older Claude chats mentioning personal memory. Confirm writes by receipt.'}}
             'ping' {$result=@{}}
             'tools/list' {$result=@{tools=$tools}}
             'tools/call' {
@@ -51,7 +52,7 @@ while($null -ne ($line=[Console]::ReadLine())){
                 # call: follow it instead of refusing until a client reload.
                 $live=Resolve-ItlMemoryLiveBinding $binding (Read-ItlMemoryJson $BindingPath)
                 $binding=$live.binding
-                if($live.contextChanged){$contextNotice=$live.contextChanged;if($live.holdWrites){$writeHold=$true}}
+                if($live.contextChanged){$recentCards.Clear();$contextNotice=$live.contextChanged;if($live.holdWrites){$writeHold=$true}}
                 $proof=Get-ItlCatalogField $binding.policyProofs $Client
                 if(-not $proof){throw 'MEMORY_POLICY_UNQUALIFIED'}
                 $null=Get-ItlMemoryPolicyProof $proof.path $binding.projectRoot $Client
@@ -83,7 +84,10 @@ while($null -ne ($line=[Console]::ReadLine())){
                         Invoke-ItlMemoryRecall $binding ([string]$arguments.query) $requestedDatasets ([int](Get-ItlCatalogField $arguments 'top_k' 8)) -SearchType ([string](Get-ItlCatalogField $arguments 'search_type' 'CHUNKS')) -Trace $trace -DeadlineUtc $recallBudget @selector
                     }
                     'memory_status' {
-                        if(Get-ItlCatalogField $arguments 'checkpoint'){
+                        if($arguments.Contains('applied_data_ids')){
+                            if(@(Get-ItlCatalogKeys $arguments).Count -ne 1){throw 'MEMORY_ARGUMENT_INVALID: supply applied_data_ids alone.'}
+                            Register-ItlMemoryApplication $recentCards $arguments.applied_data_ids
+                        }elseif(Get-ItlCatalogField $arguments 'checkpoint'){
                             if($writeHold){throw $held}
                             Assert-ItlMemoryBindingCurrent $binding;Invoke-ItlMemorySetup checkpoint -Checkpoint $arguments.checkpoint
                         }else{
@@ -97,7 +101,16 @@ while($null -ne ($line=[Console]::ReadLine())){
                     }
                 }
                 if($contextNotice -and $value -is [Collections.IDictionary]){$value['contextChanged']=$contextNotice;$contextNotice=$null}
-                if($recallWatch){$trace['elapsedMs']=$recallWatch.ElapsedMilliseconds}
+                if($recallWatch){
+                    $trace['elapsedMs']=$recallWatch.ElapsedMilliseconds
+                    foreach($card in $value.cards){
+                        $id=[string]$card.source.dataId
+                        $applied=[bool]$recentCards[$id]
+                        $recentCards.Remove($id)
+                        $recentCards[$id]=$applied
+                        if($recentCards.Count -gt 64){$recentCards.RemoveAt(0)}
+                    }
+                }
                 Add-ItlMemoryUsage $binding $name $sessionId 'ok' $value $trace
                 $writeRejected=$name -ceq 'remember' -and $value.state -ceq 'rejected'
                 $result=@{content=@(@{type='text';text=(ConvertTo-Json -InputObject $value -Depth 40 -Compress)});isError=$writeRejected}
@@ -133,7 +146,7 @@ while($null -ne ($line=[Console]::ReadLine())){
         $id=if($message -and $message.Contains('id')){$message.id}else{$null}
         $errorDetail=@{code=-32000;message=$errorCode;data=$data}
         if(($calledTool -and $errorCode -ceq 'MEMORY_ARGUMENT_UNKNOWN') -or
-           ($calledTool -eq 'remember' -and $errorCode -in @('MEMORY_DESTINATION_REQUIRED','MEMORY_EVIDENCE_REQUIRED','MEMORY_PENDING_CONFLICT','MEMORY_STANDING_TOO_LONG','MEMORY_STANDING_LIMIT','MEMORY_NOTE_TOO_LONG','MEMORY_NOTE_INVALID')) -or
+           ($calledTool -eq 'remember' -and $errorCode -in @('MEMORY_DESTINATION_REQUIRED','MEMORY_EVIDENCE_REQUIRED','MEMORY_PENDING_CONFLICT','MEMORY_STANDING_TOO_LONG','MEMORY_STANDING_LIMIT','MEMORY_NOTE_TOO_LONG','MEMORY_NOTE_INVALID','MEMORY_CONDITION_UNKNOWN','MEMORY_EXACT_SOURCE_REQUIRED','MEMORY_AREA_MISMATCH','MEMORY_NOTE_ID_MISMATCH')) -or
            ($calledTool -eq 'recall' -and $errorCode -in @('MEMORY_DEADLINE','MEMORY_TRANSPORT_UNCONFIRMED'))){
             # Tool failures carry their recovery in visible content even on clients that hide JSON-RPC error.data.
             $reply=@{result=@{isError=$true;content=@(@{type='text';text=($errorDetail|ConvertTo-Json -Depth 8 -Compress)})}}

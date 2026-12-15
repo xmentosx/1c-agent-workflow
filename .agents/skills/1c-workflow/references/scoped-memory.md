@@ -198,6 +198,13 @@ Other installations can still use the shared note.
 | `host` | A verified fact about this machine, such as the platform version or tool location. |
 | `task` | Only the user's decisions and permissions for the current cycle, such as an approved exception or a chosen release version. Never a run result or interim state. |
 
+Choose the audience that will need the decision after a reset. Keep a design
+choice limited to a current iteration in task. For settled behavior, check
+the accepted specification first. Record a reusable gap in project, including
+the confirmed area for base-product rules. Generalize proven tool behavior
+across products in organization and remove project-specific data. Do not
+promote an untested performance explanation to a verified cause.
+
 A project write with `applicability.knowledgeArea` goes to the product home
 when the area is applicable, has exactly one confirmed home among admitted
 writable products, the note is not `candidate`, and the project is not
@@ -246,6 +253,15 @@ is not an error: its row is read from the original.
 An unsent draft (local `sent=false`) is completed under the same note ID with
 changed status, evidence or destination; replaced intents stay in its private
 record. A sent attempt keeps exact-ID reconciliation and its destination.
+For corrections take `dataset_name` from `source.dataset` or `routedTo`.
+An exact update or retirement through project can also follow the native ID
+to an admitted product. The adapter checks both IDs, original area and current
+write admission before pinning an attempt. A failed exact draft keeps its
+`data_id` and cannot become a creation when retried without it. Use both IDs
+again or explicitly discard an unsent draft. An older unresolved attempt
+stays pinned until exact reconciliation. A duplicate with another data ID
+requires individual verification before retirement.
+
 Use a stable explicit note ID for correction and the recalled native `data_id`
 when this reader has no local receipt. Verified notes need identifiable evidence; a
 user-confirmed decision, correction or standing condition is verified by that
@@ -260,6 +276,12 @@ local sources only, so the agent reviews them before completion.
 `recall(query, datasets?, project_id?, search_type="CHUNKS", top_k<=8)` sends one query over
 the union of allowed exact IDs, at most 24 candidates, then checks authorized raw
 original/current status/applicability. Stale fragments never override the original.
+Ask one question per query. When the destination is known, narrow to the
+admitted dataset. For an exact error use one code with CHUNKS_LEXICAL.
+A query containing one uppercase underscore code matches that complete
+code even when the query includes generic words from the incident title.
+Deduplicate fragments by dataset and original before counting the 24 slots.
+With calibrated cosine scores, order each round by ascending distance.
 Groups of datasets are interleaved so a large dataset cannot starve a small one;
 inside each group, fragments beyond the calibrated relevance threshold are
 dropped before originals are read. `CHUNKS` uses the native cosine distance with
@@ -381,6 +403,15 @@ times, then `MEMORY_RECORD_BUSY`: repeat the same operation.
 `MEMORY_RECORD_TOO_LARGE` is its own code. An owner refusal reaches the agent
 with its continuation text; an unexpected cause stays in the client log.
 
+When a returned card changes a decision or a check, report its
+`source.dataId` with `memory_status(applied_data_ids=[...])` alone. This is
+a local signal from the agent. Only the last 64 distinct recall IDs of this
+MCP process and context are eligible, up to eight per call. Repeated reports
+within that window count once. Context changes reset the window. The existing
+usage summary shows `reportedApplications` separately from retrievals.
+The journal keeps counts, search mode, number of datasets and original reads,
+threshold drops and truncation where available. It stores no query or fact.
+
 Every call adds one entry to a private journal of the branch copy
 (`memory/usage/<hash>.json`, last 200): tool, time, server-process session,
 cycle, `ok` or the error code with the record kind, counts of cards and of
@@ -415,6 +446,6 @@ Known dataset/data ID uses exact memory_status. Choose CHUNKS for meaning or
 qualified CHUNKS_LEXICAL for exact terms/errors, never both automatically.
 Task/reformulation policy remains in the fork; standing rules come from `memory_status`. One recall uses allowed
 datasets, dedupes 24 candidates, reads at most two originals concurrently in
-their original order and returns at most 8 cards/1600 tokens under one 20-second
+ranked order and returns at most 8 cards/1600 tokens under one 20-second
 deadline. A speculative in-flight original at early stop is counted and cleaned
 up by this reader. No cross-operation original cache; partial is not absence.

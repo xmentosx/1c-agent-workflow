@@ -21,7 +21,7 @@ function Get-ItlMemoryRecordKind {
 }
 
 function Read-ItlMemoryJson {
-    param([string]$Path,[object]$Default=$null,[ValidateRange(1024,4194304)][int]$MaxBytes=262144,[string]$Kind='',[DateTime]$DeadlineUtc=[DateTime]::MaxValue)
+    param([string]$Path,[object]$Default=$null,[ValidateRange(1024,4194304)][int]$MaxBytes=262144,[string]$Kind='',[DateTime]$DeadlineUtc=[DateTime]::MaxValue,[switch]$ReadOnlyObject)
     if(-not (Test-Path -LiteralPath $Path -PathType Leaf)){return $Default}
     if(-not $Kind){$Kind=Get-ItlMemoryRecordKind $Path}
     # Another operation may hold or replace this record: that is a transient
@@ -39,7 +39,11 @@ function Read-ItlMemoryJson {
     if($read.state -eq 'busy'){throw "MEMORY_RECORD_BUSY: kind=$Kind; repeat the same operation; the record, IDs and pending are preserved."}
     if($read.state -eq 'oversized'){throw "MEMORY_RECORD_TOO_LARGE: kind=$Kind; the record exceeds its $MaxBytes byte bound. Preserve it; it is not read into the tool context."}
     if($read.state -ne 'ok'){throw $invalid}
-    try{return ConvertTo-ItlCatalogCanonicalValue ($read.text|ConvertFrom-Json -ErrorAction Stop)}
+    try{
+        $object=ConvertFrom-Json -InputObject $read.text -ErrorAction Stop
+        if($ReadOnlyObject){return $object}
+        return ConvertTo-ItlCatalogCanonicalValue $object
+    }
     catch{throw $invalid}
 }
 
@@ -578,11 +582,15 @@ function Get-ItlMemoryDatasetRows {
 }
 
 function Complete-ItlMemoryPending {
-    param([object]$Binding,[string]$NoteId,[string]$IntentHash)
+    param([object]$Binding,[string]$NoteId,[string]$IntentHash,[string]$DatasetId,[string]$DataId)
     $path=Join-Path (Join-Path (Join-Path (Get-ItlMemoryHome) 'pending') $Binding.identity.workspaceId) ((Get-ItlCatalogHash $NoteId)+'.json')
     if(Test-Path -LiteralPath $path){
         $null=Update-ItlMemoryJson $path {param($old)
-            if($old -and (Get-ItlMemoryIntentHash $old.intent) -ceq $IntentHash){
+            $attempt=Get-ItlCatalogField $old 'attempt'
+            $target=Get-ItlCatalogField $old 'targetDataId'
+            if($attempt -and $attempt.datasetId -ceq $DatasetId -and (-not $target -or $target -ceq $DataId) -and
+                $attempt.instanceId -ceq $Binding.provider.instanceId -and $attempt.principalId -ceq $Binding.identity.developerId -and
+                (Get-ItlMemoryIntentHash $old.intent) -ceq $IntentHash){
                 $old['state']='durable'
                 $source=Join-Path (Join-Path (Join-Path (Get-ItlMemoryHome) 'source') $Binding.identity.workspaceId) ((Get-ItlCatalogHash $NoteId)+'.json')
                 [void][IO.Directory]::CreateDirectory((Split-Path -Parent $source))
@@ -705,6 +713,33 @@ function Get-ItlMemoryWriteRecovery {
     return $feedback
 }
 
+function Resolve-ItlMemoryExactWrite {
+    param($Binding,[string]$DatasetName,[string]$NoteId,[string]$DataId,[string]$KnowledgeArea,[DateTime]$Deadline)
+    # A logical project write may have landed at a product home. Only the exact
+    # native ID plus its note ID can select that original, never a search hit.
+    $sources=@(Get-ItlMemoryScopes $Binding read $DatasetName)
+    if(-not $DatasetName -or $sources.Count -ne 1){throw 'MEMORY_DESTINATION_REQUIRED: use the admitted dataset name from the card or routedTo.'}
+    if($sources[0].scopeKind -eq 'project'){
+        $sources+=@(Get-ItlMemoryScopes $Binding read | Where-Object scopeKind -EQ product)
+    }
+    foreach($source in $sources){
+        $note=Get-ItlMemoryOriginal $Binding $source $DataId $Deadline
+        if(-not $note){continue}
+        if($note.noteId -cne $NoteId){
+            throw 'MEMORY_NOTE_ID_MISMATCH: read memory_status with dataset_name and data_id, then use the full noteId of that original.'
+        }
+        $area=[string](Get-ItlCatalogField $note.applicability 'knowledgeArea' '')
+        if($source.scopeKind -eq 'product' -and $KnowledgeArea -and $area -cne $KnowledgeArea){
+            throw "MEMORY_AREA_MISMATCH: use the original knowledgeArea=$area and dataset_name=$($source.label) with the same IDs."
+        }
+        # Recheck the live grant and the original area even when a receipt exists.
+        $target=@(Get-ItlMemoryScopes $Binding write $source.label $area)
+        if($target[0].datasetId -cne $source.datasetId){throw 'MEMORY_DATASET_UNVERIFIED: check the current mapping before correcting this note.'}
+        return @{dataset=$source;note=$note;area=$area;dataId=$DataId}
+    }
+    throw "MEMORY_EXACT_SOURCE_REQUIRED: check memory_status with the original dataset_name and data_id=$DataId. Repeat with the full note_id and data_id. Never create a replacement."
+}
+
 function Invoke-ItlMemoryRemember {
     param([object]$Binding,[string]$Data,[string]$DatasetName,[string]$NoteId='', [object]$Applicability=@{},[object[]]$Evidence=@(),[string]$Status='candidate',[string]$Source='', [string]$Revision='',[string]$DataId='',[string]$Title='',[switch]$ContextHold)
     $deadline=[DateTime]::UtcNow.AddSeconds(60)
@@ -732,13 +767,24 @@ function Invoke-ItlMemoryRemember {
     if($NoteId -cnotmatch '^[a-zA-Z0-9._-]{1,128}$'){throw 'MEMORY_NOTE_ID_INVALID'}
     $kept="The pending source is kept under note_id=$NoteId"
     $pendingPath=Join-Path (Join-Path (Join-Path (Get-ItlMemoryHome) 'pending') $Binding.identity.workspaceId) ((Get-ItlCatalogHash $NoteId)+'.json')
-    $intentHash=Get-ItlMemoryIntentHash $intent
-    $null=Update-ItlMemoryJson $pendingPath {param($old)
+    $pending=Update-ItlMemoryJson $pendingPath {param($old)
         $unresolved=$old -and $old.state -ne 'durable'
         $attempt=if($unresolved){Get-ItlCatalogField $old 'attempt'}else{$null}
+        $targetId=Get-ItlCatalogField $old 'targetDataId'
+        if($attempt -and $targetId -and $DataId -ceq $targetId -and -not (Get-ItlCatalogField $Applicability 'knowledgeArea')){
+            $storedArea=Get-ItlCatalogField $old.intent.applicability 'knowledgeArea'
+            if($storedArea){
+                $intent.applicability=ConvertTo-ItlCatalogCanonicalValue $Applicability
+                $intent.applicability['knowledgeArea']=$storedArea
+            }
+        }
+        if($unresolved -and $targetId -and -not $DataId){
+            throw "MEMORY_EXACT_SOURCE_REQUIRED: this draft updates an original. Retry with note_id=$NoteId and data_id=$targetId or discard the unsent draft with retire_note(note_id)."
+        }
+        if($attempt -and $targetId -and $targetId -cne $DataId){throw 'MEMORY_NOTE_ID_MISMATCH: reconcile the sent update with its original data_id.'}
         $replaced=@()
         if($unresolved -and $old.Contains('replacedIntents')){foreach($item in @($old['replacedIntents'])){if($item -is [Collections.IDictionary]){$replaced+=,$item}}}
-        if($unresolved -and (Get-ItlMemoryIntentHash $old.intent) -cne $intentHash){
+        if($unresolved -and (Get-ItlMemoryIntentHash $old.intent) -cne (Get-ItlMemoryIntentHash $intent)){
             # Only a sent attempt can have a backend effect. An unsent draft is
             # completed under its ID; its replaced intents stay private for audit.
             if($attempt){throw 'MEMORY_PENDING_CONFLICT: this pending note was already sent; reconcile it with memory_status(dataset_name, note_id) before changing it. Only an unsent draft is completed by remember with its note_id and a dataset_name, or discarded by retire_note(note_id).'}
@@ -746,9 +792,12 @@ function Invoke-ItlMemoryRemember {
         }
         if($attempt -and ($old.intent.datasetName -cne $DatasetName -or $attempt.instanceId -cne $Binding.provider.instanceId -or $attempt.principalId -cne $Binding.identity.developerId)){throw 'MEMORY_DESTINATION_LOCKED: reconcile the original attempt before changing scope/provider; its source is preserved.'}
         $record=[ordered]@{schemaVersion=1;noteId=$NoteId;workspaceId=$Binding.identity.workspaceId;projectId=$Binding.context.projectId;cycleId=$Binding.cycleId;intent=$intent;state='pending';attempt=$attempt}
+        if($DataId){$record['targetDataId']=$DataId}
         if($replaced.Count){$record['replacedIntents']=$replaced}
         return $record
     }
+    $Applicability=$pending.intent.applicability
+    $intentHash=Get-ItlMemoryIntentHash $pending.intent
     # The source survives even when destination/principal/readiness is rejected.
     if($ContextHold){throw "MEMORY_CONTEXT_CHANGED: the task cycle or project changed under this session, so nothing was written. Call memory_status, then repeat remember only if the fact belongs to the new context. $kept."}
     Assert-ItlMemoryBindingCurrent $Binding
@@ -757,40 +806,48 @@ function Invoke-ItlMemoryRemember {
     # belong to the checkpoint, OpenSpec, evidence, Git or test results.
     if($Data.Length -gt 600){throw "MEMORY_NOTE_TOO_LONG: a note is one fact of at most 600 characters: rule, why, when to apply, conditions and versions. Cite proofs by reference in evidence and keep progress in the memory_status checkpoint. $kept`: repeat remember with that note_id and the shortened data."}
     Assert-ItlMemoryConditionKeys $Binding $Applicability $kept
-    $private=@(Get-ItlMemoryPrivateScopes $Binding|Where-Object label -CEQ $DatasetName)
-    if($private.Count -and @($Binding.provider.datasets|Where-Object label -CEQ $DatasetName).Count -eq 0){
+    $route=$null
+    $exact=$null
+    $area=[string](Get-ItlCatalogField $Applicability 'knowledgeArea')
+    if($DataId){
         Assert-ItlMemoryPrincipal $Binding $deadline
-        $null=Resolve-ItlMemoryPrivateDataset $Binding $DatasetName $deadline
-    }
-    try{$datasets=@(Get-ItlMemoryScopes $Binding write $DatasetName ([string](Get-ItlCatalogField $Applicability 'knowledgeArea')))}
-    catch{
-        if($_.Exception.Message -notlike 'MEMORY_DESTINATION_REQUIRED*'){throw}
-        throw "MEMORY_DESTINATION_REQUIRED: select one dataset_name: a scopeKind from memory_status destinations or an exact label. $kept`: repeat remember with that note_id and the dataset_name, or discard it with retire_note(note_id)."
-    }
-    $dataset=$datasets[0];$route=$null
-    if($dataset.scopeKind -eq 'project' -and -not $DataId){
-        $route=Resolve-ItlMemoryProjectRoute $Binding $dataset $NoteId $Applicability $Status $pendingPath
-        $dataset=$route.dataset
+        $exact=Resolve-ItlMemoryExactWrite $Binding $DatasetName $NoteId $DataId $area $deadline
+        $dataset=$exact.dataset
+        if($dataset.scopeKind -eq 'product' -and -not $area){
+            $Applicability=ConvertTo-ItlCatalogCanonicalValue $Applicability
+            $Applicability['knowledgeArea']=$exact.area
+            $intent.applicability=$Applicability
+        }
+        $route=@{dataset=$dataset;reason='existing-note'}
+    }else{
+        $private=@(Get-ItlMemoryPrivateScopes $Binding|Where-Object label -CEQ $DatasetName)
+        if($private.Count -and @($Binding.provider.datasets|Where-Object label -CEQ $DatasetName).Count -eq 0){
+            Assert-ItlMemoryPrincipal $Binding $deadline
+            $null=Resolve-ItlMemoryPrivateDataset $Binding $DatasetName $deadline
+        }
+        try{$datasets=@(Get-ItlMemoryScopes $Binding write $DatasetName ([string](Get-ItlCatalogField $Applicability 'knowledgeArea')))}
+        catch{
+            if($_.Exception.Message -notlike 'MEMORY_DESTINATION_REQUIRED*'){throw}
+            throw "MEMORY_DESTINATION_REQUIRED: select one dataset_name: a scopeKind from memory_status destinations or an exact label. $kept`: repeat remember with that note_id and the dataset_name, or discard it with retire_note(note_id)."
+        }
+        $dataset=$datasets[0]
+        if($dataset.scopeKind -eq 'project'){
+            $route=Resolve-ItlMemoryProjectRoute $Binding $dataset $NoteId $Applicability $Status $pendingPath
+            $dataset=$route.dataset
+        }
     }
     if($dataset.scopeKind -eq 'product' -and (Get-ItlCatalogField $Binding.context.projectContext 'customized' $false) -and -not (Get-ItlCatalogField $Applicability 'independentOfCustomization' $false)){
         throw 'MEMORY_PROJECT_CANDIDATE: prove independence from customer customizations before a product write; the private pending source is retained.'
     }
     if($dataset.scopeKind -eq 'product' -and $Status -eq 'candidate'){throw 'MEMORY_PROJECT_CANDIDATE: keep an unverified product fact in a private task/project scope.'}
     if($Status -eq 'standing' -and $dataset.scopeKind -eq 'taskCycle'){throw "MEMORY_STANDING_SCOPE: a task note cannot be standing. Save it as verified, or choose a lasting destination. $kept."}
-    Assert-ItlMemoryPrincipal $Binding $deadline
+    if(-not $exact){Assert-ItlMemoryPrincipal $Binding $deadline}
     if($Status -eq 'standing'){
         # The level limit counts current standing names of the target dataset;
         # this note itself may already be one of them.
         $limit=(Get-ItlMemoryLevelLimits)[$dataset.scopeKind].standing;$own=Get-ItlMemoryNoteKey $NoteId
         $others=@(Get-ItlMemoryDatasetRows $Binding $dataset $deadline|Where-Object {$_.parsed -and $_.parsed.status -ceq 'standing' -and $_.parsed.key -cne $own})
         if($others.Count -ge $limit){throw "MEMORY_STANDING_LIMIT: this level already holds its $limit standing notes. Move another one to verified (remember its note_id and data_id with status=verified) or save this fact as verified. $kept."}
-    }
-    $null=Update-ItlMemoryJson $pendingPath {param($old)
-        if(-not $old -or $old.intent.datasetName -cne $DatasetName -or (Get-ItlMemoryIntentHash $old.intent) -cne $intentHash){throw 'MEMORY_PENDING_CONFLICT: another call changed this pending note; read it with memory_status(note_id) and repeat the intended remember once.'}
-        $oldAttempt=Get-ItlCatalogField $old 'attempt'
-        if($oldAttempt -and $oldAttempt.datasetId -cne $dataset.datasetId){throw 'MEMORY_DESTINATION_LOCKED: preserve the original exact-ID attempt even if its label was remapped.'}
-        $old['attempt']=@{instanceId=$Binding.provider.instanceId;principalId=$Binding.identity.developerId;datasetId=$dataset.datasetId}
-        return $old
     }
     $key=Get-ItlMemoryRecordKey $Binding $dataset.datasetId $NoteId
     $receiptPath=Get-ItlMemoryPath receipt $key
@@ -799,11 +856,20 @@ function Invoke-ItlMemoryRemember {
     if(-not $DataId -and $existing -and $existing.state -eq 'rejected'){$DataId=[string](Get-ItlCatalogField $existing 'dataId' '')}
     if($DataId){
         if($existing -and $existing.dataId -and $existing.dataId -cne $DataId){throw 'MEMORY_NOTE_ID_MISMATCH'}
-        $native=Get-ItlMemoryOriginal $Binding $dataset $DataId $deadline
+        $native=if($exact){$exact.note}else{Get-ItlMemoryOriginal $Binding $dataset $DataId $deadline}
         if(-not $native -or $native.noteId -cne $NoteId){throw 'MEMORY_EXACT_SOURCE_REQUIRED: preserve pending; no new POST replaces a missing or unauthorized original.'}
         if(-not $existing){$existing=@{state='durable';dataId=$DataId}}
         $found=@{note=$native;dataId=$DataId}
     }
+    $null=Update-ItlMemoryJson $pendingPath {param($old)
+        if(-not $old -or $old.intent.at -cne $pending.intent.at -or $old.intent.datasetName -cne $DatasetName -or (Get-ItlMemoryIntentHash $old.intent) -cne $intentHash){throw 'MEMORY_PENDING_CONFLICT: another call changed this pending note; read it with memory_status(note_id) and repeat the intended remember once.'}
+        $oldAttempt=Get-ItlCatalogField $old 'attempt'
+        if($oldAttempt -and $oldAttempt.datasetId -cne $dataset.datasetId){throw 'MEMORY_DESTINATION_LOCKED: preserve the original exact-ID attempt even if its label was remapped.'}
+        $old.intent=$intent
+        $old['attempt']=@{instanceId=$Binding.provider.instanceId;principalId=$Binding.identity.developerId;datasetId=$dataset.datasetId}
+        return $old
+    }
+    if($exact -and $dataset.scopeKind -eq 'product' -and -not $area){$intentHash=Get-ItlMemoryIntentHash $intent}
     $legacyRejection=$existing -and $existing.state -eq 'rejected' -and -not (Get-ItlCatalogField $existing 'httpStatus')
     if($existing -and ($legacyRejection -or $existing.state -in @('sending','unconfirmed','indexing','durable'))){
         if(-not $found){$found=if($existing.dataId){$n=Get-ItlMemoryOriginal $Binding $dataset $existing.dataId $deadline;if($n){@{note=$n;dataId=$existing.dataId}}}else{Find-ItlMemoryNativeNote $Binding $dataset $NoteId $deadline}}
@@ -813,7 +879,7 @@ function Invoke-ItlMemoryRemember {
         if((Get-ItlMemoryIntentHash $found.note) -ceq $intentHash){
             $receipt=[ordered]@{schemaVersion=1;state='durable';noteId=$NoteId;datasetId=$dataset.datasetId;dataId=$found.dataId;contentHash=$intentHash;status=$Status}
             $null=Update-ItlMemoryJson $receiptPath {param($old) if((Get-ItlCatalogHash $old) -cne $existingHash){throw 'MEMORY_WRITE_IN_FLIGHT'};return $receipt}
-            Complete-ItlMemoryPending $Binding $NoteId $intentHash
+            Complete-ItlMemoryPending $Binding $NoteId $intentHash $dataset.datasetId $receipt.dataId
             if($route){$receipt['routedTo']=$dataset.label;$receipt['routeReason']=$route.reason}
             return $receipt
         }
@@ -870,9 +936,12 @@ function Invoke-ItlMemoryRemember {
         if((Get-ItlCatalogField $old 'attemptId') -cne $receipt.attemptId){throw 'MEMORY_WRITE_IN_FLIGHT'}
         return $receipt
     }
-    if($receipt.state -eq 'durable'){Complete-ItlMemoryPending $Binding $NoteId $intentHash}
+    if($receipt.state -eq 'durable'){Complete-ItlMemoryPending $Binding $NoteId $intentHash $dataset.datasetId $receipt.dataId}
     $receipt['pending']=($receipt.state -ne 'durable');$receipt['searchState']='unverified'
     if($receipt.state -eq 'durable'){
+        if($route -and $route.reason -eq 'area-not-applicable'){
+            $receipt['guidance']='Saved in project. Check knowledgeAreas in memory_status before a future product write. Correct this original by its IDs.'
+        }
         $receipt['operation']=if($updating){'updated'}else{'saved'}
     }else{
         $feedback=Get-ItlMemoryWriteRecovery $receipt $dataset.label
@@ -894,12 +963,35 @@ function Resolve-ItlMemoryProjectRoute {
     $attempt=if($pending -and $pending.state -ne 'durable'){Get-ItlCatalogField $pending 'attempt'}else{$null}
     if($attempt){
         $locked=@(Get-ItlMemoryScopes $Binding read|Where-Object datasetId -CEQ ([string]$attempt.datasetId))
-        if($locked.Count -eq 1 -and $locked[0].scopeKind -eq 'product'){return @{dataset=$locked[0];reason='existing-note'}}
+        $receipt=Read-ItlMemoryJson (Get-ItlMemoryPath receipt (Get-ItlMemoryRecordKey $Binding $attempt.datasetId $NoteId))
+        if(-not $receipt){
+            throw "MEMORY_EXACT_SOURCE_REQUIRED: pending attempt without a receipt. Reconcile note_id=$NoteId by exact status on the original dataset before another write."
+        }
+        if($locked.Count -eq 1 -and $locked[0].scopeKind -eq 'product'){
+            $writable=@(Get-ItlMemoryScopes $Binding write $locked[0].label ([string](Get-ItlCatalogField $Applicability 'knowledgeArea')))
+            return @{dataset=$writable[0];reason='existing-note'}
+        }
         return (& $keep 'existing-note')
     }
     $projectReceipt=Read-ItlMemoryJson (Get-ItlMemoryPath receipt (Get-ItlMemoryRecordKey $Binding $Project.datasetId $NoteId))
-    if($projectReceipt -and $projectReceipt.state -notin @('rejected')){return (& $keep 'existing-note')}
+    $receiptedProducts=@()
     $area=[string](Get-ItlCatalogField $Applicability 'knowledgeArea' '')
+    # A previous route may already have a receipt even after the caller
+    # omitted the area on a retry. Never create its project twin.
+    foreach($product in @(Get-ItlMemoryScopes $Binding read | Where-Object scopeKind -EQ product)){
+        $receipt=Read-ItlMemoryJson (Get-ItlMemoryPath receipt (Get-ItlMemoryRecordKey $Binding $product.datasetId $NoteId))
+        if(-not $receipt -or $receipt.state -eq 'retired'){continue}
+        if($receipt.state -eq 'rejected' -and -not (Get-ItlCatalogField $receipt 'dataId')){continue}
+        $receiptedProducts+=,@{product=$product;state=$receipt.state}
+    }
+    if($receiptedProducts.Count){
+        if(-not $projectReceipt -and $receiptedProducts.Count -eq 1 -and $receiptedProducts[0].state -eq 'durable' -and $area){
+            $target=@(Get-ItlMemoryScopes $Binding write $receiptedProducts[0].product.label $area)
+            return @{dataset=$target[0];reason='existing-note'}
+        }
+        throw "MEMORY_EXACT_SOURCE_REQUIRED: this ID already has a product receipt. Read memory_status(dataset_name=$($receiptedProducts[0].product.label), note_id=$NoteId), then correct with the full returned data_id and note_id on that dataset. Resolve both originals explicitly if the project also has one."
+    }
+    if($projectReceipt -and $projectReceipt.state -notin @('rejected')){return (& $keep 'existing-note')}
     if(-not $area){return (& $keep 'no-area')}
     if($Status -eq 'candidate'){return (& $keep 'candidate')}
     $allAreas=Get-ItlCatalogField (Get-ItlCatalogField $Binding.context 'knowledgeContext') 'knowledgeAreas' @()
@@ -989,6 +1081,8 @@ function Invoke-ItlMemoryRecall {
         return @{cards=@();coverage='unavailable';coverageIssues=$issues;continuation=("Prepare admitted dataset IDs/grants. "+(Get-ItlMemoryRecallRetryGuidance))}
     }
     $ids=@($selected|ForEach-Object {$_.datasetId}|Select-Object -Unique)
+    $Trace['datasetCount']=$ids.Count
+    $Trace['searchType']=$SearchType
     $result=Invoke-ItlMemoryRecallStage $Trace 'search' {
         $response=Invoke-ItlMemoryHttp $Binding.provider POST '/api/v1/recall' @{query=$Query;dataset_ids=$ids;search_type=$SearchType;top_k=24;only_context=$false} $deadline
         if([DateTime]::UtcNow -ge $deadline){throw 'MEMORY_DEADLINE'}
@@ -1022,7 +1116,7 @@ function Invoke-ItlMemoryRecall {
     $Trace['failureStage']='originals'
     $originalWatch=[Diagnostics.Stopwatch]::StartNew()
     try{
-        $output=Get-ItlMemoryRecallCards $Binding $selected $chunks $TopK $deadline $backendCalls $issues $Trace -ReferenceProjectId $ReferenceProjectId
+        $output=Get-ItlMemoryRecallCards $Binding $selected $chunks $TopK $deadline $backendCalls $issues $Trace -ReferenceProjectId $ReferenceProjectId -RankByDistance:($relevance.rankByDistance)
         if($relevance.dropped){
             $output['belowThreshold']=$relevance.dropped
             if(-not @($output.cards).Count -and $output.coverage -eq 'bounded'){$output['continuation']='No note passed the relevance threshold. This is not proof of absence; search again only with more specific terms or for another topic.'}
@@ -1052,7 +1146,7 @@ function Select-ItlMemoryRelevantChunks {
     $profileEntry=@(@($profiles)|Where-Object {$Profile -and [string](Get-ItlCatalogField $_ 'profile' '') -ceq $Profile})
     $rule=if($profileEntry.Count -eq 1){Get-ItlCatalogField (Get-ItlCatalogField $profileEntry[0] 'recallRelevance') $SearchType}else{$null}
     if(-not $rule){$rule=Get-ItlCatalogField (Get-ItlCatalogField $contract 'recallRelevance') $SearchType}
-    if(-not $rule -or -not @($Chunks).Count){return @{chunks=@($Chunks);dropped=0}}
+    if(-not $rule -or -not @($Chunks).Count){return @{chunks=@($Chunks);dropped=0;rankByDistance=$false}}
     $kept=@();$measure=[string](Get-ItlCatalogField $rule 'measure' '')
     if($measure -ceq 'distance'){
         $max=[double](Get-ItlCatalogField $rule 'max' 2)
@@ -1062,17 +1156,24 @@ function Select-ItlMemoryRelevantChunks {
         }
     }elseif($measure -ceq 'termShare'){
         $min=[double](Get-ItlCatalogField $rule 'min' 0);$terms=@(Get-ItlMemoryQueryTerms $Query)
+        # An exact incident code is more discriminating than the common
+        # title prefix ("ITL", "defect", "workaround"). Keep native status rows.
+        $codes=@([regex]::Matches($Query,'(?<![\p{L}\d_])[A-Z][A-Z0-9]+(?:_[A-Z0-9]+)+(?![\p{L}\d_])') | ForEach-Object Value | Select-Object -Unique)
         foreach($chunk in $Chunks){
             $text=([string](Get-ItlCatalogField $chunk 'text' '')).ToLowerInvariant().Replace([string][char]0x0451,[string][char]0x0435)
+            if($codes.Count -eq 1 -and (Get-ItlCatalogField $chunk 'source') -cne 'system'){
+                if($text -match ('(?<![\p{L}\d_])'+[regex]::Escape($codes[0])+'(?![\p{L}\d_])')){$kept+=,$chunk}
+                continue
+            }
             $hits=@($terms|Where-Object {$text.Contains($_)}).Count
             if(-not $terms.Count -or ([string](Get-ItlCatalogField $chunk 'source')) -ceq 'system' -or $hits/$terms.Count -ge $min){$kept+=,$chunk}
         }
     }else{$kept=@($Chunks)}
-    return @{chunks=$kept;dropped=(@($Chunks).Count-$kept.Count)}
+    return @{chunks=$kept;dropped=(@($Chunks).Count-$kept.Count);rankByDistance=($measure -ceq 'distance')}
 }
 
 function Get-ItlMemoryRecallCards {
-    param([object]$Binding,[object[]]$Selected,[object[]]$Chunks,[int]$TopK,[DateTime]$Deadline,[int]$BackendCalls,[object[]]$Issues,[Collections.IDictionary]$Trace,[string]$ReferenceProjectId='')
+    param([object]$Binding,[object[]]$Selected,[object[]]$Chunks,[int]$TopK,[DateTime]$Deadline,[int]$BackendCalls,[object[]]$Issues,[Collections.IDictionary]$Trace,[string]$ReferenceProjectId='',[switch]$RankByDistance)
     $cards=@();$seen=@{};$lookups=0;$bytes=0;$partial=$issues.Count -gt 0;$budgetLimited=$false
     $readIssues=[ordered]@{}
     $incidentContext = $null
@@ -1085,29 +1186,39 @@ function Get-ItlMemoryRecallCards {
     # Cognee returns per-dataset groups, not a globally ranked top_k union.
     # Interleave admitted groups before applying the unchanged global cap so a
     # large product group cannot starve project/workspace/workplace originals.
-    $groups=@();$candidates=@()
+    # Interleave distinct originals. A second fragment of the same original
+    # should never consume another slot in the 24-candidate budget.
+    $groups=@();$candidates=@();$attributed=0
     foreach($scope in $selected){
-        $group=@($chunks|Where-Object {([string](Get-ItlCatalogField $_ 'dataset_id')) -ceq $scope.datasetId})
+        $group=@()
+        foreach($chunk in $chunks){
+            if((Get-ItlCatalogField $chunk 'dataset_id') -cne $scope.datasetId){continue}
+            $attributed++
+            $id=[string](Get-ItlCatalogField (Get-ItlCatalogField $chunk 'metadata') 'data_id')
+            if($id -cnotmatch '^[a-fA-F0-9-]{36}$'){$partial=$true;continue}
+            $key=$scope.datasetId+':'+$id
+            if($seen.ContainsKey($key)){continue}
+            $seen[$key]=$true
+            $group+=,@{dataset=$scope;id=$id;pending=$null;score=(Get-ItlCatalogField $chunk 'score');order=$groups.Count}
+        }
         if($group.Count){$groups+=,@($group)}
     }
     for($rank=0;$rank -lt 24 -and $candidates.Count -lt 24;$rank++){
-        foreach($group in $groups){
-            if($rank -lt $group.Count){$candidates+=,$group[$rank];if($candidates.Count -eq 24){break}}
+        $round=@(foreach($group in $groups){if($rank -lt $group.Count){$group[$rank]}})
+        if(-not $round.Count){break}
+        if($RankByDistance -and $round.Count -gt 1 -and -not @($round|Where-Object {$null -eq $_.score}).Count){
+            $round=@($round|Sort-Object @{Expression={[double]$_.score}},@{Expression={$_.order}})
+        }
+        foreach($item in $round){
+            $candidates+=,$item
+            if($candidates.Count -eq 24){break}
         }
     }
     # A chunk outside every admitted group is unattributed coverage; more
     # attributed chunks than the candidate cap is only truncation.
-    $attributed=0;foreach($group in $groups){$attributed+=$group.Count}
     if($chunks.Count -gt $attributed){$partial=$true}
-    if($attributed -gt $candidates.Count){$truncated=$true}
-    $queue=@()
-    foreach($chunk in $candidates){
-        $dataset=@($selected|Where-Object datasetId -CEQ ([string](Get-ItlCatalogField $chunk 'dataset_id')))
-        $id=[string](Get-ItlCatalogField (Get-ItlCatalogField $chunk 'metadata') 'data_id')
-        if($dataset.Count -ne 1 -or $id -cnotmatch '^[a-fA-F0-9-]{36}$'){$partial=$true;continue}
-        $key=$dataset[0].datasetId+':'+$id;if($seen.ContainsKey($key)){continue};$seen[$key]=$true
-        $queue+=,@{dataset=$dataset[0];id=$id;pending=$null}
-    }
+    if($seen.Count -gt $candidates.Count){$truncated=$true}
+    $queue=$candidates
     $started=0
     try{
     for($position=0;$position -lt $queue.Count;$position++){
@@ -1138,9 +1249,11 @@ function Get-ItlMemoryRecallCards {
         $card=[ordered]@{noteId=$note.noteId;fact=$note.fact;status=$note.status;source=@{dataset=$dataset[0].label;dataId=$id};evidence=$note.evidence;applicability=$note.applicability}
         if($ReferenceProjectId){$card.source.projectId=$dataset[0].scopeId;$card.source.referenceOnly=$true}
         elseif(Get-ItlCatalogField $note 'standing' $false){$card['standing']=$true}
-        $next=@($cards)+@($card);$size=[Text.Encoding]::UTF8.GetByteCount((ConvertTo-Json -InputObject $next -Depth 30 -Compress))
+        $next=@($cards)+@($card)
+        $serialized=ConvertTo-Json -InputObject $next -Depth 30 -Compress
+        $size=[Text.Encoding]::UTF8.GetByteCount($serialized)
         try{
-            $candidateTokens=Measure-ItlMemoryTokens (ConvertTo-Json -InputObject $next -Depth 30 -Compress)
+            $candidateTokens=Measure-ItlMemoryTokens $serialized
             $exceeded=if($candidateTokens.measurement -eq 'measured-encode-ordinary'){
                 $candidateTokens.cl100k_base -gt 1600 -or $candidateTokens.o200k_base -gt 1600
             }else{$size -gt 1600} # retain the labelled conservative fallback
@@ -1218,12 +1331,17 @@ function Get-ItlMemoryLocalContext {
                 $retired=Read-ItlMemoryJson $retirement
                 if($retired -and $retired.state -ceq 'retired' -and $retired.noteId -ceq $record.noteId -and
                     (Get-Item -LiteralPath $retirement).LastWriteTimeUtc -ge (ConvertTo-ItlMemoryUtc (Get-ItlCatalogField $record.intent 'at' '')) -and
-                    (Remove-ItlMemoryUnsentDraft $Binding ([string]$record.noteId) -Retired)){continue}
+                    (Remove-ItlMemoryUnsentDraft $Binding ([string]$record.noteId) -Retired -RetiredDataset $retired.datasetId -RetiredDataId $retired.dataId)){continue}
             }
             $label=[string]$record.intent.datasetName
+            if($attempt){
+                $actual=@($Binding.provider.datasets|Where-Object datasetId -CEQ $attempt.datasetId)
+                if($actual.Count -eq 1){$label=$actual[0].label}
+            }
             $task=@($Binding.provider.datasets|Where-Object {$_.label -ceq $label -and $_.scopeKind -eq 'taskCycle'}).Count -gt 0 -or $label -like 'itl_task_*'
             if($task -and $record.cycleId -cne $currentCycle -and -not ($History -and $NoteId)){continue}
             $row=[ordered]@{noteId=$record.noteId;state=$record.state;datasetName=$label;status=[string](Get-ItlCatalogField $record.intent 'status' '');sent=[bool](Get-ItlCatalogField $record 'attempt');fact=$(if($NoteId){$record.intent.data}else{([string]$record.intent.data).Substring(0,[Math]::Min(180,([string]$record.intent.data).Length))});sourcePreserved=$true}
+            if(Get-ItlCatalogField $record 'targetDataId'){$row['dataId']=$record.targetDataId}
             if($NoteId){foreach($field in @('applicability','evidence','source','revision')){$row[$field]=Get-ItlCatalogField $record.intent $field}}
             $pending+=,$row
             if($pending.Count -ge 8){break}
@@ -1298,6 +1416,9 @@ function Get-ItlMemoryLocalContext {
         if(Get-ItlCatalogField $Binding.context.projectContext 'customized' $false){
             $output.writeGuidance+=' From a customized project, prove the fact holds for the base product and set applicability.independentOfCustomization=true.'
         }
+    }
+    if($output.Contains('writeGuidance')){
+        $output.writeGuidance+=' Task is for cycle-only decisions. Use project for enduring decisions absent from specifications, organization for cross-product tools. Correct in the returned dataset with both IDs. Reuse the full pending noteId.'
     }
     if($candidates.Count){$output.candidateAction='recall omits candidates. At user confirmation, a fresh passed check or before the final report: remember the same note_id and data_id with status=verified and evidence, or retire_note a disproved one.'}
     return $output
@@ -1581,7 +1702,7 @@ function Invoke-ItlMemoryStatus {
         if((Get-ItlCatalogHash $old) -cne $receiptHash){throw 'MEMORY_WRITE_IN_FLIGHT'}
         return $confirmed
     }
-    Complete-ItlMemoryPending $Binding $NoteId $confirmed.contentHash
+    Complete-ItlMemoryPending $Binding $NoteId $confirmed.contentHash $confirmed.datasetId $confirmed.dataId
     $status=Invoke-ItlMemoryHttp $Binding.provider GET "/api/v1/datasets/status?dataset=$($scope[0].datasetId)&pipeline=add_pipeline&pipeline=cognify_pipeline" -DeadlineUtc $deadline
     $pipelines=Get-ItlCatalogField $status.body $scope[0].datasetId
     $searchable=$status.status -eq 200 -and (Get-ItlCatalogField $pipelines 'add_pipeline') -eq 'DATASET_PROCESSING_COMPLETED' -and (Get-ItlCatalogField $pipelines 'cognify_pipeline') -eq 'DATASET_PROCESSING_COMPLETED'
@@ -1589,7 +1710,7 @@ function Invoke-ItlMemoryStatus {
 }
 
 function Remove-ItlMemoryUnsentDraft {
-    param([object]$Binding,[string]$NoteId,[switch]$Retired)
+    param([object]$Binding,[string]$NoteId,[switch]$Retired,[string]$RetiredDataset,[string]$RetiredDataId)
     # A draft without attempt never reached the backend. Discard it under its
     # record guard, keeping a private audit copy beside the preserved sources.
     # Retired: the exact note is confirmed retired, so a sent draft of it can
@@ -1599,6 +1720,13 @@ function Remove-ItlMemoryUnsentDraft {
     if(Test-Path -LiteralPath $path){
         $null=Update-ItlMemoryJson $path {param($old)
             if(-not $old -or $old.state -eq 'durable' -or $old.noteId -cne $NoteId -or ((Get-ItlCatalogField $old 'attempt') -and -not $Retired)){return $old}
+            if($Retired){
+                $attempt=Get-ItlCatalogField $old 'attempt'
+                $target=Get-ItlCatalogField $old 'targetDataId'
+                if($attempt -and $attempt.datasetId -cne $RetiredDataset){return $old}
+                if($target -and $target -cne $RetiredDataId){return $old}
+                if(-not $attempt -and -not $target){return $old}
+            }
             $audit=Join-Path (Join-Path (Join-Path (Get-ItlMemoryHome) 'source') $Binding.identity.workspaceId) ((Get-ItlCatalogHash $NoteId)+$(if($Retired){'.retired.json'}else{'.discarded.json'}))
             [void][IO.Directory]::CreateDirectory((Split-Path -Parent $audit))
             $old['state']=$(if($Retired){'retired'}else{'discarded'});$old['discardedAt']=[DateTime]::UtcNow.ToString('o')
@@ -1619,11 +1747,21 @@ function Invoke-ItlMemoryRetire {
         throw 'MEMORY_ARGUMENT_REQUIRED: name the dataset of a sent note (dataset_name, and data_id from its recall card); note_id alone discards only an own unsent pending draft.'
     }
     $deadline=[DateTime]::UtcNow.AddSeconds(60);Assert-ItlMemoryPrincipal $Binding $deadline
-    $scopes=@(Get-ItlMemoryScopes $Binding write $DatasetName $KnowledgeArea);$dataset=$scopes[0]
+    $found=$null
+    if($DataId){
+        $found=Resolve-ItlMemoryExactWrite $Binding $DatasetName $NoteId $DataId $KnowledgeArea $deadline
+        $dataset=$found.dataset
+    }else{
+        $scopes=@(Get-ItlMemoryScopes $Binding write $DatasetName $KnowledgeArea)
+        $dataset=$scopes[0]
+    }
     $key=Get-ItlMemoryRecordKey $Binding $dataset.datasetId $NoteId;$path=Get-ItlMemoryPath receipt $key
     $record=Read-ItlMemoryJson $path
     $exactId=if($DataId){$DataId}elseif($record){Get-ItlCatalogField $record 'dataId' ''}else{''}
-    $found=if($exactId){$n=Get-ItlMemoryOriginal $Binding $dataset $exactId $deadline;if($n){@{dataId=$exactId;note=$n}}}else{Find-ItlMemoryNativeNote $Binding $dataset $NoteId $deadline}
+    if(-not $found){
+        $found=if($exactId){$n=Get-ItlMemoryOriginal $Binding $dataset $exactId $deadline;if($n){@{dataId=$exactId;note=$n}}}else{Find-ItlMemoryNativeNote $Binding $dataset $NoteId $deadline}
+    }
+    if($record -and (Get-ItlCatalogField $record 'dataId') -and $record.dataId -cne $exactId){throw 'MEMORY_NOTE_ID_MISMATCH: check the receipt with exact memory_status before retirement.'}
     if(-not $found -and -not $record -and (Remove-ItlMemoryUnsentDraft $Binding $NoteId)){return $discarded}
     if(-not $found -or $found.note.noteId -cne $NoteId){throw 'MEMORY_RETIRE_UNVERIFIED: resolve the exact note first; never delete a whole dataset.'}
     $recordHash=Get-ItlCatalogHash $record
@@ -1641,7 +1779,7 @@ function Invoke-ItlMemoryRetire {
     }
     # A retired note can never accept its update, sent or not; do not leave
     # it pending.
-    if($receipt.state -eq 'retired'){$null=Remove-ItlMemoryUnsentDraft $Binding $NoteId -Retired}
+    if($receipt.state -eq 'retired'){$null=Remove-ItlMemoryUnsentDraft $Binding $NoteId -Retired -RetiredDataset $dataset.datasetId -RetiredDataId $found.dataId}
     return $receipt
 }
 
@@ -1665,6 +1803,25 @@ function Get-ItlMemoryNoteUse {
     return $uses
 }
 
+function Register-ItlMemoryApplication {
+    param([Collections.IDictionary]$Recent,[object]$Ids)
+    # This process remembers only the last 64 returned IDs. No note text or
+    # free-form rationale enters the private usage journal.
+    if($Ids -isnot [array] -or $Ids.Count -lt 1 -or $Ids.Count -gt 8){
+        throw 'MEMORY_ARGUMENT_INVALID: applied_data_ids takes 1 to 8 data IDs returned by recall in this session.'
+    }
+    foreach($id in $Ids){
+        if($id -isnot [string] -or -not $Recent.Contains($id)){
+            throw 'MEMORY_ARGUMENT_INVALID: report only dataId values returned in this session and context. Omit unknown IDs.'
+        }
+    }
+    $count=0
+    foreach($id in $Ids){
+        if(-not $Recent[$id]){$count++;$Recent[$id]=$true}
+    }
+    return @{applied=$count}
+}
+
 function Add-ItlMemoryUsage {
     param([object]$Binding,[string]$Tool,[string]$SessionId,[string]$Outcome='ok',[object]$Result=$null,[Collections.IDictionary]$Trace=@{})
     # Private call journal of this working copy: what was called and how it
@@ -1677,14 +1834,18 @@ function Add-ItlMemoryUsage {
         $kind=[regex]::Match($Outcome,'kind=([a-z-]+)')
         if($kind.Success){$entry['recordKind']=$kind.Groups[1].Value}
         if($Tool -eq 'recall' -and $Trace.Contains('elapsedMs')){
-            foreach($field in @('elapsedMs','stageMs','failureStage','failureKind','coverageIssues','httpStatus','upstreamHttpStatus')){
+            foreach($field in @('elapsedMs','stageMs','datasetCount','searchType','failureStage','failureKind','coverageIssues','httpStatus','upstreamHttpStatus')){
                 if($Trace.Contains($field)){$entry[$field]=$Trace[$field]}
             }
             $entry['readOutcome']=if($Outcome -ne 'ok'){'failed'}elseif($Result.coverage -in @('partial','unavailable')){$Result.coverage}elseif(-not @($Result.cards).Count){'empty'}else{'cards'}
         }
         if($Result -is [Collections.IDictionary]){
+            if($Tool -eq 'memory_status' -and $Result.Contains('applied')){$entry['applied']=[int]$Result.applied}
             if($Result.Contains('cards')){
                 $entry['cards']=@($Result['cards']).Count
+                foreach($field in @('sourceLookups','truncated','belowThreshold')){
+                    if($Result.Contains($field)){$entry[$field]=$Result[$field]}
+                }
                 if($Tool -eq 'recall' -and $Outcome -eq 'ok'){$usedIds=@(@($Result['cards'])|ForEach-Object {[string](Get-ItlCatalogField (Get-ItlCatalogField $_ 'source') 'dataId' '')})}
             }
             $state=[string](Get-ItlCatalogField $Result 'state' '');$operation=[string](Get-ItlCatalogField $Result 'operation' '')
@@ -1725,6 +1886,8 @@ function Get-ItlMemoryUsageSummary {
     $summary=[ordered]@{cycleId=$cycleId;calls=$entries.Count;sessions=@($entries|ForEach-Object {$_.session}|Select-Object -Unique).Count}
     foreach($tool in @('memory_status','recall','remember','retire_note')){$summary[$tool]=@($entries|Where-Object tool -CEQ $tool).Count}
     foreach($counter in @('saved','updated','retired')){$summary[$counter]=@($entries|Where-Object {Get-ItlCatalogField $_ $counter}).Count}
+    $summary['reportedApplications']=0
+    foreach($entry in $entries){$summary.reportedApplications+=[int](Get-ItlCatalogField $entry 'applied' 0)}
     $failed=@($entries|Where-Object {$_.outcome -cne 'ok'})
     $summary['errors']=$failed.Count
     if($failed.Count){$summary['lastErrors']=@($failed|Select-Object -Last 3|ForEach-Object {$_.outcome+$(if(Get-ItlCatalogField $_ 'recordKind'){' ('+$_.recordKind+')'}else{''})})}
