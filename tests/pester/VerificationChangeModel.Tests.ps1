@@ -319,6 +319,7 @@ Describe 'Change mode recovery and reuse boundaries' {
             $preview.baseTree | Should -BeExactly $runTree
             @($preview.changedPaths) | Should -Be @('src/cf/other.bsl')
             @($preview.unsettledSuiteIds) | Should -Be @('existing')
+            $preview.draftHints -join ' ' | Should -Match 'required=unsettled'
             # A run that did not record every planned suite is no boundary.
             Write-Utf8TextAtomic -Path $proofPath -Value (@{schemaVersion=1;tree=$runTree;acceptanceSuiteIds=@('existing','removed');suiteEvidence=@(@{schemaVersion=1;id='existing';status='failed';artifacts=@()})}|ConvertTo-Json -Depth 6)
             @((Start-VerificationChange).changedPaths) | Should -Contain 'src/cf/current.bsl'
@@ -506,6 +507,66 @@ Describe 'Change mode recovery and reuse boundaries' {
             $result=Complete-VerificationChange
             $result.changeStatus | Should -BeExactly 'accepted'
             $result.taskAccepted | Should -BeTrue
+        }
+    }
+
+    It 'reports only effective inputs and preserves the draft when hints fail (schema <schema>)' -TestCases @(@{schema=1},@{schema=2}) {
+        $root=Join-Path $TestDrive "Общий модуль $schema"; New-ChangeFixture $root -Retained
+        Enter-ChangeFixture $root {
+            $file=Join-Path $root 'tests/verification-suites.branch.json'
+            $catalog=Read-Utf8Text $file | ConvertFrom-Json
+            $catalog.schemaVersion=$schema
+            $catalog.suites[0] | Add-Member -NotePropertyName always -NotePropertyValue $true
+            if ($schema -eq 1) { $catalog.PSObject.Properties.Remove('obligations') }
+            else { $catalog.obligations[0].inputPaths=@('src/cf/other.bsl','src/cf/other.*') }
+            Write-Utf8TextAtomic -Path $file -Value ($catalog|ConvertTo-Json -Depth 10)
+            foreach ($name in 'current','other') { Write-Utf8TextAtomic -Path (Join-Path $root "src/cf/$name.bsl") -Value 'Changed' }
+            $preview=Start-VerificationChange
+            $preview.draftHints.Count | Should -Be 1
+            $preview.draftHints[0] | Should -Match 'required=always'
+            if ($schema -eq 1) {
+                $preview.draftHints[0] | Should -Match '1/2 inputPaths.*current.bsl -> src/cf/current.bsl'
+                $preview.draftUncoveredPaths | Should -Contain 'src/cf/other.bsl'
+            } else {
+                $preview.draftHints[0] | Should -Match '2/3 inputPaths.*other.bsl -> src/cf/other'
+                $preview.draftUncoveredPaths | Should -Contain 'src/cf/current.bsl'
+            }
+            $draft=Read-Utf8Text (Join-Path $root $preview.draftPlanPath)
+            $draft | Should -Not -Match 'draftHints|SUITE_SCENARIO_LONG'
+            function Get-VerificationDraftSuiteHints { throw 'unavailable' }
+            function Get-VerificationAuthoringAdvice { throw 'unavailable' }
+            $retry=Start-VerificationChange
+            $retry.draftHints.Count | Should -Be 0
+            (Read-Utf8Text (Join-Path $root $retry.draftPlanPath)) | Should -BeExactly $draft
+        }
+    }
+
+    It 'advises only on changed behavior in a changed acceptance file and preserves classification' {
+        $root=Join-Path $TestDrive 'Сценарии с пробелами'; New-ChangeFixture $root -Retained
+        Enter-ChangeFixture $root {
+            $file=Join-Path $root 'tests/features/Existing.feature'
+            $first="Feature: UI`nScenario: Existing`n"+("Then existing result`n"*31)
+            Write-Utf8TextAtomic -Path $file -Value $first
+            & git -C $root -c core.safecrlf=false add -- tests/features/Existing.feature
+            $LASTEXITCODE | Should -Be 0
+            & git -C $root commit -qm 'Existing long scenario'
+            $LASTEXITCODE | Should -Be 0
+            function Get-DevBranchResultTransferBaseCommit { param($State) (Get-CurrentCommit) }
+            Write-Utf8TextAtomic -Path $file -Value ($first+"Scenario: Added`n"+("Then new result`n"*31))
+            $preview=Start-VerificationChange
+            @($preview.draftHints -match 'SUITE_SCENARIO_LONG').Count | Should -Be 1
+            $preview.draftHints -join ' ' | Should -Match 'feature=tests/features/Existing.feature'
+            $preview.draftHints -join ' ' | Should -Match 'Existing.feature:34 SUITE_SCENARIO_LONG'
+            function Update-DevBranchState { param($State,$Updates) }
+            function Write-VerificationClassificationRunUserReport { param($State,$Inventory) }
+            function Set-RunStage { param($Stage,$Detail) }
+            $output=@(Test-VerificationClassification 6>&1)
+            ($output -join ' ') | Should -Match 'Existing.feature:34 SUITE_SCENARIO_LONG'
+            $inventory=$output[-1]
+            $inventory.classificationComplete | Should -BeTrue
+            $inventory.classificationIssues.Count | Should -Be 0
+            $inventory.assignments[0].purpose='explicit'
+            @(Get-VerificationAuthoringAdvice -Catalog $inventory -ChangedPaths $preview.changedPaths -BaseTree $preview.baseTree).Count | Should -Be 0
         }
     }
 

@@ -2327,7 +2327,7 @@ try {
         # The check prints it only after its own successful report.
         $lifecycle=[IO.File]::ReadAllText((Join-Path $RepoRoot '.agents/skills/1c-workflow/scripts/lib/agent-1c.lifecycle.ps1'),[Text.Encoding]::UTF8)
         # The note follows the successful report directly and appears once.
-        $lifecycle | Should -Match 'Write-DevBranchVerificationRunUserReport -State \$verifiedState -PlatformPreparation \$platformPreparation\r?\n\s+Write-DevBranchMemoryUsageNote\r?\n'
+        $lifecycle | Should -Match 'Write-DevBranchVerificationRunUserReport -State \$verifiedState -PlatformPreparation \$platformPreparation -Verification \$verification\r?\n\s+Write-DevBranchMemoryUsageNote\r?\n'
         ([regex]::Matches($lifecycle,'(?m)^\s+Write-DevBranchMemoryUsageNote\s*$')).Count | Should -Be 1
     }
     It 'refuses a note longer than 600 characters and keeps its source for a shortened retry' {

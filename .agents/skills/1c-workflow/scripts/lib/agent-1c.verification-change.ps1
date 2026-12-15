@@ -224,12 +224,47 @@ function Get-VerificationChangeSystemInput {
     }
 }
 
+function Get-VerificationDraftSuiteHints {
+    param([object]$Catalog, [hashtable]$Hits, [string[]]$ChangedPaths, [string[]]$Unsettled)
+
+    $features = @{}
+    foreach ($entry in $Catalog.assignments) {
+        if ($entry.purpose -eq 'acceptance' -and $entry.path -cin $ChangedPaths) { $features[$entry.suiteId] = $entry.path }
+    }
+    $shown = 0
+    foreach ($suite in $Catalog.suites) {
+        $id = $suite.id
+        if ($suite.purpose -ne 'acceptance') { continue }
+        $required = @(
+            if ($suite.always) { 'always' }
+            if ($id -cin $Unsettled) { 'unsettled' }
+        )
+        if (-not ($required.Count -or $features[$id] -or $Hits[$id])) { continue }
+        if (++$shown -gt 5) { 'More suites omitted. See draft paths, unsettledSuiteIds and the suite catalog.'; break }
+        $obligation = $Catalog.obligations | Where-Object suiteId -EQ $id | Select-Object -First 1
+        $result = ([string]$obligation.expectedResult -replace '\s+', ' ').Trim()
+        if ($result.Length -gt 140) { $result = $result.Substring(0,137) + '...' }
+        $why = @(
+            if ($required.Count) { "required=$($required -join '+')" }
+            if ($features[$id]) { "feature=$($features[$id])" }
+            if ($Hits[$id]) {
+                $hit = $Hits[$id]
+                "$($hit.inputs.Count)/$(@($obligation.inputPaths | Sort-Object -Unique).Count) inputPaths"
+                "$($hit.count) path(s): $($hit.examples -join ', ')"
+            }
+        )
+        $reason = $why -join '; '
+        if ($reason.Length -gt 320) { $reason = $reason.Substring(0,317) + '...' }
+        "$id [$reason] $result ($($suite.source)#$($obligation.id))"
+    }
+}
+
 function New-VerificationChangeDraftPlan {
     # A starting point, not a decision: retained coverage whose obligation
     # inputPaths already cover a changed path is proposed with a DRAFT reason
     # the agent must replace; every other path is listed as uncovered.
-    param([string[]]$ChangedPaths, [AllowNull()][object]$Previous, [string[]]$MasterSidePaths = @(), [string[]]$ImportedPaths = @())
-    $catalog = Read-VerificationSuiteCatalog -ApplicationFeatureFiles @(Get-VanessaApplicationFeatureFiles -FeaturePath (Get-VanessaVerificationFeaturesPath))
+    param([object]$Catalog, [string[]]$ChangedPaths, [AllowNull()][object]$Previous, [string[]]$MasterSidePaths = @(), [string[]]$ImportedPaths = @())
+    $hits = @{}
     $yax = Read-YAxUnitSuiteCatalog -ModuleFiles @(Get-YAxUnitModuleFiles)
     $retained = @()
     $valid = [bool](Get-VerificationCatalogValue -Value $catalog -Name valid -Default $false)
@@ -251,11 +286,22 @@ function New-VerificationChangeDraftPlan {
     $bothSides = @($ChangedPaths | Where-Object { $_ -cin $MasterSidePaths })
     foreach ($path in $ChangedPaths) {
         $overlap = if ($path -cin $bothSides) { ' Master changed it too: check the merged result.' } else { '' }
-        $covering = @($retained | Where-Object { @($_.inputPaths | Where-Object { Test-VerificationRepoPathPattern -Path $path -Pattern $_ }).Count -gt 0 })
+        $covering = @(foreach ($item in $retained) {
+            $matching = @($item.inputPaths | Where-Object { Test-VerificationRepoPathPattern -Path $path -Pattern $_ })
+            if (-not $matching.Count) { continue }
+            if ($item.kind -eq 'suiteId') {
+                if (-not $hits[$item.owner]) { $hits[$item.owner] = @{ inputs = @{}; count = 0; examples = @() } }
+                $hit = $hits[$item.owner]
+                foreach ($pattern in $matching) { $hit.inputs[$pattern] = $true }
+                $hit.count++
+                if ($hit.count -le 2) { $hit.examples += "$path -> $($matching[0])" }
+            }
+            $item
+        })
         if ($covering.Count -eq 0) { $uncovered += $path; continue }
         foreach ($item in $covering) { $checks["$($item.kind):$($item.owner)"] = [ordered]@{ $item.kind = $item.owner } }
         $names = (@($covering | ForEach-Object { "$($_.kind -replace 'Id$','') '$($_.owner)'" }) -join ', ')
-        $paths += [ordered]@{ path = $path; checkIds = @($covering.id); reason = "DRAFT: retained $names covers this path.$overlap Keep it only if this change needs its observation in the base; otherwise declare it unaffected with your reason and choose the sufficient check." }
+        $paths += [ordered]@{ path = $path; checkIds = @($covering.id); reason = "DRAFT: retained $names covers this path.$overlap Keep required suites (always or unsettled). For optional suites justify running or excluding them and choose sufficient proof." }
     }
     # A suite whose area master and the branch both changed is proposed for
     # the agent's decision; master input alone proposes nothing.
@@ -283,7 +329,7 @@ function New-VerificationChangeDraftPlan {
     $draftPath = Join-Path (Get-VerificationSelectionStateRoot) 'change-plan.draft.json'
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $draftPath) | Out-Null
     Write-Utf8TextAtomic -Path $draftPath -Value (($draft | ConvertTo-Json -Depth 10) + "`n")
-    return [pscustomobject]@{ path = (Get-VerificationRepoRelativePath -Path $draftPath); uncoveredPaths = @($uncovered); masterOverlapPaths = @($bothSides); overlapSuiteIds = @($overlapSuites.Keys) }
+    return [pscustomobject]@{ hits = $hits; path = (Get-VerificationRepoRelativePath -Path $draftPath); uncoveredPaths = @($uncovered); masterOverlapPaths = @($bothSides); overlapSuiteIds = @($overlapSuites.Keys) }
 }
 
 function Start-VerificationChange {
@@ -308,12 +354,24 @@ function Start-VerificationChange {
             }
         } catch { $masterSide = @() }
         # The draft is a convenience: an unreadable catalog leaves the preview intact.
-        try { $draft = New-VerificationChangeDraftPlan -ChangedPaths $decide -Previous $previous -MasterSidePaths $masterSide -ImportedPaths @($system.importedPaths) }
-        catch { $draft = [pscustomobject]@{ path = ''; uncoveredPaths = $decide; issue = $_.Exception.Message } }
+        $catalog = $null
+        try {
+            $catalog = Read-VerificationSuiteCatalog -ApplicationFeatureFiles @(Get-VanessaApplicationFeatureFiles -FeaturePath (Get-VanessaVerificationFeaturesPath))
+            $draft = New-VerificationChangeDraftPlan -Catalog $catalog -ChangedPaths $decide -Previous $previous -MasterSidePaths $masterSide -ImportedPaths @($system.importedPaths)
+        } catch { $draft = [pscustomobject]@{ path = ''; uncoveredPaths = $decide; issue = $_.Exception.Message } }
+        $unsettled = @(try { Get-VerificationChangeUnsettledSuites -AcceptanceSuiteIds @(Get-VerificationChangeAcceptanceSuiteIds -Catalog $catalog) } catch { @() })
+        $hints = @()
+        if ($draft.path -and (Get-VerificationCatalogValue -Value $catalog -Name valid -Default $false)) {
+            try { $hints = @(Get-VerificationDraftSuiteHints -Catalog $catalog -Hits $draft.hits -ChangedPaths $decide -Unsettled $unsettled) }
+            catch { Write-Verbose "Draft hints unavailable: $($_.Exception.Message)" }
+            try { $hints += @(Get-VerificationAuthoringAdvice -Catalog $catalog -ChangedPaths $decide -BaseTree $base) }
+            catch { Write-Verbose "Authoring hints unavailable: $($_.Exception.Message)" }
+        }
         return [pscustomobject]@{
             model='change';status='planning';baseTree=$base;tree=$tree
             changedPaths=$decide
-            unsettledSuiteIds=@(try { Get-VerificationChangeUnsettledSuites -AcceptanceSuiteIds @(Get-VerificationChangeAcceptanceSuiteIds -Catalog (Read-VerificationSuiteCatalog -ApplicationFeatureFiles @(Get-VanessaApplicationFeatureFiles -FeaturePath (Get-VanessaVerificationFeaturesPath)))) } catch { @() })
+            unsettledSuiteIds=$unsettled
+            draftHints=$hints
             draftPlanPath=$draft.path
             draftUncoveredPaths=$draft.uncoveredPaths
             draftMasterOverlapPaths=@(Get-VerificationCatalogValue -Value $draft -Name masterOverlapPaths -Default @())
@@ -708,6 +766,7 @@ function Complete-VerificationChange {
     if ((Get-VerificationModel) -cne 'change') { throw 'VERIFICATION_CHANGE_MODEL: completion belongs to the change model.' }
     $state = Read-DevBranchState -Name $DevBranchName
     Assert-DevelopmentBranchWorktreeContext -State $state -Operation 'complete-verification-change'
+    Assert-ItlNoPendingCompilation $state
     $assessment = Get-VerificationChangeAssessment -State $state -Fingerprint (Get-VerificationFingerprint)
     if (-not $assessment.passed) { throw "VERIFICATION_CHANGE_PENDING: $(@($assessment.issues + $assessment.oneOffIssues) -join '; '). Satisfy the missing current check, then repeat complete-verification-change; do not restart successful checks." }
     $change = Read-VerificationChange

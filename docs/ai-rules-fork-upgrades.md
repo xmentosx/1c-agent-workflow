@@ -43,7 +43,47 @@ runs had median preparation times of 0.40 s before and 0.99 s after these checks
 This is local filesystem/Git evidence, not a remote fetch estimate. No always-on
 client instructions or tool schemas are added.
 
-## Current candidate: scoped memory, local r64
+## Current candidate — bounded assignments, local r67
+
+The correction `itl-main-4469d29f-r67` at
+`57a7a13adc55ca4bdbf198efbcb7e39d05078e7d` uses the same reviewed upstream
+`4469d29f430fe8cbf75079d2b64dbed0650e310a` and published r64 baseline
+as r66. Keep r65 and r66 intact. The catalog assesses benefit before optional
+delegation. Roles share progress, history and handoff rules. In a managed
+installation, preserve per-client overrides and use the optional ITL route.
+Independent review requirements and validator gates still apply.
+
+For future intakes recheck the catalog, profiles, role descriptions, metadata
+dispatch, economy mode and installed role restrictions. Preserving a model ID
+alone does not establish a fresh session or predictable subscription usage.
+The ITL lock remains pending publication qualification.
+
+On 2026-12-14, upstream main reached `0439a8a188a75dade55424a1271926dfeaa46314`.
+The 54 later commits affect 522 paths. Seven commits since the r66 review
+affect 25 paths, including a GPT-6.3 profile, resume guidance and extension
+updates. This correction retains the previously audited source. Account for
+those changes in the next upstream intake.
+
+Local qualification verified all 1,106 decisions, including 18 updated paths.
+The exact clean fork passed 19 Full stages and 192 Pester tests. Three external
+symlink cases were skipped on Windows and the optional standards corpus was
+unavailable. The twelve fresh installs and both twelve-client transitions
+from r64 and r66 used clean clones with no ignored content. Do not feed a
+development checkout directly to the installer after Full. Its local
+`md-to-docx/node_modules` can contaminate a fixture even when Git reports
+a clean tracked tree. Use the existing exact clone and source-cache routes.
+
+## Earlier candidate — 4469d29f intake, local r66
+
+The [r65 change](../openspec/changes/upgrade-ai-rules-r65/evidence/qualification.md)
+retains its original name. Its corrected local candidate `itl-main-4469d29f-r66`
+uses the same approved upstream and r64 baseline. The first immutable local
+r65 remains at `1d76d3b5007c27c6fea34535ec74bc70819a68fd`. The correction restores
+standalone symbol scope, repeat review and retries and makes the managed
+text-validation override explicit. The ITL lock remains pending publication
+qualification. See [pack selection and recovery](../.agents/skills/1c-workflow/references/workflow-update-recovery.md#optional-rules-packs).
+
+## Earlier candidate: scoped memory, local r64
 
 The r64 fork at 9bbba3b0b19f5758be113e978562fa26ca48bbd6 applies scoped recall before the first related edit, distinguishes expectations from verified knowledge and routes reusable decisions by lifetime and audience. The memory section replaces generic correction capture when scoped Cognee is qualified. The root grows by 157 UTF-8 bytes, the full-cycle load set by 261.
 
@@ -380,6 +420,12 @@ Fork `main` mirrors upstream. Installed projects consume immutable controlled re
 
 ## Intake and semantic ledger
 
+For binary assets schema 3 accepts `hashMode: "raw"` per path. All three SHA-256
+values then cover the exact Git blobs. Verify reads the binary stream and
+overlay-lock hashes the archived file. Omit the field for existing normalized
+text identities. Windows PowerShell 5.1 and PowerShell 7 replaced invalid UTF-8
+in the same PNG differently, so a text checksum cannot bind a binary payload.
+
 Before a new intake, resolve `git ls-remote upstream refs/heads/main`. A changed upstream SHA requires an incremental audit before rebuilding. Start the upgrade branch directly from the audited upstream commit; do not merge or rebase the old downstream release into it.
 
 `scripts/build-ai-rules-release.ps1` owns reconstruction. Its schema-3 ledger at `templates/ai-rules-overlay/sections.json` records each changed path's requirement id, disposition, reason, and exact upstream/baseline-release/result SHA-256. `take-upstream` requires equality with the new upstream, `carry-forward` equality with the declared baseline release, `resolved` the reviewed result, and `downstream-only` a new path. These text identities normalize CRLF to LF; they are not raw binary checksums. The r42 ledger covers 267 paths relative to published r41 and its upstream, retaining prior reasons and explicit reconciliations. Historical r41 had 480 decisions relative to its older baseline; the lower incremental count does not remove downstream files or policy. `root-contract.json` maps every current upstream `AGENTS.md` section to `upstream-root`. `targetComposition=append-upstream` preserves the exact upstream root and appends only the ITL ownership text in `templates/ai-rules-overlay/AGENTS.md`; `USER-RULES.md` remains a separate managed target. Do not restore the old full replacement root or obsolete required anchors.
@@ -427,6 +473,12 @@ Fresh Caveman transitions and the shared settings writer must also preserve the 
 For an interrupted legacy update whose parent snapshot did not capture the new policy receipt, post-copy stops before policy writes with `UI_TESTING_POLICY_LEGACY_SNAPSHOT`. Its continuation is `scripts/update-installed-workflow.ps1 -ProjectRoot <exact-root> -Recovery update` from a clean exact new workflow checkout. The new parent admits the added receipt paths to the same existing snapshot atomically before post-copy; the child must not extend it behind an old parent's in-memory copy. Retain the original target, snapshot and recovery chain. A newer recovery executor must skip Q23 when the recorded old package target does not own it. These source-owner compatibility boundaries remain authoritative. Final r41 paired evidence is linked above; strict OpenSpec document validation alone never qualifies an installed workflow.
 
 ## Qualification and delivery
+
+During intake use `scripts/test-ai-rules-compatibility.ps1 -KeepArtifacts` to
+compare [delegation inputs](adaptive-delegation.md) on the disposable installs.
+Retain the role and scenario differences and resolve mandatory
+role, permission and ordinary execution failures under the existing upgrade gates.
+Missing savings evidence only withdraws the affected automatic choices.
 
 Exact fork `9ec86f75343ba4eded66e2085f097ff4baab7d67` (tree `165a89a220820efa5d231c36c9d0d94a698b8b47`) passed Full 137/137 Pester and 18/18 stages, clean reusable qualification and its read-only reuse probe, plus schema-3 Verify/overlay-lock for 472 paths. Local r39 records this exact commit without moving earlier refs. The actual Git CRLF-to-LF regression failed before the repair and passed afterward; unchanged legacy aliases retire while semantic user edits, unowned notes, unknown hashes and invalid UTF-8 survive. Exact artifacts and the final-candidate acceptance boundary are in [alias EOL fork qualification](../openspec/changes/upgrade-ai-rules-upstream-20a083e5/evidence/fork-alias-eol-qualification.md).
 

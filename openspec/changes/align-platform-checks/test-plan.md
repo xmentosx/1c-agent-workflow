@@ -1,0 +1,8 @@
+# Test plan
+
+- Run the existing production command on the accepted vatest development copy. Record the status, DumpResult, profile, counts, flags and hashes. Execute the exact flag subsets read-only through the installed platform owner, with its operation lease and per-base guard. Never turn experimental diagnostics into a qualification.
+- Use isolated file bases derived from the small gate fixture. Apply each edit to two independent copies. On the first compare Checks and return to the applied state. On the second apply without validation for the experiment, run the real normalization hook and inspect the dump after RollbackCfg. Compare BSL bytes to the input, without relying on process exit alone.
+- Exercise pre-existing diagnostics with identical and changed owners, extra diagnostics, changed multiplicity and missing binding. Keep baseline rejection, legacy status and raw failure evidence separate.
+- Compare the original and new preparation paths on the same good native fixture. Verify command counts and verdicts, a real failed preparation, requalification after evidence drift, and no new optional requirement for older installations. Compare identical qualified and unqualified states separately.
+- Cover source, target, tool, artifact, result, modes, normalization, extension, release, on-load and concurrent drift using focused Pester fixtures. Include both short reporting and failed-call preservation. Verify the after-load proof is never used to enter apply.
+- Check normal development remains usable on vatest. Production rejection on the unchanged configuration stays visible. No deployment, user-project repair or release is part of this test.

@@ -316,8 +316,53 @@ Describe "YAxUnit selective installation" {
         Should -Invoke Invoke-Designer -Times 0 -Exactly
         Should -Invoke Invoke-GuardedCfeExtensionApply -Times 0 -Exactly
         Should -Invoke Invoke-ConfigLoadDesignerAttempt -Times 0 -Exactly
+        Should -Invoke Get-ToolingRuntimeExtensions -Exactly -Times 1 -ParameterFilter { ($Names -join ',') -ceq 'YAXUNIT,ПМ5Тесты' }
         Should -Invoke Stop-DevBranchRuntimeBeforeInfobaseMutation -Times 0 -Exactly
         Should -Invoke Set-VanessaMcpExtensionUnsafeMode -Times 0 -Exactly
+    }
+
+    It 'adds VAExtension to the same live target probe only when Vanessa requests it' {
+        $script:projectTestsReadinessKey = ''
+        Mock Test-YAxUnitSuitePresent { $true }
+        Mock Get-VanessaTargetProbeScope { 'same-target' }
+        Mock Get-ToolingRuntimeExtensions {
+            param($State,$Names)
+            @($script:engine,$script:testsRuntime,(New-ReadyToolingRuntime VAExtension va-hash))
+        }
+        $offer = @{}
+        Ensure-ProjectTestsReady -State $script:toolingState -VanessaTargetProbe $offer | Out-Null
+        Should -Invoke Get-ToolingRuntimeExtensions -Exactly -Times 1 -ParameterFilter {
+            ($Names -join ',') -ceq 'YAXUNIT,ПМ5Тесты,VAExtension'
+        }
+        $offer.observation.scope | Should -BeExactly 'same-target'
+        $offer.observation.runtime.contentHash | Should -BeExactly 'va-hash'
+        # A previous readiness key never vouches for another Vanessa invocation.
+        Ensure-ProjectTestsReady -State $script:toolingState -VanessaTargetProbe $offer | Out-Null
+        $offer.Count | Should -Be 0
+        Should -Invoke Get-ToolingRuntimeExtensions -Exactly -Times 1
+        $script:projectTestsReadinessKey = ''
+    }
+
+    It 'does not forward VAExtension after a test extension reload' {
+        Mock Get-VanessaTargetProbeScope { 'same-target' }
+        Mock Get-ConfigSourceFingerprint { [pscustomobject]@{fingerprint="edited"} }
+        Mock Get-ToolingRuntimeExtensions {
+            @($script:engine,$script:testsRuntime,(New-ReadyToolingRuntime VAExtension va-hash))
+        }
+        $offer = @{observation='older'}
+        Ensure-YAxUnitExtensions -State $script:toolingState -VanessaTargetProbe $offer | Out-Null
+        Should -Invoke Invoke-ConfigLoadDesignerAttempt -Exactly -Times 1
+        $offer.Count | Should -Be 0
+    }
+
+    It 'keeps a failed combined probe a failed prerequisite and never installs blindly' {
+        Mock Get-VanessaTargetProbeScope { 'same-target' }
+        Mock Get-ToolingRuntimeExtensions { throw 'ITL_TOOLING_PROBE_FAILED: incomplete VAExtension' }
+        $offer = @{observation='older'}
+        { Ensure-YAxUnitExtensions -State $script:toolingState -VanessaTargetProbe $offer } | Should -Throw '*ITL_TOOLING_PROBE_FAILED*'
+        $offer.Count | Should -Be 0
+        Should -Invoke Invoke-ConfigLoadDesignerAttempt -Exactly -Times 0
+        Should -Invoke Invoke-GuardedCfeExtensionApply -Exactly -Times 0
     }
 
     It "loads only the test extension when its sources changed" {
@@ -557,7 +602,9 @@ Describe "Vanessa readiness reconciliation" {
             vanessaMcpSafeModeProof=[pscustomobject]@{clientRuntimeHash='client-hash'; vaRuntimeHash='va-hash'}
         }
         Mock Ensure-DevBranchToolingGeneration { $script:state }
-        Mock Ensure-VanessaServiceInfoBase { [pscustomobject]@{kind='file';path='service';user='service-user';password=''} }
+        Mock Ensure-VanessaServiceInfoBase {
+            [pscustomobject]@{kind='file';path='service';user='service-user';password='';generation='manager';created=$false;restored=$false}
+        }
         Mock Read-DevBranchState { $script:state }
         Mock Install-VanessaMcpArtifacts { @([pscustomobject]@{key='clientMcp';sha256='client-pin'},[pscustomobject]@{key='vaExtension';sha256='va-pin'}) }
         Mock Test-Path { $true }
@@ -583,6 +630,66 @@ Describe "Vanessa readiness reconciliation" {
         Should -Invoke Ensure-VanessaServiceInfoBase -Times 1 -Exactly
         Should -Invoke Install-VanessaMcp -Times 0 -Exactly
         Should -Invoke Get-ToolingRuntimeExtensions -Times 2 -Exactly
+    }
+
+    It 'checks the service live and consumes an exact branch observation once' {
+        $script:state | Add-Member -NotePropertyMembers @{
+            enterpriseNormalizationStatus='passed'; toolingInfoBaseGeneration='target'
+            vanessaServiceInfoBaseGeneration='manager'; lastConfigDesignerFingerprint='loaded'
+        }
+        $offer = @{ observation=@{ scope=Get-VanessaTargetProbeScope $script:state; runtime=$script:probeTarget } }
+        $manager = $null
+        Ensure-VanessaMcpInstalled -State $script:state -PreparedServiceInfoBase ([ref]$manager) -VanessaTargetProbe $offer | Out-Null
+        $manager.path | Should -Be service
+        $offer.Count | Should -Be 0
+        Should -Invoke Ensure-VanessaServiceInfoBase -Exactly -Times 1
+        Should -Invoke Get-ToolingRuntimeExtensions -Exactly -Times 1 -ParameterFilter { $Names[0] -eq 'client_mcp' }
+        Should -Invoke Get-ToolingRuntimeExtensions -Exactly -Times 0 -ParameterFilter { $Names[0] -eq 'VAExtension' }
+        Should -Invoke Install-VanessaMcp -Exactly -Times 0
+        Ensure-VanessaMcpInstalled -State $script:state -VanessaTargetProbe $offer | Out-Null
+        Should -Invoke Get-ToolingRuntimeExtensions -Exactly -Times 1 -ParameterFilter { $Names[0] -eq 'VAExtension' }
+    }
+
+    It 'reads the branch again if <Field> changes between readiness checks' -ForEach @(
+        @{Field='toolingInfoBaseGeneration'}, @{Field='vanessaServiceInfoBaseGeneration'},
+        @{Field='lastConfigDesignerFingerprint'}, @{Field='lastExtensionDesignerFingerprint'},
+        @{Field='devBranchInfoBasePath'}, @{Field='toolingMutationId'}, @{Field='enterpriseNormalizationStatus'}
+    ) {
+        $script:state | Add-Member -NotePropertyMembers @{
+            enterpriseNormalizationStatus='passed'; toolingInfoBaseGeneration='target'
+            vanessaServiceInfoBaseGeneration='manager'; lastConfigDesignerFingerprint='loaded'
+        }
+        $offer = @{ observation=@{ scope=Get-VanessaTargetProbeScope $script:state; runtime=$script:probeTarget } }
+        $offer.observation.scope | Should -Not -BeNullOrEmpty
+        $script:state | Add-Member -NotePropertyName $Field -NotePropertyValue 'different' -Force
+        Ensure-VanessaMcpInstalled -State $script:state -VanessaTargetProbe $offer | Out-Null
+        Should -Invoke Get-ToolingRuntimeExtensions -Exactly -Times 2
+        Should -Invoke Install-VanessaMcp -Exactly -Times 0
+    }
+
+    It 'discards the paired result when service readiness replaces or changes its base' {
+        Mock Get-VanessaTargetProbeScope { 'same-target' }
+        Mock Ensure-VanessaServiceInfoBase {
+            [pscustomobject]@{kind='file';path='service';user='service-user';password='';generation='new';created=$true;restored=$true}
+        }
+        $offer = @{observation=@{scope='same-target';runtime=$script:probeTarget}}
+        Ensure-VanessaMcpInstalled -State $script:state -VanessaTargetProbe $offer | Out-Null
+        Should -Invoke Get-ToolingRuntimeExtensions -Exactly -Times 2
+        Should -Invoke Install-VanessaMcp -Exactly -Times 0
+    }
+
+    It 'still checks active state, safe mode, server metadata and hash in the combined report' {
+        Mock Get-VanessaTargetProbeScope { 'same-target' }
+        $script:state | Add-Member -NotePropertyName vanessaServiceInfoBaseGeneration -NotePropertyValue 'manager'
+        foreach ($field in @('active','safeMode','serverCodeObject','contentHash')) {
+            $runtime = New-ReadyToolingRuntime VAExtension va-hash
+            $runtime.$field = $(if ($field -eq 'contentHash') { 'different' } else { -not $runtime.$field })
+            $offer = @{ observation=@{scope='same-target';runtime=$runtime} }
+            Ensure-VanessaMcpInstalled -State $script:state -VanessaTargetProbe $offer | Out-Null
+        }
+        Should -Invoke Install-VanessaMcp -Exactly -Times 4
+        Should -Invoke Get-ToolingRuntimeExtensions -Exactly -Times 4 -ParameterFilter { $Names[0] -eq 'client_mcp' }
+        Should -Invoke Get-ToolingRuntimeExtensions -Exactly -Times 0 -ParameterFilter { $Names[0] -eq 'VAExtension' }
     }
 
     It "restores a missing target despite matching saved proof and CFE files" {
@@ -1484,6 +1591,11 @@ Describe 'Project tests readiness owner' {
             { Run-DevBranchTests } | Should -Throw '*stop-after-application-readiness*'
         } finally { $script:ActiveAuxiliaryVanessaContext = $previousAuxiliary }
         Should -Invoke Ensure-ProjectTestsReady -Times $Calls -Exactly
+        if ($Calls) {
+            Should -Invoke Ensure-ProjectTestsReady -Times 1 -Exactly -ParameterFilter {
+                ($null -ne $VanessaTargetProbe) -eq (-not $script:diagnosticScope)
+            }
+        }
         if ($Calls) { $script:runOrder | Should -Be @("tests:$Diagnostic", 'application') }
         else { $script:runOrder | Should -Be @('application') }
     }

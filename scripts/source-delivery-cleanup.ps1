@@ -523,11 +523,197 @@ function Remove-SourceDeliveryCompletedFixtureCopies {
     } $script:Root $FreshProjectsRoot $PreservePaths $SupersededCopies
 }
 
+function Get-SourceDeliveryTaskTrees {
+    # Read data only. Never load code or environment files from a sibling checkout.
+    param([string]$Worktree, [datetime]$Cutoff, [string[]]$PreservePaths)
+
+    $homePath = Join-Path $Worktree 'build/agent-artifacts'
+    $store = Join-Path $Worktree '.agent-1c/diagnostic-artifacts'
+    if (-not [IO.Directory]::Exists($homePath) -or -not [IO.Directory]::Exists($store)) { return }
+    [void](Assert-DeliveryContainedPath -CommonGit $Worktree -Path $homePath)
+    [void](Assert-DeliveryContainedPath -CommonGit $Worktree -Path $store)
+    $tasks = @(Get-ChildItem -LiteralPath $homePath -Directory -Force -ErrorAction Stop |
+        Where-Object { -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) })
+    # Most checkouts have no declared stands. Avoid opening the full manifest store.
+    $receipts = @(foreach ($task in $tasks) {
+        $path = Join-Path $task.FullName 'completion.json'
+        if (-not [IO.File]::Exists($path)) { continue }
+        $file = Get-Item -LiteralPath $path -Force -ErrorAction Stop
+        if ($file.Length -gt 1048576 -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "Unsafe completion: $path" }
+        $receipt = [IO.File]::ReadAllText($path, [Text.Encoding]::UTF8) | ConvertFrom-Json -ErrorAction Stop
+        [pscustomobject]@{ task=$task; file=$file; receipt=$receipt }
+    })
+    if (-not ($receipts | Where-Object { $_.receipt.PSObject.Properties['rebuildableDirectories'] -and $_.file.LastWriteTimeUtc -le $Cutoff } |
+        Select-Object -First 1)) { return }
+    $protected = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $enrolled = @{}
+    foreach ($path in $PreservePaths) { [void]$protected.Add([IO.Path]::GetFullPath($path).TrimEnd('\','/')) }
+    foreach ($file in Get-ChildItem -LiteralPath $store -Filter '*.json' -File -Force -ErrorAction Stop) {
+        if ($file.BaseName -notmatch '^[0-9a-f]{32}$') { continue }
+        if ($file.Length -gt 262144 -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "Unsafe artifact manifest: $file" }
+        $manifest = [IO.File]::ReadAllText($file.FullName, [Text.Encoding]::UTF8) | ConvertFrom-Json -ErrorAction Stop
+        if ($manifest.schemaVersion -ne 1 -or $manifest.projectRoot -ine $Worktree) { throw "Unverified artifact owner: $file" }
+        foreach ($record in @($manifest.retained) + @($manifest.files)) {
+            # Individual file receipts retain their own SHA and retry semantics.
+            [void]$protected.Add([IO.Path]::GetFullPath((Join-Path $Worktree $record.path)))
+        }
+        if ($manifest.kind -ne 'agent-task-temp' -or $manifest.producer -ne 'agent-task' -or $manifest.status -ne 'completed' -or
+            $manifest.cleanupConfirmed -isnot [bool] -or -not $manifest.cleanupConfirmed) { continue }
+        $key = [IO.Path]::GetFullPath((Join-Path $Worktree $manifest.completionPath))
+        if ($key -ine (Join-Path $Worktree "$($manifest.taskRoot)/completion.json") -or
+            $manifest.completionSha256 -notmatch '^[a-f0-9]{64}$') { continue }
+        if ($enrolled.ContainsKey($key) -and $enrolled[$key] -ine $manifest.completionSha256) { throw "Conflicting completion: $key" }
+        $enrolled[$key] = $manifest.completionSha256
+    }
+
+    # A different task can retain an input here even before its own enrollment.
+    $candidates = [Collections.Generic.List[object]]::new()
+    foreach ($item in $receipts) {
+        $task = $item.task
+        $file = $item.file
+        $path = $file.FullName
+        $receipt = $item.receipt
+        foreach ($relative in @($receipt.retainedPaths)) {
+            [void]$protected.Add([IO.Path]::GetFullPath((Join-Path $Worktree $relative)))
+        }
+        if (-not $receipt.PSObject.Properties['rebuildableDirectories'] -or $receipt.rebuildableDirectories -isnot [array] -or
+            $file.LastWriteTimeUtc -gt $Cutoff -or
+            $receipt.producer -cne 'agent-task' -or $receipt.kind -cne 'agent-task-temp' -or
+            $receipt.status -notin @('passed','completed','succeeded') -or
+            $receipt.cleanupConfirmed -isnot [bool] -or -not $receipt.cleanupConfirmed -or
+            $receipt.taskRoot.Replace('\','/') -ine "build/agent-artifacts/$($task.Name)" -or
+            -not $enrolled.ContainsKey($path) -or (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ine $enrolled[$path]) { continue }
+        foreach ($name in @($receipt.rebuildableDirectories | Select-Object -Unique)) {
+            # One literal child under tmp. No path expressions or Windows aliases.
+            if ($name -isnot [string] -or $name -notmatch '^stand-[a-z0-9][a-z0-9_-]{0,62}$') { continue }
+            $tree = Join-Path $task.FullName "tmp/$name"
+            if (-not [IO.Directory]::Exists($tree)) { continue }
+            $candidates.Add([pscustomobject]@{ path=$tree; hash=$enrolled[$path]; completed=$file.LastWriteTimeUtc })
+        }
+    }
+    foreach ($tree in $candidates) {
+        $keep = $false
+        foreach ($path in $protected) {
+            if ($path -ieq $tree.path -or $path.StartsWith($tree.path + '\', [StringComparison]::OrdinalIgnoreCase) -or
+                $tree.path.StartsWith($path + '\', [StringComparison]::OrdinalIgnoreCase)) { $keep = $true; break }
+        }
+        if (-not $keep) { $tree }
+    }
+}
+
+function Get-SourceDeliveryStandInventory {
+    param([string]$Path, [datetime]$Completed, [datetime]$Deadline)
+    $pending = [Collections.Generic.Stack[IO.DirectoryInfo]]::new()
+    $directories = [Collections.Generic.Stack[IO.DirectoryInfo]]::new()
+    $files = @{}
+    $bytes = 0L
+    $pending.Push([IO.DirectoryInfo]::new($Path))
+    while ($pending.Count) {
+        $directory = $pending.Pop()
+        $directories.Push($directory)
+        if ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint -or $directory.LastWriteTimeUtc -gt $Completed) {
+            throw "Stand changed after completion: $Path"
+        }
+        # Close the directory search handle before rejecting a protected entry.
+        # Windows PowerShell can retain a lazy enumerator after a throw.
+        foreach ($entry in $directory.GetFileSystemInfos()) {
+            if ([datetime]::UtcNow -ge $Deadline) { throw 'Stand cleanup budget exhausted; retry on the next sweep.' }
+            if ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint -or $entry.LastWriteTimeUtc -gt $Completed -or
+                $entry.Name -in @('.git','recovery','evidence','handoffs','source-snapshots','completion.json') -or
+                $entry.Extension -in @('.dt','.etl','.bak','.bundle')) { throw "Protected or changed stand entry: $($entry.FullName)" }
+            if ($entry -is [IO.DirectoryInfo]) { $pending.Push($entry); continue }
+            if ($entry.IsReadOnly) { throw "Read-only stand file: $($entry.FullName)" }
+            $files.Add($entry.FullName, $entry)
+            $bytes += $entry.Length
+        }
+    }
+    return [pscustomobject]@{ directories=$directories; files=$files; bytes=$bytes }
+}
+
+function Remove-SourceDeliveryTaskTrees {
+    param([string]$RepositoryRoot, [string[]]$PreservePaths = @(), [switch]$DryRun)
+    $report = [ordered]@{ eligible=0; eligibleBytes=0L; removedDirectories=0; freedBytes=0L; deferred=0; warnings=@() }
+    $settings = Get-DeliveryRetentionSettings -Prefix 'ITL_SOURCE_STAND_' -Defaults @(, @('RETENTION_DAYS', 7)) -Label 'temporary source stand'
+    if (-not $settings.RETENTION_DAYS) { return [pscustomobject]$report }
+    $cutoff = [datetime]::UtcNow.AddDays(-$settings.RETENTION_DAYS)
+    $deadline = [datetime]::UtcNow.AddSeconds(30)
+    $common = Get-RepositoryCommonGitDirectory -RepositoryRoot $RepositoryRoot
+    foreach ($root in Get-RepositoryWorktreeRoots -RepositoryRoot $RepositoryRoot) {
+        if ([datetime]::UtcNow -ge $deadline) { $report.deferred++; break }
+        try {
+            $trees = @(Get-SourceDeliveryTaskTrees -Worktree $root -Cutoff $cutoff -PreservePaths $PreservePaths)
+            if (-not $trees.Count) { continue }
+            if ((Get-RepositoryCommonGitDirectory -RepositoryRoot $root) -ine $common) { throw "Worktree changed: $root" }
+        } catch {
+            $report.deferred++
+            if ($report.warnings.Count -lt 5) { $report.warnings += $_.Exception.Message }
+            continue
+        }
+        foreach ($tree in $trees) {
+            try {
+                if ([datetime]::UtcNow -ge $deadline) { $report.deferred++; break }
+                $path = Assert-DeliveryContainedPath -CommonGit $root -Path $tree.path
+                $relative = $path.Substring($root.Length + 1).Replace('\','/')
+                if (@(Get-RepositoryGitPathList -RepositoryRoot $root -Arguments @('--literal-pathspecs','ls-files','-z','--',$relative)).Count -or
+                    (Invoke-RepositoryGit -RepositoryRoot $root -Arguments @('check-ignore','-q','--',$relative) -AllowFailure).exitCode -ne 0 -or
+                    (Test-SourceDeliveryPathInUse -Path $path)) { $report.deferred++; continue }
+                $inventory = Get-SourceDeliveryStandInventory -Path $path -Completed $tree.completed -Deadline $deadline
+                $report.eligible++
+                $report.eligibleBytes += $inventory.bytes
+                if ($DryRun) { continue }
+                [void](Assert-DeliveryContainedPath -CommonGit $root -Path $path)
+                # Admit every reader/writer before removing any member. A busy
+                # file keeps the complete fixture for a later publication.
+                $handles = [Collections.Generic.List[IO.FileStream]]::new()
+                try {
+                    foreach ($file in $inventory.files.Values) {
+                        if ([datetime]::UtcNow -ge $deadline) { throw 'Stand cleanup deferred at its time budget.' }
+                        $handles.Add([IO.File]::Open($file.FullName, 'Open', 'Read', 'Delete'))
+                    }
+                    $fresh = Get-SourceDeliveryStandInventory -Path $path -Completed $tree.completed -Deadline $deadline
+                    if ($fresh.files.Count -ne $inventory.files.Count) { throw "Stand inventory changed: $path" }
+                    foreach ($file in $fresh.files.Values) {
+                        $old = $inventory.files[$file.FullName]
+                        if (-not $old -or $file.Length -ne $old.Length -or $file.LastWriteTimeUtc -ne $old.LastWriteTimeUtc) {
+                            throw "Stand file changed: $($file.FullName)"
+                        }
+                    }
+                    $current = @(Get-SourceDeliveryTaskTrees -Worktree $root -Cutoff $cutoff -PreservePaths $PreservePaths |
+                        Where-Object { $_.path -ieq $path -and $_.hash -eq $tree.hash })
+                    if ($current.Count -ne 1 -or (Test-SourceDeliveryPathInUse -Path $path) -or [datetime]::UtcNow -ge $deadline) {
+                        $report.deferred++
+                        continue
+                    }
+                    [void](Assert-DeliveryContainedPath -CommonGit $root -Path $path)
+                    foreach ($file in $fresh.files.Values) {
+                        $length = $file.Length
+                        $file.Delete()
+                        $report.freedBytes += $length
+                    }
+                } finally { foreach ($handle in $handles) { $handle.Dispose() } }
+                # Remove empty directories only. A concurrent new file is never adopted.
+                foreach ($dir in $fresh.directories) { $dir.Delete($false) }
+                $report.removedDirectories++
+            } catch {
+                $report.deferred++
+                if ($report.warnings.Count -lt 5) { $report.warnings += $_.Exception.Message }
+            }
+        }
+    }
+    return [pscustomobject]$report
+}
+
 function Invoke-SourceDeliveryPostSuccessCleanup {
     param([string]$FreshProjectsRoot = 'C:\itlj', [string]$E2EProjectRoot = '', [string[]]$PreservePaths = @(), [string[]]$SupersededCopies = @(), [ValidateSet('manual', 'pre-operation', 'post-operation')][string]$Phase = 'post-operation')
 
     $report = [ordered]@{ status = 'completed'; warnings = @() }
     $minimumAgeHours = if ($Phase -eq 'manual') { 0 } else { 168 }
+    if ($Phase -ne 'pre-operation') {
+        try {
+            $report.taskStands = Remove-SourceDeliveryTaskTrees -RepositoryRoot $script:Root -PreservePaths $PreservePaths
+            $report.warnings += @($report.taskStands.warnings)
+        } catch { $report.warnings += "taskStands: $($_.Exception.Message)" }
+    }
     foreach ($step in @(
         [pscustomobject]@{ name = 'sourceCandidates'; action = { Remove-SourceDeliveryStaleCandidateWorktrees -PreservePaths $PreservePaths } },
         [pscustomobject]@{ name = 'operationWorktrees'; action = { Remove-SourceDeliveryStaleOperationWorktrees -MinimumAgeHours $minimumAgeHours } },

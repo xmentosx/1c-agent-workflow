@@ -52,10 +52,20 @@ function Build-ItlWindowHelper {
             throw "ITL_WINDOW_HELPER_UNAVAILABLE: helper build failed (exit $($capture.exitCode)): $detail"
         }
         Write-Utf8Text -Path "$exe.sha256" -Value (Get-ItlFileSha256 -Path $exe)
-        try {
-            [IO.Directory]::Move($temp, $Target)
-        } catch {
-            if (-not (Test-Path -LiteralPath (Join-Path $Target 'itl-window-helper.exe') -PathType Leaf)) { throw }
+        # Windows can briefly deny the directory rename after the compiler
+        # closes the new executable. Retry the same completed build only.
+        for ($moveAttempt = 0; ; $moveAttempt++) {
+            try {
+                [IO.Directory]::Move($temp, $Target)
+                break
+            } catch {
+                # A concurrent builder may have won. The caller still verifies
+                # the executable against its hash before returning it.
+                if (Test-Path -LiteralPath (Join-Path $Target 'itl-window-helper.exe') -PathType Leaf) { break }
+                $cause = $_.Exception.GetBaseException()
+                if ($moveAttempt -ge 3 -or ($cause.HResult -band 0xffff) -notin @(5, 32, 33)) { throw }
+                Start-Sleep -Milliseconds (50 * (1 -shl $moveAttempt))
+            }
         }
     } finally {
         if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue }

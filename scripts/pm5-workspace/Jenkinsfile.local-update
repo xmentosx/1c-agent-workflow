@@ -1,0 +1,82 @@
+pipeline {
+    agent { label 'testserv02_s1' }
+    options { skipDefaultCheckout(); disableConcurrentBuilds(); timeout(time: 15, unit: 'MINUTES') }
+    parameters {
+        string(name: 'VERIFIED_BUILD', defaultValue: '', description: 'Successful build number from PM5 Pilot / verify-merge-request')
+        string(name: 'ACCEPTED_DEPLOYMENT', defaultValue: '', description: 'Successful build number from PM5 Pilot / deploy-verified-pm5-pilot for the same candidate')
+    }
+    stages {
+        stage('Publish the verified PM5 pilot configuration and data handlers') {
+            steps {
+                powershell '''
+                    $ErrorActionPreference = 'Stop'
+                    [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+                    $OutputEncoding = [Text.UTF8Encoding]::new($false)
+                    $jobs = 'http://testserv02.itland.local:8080/job/PM5%20Pilot/job/'
+                    $verifiedBuild = ([string]$env:VERIFIED_BUILD).Trim()
+                    $acceptedBuild = ([string]$env:ACCEPTED_DEPLOYMENT).Trim()
+                    if ($verifiedBuild -cnotmatch '^[1-9][0-9]{0,8}$' -or $acceptedBuild -cnotmatch '^[1-9][0-9]{0,8}$') {
+                        throw 'Enter the two completed Jenkins build numbers.'
+                    }
+                    $verifyJob = $jobs + "verify-merge-request/$verifiedBuild/"
+                    $deployJob = $jobs + "deploy-verified-pm5-pilot/$acceptedBuild/"
+                    foreach ($run in $verifyJob,$deployJob) {
+                        $status = Invoke-RestMethod -Uri ($run + 'api/json?tree=result,building') -TimeoutSec 30 -MaximumRedirection 0
+                        if ($status.building -or $status.result -cne 'SUCCESS') { throw "Build has not succeeded: $run" }
+                    }
+                    $candidate = Invoke-RestMethod -Uri ($verifyJob + "artifact/pm5-pilot-candidate-$verifiedBuild.json") -TimeoutSec 30 -MaximumRedirection 0
+                    $accepted = Invoke-RestMethod -Uri ($deployJob + "artifact/pilot-server-deployment-$acceptedBuild.json") -TimeoutSec 30 -MaximumRedirection 0
+                    if ($candidate.status -cne 'passed' -or $candidate.reportBuild -ne [int]$verifiedBuild -or
+                        $accepted.status -cne 'passed' -or $accepted.build -ne $acceptedBuild -or
+                        $candidate.commit -cnotmatch '^[a-f0-9]{40}$' -or $candidate.sourceTree -cnotmatch '^[a-f0-9]{40}$' -or
+                        $candidate.cfSha256 -cnotmatch '^[a-f0-9]{64}$' -or $candidate.cfBytes -le 0 -or
+                        $candidate.platform -cnotmatch '^8[.][0-9]+[.][0-9]+[.][0-9]+$' -or
+                        $accepted.appliedVersion -cnotmatch '^[0-9]+[.][0-9]+[.][0-9]+[.][0-9]+$' -or
+                        ([string]$candidate.cfBuild) -cnotmatch '^[1-9][0-9]{0,8}$' -or
+                        $candidate.node -cne $env:NODE_NAME -or $accepted.node -cne $env:NODE_NAME -or
+                        -not $accepted.xunit.accepted -or -not $accepted.nativeReleased -or
+                        $accepted.deployment.main -cne 'passed' -or $accepted.deployment.deferred -cne 'passed' -or
+                        $candidate.commit -cne $accepted.sourceCommit -or $candidate.sourceTree -cne $accepted.sourceTree -or
+                        $candidate.cfSha256 -cne $accepted.cfSha256 -or $candidate.platform -cne $accepted.platform -or
+                        $candidate.workflowCommit -cne $accepted.workflowCommit) {
+                        throw 'The verified candidate and the accepted deployment differ.'
+                    }
+                    $cf = 'C:/workspace/testserv02_s1/workspace/PM5 Pilot/verify-merge-request/pilot-' + $candidate.cfBuild + '/1c/pm5corp.cf'
+                    if (-not (Test-Path -LiteralPath $cf -PathType Leaf)) { throw 'The verified CF is missing from the verifier workspace. Rebuild and requalify the candidate.' }
+                    $handlers = Join-Path $env:LOCALAPPDATA 'ITL-PM5-Pilot-recovery-20261209/server-handlers-1/test-source/tests/update_testbase'
+                    if ($accepted.xunit.testSourceCommit -cne 'f82bd5826cd969bfa983b60da2d5289663f4b228') { throw 'Unexpected data handler revision.' }
+                    $handlerHashes = [ordered]@{
+                        'update-main.epf' = 'a2ee3f8852e5fd8cde73343d2b56377120c82ca72dc178131587b5a65bc92ab0'
+                        'update-deferred.epf' = '2e84b6401945e7a18cb187abb4b48b345836da97a66c8f80fb728658faa361ec'
+                    }
+                    $available = Get-ChildItem -LiteralPath $handlers -Filter '*.epf' -File | Get-FileHash
+                    $inputs = [ordered]@{ 'configuration.cf' = $cf }
+                    foreach ($name in $handlerHashes.Keys) {
+                        $matching = @($available | Where-Object { $_.Hash -ieq $handlerHashes[$name] })
+                        if ($matching.Count -ne 1) { throw "Could not identify the verified handler $name." }
+                        $inputs[$name] = $matching[0].Path
+                    }
+                    $output = Join-Path $env:WORKSPACE "local-update-$env:BUILD_NUMBER"
+                    [void][IO.Directory]::CreateDirectory($output)
+                    $files = foreach ($name in $inputs.Keys) {
+                        $target = Join-Path $output $name
+                        [IO.File]::Copy($inputs[$name], $target, $false)
+                        $hash = (Get-FileHash -LiteralPath $target).Hash.ToLowerInvariant()
+                        if ($handlerHashes.Contains($name) -and $hash -cne $handlerHashes[$name]) { throw "Handler bytes changed during publication: $name." }
+                        [ordered]@{ name=$name; sha256=$hash; bytes=(Get-Item -LiteralPath $target).Length }
+                    }
+                    if ($files[0].sha256 -cne $candidate.cfSha256 -or $files[0].bytes -ne $candidate.cfBytes) { throw 'The published CF differs from the accepted candidate.' }
+                    $manifest = [ordered]@{
+                        schemaVersion=1; kind='1c-file-base-update'; build=[int]$env:BUILD_NUMBER
+                        product=('PM5 ' + (-join [char[]]@(1050,1054,1056,1055))); version=$accepted.appliedVersion; platform=$accepted.platform
+                        uuid='1d58d968-3f7f-48e6-b39a-9013b7c0eac1'; sourceCommit=$accepted.sourceCommit
+                        verificationBuild=[int]$verifiedBuild; deploymentBuild=[int]$acceptedBuild; sourceTree=$candidate.sourceTree
+                        files=$files
+                    }
+                    [IO.File]::WriteAllText((Join-Path $output 'update.json'), ($manifest | ConvertTo-Json -Depth 5), [Text.UTF8Encoding]::new($false))
+                '''
+                archiveArtifacts artifacts: ('local-update-' + env.BUILD_NUMBER + '/*'), fingerprint: true, onlyIfSuccessful: true
+            }
+        }
+    }
+}

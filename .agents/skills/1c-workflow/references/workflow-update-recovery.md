@@ -7,6 +7,16 @@ receipt, reset the project, run an old installer over new client membership, or
 delete the only before snapshot. No infobase load or test run is part of these
 file/settings recovery operations.
 
+## Optional rules packs
+
+For an explicit selection run `update-workflow -AiRulesPacks zup-hr,data-exchange,1c-compatible`
+with only the desired ids, or `-AiRulesPacks none` to turn them off. The source launcher
+accepts the same option. Omission preserves project selection. ITL records the target
+in the existing snapshot, plans files with the pinned installer and saves the
+confirmed set in `aiRules.packs`. A busy root catches up on the next ordinary update.
+Finish pending work without a new selection first. Preserve conflicting user files,
+resolve the exact named contribution, then repeat the command. Do not edit the manifest.
+
 ## Long development-branch rollout
 
 The parent helper publishes its PID-owned heartbeat throughout development-branch
@@ -137,6 +147,15 @@ guard strict and supplies this continuation:
    It checks the unchanged report, receipt, source, HEAD, backups and every
    current owned path. A new edit refuses acknowledgement. It persists reviewed
    hashes and their audit; project files, HEAD and business staging do not change.
+   If a rules update stopped before replacing its manifest, the next post-copy
+   attempt can return a reviewed installer output to its saved pre-install
+   bytes before normal placement. This requires an unchanged old manifest,
+   an intact previously owned file and a byte match with an isolated render
+   of the admitted pin. This extra render runs only for interrupted placements.
+   User files, uncertain output and older receipts without explicit decisions
+   grant no such permission. If the file changes or recovery itself stops,
+   preserve the snapshot, request a fresh status report and review the new
+   difference. Never mark a user edit as installer output to resume.
 4. Repeat the update through a compatible source helper. The recorded exact
    candidate checkout must still exist, clean and unchanged. A newer clean source
    can supply the executing helper through `scripts/update-installed-workflow.ps1`;

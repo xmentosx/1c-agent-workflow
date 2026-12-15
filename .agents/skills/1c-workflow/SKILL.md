@@ -1,13 +1,11 @@
 ---
 name: 1c-workflow
-description: Route non-routine work in installed ITL 1C projects for initialization, MCP, unclear development modes, recovery, unusual topology, and detailed explanations. For routine status, branch creation, checks, refresh, export, or switching use 1c-workflow-fast or an explicit generated itl-* skill. Never use for development, review, tests, or docs of the 1c-agent-workflow source repository.
+description: Route non-routine work in installed ITL 1C projects for initialization, MCP, repository review comments, unclear development modes, recovery, unusual topology, and detailed explanations. For routine status, branch creation, checks, refresh, export, or switching use 1c-workflow-fast or an explicit generated itl-* skill. Never use for development, review, tests, or docs of the 1c-agent-workflow source repository.
 ---
 
-# 1C Workflow
+# Detailed ITL workflow router
 
-Detailed ITL workflow router for non-routine work. Explicit generated `itl-*` skills run alone; natural-language routines use only `1c-workflow-fast`.
-
-## Routing
+Explicit generated `itl-*` skills run alone. Natural-language routines use only `1c-workflow-fast`.
 
 For a suspected workflow defect or rule conflict, use `references/workflow-incidents.md` to recover or propose a scoped exception and resume the original task.
 
@@ -16,7 +14,7 @@ Use `scripts/agent-1c.ps1` when PowerShell is available. Open only the matching 
 - `references/init-setup.md`: init, checks, web publication/Vanessa setup, `update-workflow`, `update-ai-rules`.
 - `references/mcp.md`: ROCTUP data MCP, vibecoding1c MCP, branch Vanessa UI MCP, External MCP, legacy Data MCP.
 - `references/branch-lifecycle.md`: branches, worktrees, extension helpers, context activation, refresh, list/switch, advanced close.
-- `references/verification-result.md`: `/itl-check`, Vanessa Automation, event-log baseline, result export, `verificationPolicy`.
+- `references/verification-result.md`: `/itl-check`, Vanessa Automation, event-log baseline, result export, review comments, `verificationPolicy`.
 - `references/yaxunit-tests.md`: author algorithmic unit tests, boundary partitions, and dangerous invariants with YAxUnit.
 - `references/dev-branch-development.md`: unclear development mode, the complete branch-development menu, or pending extension setup inside an existing `itldev/*` branch.
 - `references/dev-branch-quick-fix.md`: an already classified direct quick-fix inside `itldev/*`.

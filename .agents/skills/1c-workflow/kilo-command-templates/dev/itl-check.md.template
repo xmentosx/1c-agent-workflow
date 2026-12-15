@@ -5,7 +5,12 @@ agent: code
 
 Use this command only from an active `itldev/*` development branch worktree.
 
-Run the helper directly from the current project directory:
+Run the helper directly from the current project directory. Append `-Fast`
+for an explicit Fast request or an agent-selected intermediate BSL milestone
+on the isolated file branch when runtime feedback decides the next edit.
+An unqualified user request and the mandatory final check always use the
+ordinary command below. See `references/verification-result.md` for scope
+and recovery. Fast may apply invalid BSL and cannot complete the task.
 
 <!-- ITL_LONG_RUN -->
 

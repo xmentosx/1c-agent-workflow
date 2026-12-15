@@ -413,6 +413,16 @@
                 $cachedBefore = @(Get-GitPathList -Arguments @("diff", "--cached", "--name-only", "-z", "--"))
                 $dirty = Get-ConfigSourceFingerprint -ExportPath "src/cf"
                 $cachedAfter = @(Get-GitPathList -Arguments @("diff", "--cached", "--name-only", "-z", "--"))
+                [IO.File]::WriteAllText("$tempRoot/.gitignore", '*.ignored')
+                [IO.File]::WriteAllText("$export/Новый модуль.bsl", 'new')
+                $untracked = Get-ConfigSourceFingerprint -ExportPath 'src/cf'
+                [IO.File]::WriteAllText("$export/Вложение.ignored", 'ignored')
+                $ignored = Get-ConfigSourceFingerprint -ExportPath 'src/cf'
+                $untracked.fingerprint | Should -Not -Be $dirty.fingerprint
+                $ignored.fingerprint | Should -Not -Be $untracked.fingerprint
+                $ignored.fileCount | Should -Be ($dirty.fileCount + 2)
+                Remove-Item -LiteralPath "$export/Новый модуль.bsl", "$export/Вложение.ignored"
+                (Get-ConfigSourceFingerprint -ExportPath 'src/cf').fingerprint | Should -Be $dirty.fingerprint
                 & git -C $tempRoot add -- src/cf
                 $staged = Get-ConfigSourceFingerprint -ExportPath "src/cf"
                 & git -C $tempRoot commit --quiet -m "changed"

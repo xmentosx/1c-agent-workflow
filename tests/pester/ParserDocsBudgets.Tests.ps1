@@ -219,7 +219,7 @@
         $userRulesAppend | Should -Match ([regex]::Escape('report `pending verification` only when the run is `off`, blocked or excluded by the user; a runnable `/itl-check` is the next step'))
         $overlayRoot = (Get-Content -Encoding UTF8 -Raw (Join-Path $RepoRoot 'templates\ai-rules-overlay\AGENTS.md')) -replace '\s+', ' '
         $overlayRoot | Should -Match '## Completion and repeated obstacles Authorized work ends when the deliverable and every check its task path selects have run'
-        $overlayRoot | Should -Match 'never substitutes for standalone `syntaxcheck` / `syntaxcheck_file` evidence'
+        $overlayRoot | Should -Match 'For Gate 1 obtain standalone `syntaxcheck` / `syntaxcheck_file` evidence first\. ITL MCP hosts cannot validate by path \(`syntaxcheck_file`, `files`\); pass text\. The Code Checker syntax section never replaces Gate 1\.'
         foreach ($skillId in @('itl-performance', 'itl-remote-runner')) {
             $skillTexts[$skillId] | Should -Match 'bounded helper or (measurement|remote) job.*execution guard'
             $skillTexts[$skillId] | Should -Match 'without a generic recovery gate'

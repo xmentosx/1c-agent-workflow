@@ -259,17 +259,50 @@ function ConvertTo-ConfigLoadRelativePath {
     return ($relative -replace "/", [System.IO.Path]::DirectorySeparatorChar)
 }
 
+function Add-ItlGitScanSample {
+    param([Diagnostics.Stopwatch]$Timer, [string]$Verb)
+    # Store only fixed operation names. Never persist stack text, arguments or paths.
+    try {
+        $profile = $script:ItlCheckProfile
+        if (-not $profile.Contains('fileScans')) { $profile.fileScans = [Collections.Generic.List[object]]::new() }
+        if ($profile.fileScans.Count -ge 64) { return }
+        $allowed = @(
+            'Repair-OneCSourceLineEndings', 'Get-ConfigSourceFingerprint', 'Get-VerificationFingerprint',
+            'Get-VerificationSelectionEffectiveTree', 'Get-VerificationChangeRebindAssessment',
+            'Assert-VerificationChangeReady', 'Get-YAxUnitProductionApplicability',
+            'Assert-VerificationClassificationReady', 'Get-ItlVanessaVerificationSelectionPlan',
+            'New-VerificationCumulativeSelectionPlan', 'Assert-VanessaVerificationPreflight',
+            'Get-VerificationState', 'Get-VerificationCumulativeProofAssessment',
+            'Get-VerificationChangeAssessment', 'Get-VerificationChangeSelectionPlan',
+            'Add-VerificationStaleIfNeeded', 'Test-VerificationComponentEvidenceReusable',
+            'Test-ItlEventLogCurrent', 'Add-VerificationComponentEvidenceUpdates',
+            'Invoke-ItlVerificationCycle', 'Update-DevBranchBase', 'Invoke-DevBranchCheck'
+        )
+        $owners = @(Get-PSCallStack | ForEach-Object { if ($_.Command -cin $allowed) { $_.Command } } | Select-Object -First 8)
+        $profile.fileScans.Add([ordered]@{ verb = $Verb; ms = $Timer.ElapsedMilliseconds; owners = $owners })
+    } catch { Write-Verbose 'Git scan profiling unavailable.' }
+}
+
 function Get-GitPathListAt {
     param(
         [string]$Root,
-        [string[]]$Arguments
+        [string[]]$Arguments,
+        [switch]$CheckFileScan
     )
 
+    $itlSampleClock = if ($env:ITL_CHECK_PROFILE -eq '1' -and (Test-Path variable:script:ItlCheckProfile) -and $script:ItlCheckProfile) { [Diagnostics.Stopwatch]::StartNew() }
+    try {
     $callerDirectory = $ExecutionContext.SessionState.Path.CurrentFileSystemLocation.Path
     # Match PowerShell native invocation: a vanished provider location inherits
     # process CWD; -C still selects the authoritative target repository.
     $workingDirectory = if ([IO.Directory]::Exists($callerDirectory)) { $callerDirectory } else { '' }
-    $nativeArguments = @('-C', $Root, '-c', 'core.quotepath=false') + @($Arguments)
+    $nativeArguments = @('-C', $Root, '-c', 'core.quotepath=false')
+    if ($CheckFileScan) {
+        # Read only this worktree, without refreshing the user's index or
+        # trusting directory mtimes or a long-lived monitor.
+        $nativeArguments += @('--no-optional-locks', '-c', 'core.untrackedCache=false', '-c', 'core.fsmonitor=false')
+    }
+    $nativeArguments += @($Arguments)
     $phaseVariable = Get-Variable -Name LifecyclePhase -ErrorAction SilentlyContinue
     $phase = if ($null -ne $phaseVariable -and $phaseVariable.Value) { $phaseVariable.Value } else { '<none>' }
     $executable = 'git'
@@ -311,18 +344,91 @@ Stderr:
 $($capture.stderr)
 "@
     }
+    # Compare NUL as a character. Some .NET cultures ignore it in EndsWith.
+    if ($CheckFileScan -and ($capture.stderr -or ($capture.stdout -and
+        ($capture.stdout[-1] -ne [char]0 -or $capture.stdout[0] -eq [char]0 -or $capture.stdout.Contains("`0`0"))))) {
+        throw 'Incomplete or ambiguous Git status output.'
+    }
+    # A clean tree can take several minutes to classify before a runner starts.
+    # Publish only completed scans. A stalled Git process still trips the watchdog.
+    if (($CheckFileScan -or $Arguments[0] -eq 'ls-files') -and
+        (Get-Variable -Name Action -Scope Script -ValueOnly -ErrorAction SilentlyContinue) -in @('check-dev-branch','verify-dev-branch') -and
+        (Get-Variable -Name RunStatusPath -Scope Script -ValueOnly -ErrorAction SilentlyContinue)) {
+        $lastScan = Get-Variable -Name LastCheckScanUtc -Scope Script -ValueOnly -ErrorAction SilentlyContinue
+        if (-not $lastScan -or ([DateTime]::UtcNow - $lastScan).TotalSeconds -ge 15) {
+            Write-RunStatus -Status running
+            $script:LastCheckScanUtc = [DateTime]::UtcNow
+        }
+    }
     $text = [string]$capture.stdout
     if (-not $text) {
         return
     }
 
     return @($text -split ([string][char]0) | Where-Object { $_ })
+    } finally {
+        if ($itlSampleClock) {
+            Add-ItlCheckSample -Name (Get-ItlGitSampleName -Verb $Arguments[0]) -Timer $itlSampleClock
+            if ($Arguments[0] -ceq 'ls-files' -or ($CheckFileScan -and $Arguments[0] -ceq 'status')) {
+                Add-ItlGitScanSample -Timer $itlSampleClock -Verb $Arguments[0]
+            }
+        }
+    }
 }
 
 function Get-GitPathList {
     param([string[]]$Arguments)
 
+    if ($Arguments.Count -eq 7 -and $Arguments[0] -ceq 'ls-tree' -and
+        $Arguments[1] -ceq '-r' -and $Arguments[2] -ceq '-z' -and $Arguments[3] -ceq '--name-only' -and
+        $Arguments[4] -cmatch '^[0-9a-f]{40}$' -and $Arguments[5] -ceq '--') {
+        if (-not (Test-Path variable:script:VerificationTreeListings)) {
+            $script:VerificationTreeListings = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
+        }
+        $key = @($script:ProjectRoot, $Arguments[4], $Arguments[6]) -join [char]0
+        if ($script:VerificationTreeListings.ContainsKey($key)) { return $script:VerificationTreeListings[$key] }
+        $names = @(Get-GitPathListAt -Root $script:ProjectRoot -Arguments $Arguments)
+        if ($names.Count -le 1024 -and $script:VerificationTreeListings.Count -lt 256) {
+            $script:VerificationTreeListings[$key] = $names
+        }
+        return $names
+    }
     return @(Get-GitPathListAt -Root $script:ProjectRoot -Arguments $Arguments)
+}
+
+function Get-VerificationUntrackedPaths {
+    param([string[]]$PathSpec, [switch]$IncludeIgnored, [ref]$CleanStatus)
+
+    if ($null -ne $CleanStatus) { $CleanStatus.Value = $false }
+
+    # Only an empty response can rule out both staged and unstaged changes.
+    # Otherwise their net delta must still be computed against the reference.
+    $actionName = Get-Variable -Name Action -Scope Script -ValueOnly -ErrorAction SilentlyContinue
+    if ($actionName -in @('check-dev-branch', 'verify-dev-branch') -and $PathSpec -contains (Get-ExportPath)) {
+        $options = @('status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=all', '--ignore-submodules=none')
+        if ($IncludeIgnored) { $options += '--ignored=traditional' }
+        try {
+            $records = @(Get-GitPathListAt -Root $script:ProjectRoot -Arguments ($options + @('--') + $PathSpec) -CheckFileScan)
+            if ($records.Count -eq 0 -and $null -ne $CleanStatus) { $CleanStatus.Value = $true }
+            $paths = [Collections.Generic.List[string]]::new()
+            foreach ($record in $records) {
+                if ($record.Length -lt 4 -or $record[2] -ne ' ' -or $record.EndsWith('/')) { throw 'Ambiguous status record' }
+                $xy = $record.Substring(0, 2)
+                if ($xy -ceq '??' -or ($IncludeIgnored -and $xy -ceq '!!')) {
+                    $paths.Add($record.Substring(3))
+                } elseif ($xy -cnotmatch '^[ MADTU]{2}$' -or $xy -eq '  ') {
+                    # Never consume a second rename path as a status record.
+                    throw 'Unknown status code'
+                }
+            }
+            return $paths.ToArray()
+        } catch {
+            Write-Verbose 'Using the original untracked-file query after an unsupported or ambiguous Git status.'
+        }
+    }
+    $options = @('ls-files', '-z', '--others')
+    if (-not $IncludeIgnored) { $options += '--exclude-standard' }
+    return @(Get-GitPathList -Arguments ($options + @('--') + @($PathSpec)))
 }
 
 function Get-GitBlobBytesBatch {
@@ -483,6 +589,8 @@ function Repair-OneCSourceLineEndings {
         [switch]$StageChanges
     )
 
+    $itlSampleClock = if ($env:ITL_CHECK_PROFILE -eq '1' -and (Test-Path variable:script:ItlCheckProfile) -and $script:ItlCheckProfile) { [Diagnostics.Stopwatch]::StartNew() }
+    try {
     if ($PSBoundParameters.ContainsKey('CandidatePaths') -and -not $CandidatePaths) { return @() }
     try {
         if (-not $PSBoundParameters.ContainsKey('ReferenceCommit')) {
@@ -512,7 +620,7 @@ function Repair-OneCSourceLineEndings {
     } else {
         @(
             @(Get-GitPathList -Arguments (@("diff", "--name-only", "-z", "--diff-filter=ACMRTUXBD", $ReferenceCommit, "--") + $normalizedSourcePaths))
-            @(Get-GitPathList -Arguments (@("ls-files", "-z", "--others", "--exclude-standard", "--") + $normalizedSourcePaths))
+            @(Get-VerificationUntrackedPaths -PathSpec $normalizedSourcePaths)
         )
     }
     $paths = @(
@@ -585,6 +693,7 @@ function Repair-OneCSourceLineEndings {
         Write-Host "Normalized line endings in $($repaired.Count) changed 1C source file(s) to match reference commit $shortReference."
     }
     return @($repaired)
+    } finally { if ($itlSampleClock) { Add-ItlCheckSample -Name 'Repair-OneCSourceLineEndings' -Timer $itlSampleClock } }
 }
 
 function Test-GitPathHasChangesSince {
@@ -1078,6 +1187,8 @@ function New-AuthoritativeConfigSourceTree {
 function Get-ConfigSourceFingerprint {
     param([string]$ExportPath, [switch]$AuthoritativeExport)
 
+    $itlSampleClock = if ($env:ITL_CHECK_PROFILE -eq '1' -and (Test-Path variable:script:ItlCheckProfile) -and $script:ItlCheckProfile) { [Diagnostics.Stopwatch]::StartNew() }
+    try {
     $absoluteExportPath = Assert-ExportPathInsideProject $ExportPath
     if (-not (Test-Path -LiteralPath $absoluteExportPath -PathType Container)) {
         throw "Config source path was not found: $absoluteExportPath"
@@ -1090,35 +1201,38 @@ function Get-ConfigSourceFingerprint {
     $treeish = if ($AuthoritativeExport) {
         New-AuthoritativeConfigSourceTree -RepoExportPath $normalizedExportPath
     } else {
-        $changedPaths = @(Get-VerificationWorkingTreeChangePaths -PathSpec @($normalizedExportPath))
-        $ignoredPaths = @(Get-GitPathList -Arguments @(
-            "ls-files",
-            "-z",
-            "--others",
-            "--ignored",
-            "--exclude-standard",
-            "--",
-            $normalizedExportPath
-        ))
-
-        $pathSet = New-Object "System.Collections.Generic.HashSet[string]" ([System.StringComparer]::Ordinal)
-        foreach ($repoPath in @($changedPaths) + @($ignoredPaths)) {
-            if (-not [string]::IsNullOrWhiteSpace([string]$repoPath)) {
-                [void]$pathSet.Add((([string]$repoPath -replace "\\", "/").TrimStart("/")))
-            }
-        }
-        [string[]]$effectivePaths = @($pathSet)
-        [System.Array]::Sort($effectivePaths, [System.StringComparer]::Ordinal)
-
-        New-VerificationEffectiveTree -ChangedPaths $effectivePaths
+        # The load includes ignored files. With no exclusion rules Git returns
+        # both classes of untracked files in a single traversal.
+        $paths = @(Get-VerificationWorkingTreeChangePaths -PathSpec @($normalizedExportPath) -IncludeIgnored)
+        New-VerificationEffectiveTree -ChangedPaths $paths
     }
     $treeObjectId = Get-GitObjectIdForTreePath -Treeish $treeish -RepoPath $normalizedExportPath
+    # Always enumerate live changes above. Only the v2 digest and count are
+    # functions of an immutable subtree. Never key by HEAD or path alone.
+    if (-not (Test-Path variable:script:ConfigTreeDigests)) { $script:ConfigTreeDigests = @{} }
+    $digest = $script:ConfigTreeDigests[$treeObjectId]
+    if ($null -eq $digest) {
+        $digest = Get-ConfigTreeDigest -ObjectId $treeObjectId -RepoPath $normalizedExportPath
+        if ($treeObjectId -match '^[a-f0-9]{40,64}$') { $script:ConfigTreeDigests[$treeObjectId] = $digest }
+    }
+    return [pscustomobject]@{
+        fingerprint = $digest.fingerprint
+        fileCount = $digest.fileCount
+        absoluteExportPath = $absoluteExportPath
+        repoPath = $normalizedExportPath
+        treeObjectId = $treeObjectId
+    }
+    } finally { if ($itlSampleClock) { Add-ItlCheckSample -Name 'Get-ConfigSourceFingerprint' -Timer $itlSampleClock } }
+}
+
+function Get-ConfigTreeDigest {
+    param([string]$ObjectId, [string]$RepoPath)
     $entries = New-Object System.Collections.Generic.List[string]
-    if ($treeObjectId -ne "<missing>") {
-        foreach ($entry in @(Get-GitPathList -Arguments @("ls-tree", "-r", "-z", "${treeish}:$normalizedExportPath"))) {
+    if ($ObjectId -ne "<missing>") {
+        foreach ($entry in @(Get-GitPathList -Arguments @("ls-tree", "-r", "-z", $ObjectId))) {
             $separator = $entry.IndexOf("`t")
             if ($separator -lt 0) {
-                throw "Git returned an invalid source tree entry for '$normalizedExportPath'."
+                throw "Git returned an invalid source tree entry for '$RepoPath'."
             }
             $relative = $entry.Substring($separator + 1).Replace("\\", "/")
             $leafName = ($relative -split "/")[-1]
@@ -1137,9 +1251,6 @@ function Get-ConfigSourceFingerprint {
     return [pscustomobject]@{
         fingerprint = "v2|git-tree-sha256|$treeHash"
         fileCount = $entries.Count
-        absoluteExportPath = $absoluteExportPath
-        repoPath = $normalizedExportPath
-        treeObjectId = $treeObjectId
     }
 }
 
@@ -2031,6 +2142,211 @@ function Write-ItlGate6ProjectTestsFindingGroups {
     }
 }
 
+function Get-PlatformCheckRuntimeModes {
+    return @('-ThinClient','-Server','-ExternalConnection')
+}
+
+function Get-PlatformConfigurationCheckArguments {
+    param([string[]]$Modes=(Get-PlatformCheckRuntimeModes))
+    return @('/CheckConfig','-ConfigLogIntegrity','-IncorrectReferences') + $Modes + @('-HandlersExistence','-ExtendedModulesCheck')
+}
+
+function Get-PlatformCheckEnvironmentHash {
+    param([string]$Platform)
+    $build = [Diagnostics.FileVersionInfo]::GetVersionInfo($Platform).ProductVersion
+    $platformSha = Get-ItlPlatformEvidenceHash -Path $Platform
+    $owners = @('lifecycle','core','platform-diagnostics','platform-evidence','platform-impact','runtime-values','vanessa' | ForEach-Object {
+        Get-ItlPlatformEvidenceHash -Path (Join-Path $script:Agent1cScriptRoot "lib/agent-1c.$_.ps1")
+    })
+    return Get-DotEnvPolicyTextHash -Text ((@($Platform,$build,$platformSha) + $owners) -join '|')
+}
+
+function Get-DevBranchCompilationProof {
+    # The receipt is written before apply. Only the load owner can bind it to
+    # a subsequently applied, normalized main configuration. An unbound record
+    # (including one written by an older installation) always takes the full path.
+    param([object]$State,[string]$SourceFingerprint,[object]$IssuingLoad=$null)
+    try {
+        if ($null -eq $State -or $script:Action -notin @('check-dev-branch','verify-dev-branch','update-dev-branch-base','export-dev-branch-result','close-dev-branch') -or
+            $SourceFingerprint -cnotmatch '^v2\|git-tree-sha256\|[a-f0-9]{64}$' -or
+            (Get-DevBranchKind -State $State) -ne 'configuration' -or
+            $State.configLoadStatus -cne 'passed' -or $State.lastConfigDesignerFingerprint -cne $SourceFingerprint -or
+            -not $State.lastConfigDesignerLoadedAt -or -not (Test-DevBranchEnterpriseNormalizationProved $State) -or
+            -not $State.statePath -or $State.stateProjectRoot -cne $script:ProjectRoot -or $State.worktreePath -cne $script:ProjectRoot) { return }
+        $prior = $State.lastGate6Evidence
+        if ($null -eq $prior -or $prior.checkProfile -cne 'development' -or $prior.validationPurpose -cne 'configuration' -or
+            $prior.extensionName -or $prior.sourceFingerprint -cne $SourceFingerprint -or
+            $prior.infoBaseKind -cne $State.infoBaseKind -or $prior.infoBasePath -cne $State.devBranchInfoBasePath -or
+            $prior.evidenceSha256 -cnotmatch '^[a-f0-9]{64}$') { return }
+        if ($null -ne $IssuingLoad) {
+            # A read-only native completion uses the existing normalization
+            # receipt, which is independently re-read and verified below.
+            $completed = -not $IssuingLoad.loaded -and (Get-StateValue $IssuingLoad 'completedIntermediate' $false)
+            if (-not $IssuingLoad.designerInvoked -or (-not $completed -and (-not $IssuingLoad.loaded -or -not $IssuingLoad.enterpriseInvoked)) -or
+                $IssuingLoad.gate6Evidence.evidenceSha256 -cne $prior.evidenceSha256 -or
+                $IssuingLoad.gate6Evidence.evidencePath -cne $prior.evidencePath) { return }
+        } elseif (-not (Get-StateValue $prior 'compilationBinding' '')) { return }
+
+        $logs = Resolve-ProjectPath (Get-ConfigValue -Path 'logsPath' -Default 'logs/1c')
+        $path = Resolve-ItlPlatformEvidencePath -Path $prior.evidencePath -BaseRoot $logs -ContainedRoot $logs
+        $receipt = Read-ItlPlatformEvidenceJson -Path $path -ExpectedHash $prior.evidenceSha256
+        $stored = $prior | Select-Object * -ExcludeProperty evidencePath,evidenceSha256,compilationBinding
+        if (($stored | ConvertTo-Json -Depth 12 -Compress) -cne ($receipt | ConvertTo-Json -Depth 12 -Compress)) { return }
+        $platform = Get-PlatformPath
+        $expectedModes = @(Get-PlatformCheckRuntimeModes)
+        if ($receipt.platformPath -cne $platform -or $receipt.compilationEnvironment -cne (Get-PlatformCheckEnvironmentHash $platform) -or
+            $receipt.editableLoad.sourceFingerprint -cne $SourceFingerprint -or $receipt.editableLoad.snapshot -or
+            $receipt.editableLoad.rollbackPoint.kind -cne 'db-configuration' -or $receipt.editableLoad.rollbackPoint.extensionName -or
+            $receipt.legacyBaseline -or $receipt.artifactDiagnosticBaseline -or
+            ($receipt.runtimeModes -join '|') -cne ($expectedModes -join '|') -or
+            $receipt.steps.Count -ne 2 -or $receipt.steps[1].step -cne 'configuration' -or
+            $receipt.steps[1].status -cne 'not-required-development' -or $receipt.steps[1].nativePassed) { return }
+        $step = $receipt.steps[0]
+        if ($step.step -cne 'modules' -or $step.nativePassed -isnot [bool] -or -not $step.nativePassed -or
+            $step.diagnosticOnly -or $step.assessment -or [string]$step.exitCode -cne '0' -or [string]$step.dumpResult -cne '0' -or
+            ($step.arguments -join '|') -cne ((@('/CheckModules') + $expectedModes) -join '|')) { return }
+
+        $runRoot = Resolve-ProjectPath '.agent-1c/runs/auto-update'
+        $runPath = Resolve-ItlPlatformEvidencePath -Path $State.lastEnterpriseAutoUpdateResultPath -BaseRoot $runRoot -ContainedRoot $runRoot
+        $runHash = Get-ItlPlatformEvidenceHash -Path $runPath
+        $run = Read-ItlPlatformEvidenceJson -Path $runPath -ExpectedHash $runHash
+        if ($run.schemaVersion -ne 2 -or $run.status -cne 'passed' -or $run.updateResult -cnotin @('Успешно','НеТребуется') -or
+            -not $run.runId -or [IO.Path]::GetFileName($runPath) -cne ($run.runId + '.result.json')) { return }
+        $binding = Get-DotEnvPolicyTextHash -Text (@('compilation-v1',$prior.evidenceSha256,$runHash,
+            (Get-VerificationLoadedBaseIdentity -State $State),$State.lastConfigDesignerLoadedAt,$State.devBranchName) -join '|')
+        if ($null -ne $IssuingLoad) { return $binding }
+        if ($prior.compilationBinding -cne $binding) { return }
+
+        foreach ($part in @($receipt.editableLoad,$step)) {
+            $file = Resolve-ItlPlatformEvidencePath -Path $part.logPath -BaseRoot $logs -ContainedRoot $logs
+            if ((Get-ItlPlatformEvidenceHash -Path $file) -cne $part.logSha256) { return }
+        }
+        $result = Resolve-ItlPlatformEvidencePath -Path $step.resultPath -BaseRoot $logs -ContainedRoot $logs
+        if ((Get-ItlPlatformEvidenceHash -Path $result) -cne $step.resultSha256) { return }
+        $verdict = Get-DesignerBatchCheckVerdict -ExitCode $step.exitCode -LogPath $step.logPath -ResultPath $result
+        if (-not $verdict.passed) { return }
+        $step | Add-Member -NotePropertyName reusedFromDevelopment -NotePropertyValue ([pscustomobject]@{
+            receiptSha256=$prior.evidenceSha256; completedAt=$receipt.completedAt
+        })
+        return $step
+    } catch { Write-Verbose 'No matching development compilation evidence. Use the original checks.' }
+}
+
+function Test-ItlIntermediateCheck {
+    # The parameter is absent in library-only callers. Neither the action
+    # name nor a persisted branch status alone grants provisional admission.
+    return ((Get-Variable Fast -Scope Script -ValueOnly -ErrorAction SilentlyContinue) -and
+        $script:Action -eq 'check-dev-branch' -and $script:ResultPurpose -eq 'development' -and
+        (Get-Variable VerificationTrigger -Scope Script -ValueOnly -ErrorAction SilentlyContinue) -in @('','command') -and
+        -not $script:ActiveAuxiliaryVanessaContext)
+}
+
+function Test-ItlPendingCompilation {
+    param([object]$State)
+    return ((Get-StateValue $State 'configLoadStatus' '') -eq 'intermediate' -or
+        (Get-StateValue $State 'lastConfigDesignerFingerprint' '') -like 'intermediate|*')
+}
+
+function Test-ItlPreviewTarget {
+    param([object]$State)
+    try {
+        $branch = $State.devBranchName
+        $expected = Join-Path $script:ProjectRoot ('.agent-1c\infobases\dev-branches\' + (ConvertTo-SafeName $branch))
+        if ($State.infoBaseKind -cne 'file' -or (Get-DevBranchKind $State) -ne 'configuration' -or
+            $State.worktreePath -cne $script:ProjectRoot -or $State.stateProjectRoot -cne $script:ProjectRoot -or
+            $State.devBranchInfoBasePath -cne $expected -or (Get-GitHeadBranch) -cne ('itldev/' + $branch) -or
+            (Get-DevBranchInitializationStatus $State) -ne 'ready' -or
+            -not (Test-ItlArtifactPathWithoutReparse -Root $script:ProjectRoot -Path (Join-Path $expected '1Cv8.1CD')) -or
+            $null -ne (Get-PendingDevBranchMergeTransaction -State $State)) { return $false }
+        Assert-EnterpriseNormalizationTargetsBranchCopy -State $State
+        return $true
+    } catch { return $false }
+}
+
+function Test-ItlPreviewLoad {
+    param([object]$State,[object]$EditableLoad,[string]$InfoBasePath,[string]$InfoBaseKind,[hashtable]$Analysis)
+    try {
+        if (-not (Test-ItlIntermediateCheck) -or -not (Test-ItlPreviewTarget $State) -or
+            $InfoBaseKind -cne 'file' -or $InfoBasePath -cne $State.devBranchInfoBasePath -or
+            $State.configLoadStatus -notin @('passed','intermediate') -or -not (Test-DevBranchEnterpriseNormalizationProved $State) -or
+            $EditableLoad.rollbackPoint.kind -cne 'db-configuration' -or $EditableLoad.rollbackPoint.unfinishedPreviousRolledBack) { return $false }
+        $a = $EditableLoad.arguments
+        $old = $State.lastGate6Evidence
+        $fingerprint = $State.lastConfigDesignerFingerprint
+        if ($State.configLoadStatus -eq 'intermediate') {
+            if ($old.checkProfile -cne 'intermediate' -or $fingerprint -cne ('intermediate|' + $old.sourceFingerprint)) { return $false }
+        } elseif ($old.sourceFingerprint -cne $fingerprint -or -not $old.steps[0].nativePassed -or
+            $old.steps[0].step -cne 'modules' -or $old.steps[0].diagnosticOnly) { return $false }
+        if ($old.infoBasePath -cne $InfoBasePath -or $old.infoBaseKind -cne $InfoBaseKind -or $old.extensionName -or
+            $a.Count -ne 8 -or $a[0] -cne '/LoadConfigFromFiles' -or $a[2] -cne '-listFile' -or
+            ($a[4..7] -join '|') -cne '-partial|-updateConfigDumpInfo|-Format|Hierarchical' -or
+            $EditableLoad.listSha256 -cne (Get-ItlPlatformEvidenceHash -Path $a[3])) { return $false }
+        $tree = $State.lastConfigDesignerTreeObjectId
+        if ($tree -cnotmatch '^(?:[a-f0-9]{40}|[a-f0-9]{64})$' -or
+            (Get-ConfigTreeDigest -ObjectId $tree -RepoPath $a[1]).fingerprint -cne $old.sourceFingerprint) { return $false }
+        return Test-ItlEquivalentLoadDelta -PreviousTree $tree -CurrentTree $EditableLoad.treeObjectId -SourceRoot $a[1] -ListFile $a[3] -Preview -Analysis $Analysis
+    } catch { Write-Verbose 'Intermediate analysis unavailable, using native checks.'; return $false }
+}
+
+function Assert-ItlNoPendingCompilation {
+    param([object]$State)
+    if (Test-ItlPendingCompilation $State) {
+        throw 'ITL_MODULE_CHECK_PENDING: run /itl-check without -Fast on the current branch before accepting or delivering this configuration. Correct any reported BSL and repeat that check.'
+    }
+}
+
+function Confirm-ItlPendingCompilation {
+    param([object]$State,[object]$Source,[string]$ExportPath)
+    # No editable mutation here. If compilation fails, keep the pending
+    # identity. Rolling back the already applied database would be fictitious.
+    $proof = $State.lastGate6Evidence
+    if ($proof.checkProfile -cne 'intermediate' -or $proof.sourceFingerprint -cne $Source.fingerprint -or
+        $proof.infoBasePath -cne $State.devBranchInfoBasePath -or $proof.infoBaseKind -cne $State.infoBaseKind -or
+        $proof.editableLoad.treeObjectId -cne $State.lastConfigDesignerTreeObjectId -or
+        $State.configLoadStatus -cne 'intermediate' -or -not (Test-ItlPreviewTarget $State)) {
+        throw 'ITL_PREVIEW_TARGET_CHANGED: check branch ownership and use /itl-check -ConfigLoadMode Full on the isolated copy.'
+    }
+    Stop-DevBranchRuntimeBeforeInfobaseMutation -State $State -Reason 'complete intermediate module validation' -InfoBasePath $State.devBranchInfoBasePath
+    Set-RunStage -Stage 'config-load.final-check' -Detail 'Checking all modules of the applied intermediate configuration.'
+    $receipt = Invoke-DesignerGate6CheckLadder -InfoBasePath $State.devBranchInfoBasePath -InfoBaseKind file `
+        -SourceFingerprint $Source.fingerprint -CheckProfile (Get-PlatformCheckProfile) -EditableLoad $proof.editableLoad
+    $current = Read-DevBranchStateFile -Path $State.statePath
+    if ((Get-ConfigSourceFingerprint -ExportPath $ExportPath).fingerprint -cne $Source.fingerprint -or
+        (Get-VerificationLoadedBaseIdentity $current) -cne (Get-VerificationLoadedBaseIdentity $State) -or
+        $current.lastConfigDesignerLoadedAt -cne $State.lastConfigDesignerLoadedAt) {
+        throw 'GATE6_SOURCE_CHANGED: the provisional target changed. Repeat /itl-check on stable inputs.'
+    }
+    return $receipt
+}
+
+function Get-EquivalentLoadCompilation {
+    param([object]$State,[object]$EditableLoad,[string]$InfoBasePath,[string]$InfoBaseKind)
+    try {
+        $prior = $State.lastGate6Evidence
+        $previousTree = $State.lastConfigDesignerTreeObjectId
+        $oldFingerprint = $State.lastConfigDesignerFingerprint
+        $argsList = @($EditableLoad.arguments)
+        if ($State.infoBaseKind -cne $InfoBaseKind -or $State.devBranchInfoBasePath -cne $InfoBasePath -or
+            $EditableLoad.rollbackPoint.kind -cne 'db-configuration' -or $EditableLoad.rollbackPoint.unfinishedPreviousRolledBack -or
+            $argsList.Count -ne 8 -or $argsList[0] -cne '/LoadConfigFromFiles' -or $argsList[2] -cne '-listFile' -or
+            ($argsList[4..7] -join '|') -cne '-partial|-updateConfigDumpInfo|-Format|Hierarchical' -or
+            $prior.editableLoad.treeObjectId -cne $previousTree -or $prior.editableLoad.arguments[1] -cne $argsList[1] -or
+            $EditableLoad.listSha256 -cne (Get-ItlPlatformEvidenceHash -Path $argsList[3]) -or
+            -not (Test-ItlEquivalentLoadDelta -PreviousTree $previousTree -CurrentTree $EditableLoad.treeObjectId -SourceRoot $argsList[1] -ListFile $argsList[3])) { return }
+        $step = Get-DevBranchCompilationProof -State $State -SourceFingerprint $oldFingerprint
+        if ($null -eq $step) { return }
+        $origin = Get-StateValue $step 'equivalentLoad' $null
+        $proof = [pscustomobject]@{
+            previousFingerprint=$oldFingerprint
+            previousReceiptSha256=$step.reusedFromDevelopment.receiptSha256
+            nativeFingerprint=(Get-StateValue $origin 'nativeFingerprint' $oldFingerprint)
+        }
+        $step.PSObject.Properties.Remove('reusedFromDevelopment')
+        $step | Add-Member -NotePropertyName equivalentLoad -NotePropertyValue $proof -Force
+        return $step
+    } catch { Write-Verbose 'Unproven load equivalence. Running CheckModules.' }
+}
+
 function Invoke-DesignerGate6CheckLadder {
     param(
         [Parameter(Mandatory = $true)][string]$InfoBasePath,
@@ -2044,7 +2360,8 @@ function Invoke-DesignerGate6CheckLadder {
         [AllowNull()][object]$ArtifactDiagnosticBaseline = $null,
         [string]$User = (Get-EnvValue -Name 'IB_USER'),
         [string]$Password = (Get-EnvValue -Name 'IB_PASSWORD'),
-        [string[]]$RuntimeModes = @('-ThinClient', '-Server', '-ExternalConnection')
+        [AllowNull()][object]$CompilationState = $null,
+        [string[]]$RuntimeModes = (Get-PlatformCheckRuntimeModes)
     )
 
     $allowedModes = @('-ThinClient', '-WebClient', '-Server', '-ExternalConnection', '-ThickClientOrdinaryApplication')
@@ -2055,15 +2372,55 @@ function Invoke-DesignerGate6CheckLadder {
     $projectTests = $ValidationPurpose -ceq 'project-tests'
     $extensionArgs = if ($projectTests) { @('-AllExtensions') } elseif ($ExtensionName) { @('-Extension', $ExtensionName) } else { @() }
     $applicabilityArgs = if ($ExtensionName) { @('-Extension', $ExtensionName) } else { @() }
+    $compilationEnvironment = ''
+    if ($CheckProfile -eq 'development' -and -not $ExtensionName -and -not $projectTests -and
+        $null -ne $EditableLoad -and $SourceFingerprint -cmatch '^v2\|git-tree-sha256\|[a-f0-9]{64}$') {
+        try { $compilationEnvironment = Get-PlatformCheckEnvironmentHash -Platform (Get-PlatformPath) }
+        catch { Write-Verbose 'Cannot bind this compilation to its platform build.' }
+    }
     $steps = @(
         [pscustomobject]@{ name='modules'; args=@('/CheckModules') + $modes + $extensionArgs },
         $(if ($ExtensionName) { [pscustomobject]@{ name='applicability'; args=@('/CheckCanApplyConfigurationExtensions') + $applicabilityArgs } }),
-        $(if ($CheckProfile -eq 'production') { [pscustomobject]@{ name='configuration'; args=@('/CheckConfig', '-ConfigLogIntegrity', '-IncorrectReferences') + $modes + @('-HandlersExistence', '-ExtendedModulesCheck') + $extensionArgs } })
+        $(if ($CheckProfile -eq 'production') { [pscustomobject]@{ name='configuration'; args=@(Get-PlatformConfigurationCheckArguments -Modes $modes) + $extensionArgs } })
     ) | Where-Object { $null -ne $_ }
     $evidence = [System.Collections.Generic.List[object]]::new()
     $logsPath = Resolve-ProjectPath (Get-ConfigValue -Path 'logsPath' -Default 'logs/1c')
     New-Item -ItemType Directory -Force -Path $logsPath | Out-Null
     foreach ($step in $steps) {
+        # Both routes re-read the bound native evidence. No caller-supplied
+        # success flag can authorize an update.
+        if ($step.name -eq 'modules' -and $null -ne $CompilationState -and
+            $CheckProfile -eq 'development' -and $null -ne $EditableLoad -and $compilationEnvironment -and
+            -not $projectTests -and -not $ExtensionName -and $null -eq $LegacyBaseline -and $null -eq $ArtifactDiagnosticBaseline) {
+            $previous = Get-EquivalentLoadCompilation -State $CompilationState -EditableLoad $EditableLoad -InfoBasePath $InfoBasePath -InfoBaseKind $InfoBaseKind
+            if ($null -ne $previous -and ($step.args -join '|') -ceq ($previous.arguments -join '|')) {
+                $evidence.Add($previous)
+                Write-Host 'CheckModules: reused verified native compilation for an equivalent partial load.'
+                continue
+            }
+            $analysis = @{structureOnly=0}
+            if ((Test-ItlIntermediateCheck) -and ($step.args -join '|') -ceq ((@('/CheckModules') + @(Get-PlatformCheckRuntimeModes)) -join '|') -and
+                (Test-ItlPreviewLoad -Analysis $analysis -State $CompilationState -EditableLoad $EditableLoad -InfoBasePath $InfoBasePath -InfoBaseKind $InfoBaseKind)) {
+                Write-Host "CheckModules: deferred for this intermediate load. BSL modules checked for structure only: $($analysis.structureOnly). Run /itl-check without -Fast to qualify the applied source."
+                return [pscustomobject]@{
+                    schemaVersion=1; checkProfile='intermediate'; sourceFingerprint=$SourceFingerprint
+                    infoBaseKind=$InfoBaseKind; infoBasePath=$InfoBasePath; extensionName=''; cleanPassed=$false
+                    editableLoad=$EditableLoad; runtimeModes=@($modes); validationPurpose=$ValidationPurpose
+                    steps=@([pscustomobject]@{step='modules';status='deferred';localAnalysis=$analysis;nativePassed=$false;skipped=$true;diagnosticOnly=$true})
+                }
+            }
+        }
+        if ($step.name -eq 'modules' -and $null -ne $CompilationState -and
+            $CheckProfile -eq 'production' -and -not $projectTests -and -not $ExtensionName -and
+            $null -eq $EditableLoad -and $null -eq $LegacyBaseline -and $null -eq $ArtifactDiagnosticBaseline -and
+            $CompilationState.devBranchInfoBasePath -ceq $InfoBasePath -and $CompilationState.infoBaseKind -ceq $InfoBaseKind) {
+            $previous = Get-DevBranchCompilationProof -State $CompilationState -SourceFingerprint $SourceFingerprint
+            if ($null -ne $previous -and ($step.args -join '|') -ceq ($previous.arguments -join '|')) {
+                $evidence.Add($previous)
+                Write-Host 'CheckModules: verified the prior development compilation for the same loaded configuration. Running full CheckConfig.'
+                continue
+            }
+        }
         $resultPath = New-TimestampedFilePath -Directory $logsPath -Prefix "1c-gate6-$($step.name)-" -Extension '.result'
         if (Test-Path -LiteralPath $resultPath) { Remove-Item -LiteralPath $resultPath -Force }
         try {
@@ -2198,16 +2555,23 @@ function Invoke-DesignerGate6CheckLadder {
             exitCode=$LegacyBaseline.check.verdict.exitCode;dumpResult=$LegacyBaseline.check.verdict.resultCode} } else { $null })
         completedAt = (Get-Date).ToString('o')
     }
+    if ($compilationEnvironment) {
+        $receipt | Add-Member -NotePropertyName compilationEnvironment -NotePropertyValue $compilationEnvironment
+    }
     $receiptPath = New-TimestampedFilePath -Directory $logsPath -Prefix '1c-gate6-evidence-' -Extension '.json'
     Write-Utf8TextAtomic -Path $receiptPath -Value (($receipt | ConvertTo-Json -Depth 8) + [Environment]::NewLine)
     $receipt | Add-Member -NotePropertyName evidencePath -NotePropertyValue $receiptPath
+    if ($compilationEnvironment) {
+        try { $receipt | Add-Member -NotePropertyName evidenceSha256 -NotePropertyValue (Get-ItlPlatformEvidenceHash -Path $receiptPath) }
+        catch { Write-Verbose 'Compilation receipt unavailable for later reuse.' }
+    }
     return $receipt
 }
 
 function Confirm-ProductionPlatformCheck {
     param([string]$ExportPath,[string]$SourceFingerprint,[string]$InfoBaseKind,[string]$InfoBasePath,
         [string]$ExtensionName='', [string]$LoadedBaseIdentity='', [AllowNull()][object]$Evidence=$null,
-        [switch]$LoadedThisOperation,
+        [switch]$LoadedThisOperation,[AllowNull()][object]$DevelopmentState=$null,
         [string]$User=(Get-EnvValue -Name 'IB_USER'),[string]$Password=(Get-EnvValue -Name 'IB_PASSWORD'))
 
     if ((Get-PlatformCheckProfile) -ne 'production') {
@@ -2218,19 +2582,15 @@ function Confirm-ProductionPlatformCheck {
         throw 'PRODUCTION_PLATFORM_SOURCE_UNPROVEN: repeat the original branch preparation with matching loaded-source proof; intermediate development remains available.'
     }
     $platform = Get-PlatformPath
-    $build = [Diagnostics.FileVersionInfo]::GetVersionInfo($platform).ProductVersion
-    $platformSha = (Get-FileHash -LiteralPath $platform -Algorithm SHA256).Hash.ToLowerInvariant()
-    $ownerHashes = @('agent-1c.lifecycle.ps1','agent-1c.core.ps1','agent-1c.platform-diagnostics.ps1' | ForEach-Object {
-        (Get-FileHash -LiteralPath (Join-Path $script:Agent1cScriptRoot ('lib/' + $_)) -Algorithm SHA256).Hash.ToLowerInvariant()
-    })
-    $identity = Get-DotEnvPolicyTextHash -Text ($SourceFingerprint + '|' + $LoadedBaseIdentity + '|' + $InfoBaseKind + '|' + $InfoBasePath + '|' + $ExtensionName + '|' + $platform + '|' + $build + '|' + $platformSha + '|' + [string]::Join('|',[string[]]$ownerHashes))
+    $environment = Get-PlatformCheckEnvironmentHash -Platform $platform
+    $identity = Get-DotEnvPolicyTextHash -Text (@($SourceFingerprint,$LoadedBaseIdentity,$InfoBaseKind,$InfoBasePath,$ExtensionName,$environment) -join '|')
     $reuse = $false
     try {
         if ($null -eq $Evidence -or [string](Get-StateValue -State $Evidence -Name 'checkProfile' -Default '') -cne 'production' -or
             $Evidence.sourceFingerprint -cne $SourceFingerprint -or $Evidence.infoBaseKind -cne $InfoBaseKind -or
             -not (Test-ItlOnDemandInfoBaseMatch -First $Evidence.infoBasePath -Second $InfoBasePath) -or
             $Evidence.extensionName -cne $ExtensionName -or $Evidence.platformPath -cne $platform -or
-            [string]::Join('|',[string[]]$Evidence.runtimeModes) -cne '-ThinClient|-Server|-ExternalConnection') { throw 'different proof' }
+            ($Evidence.runtimeModes -join '|') -cne ((Get-PlatformCheckRuntimeModes) -join '|')) { throw 'different proof' }
         if (-not $LoadedThisOperation -and (
             [string](Get-StateValue -State $Evidence -Name 'qualificationFingerprint' -Default '') -cne $identity -or
             (Get-FileHash -LiteralPath $Evidence.evidencePath -Algorithm SHA256).Hash.ToLowerInvariant() -cne $Evidence.evidenceSha256)) { throw 'different qualification' }
@@ -2260,8 +2620,28 @@ function Confirm-ProductionPlatformCheck {
     if (-not $reuse) {
         # No synthetic before-check, historic snapshot restore or last-load baseline.
         # A clean native check needs no baseline. A failure leaves production unready.
-        $Evidence = Invoke-DesignerGate6CheckLadder -InfoBasePath $InfoBasePath -InfoBaseKind $InfoBaseKind `
-            -ExtensionName $ExtensionName -SourceFingerprint $SourceFingerprint -CheckProfile production -User $User -Password $Password
+        $inputs = @{InfoBasePath=$InfoBasePath;InfoBaseKind=$InfoBaseKind;ExtensionName=$ExtensionName
+            SourceFingerprint=$SourceFingerprint;CheckProfile='production';User=$User;Password=$Password}
+        if ($null -ne $DevelopmentState -and -not $LoadedThisOperation -and -not $ExtensionName -and
+            (Get-VerificationLoadedBaseIdentity -State $DevelopmentState) -ceq $LoadedBaseIdentity) {
+            $inputs.CompilationState = $DevelopmentState
+        }
+        $Evidence = Invoke-DesignerGate6CheckLadder @inputs
+        $origin = Get-StateValue $Evidence.steps[0] 'reusedFromDevelopment' $null
+        if ($null -ne $origin) {
+            # CheckConfig can run for hours. Do not seal a changed or removed proof.
+            try { $currentState = Read-DevBranchStateFile -Path $DevelopmentState.statePath }
+            catch { throw 'PRODUCTION_PLATFORM_SOURCE_UNPROVEN: re-read the branch state and repeat preparation on the current candidate.' }
+            if ((Get-VerificationLoadedBaseIdentity -State $currentState) -cne $LoadedBaseIdentity -or
+                (Get-PlatformCheckEnvironmentHash -Platform (Get-PlatformPath)) -cne $environment) {
+                throw 'PRODUCTION_PLATFORM_SOURCE_CHANGED: the loaded target or platform changed. Repeat preparation on the current candidate.'
+            }
+            $again = Get-DevBranchCompilationProof -State $currentState -SourceFingerprint $SourceFingerprint
+            if ($null -eq $again -or $again.reusedFromDevelopment.receiptSha256 -cne $origin.receiptSha256) {
+                $inputs.Remove('CompilationState')
+                $Evidence = Invoke-DesignerGate6CheckLadder @inputs
+            }
+        }
     }
     if ((Get-ConfigSourceFingerprint -ExportPath $ExportPath).fingerprint -cne $SourceFingerprint) {
         throw 'PRODUCTION_PLATFORM_SOURCE_CHANGED: preparation stopped; repeat it for the current candidate.'
@@ -2274,34 +2654,53 @@ function Confirm-ProductionPlatformCheck {
     $Evidence | Add-Member -NotePropertyName evidenceSha256 -NotePropertyValue $sha -Force
     $configuration = @($Evidence.steps | Where-Object step -ceq 'configuration')[0]
     $status = if ($configuration.nativePassed) { 'passed' } else { 'accepted-with-preexisting-findings' }
-    return [pscustomobject]@{purpose='production';status=$status;evidence=$Evidence;receiptPath=$path;receiptSha256=$sha}
+    $reused = $null -ne (Get-StateValue $Evidence.steps[0] 'reusedFromDevelopment' $null)
+    return [pscustomobject]@{purpose='production';status=$status;evidence=$Evidence;receiptPath=$path;receiptSha256=$sha;developmentCompilationReused=$reused}
 }
 
 function Confirm-DevBranchProductionPreparation {
     param([object]$State,[string]$ExportPath,[string]$ContentKind,[AllowNull()][object]$LoadResult=$null)
-    if ((Get-PlatformCheckProfile) -ne 'production') {
-        return [pscustomobject]@{purpose='development';status='not-required-development';receiptPath=$null;receiptSha256=$null}
-    }
     $field = Get-DesignerFingerprintFieldName -ContentKind $ContentKind
     $fingerprint = [string](Get-StateValue -State $State -Name $field -Default '')
+    $loaded = $null -ne $LoadResult -and [bool](Get-StateValue -State $LoadResult -Name 'loaded' -Default $false)
+    $completed = [bool](Get-StateValue $LoadResult 'completedIntermediate' $false)
+    if ((Get-PlatformCheckProfile) -ne 'production') {
+        if (($loaded -or $completed) -and $ContentKind -eq 'configuration') {
+            $binding = Get-DevBranchCompilationProof -State $State -SourceFingerprint $fingerprint -IssuingLoad $LoadResult
+            if ($binding) {
+                # This extra binding is optional. The ordinary loaded state
+                # and normalization result have already been persisted.
+                $bound = $State.lastGate6Evidence | Select-Object *
+                $bound | Add-Member -NotePropertyName compilationBinding -NotePropertyValue $binding -Force
+                try {
+                    Update-DevBranchState -State $State -Updates @{lastGate6Evidence=$bound}
+                    $State.lastGate6Evidence = $bound
+                } catch { Write-Verbose 'Development evidence remains unbound. Full native preparation will be used.' }
+            }
+        }
+        $receipt = Get-StateValue $LoadResult 'gate6Evidence' $null
+        $equivalent = $loaded -and $null -ne $receipt -and $receipt.PSObject.Properties['steps'] -and
+            @($receipt.steps | Where-Object { $_.step -ceq 'modules' -and $_.PSObject.Properties['equivalentLoad'] }).Count -eq 1
+        return [pscustomobject]@{purpose='development';status='not-required-development';receiptPath=$null;receiptSha256=$null;equivalentCompilationReused=$equivalent}
+    }
     $extension = if ($ContentKind -eq 'extension') { Require-DevBranchExtensionName -State $State } else { '' }
     $evidence = Get-StateValue -State $State -Name 'lastGate6Evidence' -Default $null
-    $loaded = $null -ne $LoadResult -and [bool](Get-StateValue -State $LoadResult -Name 'loaded' -Default $false)
-    if ($loaded) { $evidence = Get-StateValue -State $LoadResult -Name 'gate6Evidence' -Default $null }
+    if ($loaded -or $completed) { $evidence = Get-StateValue -State $LoadResult -Name 'gate6Evidence' -Default $null }
+    $development = if (-not $loaded -and $ContentKind -eq 'configuration' -and (Get-StateValue $evidence 'compilationBinding' '')) { $State }
     $result = Confirm-ProductionPlatformCheck -ExportPath $ExportPath -SourceFingerprint $fingerprint `
         -InfoBaseKind $State.infoBaseKind -InfoBasePath $State.devBranchInfoBasePath -ExtensionName $extension `
-        -LoadedBaseIdentity (Get-VerificationLoadedBaseIdentity -State $State) -Evidence $evidence -LoadedThisOperation:$loaded
+        -LoadedBaseIdentity (Get-VerificationLoadedBaseIdentity -State $State) -Evidence $evidence -LoadedThisOperation:($loaded -or $completed) -DevelopmentState $development
     Update-DevBranchState -State $State -Updates @{lastGate6Evidence=$result.evidence}
     $State | Add-Member -NotePropertyName lastGate6Evidence -NotePropertyValue $result.evidence -Force
-    return ($result | Select-Object purpose,status,receiptPath,receiptSha256)
+    return ($result | Select-Object purpose,status,receiptPath,receiptSha256,developmentCompilationReused)
 }
 
 function Test-MainConfigurationGate6Required {
     param([Parameter(Mandatory = $true)][object]$ChangeSet,
         [string]$ValidationEvidencePath = '', [string]$SourceFingerprint = '',
         [string]$InfoBaseKind = '', [string]$InfoBasePath = '')
-    # This gate now selects mandatory compilation, not full CheckConfig.
-    # Neither small/static coverage nor binary-only loads waive compilation.
+    # Require the checked-apply owner even for equivalent sources. The
+    # classifier can only reuse a module verdict inside that owner.
     return $true
 }
 
@@ -2473,7 +2872,7 @@ function Restore-ConfigLoadPreviousDesignerProof {
         -not (Test-ItlOnDemandInfoBaseMatch -First $restoration.infoBasePath -Second $InfoBasePath) -or
         [string](Get-StateValue -State $PreviousState -Name 'infoBaseKind' -Default '') -cne $InfoBaseKind -or
         -not (Test-ItlOnDemandInfoBaseMatch -First ([string](Get-StateValue -State $PreviousState -Name 'devBranchInfoBasePath' -Default '')) -Second $InfoBasePath) -or
-        $previousStatus -notin @('passed','fallback-succeeded') -or -not $previousFingerprint -or -not $path) { return }
+        $previousStatus -notin @('passed','fallback-succeeded','intermediate') -or -not $previousFingerprint -or -not $path) { return }
     $current = Read-DevBranchStateFile -Path $path
     # Preserve other current state fields; only the same owner's invalidated
     # proof may be recovered after a confirmed rollback and cursor restoration.
@@ -2765,14 +3164,14 @@ function Invoke-ConfigLoadDesignerAttempt {
         New-Item -ItemType Directory -Force -Path $baselineLogsPath | Out-Null
         $baselineResultPath = New-TimestampedFilePath -Directory $baselineLogsPath -Prefix '1c-gate6-before-' -Extension '.result'
         $baseline = Invoke-PlatformGate6NativeCheck -InfoBasePath $InfoBasePath -InfoBaseKind $InfoBaseKind -User $User -Password $Password `
-            -Arguments @('/CheckConfig','-ConfigLogIntegrity','-IncorrectReferences','-ThinClient','-Server','-ExternalConnection','-HandlersExistence','-ExtendedModulesCheck') -ResultPath $baselineResultPath
+            -Arguments (Get-PlatformConfigurationCheckArguments) -ResultPath $baselineResultPath
         $baselineParsed = Get-ItlPlatformStructuralDiagnostics -LogPath $baseline.logPath
         $baselineLogSha256 = (Get-FileHash -LiteralPath $baseline.logPath -Algorithm SHA256).Hash.ToLowerInvariant()
         if ($baselineParsed.rawSha256 -cne $baselineLogSha256) {
             throw 'GATE6_BASELINE_CHANGED: the before-load diagnostic log changed while it was captured; no editable load was performed. Repeat the original operation with stable evidence.'
         }
         $legacyBaseline = [pscustomobject]@{context=$LegacyContext;snapshot=$snapshot;platformPath=(Get-PlatformPath);
-            runtimeModes=@('-ThinClient','-Server','-ExternalConnection');check=$baseline;parsedDiagnostics=$baselineParsed;
+            runtimeModes=@(Get-PlatformCheckRuntimeModes);check=$baseline;parsedDiagnostics=$baselineParsed;
             logSha256=$baselineLogSha256;resultSha256=(Get-FileHash -LiteralPath $baseline.resultPath -Algorithm SHA256).Hash.ToLowerInvariant()}
     }
     $loadArgs = @($DesignerArgs | Where-Object { $_ -cne '/UpdateDBCfg' })
@@ -2781,6 +3180,15 @@ function Invoke-ConfigLoadDesignerAttempt {
         if ($actualSha -cne $artifactSha256) {
             throw "GATE6_SOURCE_CHANGED: pinned YAxUnit CFE changed before editable load. Repeat the original operation with the unchanged official artifact."
         }
+    }
+    $compilationState = $null
+    $listSha256 = ''
+    if ($CheckProfile -eq 'development' -and $RequireGate6 -and -not $ExtensionName -and $loadArgs -ccontains '-partial' -and
+        $null -ne $AppliedProof -and $null -eq $StaticCoverageContext -and $null -eq $AfterApply) {
+        try {
+            $compilationState = Get-StateValue $AppliedProof 'compilationState' $null
+            if ($null -ne $compilationState) { $listSha256 = Get-ItlPlatformEvidenceHash -Path $loadArgs[3] }
+        } catch { $compilationState = $null }
     }
     $checkedLoadStage = 'load-cfe'
     Invoke-Designer -InfoBasePath $InfoBasePath -InfoBaseKind $InfoBaseKind -User $User -Password $Password `
@@ -2801,6 +3209,14 @@ function Invoke-ConfigLoadDesignerAttempt {
     }
     $editableLoad = [pscustomobject]@{
         arguments = @($loadArgs)
+        treeObjectId = $(if ($loadArgs[0] -ceq '/LoadConfigFromFiles' -and $SourceFingerprint -cmatch '^v2\|git-tree-sha256\|[a-f0-9]{64}$') {
+            # Bind the same pre-load tree as the persisted Designer state. The
+            # post-load digest above also observes Designer's rewritten cursor.
+            if ((Get-StateValue $NativeEffectContract 'sourceFingerprint' '') -ceq $SourceFingerprint) {
+                Get-StateValue $NativeEffectContract 'sourceTreeObjectId' ''
+            }
+        })
+        listSha256 = $listSha256
         sourceFingerprint = $SourceFingerprint
         snapshot = $(if ($snapshot.kind -ceq 'enclosing') { [pscustomobject]@{ path=$snapshot.path; sha256=$snapshot.sha256; ownedByCheckedLoad=$false } } else { $null })
         rollbackPoint = Get-CheckedLoadRollbackPointRecord -Point $snapshot
@@ -2817,7 +3233,7 @@ function Invoke-ConfigLoadDesignerAttempt {
     }
     $checkedLoadStage = 'check-cfe'
     $evidence = Invoke-DesignerGate6CheckLadder -InfoBasePath $InfoBasePath -InfoBaseKind $InfoBaseKind `
-            -CheckProfile $CheckProfile `
+            -CheckProfile $CheckProfile -CompilationState $compilationState `
             -ExtensionName $ExtensionName -SourceFingerprint $SourceFingerprint -EditableLoad $editableLoad -LegacyBaseline $legacyBaseline -ValidationPurpose $ValidationPurpose `
             -ArtifactDiagnosticBaseline $ArtifactDiagnosticBaseline -User $User -Password $Password
     $checkLogPath = [string]$script:LastLogPath
@@ -3226,7 +3642,8 @@ function New-LoadStateUpdates {
     }
     if ($LoadResult.PSObject.Properties.Match("sourceFingerprint").Count -gt 0 -and $LoadResult.sourceFingerprint) {
         $updates[(Get-DesignerFingerprintFieldName -ContentKind $ContentKind)] = $LoadResult.sourceFingerprint
-        if ($LoadResult.PSObject.Properties.Match("designerInvoked").Count -gt 0 -and $LoadResult.designerInvoked) {
+        if ($LoadResult.PSObject.Properties.Match("designerInvoked").Count -gt 0 -and $LoadResult.designerInvoked -and
+            -not (Get-StateValue $LoadResult 'completedIntermediate' $false)) {
             $updates[(Get-DesignerLoadedAtFieldName -ContentKind $ContentKind)] = $now
         }
     }
@@ -3417,6 +3834,7 @@ function Invoke-DevBranchEnterpriseAutoUpdate {
     Write-Host "Running development branch Enterprise auto-update: $epfPath"
     Write-Host "Development branch Enterprise auto-update timeout: $timeoutSeconds seconds"
     $nativeError = $null
+    $itlSampleClock = if ($env:ITL_CHECK_PROFILE -eq '1' -and (Test-Path variable:script:ItlCheckProfile) -and $script:ItlCheckProfile) { [Diagnostics.Stopwatch]::StartNew() }
     try {
         Invoke-Enterprise `
             -InfoBasePath $State.devBranchInfoBasePath `
@@ -3428,6 +3846,8 @@ function Invoke-DevBranchEnterpriseAutoUpdate {
             -TimeoutSeconds $timeoutSeconds @autoUpdateProbeOptions | Out-Null
     } catch {
         $nativeError = $_.Exception.Message
+    } finally {
+        if ($itlSampleClock) { Add-ItlCheckSample -Name 'enterprise.autoUpdate' -Timer $itlSampleClock }
     }
 
     if ($autoUpdateWatch -and $autoUpdateWatch.denied -and
@@ -3522,6 +3942,19 @@ function Invoke-DevBranchEnterpriseAutoUpdateIfLoaded {
         throw "ITL_ENTERPRISE_NORMALIZATION_RETRY_REQUIRED: prior Enterprise normalization failed; requiredAction=update-dev-branch-base. No automatic Enterprise replay was started."
     }
 
+    # Load-ConfigFromFiles has already persisted the applied bytes. Never
+    # write the caller's pre-load fingerprint over a provisional load (or
+    # over its correction) while Enterprise is running or after a failure.
+    if ($LoadResult.loaded -and ((Get-StateValue $LoadResult 'configLoadStatus' '') -ceq 'intermediate' -or
+        (Test-ItlPendingCompilation $State))) {
+        $current = Read-DevBranchStateFile -Path $State.statePath
+        if ($current.devBranchInfoBasePath -cne $State.devBranchInfoBasePath -or
+            $current.lastConfigDesignerFingerprint -cne $LoadResult.sourceFingerprint -or
+            $current.configLoadStatus -cne $LoadResult.configLoadStatus) {
+            throw 'GATE6_SOURCE_CHANGED: the applied branch identity changed before normalization. Repeat /itl-check on stable inputs.'
+        }
+        $State = $current
+    }
     Ensure-DevBranchEnterpriseNormalized -State $State -Reason "config-load" -Updates $Updates | Out-Null
     if ($LoadResult.PSObject.Properties.Match("enterpriseInvoked").Count -gt 0) {
         $LoadResult.enterpriseInvoked = $true
@@ -3585,6 +4018,8 @@ function Ensure-DevBranchEnterpriseNormalized {
         Update-DevBranchState -State $State -Updates $pending
     }
 
+    # Failure may precede the creation of a new EPF result path.
+    $script:LastEnterpriseAutoUpdateResultPath = ''
     try {
         $autoUpdateResult = Invoke-DevBranchEnterpriseAutoUpdate -State $State -ApplicationTitle (Get-DevBranchApplicationTitle -State $State)
         if (-not [string](Get-StateValue -State $autoUpdateResult -Name "resultPath" -Default "")) {
@@ -3659,13 +4094,16 @@ function Assert-DevBranchApplicationReady {
         $source = Get-ConfigSourceFingerprint -ExportPath $content.path
         $fingerprintField = Get-DesignerFingerprintFieldName -ContentKind $content.kind
         $loadedFingerprint = [string](Get-StateValue -State $State -Name $fingerprintField -Default "")
+        if ($content.kind -eq 'configuration' -and (Test-ItlIntermediateCheck) -and (Test-ItlPendingCompilation $State) -and
+            $loadedFingerprint -ceq ('intermediate|' + $source.fingerprint) -and $State.configLoadStatus -ceq 'intermediate') { continue }
         if (-not $loadedFingerprint -or $loadedFingerprint -cne [string]$source.fingerprint) {
             $problems.Add("$($content.kind)-fingerprint-mismatch") | Out-Null
         }
     }
 
     $configLoadStatus = [string](Get-StateValue -State $State -Name "configLoadStatus" -Default "")
-    if ($configLoadStatus -notin @("passed", "fallback-succeeded")) {
+    if ($configLoadStatus -notin @("passed", "fallback-succeeded") -and
+        -not ($configLoadStatus -ceq 'intermediate' -and (Test-ItlIntermediateCheck))) {
         $problems.Add("config-load-status-$configLoadStatus") | Out-Null
     }
     if ($problems.Count -gt 0) {
@@ -4389,13 +4827,29 @@ function Load-ConfigFromFiles {
     $sourceIntegrityRelativePaths = @()
     $loadProofInvalidated = (-not $previousFingerprint -and $configLoadStatus -and $configLoadStatus -notin @("passed", "fallback-succeeded"))
 
-    if ($Mode -ne "Full" -and $previousFingerprint -and $previousFingerprint -eq $source.fingerprint) {
+    $finalModules = $null
+    $pending = $ContentKind -eq 'configuration' -and (Test-ItlPendingCompilation $State)
+    $previewMatch = $pending -and $previousFingerprint -ceq ('intermediate|' + $source.fingerprint)
+    if ($pending -and $script:Action -notin @('check-dev-branch','verify-dev-branch','update-dev-branch-base')) {
+        Assert-ItlNoPendingCompilation $State
+    }
+    if ($pending -and $Mode -ne 'Full' -and $previewMatch) {
+        if ($InfoBaseKind -cne 'file' -or $InfoBasePath -cne $State.devBranchInfoBasePath) { Assert-ItlNoPendingCompilation $State }
+        if (-not (Test-ItlIntermediateCheck)) {
+            $finalModules = Confirm-ItlPendingCompilation -State $State -Source $source -ExportPath $ExportPath
+        }
+    }
+    if ($Mode -ne "Full" -and ($previewMatch -or (-not $pending -and $previousFingerprint -and $previousFingerprint -eq $source.fingerprint))) {
         $normalizationRequired = -not (Test-DevBranchEnterpriseNormalizationProved -State $State)
         $reason = if ($normalizationRequired) { "source-fingerprint-match-normalization-required" } else { "source-fingerprint-match" }
-        Write-Host "Config source fingerprint unchanged for $ContentKind. Designer skipped."
-        Set-RunStage -Stage "config-load.skipped" -Detail "The $ContentKind fingerprint is unchanged; Designer was skipped."
+        if ($null -eq $finalModules) {
+            Write-Host "Config source fingerprint unchanged for $ContentKind. Designer skipped."
+            Set-RunStage -Stage "config-load.skipped" -Detail "The $ContentKind fingerprint is unchanged; Designer was skipped."
+        } else {
+            Write-Host 'CheckModules: completed pending native validation without reloading the configuration.'
+        }
         if ($normalizationRequired) { Write-Host "Enterprise normalization remains $normalizationStatus and will be retried without Designer." }
-        return [pscustomobject]@{
+        $unchanged = [pscustomobject]@{
             loaded = $false
             normalizationRequired = $normalizationRequired
             infoBasePath = $InfoBasePath
@@ -4416,6 +4870,19 @@ function Load-ConfigFromFiles {
             designerInvoked = $false
             enterpriseInvoked = $false
         }
+        if ($null -ne $finalModules) {
+            $unchanged | Add-Member -NotePropertyName gate6Evidence -NotePropertyValue $finalModules
+            $unchanged | Add-Member -NotePropertyName completedIntermediate -NotePropertyValue $true
+            $unchanged.sourceTreeObjectId = $State.lastConfigDesignerTreeObjectId
+            $unchanged.designerInvoked = $true
+        } elseif ($previewMatch) {
+            # A no-op observation can see a different ConfigDumpInfo cursor.
+            # Keep the original tree bound to the applied intermediate edit.
+            $unchanged.sourceFingerprint = $previousFingerprint
+            $unchanged.sourceTreeObjectId = $State.lastConfigDesignerTreeObjectId
+            $unchanged.configLoadStatus = 'intermediate'
+        }
+        return $unchanged
     }
 
     if ($null -eq $changeSet) {
@@ -4468,7 +4935,8 @@ function Load-ConfigFromFiles {
             -AdditionalRelativePaths $sourceIntegrityRelativePaths
     }
 
-    # Every editable source load keeps compilation; static MCP coverage does not waive it.
+    # All loads keep the checked-apply path. Only proven equivalent inputs
+    # can use an existing native module result. Static analysis cannot waive it.
     $checkProfile = Get-PlatformCheckProfile
     $requireGate6 = $ContentKind -eq 'configuration' -and (Test-MainConfigurationGate6Required -ChangeSet $changeSet)
     $staticCoverageContext = $null
@@ -4501,6 +4969,8 @@ function Load-ConfigFromFiles {
     $appliedProof = if ($canPersistLoadProof) {
         [pscustomobject]@{ statePath=$statePath; contentKind=$ContentKind; fingerprintField=$fingerprintField
             treeField=$treeObjectIdField; previousFingerprint=$previousFingerprint; previousTree=$previousTreeObjectId
+            compilationState=$(if ($ContentKind -eq 'configuration' -and $checkProfile -eq 'development' -and $Mode -ne 'Full' -and
+                ((Test-ItlIntermediateCheck) -or (Get-StateValue (Get-StateValue $State 'lastGate6Evidence' $null) 'compilationBinding' ''))) { $State })
             unfinished=(-not $previousFingerprint -and [bool]$previousTreeObjectId) }
     } else { $null }
     $loadState = $State
@@ -4555,9 +5025,16 @@ function Load-ConfigFromFiles {
     Set-RunStage -Stage "config-load.loaded" -Detail "Designer completed the $ContentKind source load."
 
     $loadedAt = (Get-Date).ToString("o")
+    $appliedFingerprint = $source.fingerprint
+    if ((Get-StateValue (Get-StateValue $orchestration 'gate6Evidence' $null) 'checkProfile' '') -ceq 'intermediate') {
+        # Both durable fields distinguish pending bytes. An older reader
+        # comparing the exact fingerprint must reload instead of skipping.
+        $appliedFingerprint = 'intermediate|' + $source.fingerprint
+        $orchestration.configLoadStatus = 'intermediate'
+    }
     if ($canPersistLoadProof) {
         Update-DevBranchState -State $loadState -Updates @{
-            $fingerprintField = $source.fingerprint
+            $fingerprintField = $appliedFingerprint
             $treeObjectIdField = $sourceTreeObjectId
             $loadedAtField = $loadedAt
             configLoadStatus = $orchestration.configLoadStatus
@@ -4585,7 +5062,7 @@ function Load-ConfigFromFiles {
         partialError = $orchestration.partialError
         fullFallbackError = $orchestration.fullFallbackError
         normalizationRequired = $true
-        sourceFingerprint = $source.fingerprint
+        sourceFingerprint = $appliedFingerprint
         sourceTreeObjectId = $sourceTreeObjectId
         loadReason = $(
             if ($missingPartialFilesFullLoad) { "partial-inventory-missing-files-full-load" }
@@ -4610,6 +5087,7 @@ function Export-DevBranchResultFile {
         [string]$ContentKind = "configuration"
     )
 
+    Assert-ItlNoPendingCompilation $State
     $artifactDir = Resolve-ProjectPath (Get-ConfigValue -Path "artifactsPath" -Default "build/result")
     New-Item -ItemType Directory -Force -Path $artifactDir | Out-Null
 
@@ -5553,7 +6031,7 @@ function Assert-AiRules1cInstallation {
 
     foreach ($activeClient in $DesiredTools) {
       foreach ($skillName in @("grill-me", "grill-with-docs")) {
-        $skillRoot = Get-AiRules1cInstalledSkillRoot -SkillName $skillName -Client $activeClient
+        $skillRoot = Get-AiRules1cInstalledSkillRoot -SkillName $skillName -Client $activeClient -Manifest $manifest
         $skillPath = Join-Path $skillRoot "SKILL.md"
         if (-not (Test-Path -LiteralPath $skillPath -PathType Leaf)) {
             throw "ai_rules_1c installation is missing required skill '$skillName': $skillPath"
@@ -6311,6 +6789,7 @@ function Invoke-AiRules1cInstaller {
 
     $checkout = Sync-AiRules1cCheckout
     $rulesDir = Resolve-Agent1cFullPath -Path ([string]$checkout.root)
+    $packSelection = Get-ItlRulePackSelection
     $desiredTools = @(Get-AiRules1cTools)
     Assert-AiRules1cToolAdapters -RulesDir $rulesDir -Tools $desiredTools
     if ($desiredTools.Count -gt 0) { Invoke-AiRules1cManagedMcpConfigReconcile -Operation "ai_rules_1c $Command preflight" -PlanOnly | Out-Null }
@@ -6369,6 +6848,7 @@ function Invoke-AiRules1cInstaller {
         "-McpMode", "delegated",
         "-AssumeYes"
     )
+    if ($packSelection) { $installArgs += @('-Packs', $packSelection) }
     if ($effectiveCommand -eq "init") {
         # powershell.exe -File binds one value to -Tools; the installer splits it on commas.
         $installArgs += @("-Tools", ($desiredTools -join ","))
@@ -7605,7 +8085,9 @@ function Invoke-WorkflowManagedPathReplace {
         [string]$SourcePath,
         [string]$TargetPath,
         [switch]$Directory,
-        [switch]$PackageContentOnly
+        [switch]$PackageContentOnly,
+        [string]$ReviewedFileState = '',
+        [string]$BackupFileState = ''
     )
 
     Assert-WorkflowManagedTargetPath -Path $TargetPath
@@ -7622,6 +8104,7 @@ function Invoke-WorkflowManagedPathReplace {
     $stagingPath = Join-Path $stagingRoot $name
     $backupPath = Join-Path $backupRoot $name
     $movedAside = $false
+    $preserveOriginal = $false
     try {
         if ($Directory) {
             if ($PackageContentOnly) {
@@ -7637,8 +8120,19 @@ function Invoke-WorkflowManagedPathReplace {
             $movedAside = $true
         }
         try {
+            # Inspect the bytes actually moved out of the way. A writer may
+            # have replaced the file after the last preflight check.
+            if ($ReviewedFileState) {
+                if (-not $movedAside -or
+                    ((Get-Item -LiteralPath $backupPath -Force).Attributes -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) -or
+                    ('file:' + (Get-FileHash -LiteralPath $backupPath -Algorithm SHA256).Hash.ToLowerInvariant()) -cne $ReviewedFileState -or
+                    ('file:' + (Get-FileHash -LiteralPath $stagingPath -Algorithm SHA256).Hash.ToLowerInvariant()) -cne $BackupFileState) {
+                    throw "WORKFLOW_UPDATE_RECONCILIATION_CHANGED: '$TargetPath' or its backup changed. Preserve both versions and repeat -Recovery status before reconciliation."
+                }
+            }
             Move-WorkflowManagedPathAtomic -SourcePath $stagingPath -DestinationPath $TargetPath
         } catch {
+            if ($ReviewedFileState) { $preserveOriginal = $true }
             if ($movedAside -and -not (Test-Path -LiteralPath $TargetPath -ErrorAction SilentlyContinue) -and (Test-Path -LiteralPath $backupPath -ErrorAction SilentlyContinue)) {
                 Move-WorkflowManagedPathAtomic -SourcePath $backupPath -DestinationPath $TargetPath
                 $movedAside = $false
@@ -7651,7 +8145,7 @@ function Invoke-WorkflowManagedPathReplace {
     } finally {
         Remove-WorkflowUpdateCopyStagingRoot -StagingRoot $stagingRoot
         # A moved-aside original that could not return stays as the only copy.
-        if (-not $movedAside -or (Test-Path -LiteralPath $TargetPath -ErrorAction SilentlyContinue)) {
+        if (-not $movedAside -or (-not $preserveOriginal -and (Test-Path -LiteralPath $TargetPath -ErrorAction SilentlyContinue))) {
             Remove-WorkflowUpdateCopyStagingRoot -StagingRoot $backupRoot
         }
     }
@@ -8730,6 +9224,7 @@ function Test-WorkflowUpdateCurrentRules {
 
         Assert-WorkflowUpdateWriteSetPathNoReparse -RelativePath '.ai-rules.json'
         $manifest = Assert-AiRules1cInstallation -RulesDir ([string]$Checkout.root) -DesiredTools $Clients
+        if (-not (Test-ItlRulePackSet -Manifest $manifest -Selection (Get-ItlRulePackSelection))) { return $false }
         if ([string](Get-ConfigValueFromObject $manifest 'version' '') -cne [string]$Target.ref) { return $false }
 
         # An absent per-client map still needs the installer's legacy model
@@ -9559,6 +10054,19 @@ function Complete-WorkflowUpdateReconciliation {
             throw "WORKFLOW_UPDATE_RECONCILIATION_CHANGED: '$($row.relativePath)' changed during owner verification; regenerate the report."
         }
     }
+    # Keep explicit acknowledgement separate from pathState: that field
+    # also contains ordinary checkpoints with no human review.
+    $confirmed = ConvertTo-Agent1cHashtable (Get-ConfigValueFromObject $pending.receipt 'confirmedInstallerOutputs' @{})
+    foreach ($row in $report.paths) {
+        $relative = [string]$row.relativePath
+        $confirmed.Remove($relative)
+        if ($reviewed[$relative].decision -ceq 'resume-confirmed-helper-output' -and
+            $row.observedState -cmatch '^file:[a-f0-9]{64}$' -and
+            $row.beforeState -cmatch '^file:[a-f0-9]{64}$' -and $row.observedState -cne $row.beforeState) {
+            $confirmed[$relative] = [string]$row.observedState
+        }
+    }
+    if ($confirmed.Count -or $receipt.Contains('confirmedInstallerOutputs')) { $receipt['confirmedInstallerOutputs'] = $confirmed }
     $receipt['pathState'] = $expected
     $receipt['updatedAt'] = (Get-Date).ToString('o')
     $audit = @{ schemaVersion=1; snapshotId=$SnapshotId; reportSha256=[string]$decision.reportSha256; decisions=$decision.paths; compatibleHelperCommit=[string]$source.commit }
@@ -11009,6 +11517,9 @@ function Invoke-WorkflowPackageFilePostCopyCore {
         $script:ItlWorkflowPostCopyDefersClientSurfaces = $true
         Remove-Variable -Name ItlProductProjectPostCopyVerification -Scope Script -ErrorAction SilentlyContinue
         $policyPending = Get-WorkflowUpdatePendingSnapshot
+        # Post-copy runs in a fresh process. Only this root's recorded
+        # selection may determine the write set admitted before the copy.
+        $AiRulesPacks = [string](Get-ConfigValueFromObject $policyPending 'receipt.aiRulesPacks' '')
         . Import-ItlProductProjectSetup
         $catalogTransition=$null
         $script:ItlOpenCodeOperationConfigPathsMode = if ($null -eq $policyPending -or (Test-WorkflowSourceLayeredOpenCodeConfig -SourceRoot ([string]$policyPending.receipt.sourceRoot))) { 'layered' } else { 'legacy-root' }
@@ -11071,12 +11582,14 @@ function Invoke-WorkflowPackageFilePostCopyCore {
         } elseif ($ReuseCurrentRules) {
             Write-Host 'ai_rules_1c: verified the installed release, clients and files; reusing the current installation.'
         } else {
+            Restore-AiRulesInterruptedPlacement -Pending $policyPending
             $migration = Invoke-AiRulesBaselineMigration
             Assert-AiRulesBaselineMigrationResult -Migration $migration
             if (-not $migration.migrated -and -not $migration.suppressRegularUpdate) {
                 Update-AiRules1c
             }
         }
+        if (-not $SkipAiRules) { Save-ItlRulePackSelection -Selection $AiRulesPacks }
         # ai_rules_1c owns the installed root. A pre-installer bridge edit would
         # invalidate its recorded hash and prevent new upstream AGENTS.md install.
         Update-AgentGuidanceBridge
@@ -11245,7 +11758,8 @@ function Invoke-WorkflowDevelopmentBranchUpdate {
     Read-ProjectConfig
     $current = @(Get-AgentTargets)
     $target = @(ConvertTo-AgentToolList -Value @($current + $MasterClients))
-    if ($null -ne $recovered -and @($target | Where-Object { $_ -notin $current }).Count -eq 0) { return $recovered }
+    if ($null -ne $recovered -and @($target | Where-Object { $_ -notin $current }).Count -eq 0 -and
+        (Get-ItlRulePackSelection) -ceq [string](Get-ConfigValue -Path 'aiRules.packs' -Default '')) { return $recovered }
     if ($SkipAiRules -and @($target | Where-Object { $_ -notin $current }).Count) {
         throw 'WORKFLOW_UPDATE_CLIENTS_REQUIRE_RULES: preserve the completed package and repeat update-workflow without -SkipAiRules to install the added clients completely.'
     }
@@ -11282,6 +11796,7 @@ function Invoke-WorkflowDevelopmentBranchUpdateCore {
     $pending = Get-WorkflowUpdatePendingSnapshot
     $recordClientMembership = $PSBoundParameters.ContainsKey('TargetClients')
     if ($null -ne $pending) {
+        $AiRulesPacks = [string](Get-ConfigValueFromObject $pending.receipt 'aiRulesPacks' '')
         $recordedMembership = Get-ConfigValueFromObject $pending.receipt 'clientMembership' $null
         if ($null -ne $recordedMembership) {
             $TargetClients = @(Get-WorkflowUpdateRecordedClientTarget -Membership $recordedMembership)
@@ -11381,6 +11896,7 @@ function Invoke-WorkflowDevelopmentBranchUpdateCore {
         } finally { Write-RunStepMarker 'workflow-update.branch-snapshot' -End }
         try {
             $snapshotDetails = @{ dependencyPlan=$dependencyPlan }
+            if (-not $SkipAiRules) { $snapshotDetails.aiRulesPacks = Get-ItlRulePackSelection }
             if ($narrowRulesSnapshot) { $snapshotDetails.rulesSnapshotNarrowed = $true }
             if ($recordClientMembership) {
                 $snapshotDetails.clientMembership = [ordered]@{ schemaVersion=1; before=@(Get-AgentTargets); target=@($TargetClients)
@@ -11638,6 +12154,7 @@ function Test-WorkflowRolloutClients {
         if ($actual.Count -eq 0) { return $true }
         return Invoke-InProjectContext -Root $Root -ScriptBlock {
             $manifest = Read-Utf8Text -Path (Join-Path $script:ProjectRoot '.ai-rules.json') | ConvertFrom-Json -ErrorAction Stop
+            if (-not (Test-ItlRulePackSet -Manifest $manifest -Selection (Get-ItlRulePackSelection))) { return $false }
             if (@(Get-AiRulesManifestUserModifiedPaths).Count) { return $false }
             if ((@(ConvertTo-AgentToolList -Value $manifest.tools | Sort-Object) -join ',') -cne (@($Clients | Sort-Object) -join ',')) { return $false }
             $entries = @(Get-AiRules1cManifestFileEntries -Manifest $manifest)
@@ -11812,7 +12329,7 @@ function Start-WorkflowDevelopmentBranchChild {
         '-Action', 'update-workflow-branch', '-WorkflowBranchRequestPath', $requestPath)
     # The child must decide exactly like the in-process rollout: same client,
     # rules, catalog decision, dependency selection and MCP selection inputs.
-    foreach ($name in @('AgentTarget', 'CatalogDecision', 'DependencyMode', 'DependencySelectionFile', 'McpScope', 'McpServerId', 'McpProvider', 'McpConfigId', 'McpHostId', 'McpLocalScope')) {
+    foreach ($name in @('AgentTarget', 'AiRulesPacks', 'CatalogDecision', 'DependencyMode', 'DependencySelectionFile', 'McpScope', 'McpServerId', 'McpProvider', 'McpConfigId', 'McpHostId', 'McpLocalScope')) {
         $value = [string](Get-Variable -Name $name -ValueOnly -ErrorAction SilentlyContinue)
         if (-not [string]::IsNullOrWhiteSpace($value)) { $arguments += @("-$name", $value.Trim()) }
     }
@@ -11966,6 +12483,7 @@ function Invoke-WorkflowDevelopmentBranchRollout {
     return Invoke-WithRunStatusHeartbeat {
     $mainRoot = [string]$script:ProjectRoot
     $masterClients = @(Get-AgentTargets)
+    $AiRulesPacks = Get-ItlRulePackSelection -Requested ''
     $reportPath = Join-Path $mainRoot '.agent-1c/snapshots/workflow-update-rollout.json'
     $prior = $null
     if (Test-Path -LiteralPath $reportPath -PathType Leaf) {
@@ -12451,6 +12969,9 @@ function Update-WorkflowPackage {
     if ($LifecyclePhase -notin @("", "pre-copy", "post-copy")) {
         throw "update-workflow does not support LifecyclePhase '$LifecyclePhase'."
     }
+    $requestedPacks = [string](Get-Variable AiRulesPacks -ValueOnly -ErrorAction SilentlyContinue)
+    if ($requestedPacks -and $SkipAiRules) { throw 'ITL_RULE_PACK_SKIPPED: repeat update-workflow without -SkipAiRules to apply a pack selection.' }
+    $AiRulesPacks = Get-ItlRulePackSelection -Requested $requestedPacks
     if ($LifecyclePhase -ne 'post-copy' -and $DependencySelectionFile) {
         $selectionRoots = @(Get-GitWorktrees | Where-Object { $_.branch -eq (Get-MasterBranch) -or $_.branch -like 'itldev/*' } | ForEach-Object { $_.path })
         Assert-WorkflowDependencySelectionScopes -Roots $selectionRoots
@@ -12486,6 +13007,11 @@ function Update-WorkflowPackage {
         }
         $pending = Get-WorkflowUpdatePendingSnapshot
         if ($null -ne $pending) {
+            $recordedPacks = [string](Get-ConfigValueFromObject $pending.receipt 'aiRulesPacks' '')
+            if ($requestedPacks -and $AiRulesPacks -cne $recordedPacks) {
+                throw 'ITL_RULE_PACK_PENDING: repeat update-workflow without -AiRulesPacks to finish the recorded selection, then apply the new selection.'
+            }
+            $AiRulesPacks = $recordedPacks
             $rolloutScope = Resolve-WorkflowUpdateRolloutScope -SourceCommit ([string]$pending.receipt.sourceCommit) -RecordedScope (Get-ConfigValueFromObject $pending.receipt 'rolloutScope' $null) -InputFile $scopeInput
             if ($scopeInput -and $null -eq (Get-ConfigValueFromObject $pending.receipt 'rolloutScope' $null)) { throw 'WORKFLOW_UPDATE_SCOPE_CHANGED: an existing ordinary transaction cannot become scoped.' }
             if ([string]$pending.receipt.phase -notin @('prepared', 'post-copy-complete')) {
@@ -12563,6 +13089,7 @@ function Update-WorkflowPackage {
             catch { throw "WORKFLOW_UPDATE_BRANCH_REPORT_INVALID: preserve '$previousRolloutPath' and reconcile its exact update. $($_.Exception.Message)" }
             $installedPin = [string](Get-ConfigValueFromObject -Object (Get-DependencyLockEntry -Name 'workflowPackage') -Path 'commit' -Default '')
             if ([int]$previousRollout.schemaVersion -eq 1 -and
+                $AiRulesPacks -ceq [string](Get-ConfigValue -Path 'aiRules.packs' -Default '') -and
                 $null -eq (Get-WorkflowDependencySelectionInput) -and
                 [string]$previousRollout.sourceCommit -ceq [string]$source.commit -and
                 [string]$previousRollout.sourceRoot -ceq [string]$source.root -and
@@ -12599,6 +13126,7 @@ function Update-WorkflowPackage {
                 -SnapshotParent (Join-Path $script:ProjectRoot '.agent-1c/snapshots/workflow-update')
             try {
                 $details = @{dependencyPlan=$dependencyPlan;rolloutScope=$rolloutScope}
+                if (-not $SkipAiRules -and $AiRulesPacks) { $details.aiRulesPacks = $AiRulesPacks }
                 if($catalogSelection){$details.catalogSelection=$catalogSelection}
                 if ($null -ne $legacyExecutor) {
                     $details.recoveryExecutorRoot = [string]$legacyExecutor.root
@@ -13598,16 +14126,14 @@ function Add-PlatformPreparationRunUserReportLines {
     if (-not $status) { return }
     $Lines.Add('')
     if ($status -eq 'not-required-development') {
-        $Lines.Add('**Полная проверка конфигурации (`/CheckConfig`) не выполнялась.** В режиме разработки она отложена до подготовки к рабочей ИБ или прямого вызова, поскольку может занимать значительное время.')
-        $Lines.Add('')
-        $Lines.Add('Она дополнительно проверяет:')
-        $Lines.Add('- логическую целостность объектов конфигурации;')
-        $Lines.Add('- ссылки на отсутствующие объекты;')
-        $Lines.Add('- наличие обработчиков, назначенных формам и элементам интерфейса;')
-        $Lines.Add('- возможные ошибки обращения к свойствам, методам и некоторым объектам, указанным строкой в коде.')
-        $Lines.Add('')
-        $Lines.Add('Для запуска напишите: **«Выполни полную проверку конфигурации CheckConfig».**')
+        if (Get-StateValue $Preparation 'equivalentCompilationReused' $false) {
+            $Lines.Add('`/CheckModules` — использована предыдущая проверка. Изменения не затрагивают проверяемый код.')
+        }
+        $Lines.Add('Проверка `/CheckConfig` отложена до подготовки к рабочей ИБ или прямого запроса.')
         return
+    }
+    if (Get-StateValue $Preparation 'developmentCompilationReused' $false) {
+        $Lines.Add('`/CheckModules` — использован подтверждённый результат предыдущей загрузки этой конфигурации.')
     }
     $display = switch ($status) {
         'passed' { 'пройдена' }
@@ -13619,9 +14145,11 @@ function Add-PlatformPreparationRunUserReportLines {
 }
 
 function Write-DevBranchVerificationRunUserReport {
-    param([object]$State, [AllowNull()][object]$PlatformPreparation, [AllowNull()][object]$Failure = $null)
+    param([object]$State, [AllowNull()][object]$PlatformPreparation, [AllowNull()][object]$Failure = $null, [object]$Verification = $null)
 
-    $verification = if ($null -eq $Failure) { Get-VerificationState -State $State } else { $null }
+    $itlSampleClock = if ($env:ITL_CHECK_PROFILE -eq '1' -and (Test-Path variable:script:ItlCheckProfile) -and $script:ItlCheckProfile) { [Diagnostics.Stopwatch]::StartNew() }
+    try {
+    if ($null -eq $Failure -and $null -eq $Verification) { $Verification = Get-VerificationState -State $State }
     $lines = [System.Collections.Generic.List[string]]::new()
     $lines.Add('## Проверка доработок')
     Add-RunUserReportLine -Lines $lines -Label 'Ветка' -Value (Get-StateValue -State $State -Name 'devBranch' -Default '')
@@ -13629,6 +14157,9 @@ function Write-DevBranchVerificationRunUserReport {
         [string](Get-StateValue -State $verification -Name 'effectiveStatus' -Default (Get-StateValue -State $verification -Name 'status' -Default 'unknown'))
     }
     Add-RunUserReportLine -Lines $lines -Label 'Результат' -Value $status
+    if (Test-ItlPendingCompilation $State) {
+        $lines.Add('Промежуточная загрузка. Проверка `/CheckModules` отложена. Перед завершением запустите `/itl-check` без `-Fast`.')
+    }
     if ($null -ne $Failure) {
         Add-RunUserReportLine -Lines $lines -Label 'Ошибка' -Value $Failure.Exception.Message
     } else {
@@ -13644,7 +14175,9 @@ function Write-DevBranchVerificationRunUserReport {
         if ($attested.Count -gt 0) { Add-RunUserReportLine -Lines $lines -Label 'Засчитано по подтверждению пользователя, без прогона' -Value ($attested -join ', ') }
         $issues = @(Get-StateValue -State $verification -Name 'assessmentIssues' -Default @()) + @(Get-StateValue -State $verification -Name 'oneOffIssues' -Default @())
         if ($issues.Count -gt 0) { Add-RunUserReportLine -Lines $lines -Label 'Незавершённые проверки' -Value ($issues -join '; ') }
-        $reportPath = [string](Get-StateValue -State $State -Name 'lastVerifiedReportPath' -Default '')
+        $reportPath = if (Test-ItlIntermediateCheck) {
+            [string](Get-Variable ItlIntermediateReport -Scope Script -ValueOnly -ErrorAction SilentlyContinue)
+        } else { [string](Get-StateValue -State $State -Name 'lastVerifiedReportPath' -Default '') }
         if ($reportPath) { Add-RunUserReportLine -Lines $lines -Label 'Отчёт проверки' -Value $reportPath }
     }
     $timing = Get-ItlCheckTimingSnapshot
@@ -13652,6 +14185,7 @@ function Write-DevBranchVerificationRunUserReport {
     if ($duration) { Add-RunUserReportLine -Lines $lines -Label 'Длительность' -Value $duration }
     if ($null -ne $timing -and $timing.selectionReason) { Add-RunUserReportLine -Lines $lines -Label 'Выбор наборов Vanessa' -Value $timing.selectionReason }
     Write-AndSetRunUserReport -Lines $lines -PlatformPreparation $PlatformPreparation
+    } finally { if ($itlSampleClock) { Add-ItlCheckSample -Name 'Write-DevBranchVerificationRunUserReport' -Timer $itlSampleClock } }
 }
 
 function Format-DevBranchCheckDurationText {
@@ -23346,6 +23880,7 @@ function Write-DevBranchMemoryUsageNote {
 }
 
 function Invoke-DevBranchCheck {
+    $script:ItlIntermediateReport = ''
     $trigger = $(if ($VerificationTrigger) { $VerificationTrigger } else { "command" })
     $explicit = $(if ($ExplicitVerificationComponent) { @($ExplicitVerificationComponent) } else { @() })
     $dumpInfoSnapshot = $null
@@ -23364,6 +23899,9 @@ function Invoke-DevBranchCheck {
     # Reject an unknown diagnostic module before any load or 1C process.
     Get-YAxUnitModuleFilter | Out-Null
     $state = Read-DevBranchState -Name $DevBranchName
+    if ((Test-ItlIntermediateCheck) -and -not (Test-ItlPreviewTarget $state)) {
+        throw 'ITL_FAST_TARGET_INVALID: a ready isolated file branch without a pending merge is required. Repeat /itl-check without -Fast.'
+    }
     $checkExportPath = if ((Get-DevBranchKind -State $state) -eq "extension") { Assert-ExtensionFilesReady -State $state } else { Get-ExportPath }
     $dumpInfoSnapshot = New-ConfigDumpInfoLoadSnapshot -AbsoluteExportPath (Assert-ExportPathInsideProject -ExportPath $checkExportPath)
     try {
@@ -23379,6 +23917,7 @@ function Invoke-DevBranchCheck {
             # An edit within the recorded plan repeats its registration here;
             # any other staleness still stops in the assertion below.
             Update-VerificationChangeForCurrentTree -State $state -RepairedPaths $lineEndingRepairs | Out-Null
+            $ItlVerificationTreeRead = @{}
             Assert-VerificationChangeReady -State $state | Out-Null
         }
         if ($classificationYaxunit.run -or $classificationVanessa.run) {
@@ -23389,6 +23928,7 @@ function Invoke-DevBranchCheck {
             $state = Read-DevBranchState -Name $DevBranchName
         }
     }
+    $ItlVerificationTreeRead = $null
     Invoke-DevBranchVanessaRuntimeRelease -State $state -Reason "check-dev-branch preflight" | Out-Null
     # PM5 2026-11-27 (itldev/branch4): after a refresh merged a large master
     # delta, selecting Vanessa scenarios here stayed silent for over 100 s at
@@ -23466,9 +24006,9 @@ function Invoke-DevBranchCheck {
     # runner watchdog does not discard a completed check; locals that later
     # recovery reads stay outside the heartbeat body.
     Set-RunStage -Stage 'verification.report' -Detail 'Writing the verification report and check history.'
+    if ($trigger -eq "repair") { $verifiedState = Read-DevBranchState -Name $DevBranchName }
+    $verification = Invoke-WithRunStatusHeartbeat { Get-VerificationState -State $verifiedState }
     if ($trigger -eq "repair") {
-        $verifiedState = Read-DevBranchState -Name $DevBranchName
-        $verification = Invoke-WithRunStatusHeartbeat { Get-VerificationState -State $verifiedState }
         $evidenceKind = [string](Get-StateValue -State $verifiedState -Name "lastVerificationEvidenceKind" -Default "")
         if (($verification.isFreshPassed -and $evidenceKind -in @('full', 'complete/current-obligations', 'complete/current-change')) -or
             ((Get-VerificationModel) -eq 'change' -and [bool](Get-StateValue $verification 'changeFreshPassed' $false) -and $evidenceKind -eq 'change/task-pending')) {
@@ -23479,10 +24019,9 @@ function Invoke-DevBranchCheck {
         }
     }
     Invoke-WithRunStatusHeartbeat {
-        Write-DevBranchVerificationRunUserReport -State $verifiedState -PlatformPreparation $platformPreparation
+        Write-DevBranchVerificationRunUserReport -State $verifiedState -PlatformPreparation $platformPreparation -Verification $verification
         Write-DevBranchMemoryUsageNote
-        $historyVerification = Get-VerificationState -State $verifiedState
-        $historyStatus = if ($historyVerification.isFreshPassed -or [bool](Get-StateValue $historyVerification 'changeFreshPassed' $false)) { 'passed' } else { 'partial' }
+        $historyStatus = if ($verification.isFreshPassed -or [bool](Get-StateValue $verification 'changeFreshPassed' $false)) { 'passed' } else { 'partial' }
         Add-ItlCheckHistoryRecord -State $verifiedState -Status $historyStatus -Trigger $trigger
     }
     if ($canonicalRepair) {
@@ -23513,6 +24052,8 @@ function Invoke-DevBranchCheck {
             Complete-ItlVerificationRepairFailure -Failure $checkFailure -AttemptTicket $repairAttemptTicket
         }
         throw $checkFailure
+    } finally {
+        if ($env:ITL_CHECK_PROFILE -eq '1') { Save-ItlCheckProfile }
     }
 }
 
@@ -23604,6 +24145,7 @@ function Verify-DevBranch {
 
 function Export-DevBranchResult {
     $state = Read-DevBranchState -Name $DevBranchName
+    Assert-ItlNoPendingCompilation $state
     Assert-DevelopmentBranchWorktreeContext -State $state -Operation "export-dev-branch-result"
     Assert-DevBranchExtensionInitialized -State $state -Operation "export-dev-branch-result"
     Assert-SingleManagedExtensionArtifact -State $state
@@ -23765,6 +24307,7 @@ function Export-DevBranchResult {
 
 function Close-DevBranch {
     $state = Read-DevBranchState -Name $DevBranchName
+    Assert-ItlNoPendingCompilation $state
     Assert-DevelopmentBranchWorktreeContext -State $state -Operation "close-dev-branch"
     Assert-DevBranchExtensionInitialized -State $state -Operation "close-dev-branch"
     Assert-SingleManagedExtensionArtifact -State $state

@@ -24,7 +24,7 @@ or long regressions only when explicitly requested.
    parameterized YAxUnit tests. For a quick fix, start with one focused regression
    and add another only for a separate integration/UI boundary.
 5. For retained Vanessa coverage, keep one selectable file per behavior,
-   cadence, and narrow owner set.
+   cadence, and narrow owner set. Apply the [retention criteria](verification-suite-selection.md#retaining-a-behavior) before extending a scenario.
    Acceptance suites have at most eight scenarios; keep explicit diagnostics
    and measurements separate.
 6. In the same edit, classify each added or changed feature with its
@@ -107,7 +107,7 @@ Rules:
 
 ## Worked Recipes
 
-`vanessa-recipes.md` contains five narrow patterns: unit-like logic,
+`vanessa-recipes.md` covers shared setup and unit-like logic,
 integration/persistence, UI navigation, stable table-row selection, and report
 output. Read only the selected recipe. The companion `.feature` files are
 machine-linted examples, not a product test suite: `@template` files still

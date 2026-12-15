@@ -189,7 +189,8 @@ function Test-DevelopColdCutoverConsumers {
         # Reviewed catalog arguments are forwarded only after the unchanged
         # execution-guard cutover. Bootstrap itself remains an exact input.
         # The user-guides revision only validates and copies packaged skill files.
-        'install-agent-1c-workflow.ps1'=@('1917f4163747d6c1c55e6b9bf69184c3d9d7553a27cde549ce758ad440fbce17','bd2b47285dffd7193c644abcb87af4ef46c401d7e1a192e33d53cc530d25729c','2574694ccdf4761e47e4a2fdff59076632b92ca7dddfc9fe29f69ea7b6502677')
+        # gpt6/off only extend AgentModel validation. Forwarding to init still follows cutover.
+        'install-agent-1c-workflow.ps1'=@('1917f4163747d6c1c55e6b9bf69184c3d9d7553a27cde549ce758ad440fbce17','bd2b47285dffd7193c644abcb87af4ef46c401d7e1a192e33d53cc530d25729c','2574694ccdf4761e47e4a2fdff59076632b92ca7dddfc9fe29f69ea7b6502677','277ebed032bbef313786a9563c5135ab10bf6dfd22cbdb9a71eafebb6c620e09')
         # The reviewed technical catalog writes an empty local Git fixture
         # before bootstrap; it reads no retained on-demand runtime records.
         # Parameter discovery only reads the bootstrap declaration; it still

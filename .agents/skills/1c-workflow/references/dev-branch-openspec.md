@@ -2,6 +2,10 @@
 
 Use this reference with `planningMode=OpenSpec`: the user explicitly asked for OpenSpec, or formal research and agreement on requirements, architecture, acceptance criteria or implementation stages really adds value. `executionPath=quick-fix|full-cycle` is chosen independently by the upstream eligibility/promotion policy. A promotion trigger changes only the execution path and by itself does not require OpenSpec.
 
+In full-cycle work, only at a high-risk choice, conflicting evidence or return to routine execution, consult [reasoning-effort.md](reasoning-effort.md) for optional advice in the current chat.
+
+At a full-cycle delegation decision, use [adaptive-delegation.md](adaptive-delegation.md) with the active project rules.
+
 ## Readiness rule
 
 Here `itldev/*` means the current Git branch name (`git branch --show-current`), not a directory or a file glob. In such a branch a change under `exportPath`/`extensionsPath` passes the assessment of applicable obligations and a fresh passed `/itl-check`; `testsPath` stores retained tests, and sufficient one-off proof needs no placeholder test file. A started runner with zero tests, invalid JUnit or a failure remains an error. On `master` a source edit remains a branch-safety blocker.
@@ -69,7 +73,7 @@ For a change of an end-to-end user path, make the first observable slice its min
 
 ### 5. Executable milestone or final check
 
-An intermediate `/itl-check` runs only at a milestone where the actual 1C load or behavior decides whether the chosen implementation can continue or must be redone. After the last verification-relevant edit the final `/itl-check` is mandatory (skill-based clients such as Codex use `$itl-check`; `/itl` shows the exact command name).
+Run an intermediate check only when its result decides whether implementation can continue or must be redone. Choose `/itl-check -Fast` for such a BSL iteration on the isolated file branch, following `verification-result.md`. A direct ordinary request remains ordinary. After the last verification-relevant edit the final `/itl-check` is mandatory (skill-based clients such as Codex use `$itl-check`; `/itl` shows the exact command name).
 
 An ordinary unfiltered `/itl-check` without `VanessaFeaturePath` and `VanessaFilterTags` assesses all applicable obligations on the exact final fingerprint. The helper loads the changed configuration and runs only the missing permitted checks; fresh sufficient proof is reused. Verification-relevant edits after the check make the dependent proof stale and require a new assessment. Do not run `/deploy-and-test` afterwards to repeat the same already confirmed cycle.
 

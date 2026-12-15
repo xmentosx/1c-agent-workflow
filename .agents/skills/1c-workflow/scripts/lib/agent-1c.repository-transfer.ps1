@@ -567,7 +567,12 @@ function Get-RepositoryTransferFileReview {
     if ($diff.exitCode -notin @(0, 1)) { throw "Cannot compare $Relative. $($diff.stderr)" }
     $details = [regex]::Match($diff.stdout, '(?ms)^@@.*').Value.TrimEnd()
     if (-not $details) { $details = "SHA-256 до: $BeforeSha; после: $AfterSha" }
-    return "$Relative$([Environment]::NewLine)$details"
+    # Capture both sources before the temporary CF dumps are removed. Keep the
+    # contextual text diff even if the optional BSL view cannot be built.
+    $module = if ([IO.Path]::GetExtension($Relative) -ieq '.bsl') {
+        Get-RepositoryReviewModule -Path $Relative -Base $left -Head $right -FromCf
+    }
+    return @{ detail = "$Relative$([Environment]::NewLine)$details"; module = $module }
 }
 
 function Remove-RepositoryTransferMaterialScratch {
@@ -627,11 +632,13 @@ function Get-RepositoryTransferSupplementalReview {
                 }
                 if ($beforeSha -ceq $afterSha) { continue }
                 $pathInfo = ConvertTo-ConfigRepositoryTransferPath -RelativePath $relative
+                $review = Get-RepositoryTransferFileReview -Before $left -After $right -Relative $relative -EmptyFile $emptyFile -BeforeSha $beforeSha -AfterSha $afterSha
                 [pscustomobject]@{
                     path = $relative
                     sha = $afterSha
                     structural = ($pathInfo.scope -eq 'full' -and (-not $beforeSha -or -not $afterSha))
-                    detail = Get-RepositoryTransferFileReview -Before $left -After $right -Relative $relative -EmptyFile $emptyFile -BeforeSha $beforeSha -AfterSha $afterSha
+                    detail = $review.detail
+                    module = $review.module
                 }
             })
             if ($files.Count) { [pscustomobject]@{ name = $candidate.name; files = $files } }
@@ -747,37 +754,49 @@ function Get-RepositoryReviewSourceSide {
     return @{ lines = $lines; changed = $Changed; regions = $regions.ToArray() }
 }
 
+function Get-RepositoryReviewModule {
+    param([string]$Path, [string]$Base, [string]$Head, [switch]$FromCf)
+    try {
+        $git = (Get-Command git -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+        $arguments = @('--literal-pathspecs', 'diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--no-color', '--unified=0')
+        if ($FromCf) { $arguments += @('--no-index', '--', $Base, $Head) }
+        else { $arguments += @($Base, $Head, '--', $Path) }
+        $diff = Invoke-ItlNativeProcessCapture -FilePath $git -Arguments $arguments -TimeoutSeconds 30
+        if ($diff.exitCode -ne 0 -and -not ($FromCf -and $diff.exitCode -eq 1)) { throw $diff.stderr }
+        $beforeMarked = [Collections.Generic.HashSet[int]]::new()
+        $afterMarked = [Collections.Generic.HashSet[int]]::new()
+        $hunks = @(foreach ($hunk in [regex]::Matches($diff.stdout, '(?m)^@@ -(?<old>\d+)(?:,(?<oc>\d+))? \+(?<new>\d+)(?:,(?<nc>\d+))? @@')) {
+            $oldCount = if ($hunk.Groups['oc'].Success) { [int]$hunk.Groups['oc'].Value } else { 1 }
+            $newCount = if ($hunk.Groups['nc'].Success) { [int]$hunk.Groups['nc'].Value } else { 1 }
+            $oldStart = [int]$hunk.Groups['old'].Value
+            $newStart = [int]$hunk.Groups['new'].Value
+            for ($i = 0; $i -lt $oldCount; $i++) { [void]$beforeMarked.Add($oldStart + $i) }
+            for ($i = 0; $i -lt $newCount; $i++) { [void]$afterMarked.Add($newStart + $i) }
+            @{ oldStart = $oldStart; oldCount = $oldCount; newStart = $newStart; newCount = $newCount }
+        })
+        if (-not $hunks.Count) { return }
+        $before = if ($FromCf) { Read-Utf8Text -Path $Base } else { Get-GitBlobTextAtCommit -Commit $Base -RepoPath $Path }
+        $after = if ($FromCf) { Read-Utf8Text -Path $Head } else { Get-GitBlobTextAtCommit -Commit $Head -RepoPath $Path }
+        return @{
+            path = $Path; hunks = $hunks
+            provenance = if ($FromCf) { 'CF хранилища → CF ветки' } else { 'Исходники Git · {0} → {1}' -f $Base.Substring(0, 8), $Head.Substring(0, 8) }
+            before = Get-RepositoryReviewSourceSide -Text $before -Changed $beforeMarked
+            after = Get-RepositoryReviewSourceSide -Text $after -Changed $afterMarked
+        }
+    } catch {
+        Write-Host "ITL repository transfer BSL review ($Path): $($_.Exception.Message)"
+    }
+}
+
 function Get-RepositoryReviewModules {
-    param([object]$Scope, [string]$Base, [string]$Head)
+    param([object]$Scope, [string]$Base, [string]$Head, [string[]]$ExcludeOwners = @())
     $modules = @{}
     $pathsByOwner = Get-RepositoryTransferValue -Record $Scope -Name 'modulePaths' -Default @{}
     if (-not $Base -or -not $Head -or -not $pathsByOwner.Count) { return $modules }
-    $git = (Get-Command git -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
     foreach ($owner in $pathsByOwner.Keys) {
+        if ($owner -in $ExcludeOwners) { continue }
         $modules[$owner] = @(foreach ($path in $pathsByOwner[$owner]) {
-            try {
-                $diff = Invoke-ItlNativeProcessCapture -FilePath $git -Arguments @('--literal-pathspecs', 'diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--no-color', '--unified=0', $Base, $Head, '--', $path) -TimeoutSeconds 30
-                if ($diff.exitCode -ne 0) { throw $diff.stderr }
-                $beforeMarked = [Collections.Generic.HashSet[int]]::new()
-                $afterMarked = [Collections.Generic.HashSet[int]]::new()
-                $hunks = @(foreach ($hunk in [regex]::Matches($diff.stdout, '(?m)^@@ -(?<old>\d+)(?:,(?<oc>\d+))? \+(?<new>\d+)(?:,(?<nc>\d+))? @@')) {
-                    $oldCount = if ($hunk.Groups['oc'].Success) { [int]$hunk.Groups['oc'].Value } else { 1 }
-                    $newCount = if ($hunk.Groups['nc'].Success) { [int]$hunk.Groups['nc'].Value } else { 1 }
-                    $oldStart = [int]$hunk.Groups['old'].Value
-                    $newStart = [int]$hunk.Groups['new'].Value
-                    for ($i = 0; $i -lt $oldCount; $i++) { [void]$beforeMarked.Add($oldStart + $i) }
-                    for ($i = 0; $i -lt $newCount; $i++) { [void]$afterMarked.Add($newStart + $i) }
-                    @{ oldStart = $oldStart; oldCount = $oldCount; newStart = $newStart; newCount = $newCount }
-                })
-                if (-not $hunks.Count) { continue }
-                @{
-                    path = $path; base = $Base; head = $Head; hunks = $hunks
-                    before = Get-RepositoryReviewSourceSide -Text (Get-GitBlobTextAtCommit -Commit $Base -RepoPath $path) -Changed $beforeMarked
-                    after = Get-RepositoryReviewSourceSide -Text (Get-GitBlobTextAtCommit -Commit $Head -RepoPath $path) -Changed $afterMarked
-                }
-            } catch {
-                Write-Host "ITL repository transfer BSL review ($path): $($_.Exception.Message)"
-            }
+            Get-RepositoryReviewModule -Path $path -Base $Base -Head $Head
         })
     }
     return $modules
@@ -840,7 +859,7 @@ function ConvertTo-RepositoryReviewModule {
     param([object]$Module, [string]$Anchor = 'bsl-1-1')
     $html = [Text.StringBuilder]::new()
     $path = [Net.WebUtility]::HtmlEncode($Module.path)
-    [void]$html.Append(('<section class="bsl-module"><h3>{0}</h3><p class="provenance">Исходники Git · {1} → {2}</p>' -f $path, $Module.base.Substring(0, 8), $Module.head.Substring(0, 8)))
+    [void]$html.Append(('<section class="bsl-module"><h3>{0}</h3><p class="provenance">{1}</p>' -f $path, [Net.WebUtility]::HtmlEncode($Module.provenance)))
     $sides = @(
         @{ label = 'До'; type = 'before'; source = $Module.before }
         @{ label = 'После'; type = 'after'; source = $Module.after }
@@ -936,9 +955,153 @@ function ConvertTo-RepositoryTransferReviewDetails {
     return $html.ToString()
 }
 
+function ConvertTo-RepositoryReviewPacketJson {
+    param([object]$Packet)
+    # This JSON is data in an HTML script element, including user and agent text.
+    return (ConvertTo-Json -InputObject $Packet -Depth 20 -Compress).Replace('&','\u0026').Replace('<','\u003c').Replace('>','\u003e')
+}
+
+function Get-RepositoryReviewFeedback {
+    param([string]$ReportPath, [string]$ExpectedReviewId, [string]$ExpectedView)
+    $html = Read-Utf8Text -Path $ReportPath
+    $marker = [regex]::Match($html, '(?s)<script id="itl-feedback" type="application/json">(?<data>.*?)</script>')
+    if (-not $marker.Success) { throw 'REVIEW_COMMENTS_UNSUPPORTED: create a new report with the current workflow.' }
+    $packet = $marker.Groups['data'].Value | ConvertFrom-Json
+    $source = $packet.source
+    if ($packet.schema -cne 'itl-review-comments-v1' -or $source.view -cnotin @('total','now') -or $source.fingerprint -cnotmatch '^[a-f0-9]{64}$' -or
+        ($ExpectedReviewId -and $source.reviewId -cne $ExpectedReviewId) -or ($ExpectedView -and $source.view -cne $ExpectedView)) {
+        throw 'REVIEW_COMMENTS_REPORT_MISMATCH: use the report from the current branch review.'
+    }
+    $dir = Split-Path -Parent $ReportPath
+    $suffix = if ($source.view -ceq 'now') { '-now' } else { '' }
+    $commentsPath = Join-Path $dir "review-comments$suffix.json"
+    $repliesPath = Join-Path $dir "review-replies$suffix.json"
+    $exported = Test-Path -LiteralPath $commentsPath -PathType Leaf
+    $answers = @()
+    foreach ($path in @($commentsPath,$repliesPath)) {
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { continue }
+        $file = Read-Utf8Text -Path $path | ConvertFrom-Json
+        $kind = if ($path -eq $commentsPath) { 'itl-review-comments-v1' } else { 'itl-review-replies-v1' }
+        if ($file.schema -cne $kind) { throw "REVIEW_COMMENTS_SCHEMA: save a fresh export next to the correct report. $path" }
+        foreach ($field in @('fingerprint','reviewId','view','branch','head','cfSha256','baseVersion')) {
+            if ([string]$file.source.$field -cne [string]$source.$field) {
+                throw "REVIEW_COMMENTS_MISMATCH: wrong $field. Keep this file with its own report and export again. $path"
+            }
+        }
+        if ($path -eq $commentsPath) { $packet.comments = $file.comments }
+        else { $answers = @($file.answers) }
+    }
+    $ids = @{}
+    if ($packet.comments -isnot [array]) { throw "REVIEW_COMMENTS_INVALID: expected a list in $commentsPath" }
+    foreach ($note in $packet.comments) {
+        if ($note.uid -cnotmatch '^[a-f0-9]{32}$' -or $ids.ContainsKey($note.uid) -or
+            $note.revision -cnotmatch '^[a-f0-9]{32}$' -or $note.category -cnotin @('error','question','suggestion') -or
+            $note.status -cnotin @('new','discussion','fixed','accepted') -or $note.text -isnot [string] -or
+            [string]::IsNullOrWhiteSpace($note.text) -or $note.history -isnot [array] -or
+            $note.anchor.scope -cnotin @('selected','excluded') -or -not $note.anchor.object -or
+            $note.anchor.before -isnot [array] -or $note.anchor.after -isnot [array] -or
+            $note.origin.fingerprint -cnotmatch '^[a-f0-9]{64}$') {
+            throw "REVIEW_COMMENTS_INVALID: export the comments again from the report. $commentsPath"
+        }
+        $ids[$note.uid] = $true
+        foreach ($answer in $answers) {
+            if ($answer.uid -cne $note.uid -or $answer.eventId -in @($note.history | ForEach-Object eventId)) { continue }
+            $note.history = @($note.history) + $answer
+            if ($answer.revision -ceq $note.revision -and $note.status -cne 'accepted') { $note.status = $answer.status }
+        }
+    }
+    return @{
+        packet = $packet; answers = $answers; path = $commentsPath; repliesPath = $repliesPath; exported = $exported
+        html = $html; data = $marker.Groups['data']; reportPath = $ReportPath
+    }
+}
+
+function Get-RepositoryReviewComments {
+    param([object]$Previous, [string]$View)
+    if (-not $Previous -or $Previous.stage -in @('completed','cancelled','committed','master-updated')) { return }
+    $path = Get-RepositoryTransferValue -Record $Previous -Name ($View + 'ReviewPath')
+    if (-not $path -or ($View -eq 'now' -and $path -eq $Previous.totalReviewPath)) { return }
+    try {
+        $feedback = Get-RepositoryReviewFeedback -ReportPath $path -ExpectedReviewId $Previous.reviewId -ExpectedView $View
+        return $feedback.packet.comments
+    } catch {
+        # An unreadable sidecar cannot change the approved scope or prevent preparing a comparison.
+        Write-Host "ITL review history unavailable ($path): $($_.Exception.Message)"
+    }
+}
+
+function Invoke-RepositoryReviewFeedback {
+    param([string]$ReportPath, [string]$Token, [string]$Reply, [string]$Status)
+    $targets = @()
+    $head = ''
+    if ($ReportPath) {
+        $targets += @{ ReportPath = (Get-Item -LiteralPath $ReportPath -ErrorAction Stop).FullName }
+    } else {
+        $state = Read-DevBranchState
+        Assert-DevelopmentBranchWorktreeContext -State $state -Operation 'repository-review'
+        $record = Get-RepositoryTransferRecord -State $state
+        if (-not (Get-RepositoryTransferValue -Record $record -Name 'totalReviewPath')) { throw 'REVIEW_COMMENTS_NOT_FOUND: open the current HTML review or specify -ReportPath.' }
+        $head = Get-CurrentCommit
+        foreach ($view in @('total','now')) {
+            $path = Get-RepositoryTransferValue -Record $record -Name ($view + 'ReviewPath')
+            if (-not $path -or ($view -eq 'now' -and $path -eq $record.totalReviewPath)) { continue }
+            $targets += @{ ReportPath = $path; ExpectedReviewId = $record.reviewId; ExpectedView = $view }
+        }
+    }
+    if (-not $Token) { return Invoke-RepositoryReviewExchange -Targets $targets -Head $head }
+    # Serialize only replies for this review. A competing writer must reread the
+    # current revision. Never acquire a transfer operation or modify its record.
+    $lockPath = Join-Path (Split-Path -Parent $targets[0].ReportPath) '.review-replies.lock'
+    try {
+        $writer = [IO.FileStream]::new($lockPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None, 1, [IO.FileOptions]::DeleteOnClose)
+    } catch [IO.IOException] {
+        throw 'REVIEW_COMMENTS_BUSY: another reply is being saved. Reread comments before replying.'
+    }
+    try {
+        return Invoke-RepositoryReviewExchange -Targets $targets -Head $head -Token $Token -Reply $Reply -Status $Status
+    } finally { $writer.Dispose() }
+}
+
+function Invoke-RepositoryReviewExchange {
+    param([object[]]$Targets, [string]$Head, [string]$Token, [string]$Reply, [string]$Status)
+    $reports = [Collections.Generic.List[object]]::new()
+    foreach ($target in $targets) {
+        $feedback = Get-RepositoryReviewFeedback @target
+        $packet = $feedback.packet
+        $items = [Collections.Generic.List[object]]::new()
+        foreach ($note in $packet.comments) {
+            # Bind a reply to the exact exported thread and revision that the agent inspected.
+            $digest = Get-DotEnvPolicyTextHash -Text ((ConvertTo-RepositoryReviewPacketJson $packet.source) + (ConvertTo-RepositoryReviewPacketJson $note))
+            if ($Token -and $digest -cne $Token) { continue }
+            if ($Token) {
+                $answer = [ordered]@{
+                    uid = $note.uid; revision = $note.revision; eventId = [guid]::NewGuid().ToString('N')
+                    actor = 'agent'; text = $Reply; status = $Status; head = $head
+                    at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+                }
+                $note.history = @($note.history) + $answer
+                $note.status = $Status
+                $response = @{ schema = 'itl-review-replies-v1'; source = $packet.source; answers = @($feedback.answers) + $answer }
+                Write-Utf8TextAtomic -Path $feedback.repliesPath -Value (ConvertTo-RepositoryReviewPacketJson $response)
+                $output = [IO.Path]::ChangeExtension(($feedback.reportPath -replace '\.answers\.html$', '.html'), 'answers.html')
+                $html = $feedback.html.Remove($feedback.data.Index, $feedback.data.Length).Insert($feedback.data.Index, (ConvertTo-RepositoryReviewPacketJson $packet))
+                Write-Utf8TextAtomic -Path $output -Value $html
+                return [pscustomobject]@{ report = $output; comment = $note.uid; status = $Status }
+            }
+            $items.Add([pscustomobject]@{ token = $digest; comment = $note })
+        }
+        $reports.Add([pscustomobject]@{
+            source = $packet.source; currentHead = $head; report = $feedback.reportPath
+            commentsFile = $feedback.path; exported = $feedback.exported; items = $items.ToArray()
+        })
+    }
+    if ($Token) { throw 'REVIEW_COMMENTS_STALE: reread the current comments and use the token of the intended revision.' }
+    return [pscustomobject]@{ reports = $reports.ToArray() }
+}
+
 function Write-RepositoryTransferReviewHtml {
     param([object]$Report, [object]$Partition, [string]$Title, [string]$Basis, [string]$TextPath,
-        [hashtable]$Modules = @{}, [object[]]$Supplemental = @())
+        [hashtable]$Modules = @{}, [object[]]$Supplemental = @(), [hashtable]$Binding = @{}, [object]$Previous, [string]$View = 'total')
     $path = [IO.Path]::ChangeExtension($TextPath, '.html')
     $htmlTitle = [Net.WebUtility]::HtmlEncode($Title)
     $htmlBasis = [Net.WebUtility]::HtmlEncode($Basis)
@@ -952,33 +1115,40 @@ function Write-RepositoryTransferReviewHtml {
     $content = [Text.StringBuilder]::new()
     $number = 0
     foreach ($group in @(
-        @{ title = 'В составе переноса'; changes = $Partition.selected; files = $Supplemental; open = ' open' }
-        @{ title = 'Вне состава'; changes = $Partition.excluded; files = @(); open = '' }
+        @{ scope = 'selected'; title = 'В составе переноса'; changes = $Partition.selected; files = $Supplemental; open = ' open' }
+        @{ scope = 'excluded'; title = 'Вне состава'; changes = $Partition.excluded; files = @(); open = '' }
     )) {
         $objects = @(@($group.changes | Group-Object -Property name) +
             @($group.files | ForEach-Object { [pscustomobject]@{ Name = $_.name; Group = @(); Files = $_.files } }))
         if (-not $objects.Count) { continue }
         [void]$nav.AppendLine(('<details class="nav-group"{2}><summary>{0} <span>{1}</span></summary>' -f $group.title, $objects.Count, $group.open))
-        [void]$content.AppendLine(('<section class="objects"><h2>{0} <span>{1}</span></h2>' -f $group.title, $objects.Count))
+        [void]$content.AppendLine(('<section class="objects" data-scope="{2}"><h2>{0} <span>{1}</span></h2>' -f $group.title, $objects.Count, $group.scope))
         foreach ($object in $objects) {
             $number++
             $name = [Net.WebUtility]::HtmlEncode($object.Name)
             [void]$nav.AppendLine(('<a data-object="{0}" href="#object-{0}">{1}</a>' -f $number, $name))
             [void]$content.AppendLine(('<details data-object="{0}" id="object-{0}"{2}><summary>{1}</summary><div class="details">' -f $number, $name, $group.open))
             $files = @(Get-RepositoryTransferValue -Record $object -Name 'Files' -Default @())
+            $moduleNumber = 0
             if ($files.Count) {
                 [void]$content.AppendLine('<p>Сравнение файлов из CF. Конфигуратор пропустил этот объект в отчёте.</p>')
                 foreach ($file in $files) {
+                    if ($file.module) {
+                        $moduleNumber++
+                        [void]$content.Append((ConvertTo-RepositoryReviewModule -Module $file.module -Anchor "bsl-$number-$moduleNumber"))
+                        [void]$content.AppendLine('<details class="bsl-expand"><summary>Текстовое сравнение файлов из CF</summary>')
+                    }
                     [void]$content.AppendLine(('<pre>{0}</pre>' -f [Net.WebUtility]::HtmlEncode($file.detail)))
+                    if ($file.module) { [void]$content.AppendLine('</details>') }
                 }
-            }
-            $hasSource = -not $files.Count -and $Modules.ContainsKey($object.Name) -and $Modules[$object.Name].Count -gt 0
-            if ($hasSource) {
-                $moduleNumber = 0
+            } elseif ($Modules.ContainsKey($object.Name)) {
                 foreach ($module in $Modules[$object.Name]) {
                     $moduleNumber++
                     [void]$content.Append((ConvertTo-RepositoryReviewModule -Module $module -Anchor "bsl-$number-$moduleNumber"))
                 }
+            }
+            $hasSource = $moduleNumber -gt 0 -and -not $files.Count
+            if ($hasSource) {
                 [void]$content.AppendLine('<details class="bsl-expand"><summary>Сравнение Конфигуратора</summary><div class="details">')
             }
             foreach ($change in $object.Group) {
@@ -1001,6 +1171,7 @@ function Write-RepositoryTransferReviewHtml {
 @media(prefers-color-scheme:dark){:root{--page:#111928;--card:#19243a;--text:#eff4ff;--muted:#b0bfd8;--stroke:#34435f;--accent:#a9c5ff;--before:#48262f;--before-text:#ffb5bb;--after:#1c3e36;--after-text:#a7e8c5;--keyword:#dfbaff;--string:#ffbf91;--comment:#a3d8a1;--number:#8bd5ff}}
 *{box-sizing:border-box}body{margin:0;background:var(--page);color:var(--text);font:15px/1.5 system-ui,sans-serif}
 .wrapper{max-width:1450px;margin:auto;padding:30px clamp(16px,4vw,48px)}
+.review-return{position:fixed;bottom:12px;right:20px;z-index:2;border:1px solid var(--stroke);border-radius:8px;background:var(--card);color:var(--accent);font:inherit;padding:8px 14px;cursor:pointer}
 header{border-bottom:1px solid var(--stroke);padding-bottom:20px;margin-bottom:24px}
 h1{font-size:clamp(24px,4vw,36px);line-height:1.15;margin:0 0 8px}h2{font-size:16px;margin:0 0 12px}
 header p{color:var(--muted);margin:0}a{color:var(--accent)}
@@ -1112,10 +1283,27 @@ for (const link of document.querySelectorAll('.source-jump')) link.addEventListe
 });
 </script>
 '@
+    # Keep the complete static report usable even if the viewer is missing or
+    # scripting/storage is disabled. Local review marks never enter transfer state.
+    $viewer = ''
+    try {
+        $template = Read-Utf8Text -Path (Join-Path $PSScriptRoot '../../assets/repository-review.html')
+        $identity = Get-DotEnvPolicyTextHash -Text ("$Title`n$Basis`n" + $content.ToString())
+        $source = [ordered]@{
+            view = $View; reviewId = [string]$Binding['reviewId']; branch = [string]$Binding['branch']
+            head = [string]$Binding['head']; baseVersion = [string]$Binding['baseVersion']
+            cfSha256 = [string]$Binding['cfSha256']; fingerprint = $identity
+        }
+        $packet = @{ schema = 'itl-review-comments-v1'; source = $source; comments = @(Get-RepositoryReviewComments -Previous $Previous -View $View) }
+        $data = ConvertTo-RepositoryReviewPacketJson $packet
+        $viewer = '<script id="itl-feedback" type="application/json">' + $data + '</script>' + $template.Replace('__REVIEW_ID__', $identity)
+    } catch {
+        Write-Host "ITL repository transfer viewer: $($_.Exception.Message)"
+    }
     $document = @"
 <!doctype html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <title>$htmlTitle</title>$style</head>
 <body><div class="wrapper">
 <header><h1>$htmlTitle</h1><p>$htmlBasis</p></header>
@@ -1124,7 +1312,7 @@ for (const link of document.querySelectorAll('.source-jump')) link.addEventListe
 <main><div class="legend"><span class="before">− Исходное содержимое</span><span class="after">+ CF ветки</span></div>
 <p id="no-matches" hidden aria-live="polite">Объекты не найдены.</p>$content
 <footer><a href="$textLink">Текст отчёта</a>$fullLink</footer>
-</main></div></div>$scriptText</body></html>
+</main></div></div>$scriptText$viewer</body></html>
 "@
     Write-Utf8Text -Path $path -Value $document
     return $path
@@ -1157,7 +1345,7 @@ function Get-RepositoryTransferSupplementalMismatch {
 }
 
 function Test-RepositoryTransferAppliedResult {
-    param([object]$Record, [string]$ReportPath, [int]$AgainstVersion = (Get-RepositoryTransferSourceVersion $Record))
+    param([object]$Record, [string]$ReportPath, [int]$AgainstVersion = (Get-RepositoryTransferSourceVersion $Record), [switch]$BeforeCommit)
     $branch = Invoke-RepositoryTransferCompare -SecondFile ([string]$Record.cfCopyPath) -ReportPath $ReportPath
     $supplemental = @(Get-RepositoryTransferValue -Record $Record -Name 'supplementalObjects' -Default @())
     if ($supplemental.Count) {
@@ -1168,7 +1356,11 @@ function Test-RepositoryTransferAppliedResult {
             return [pscustomobject]@{ matches = $false; path = $materialReport; differences = @($mismatch | ForEach-Object name | Sort-Object -Unique) }
         }
     }
-    if ($AgainstVersion -eq [int]$Record.baseVersion -and @(Get-RepositoryTransferValue -Record $Record -Name 'excludedDifferences' -Default @()).Count -eq 0) {
+    # A resumed load can already contain a newer version. Let the recovery
+    # owner identify it before accepting differences absent from the review.
+    $checkOutsideScope = $Record.rootRequired -or ($BeforeCommit -and -not $branch.empty) -or
+        $AgainstVersion -ne [int]$Record.baseVersion -or @(Get-RepositoryTransferValue -Record $Record -Name 'excludedDifferences' -Default @()).Count -gt 0
+    if (-not $checkOutsideScope) {
         return [pscustomobject]@{ matches = $branch.empty; path = $branch.path; differences = @($branch.changes | ForEach-Object { $_.name } | Sort-Object -Unique) }
     }
     # Compare both sides with Designer. In-scope values must equal the reviewed
@@ -1221,11 +1413,11 @@ function Sync-RepositoryTransferSource {
         [int]$ScopeBase = (Get-RepositoryTransferSourceVersion $Record))
     $base = Get-RepositoryTransferSourceVersion $Record
     $latest = Get-RepositoryTransferLatestVersion -Hint $base -WorkRoot $WorkRoot
+    Assert-RepositoryTransferDisjointVersion -Scope $Record -Before $ScopeBase -After $latest -WorkRoot $WorkRoot
     if ($Proof.matches -and $latest -eq $base) { return $Proof }
 
     $canReceive = $Proof.matches -or ($FreshLoad -and (Test-RepositoryTransferLoadDrift -Record $Record -Result $Proof))
     if (-not $canReceive -and $latest -eq $base) { return $Proof }
-    Assert-RepositoryTransferDisjointVersion -Scope $Record -Before $ScopeBase -After $latest -WorkRoot $WorkRoot
     if (-not $canReceive) {
         # A previous invocation may have received the latest configuration and
         # stopped before saving its proof. Adoption here requires a full match.
@@ -1531,12 +1723,13 @@ function New-RepositoryTransferReviewRecord {
     $nowReportPath = if ($null -ne $applied) { Write-RepositoryTransferScopedComparison -Report $now -Partition $nowPartition } else { $totalReportPath }
     $totalReviewPath = ''
     $nowReviewPath = ''
+    $binding = @{ reviewId = $Review.reviewId; branch = $State.devBranch; head = $result.head; baseVersion = $Latest; cfSha256 = $result.sha256 }
     try {
-        $totalModules = Get-RepositoryReviewModules -Scope $scope -Base ([string](Get-RepositoryTransferValue -Record $scope -Name 'baseCommit' -Default '')) -Head $result.head
-        $totalReviewPath = Write-RepositoryTransferReviewHtml -Report $total -Partition $partition -Title 'Итог относительно хранилища' -Basis "Версия хранилища $latest и CF ветки" -TextPath $totalReportPath -Modules $totalModules -Supplemental $supplemental
+        $totalModules = Get-RepositoryReviewModules -Scope $scope -Base ([string](Get-RepositoryTransferValue -Record $scope -Name 'baseCommit' -Default '')) -Head $result.head -ExcludeOwners @($supplemental | ForEach-Object name)
+        $totalReviewPath = Write-RepositoryTransferReviewHtml -Report $total -Partition $partition -Title 'Итог относительно хранилища' -Basis "Версия хранилища $latest и CF ветки" -TextPath $totalReportPath -Modules $totalModules -Supplemental $supplemental -Binding $binding -Previous $Existing
         $nowReviewPath = if ($null -ne $applied) {
             $nowModules = Get-RepositoryReviewModules -Scope $scope -Base ([string](Get-RepositoryTransferValue -Record $applied -Name 'head' -Default '')) -Head $result.head
-            Write-RepositoryTransferReviewHtml -Report $now -Partition $nowPartition -Title 'Изменения в подключённой ИБ' -Basis 'Текущая конфигурация подключённой ИБ и CF ветки' -TextPath $nowReportPath -Modules $nowModules
+            Write-RepositoryTransferReviewHtml -Report $now -Partition $nowPartition -Title 'Изменения в подключённой ИБ' -Basis 'Текущая конфигурация подключённой ИБ и CF ветки' -TextPath $nowReportPath -Modules $nowModules -Binding $binding -Previous $Existing -View now
         } else { $totalReviewPath }
     } catch {
         Write-Host "ITL repository transfer HTML report: $($_.Exception.Message)"
@@ -1651,6 +1844,39 @@ function Invoke-RepositoryTransferDecision {
     Write-RepositoryTransferReport -Title $(if ($Approve) { 'Перенос в хранилище: решение принято' } else { 'Перенос в хранилище: возвращено в ветку' }) -Record $record
 }
 
+function Invoke-RepositoryTransferLoad {
+    param([Collections.IDictionary]$Record, [string]$WorkRoot)
+    $export = [IO.Path]::GetFullPath($Record['exportPath']).TrimEnd('\', '/')
+    $files = [string[]]$Record['loadPaths']
+    $listPath = Join-Path $WorkRoot "attempt-$($Record['attempt'])-files.txt"
+    $scratch = $null
+    try {
+        # With Configuration.xml in -listFile, Designer also reads files next to
+        # the listed ones. Give it only the reviewed hierarchy, even on resume.
+        if ($Record['rootRequired']) {
+            $loadDirectory = Join-Path $WorkRoot ('l-' + [guid]::NewGuid().ToString('N').Substring(0, 12))
+            $scratch = (New-Item -ItemType Directory -Path $loadDirectory -ErrorAction Stop).FullName
+            $files = @(foreach ($source in $files) {
+                if (-not (Test-ItlArtifactPathWithoutReparse -Root $export -Path $source)) {
+                    throw "REPOSITORY_TRANSFER_MATERIAL_CHANGED: restore the reviewed file under the export and repeat apply: $source"
+                }
+                $relative = [IO.Path]::GetFullPath($source).Substring($export.Length + 1)
+                $destination = Join-Path $scratch $relative
+                [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination)) | Out-Null
+                [IO.File]::Copy($source, $destination)
+                $destination
+            })
+            $export = $scratch
+        }
+        [IO.File]::WriteAllLines($listPath, [string[]]$files, [Text.UTF8Encoding]::new($true))
+        Invoke-RepositoryTransferDesigner -Repository:([bool]$Record['rootRequired']) -DesignerArgs @(
+            '/LoadConfigFromFiles', $export, '-listFile', $listPath, '-partial', '-Format', 'Hierarchical'
+        ) | Out-Null
+    } finally {
+        if ($scratch) { Remove-RepositoryTransferMaterialScratch -Root $WorkRoot -Path $scratch }
+    }
+}
+
 function Invoke-RepositoryTransferApply {
     param([object]$State, [object]$Existing)
     $record = ConvertTo-RepositoryTransferHashtable -Value $Existing
@@ -1709,9 +1935,7 @@ function Invoke-RepositoryTransferApply {
             Assert-RepositoryTransferMaterialUnchanged -State $State -Record $record -WorkRoot $workRoot -Resuming
         }
         Set-RunStage -Stage 'repository-transfer.load' -Detail 'Loading the task files into the locked objects of the source infobase.'
-        $listPath = Join-Path $workRoot "attempt-$($record['attempt'])-files.txt"
-        [IO.File]::WriteAllLines($listPath, [string[]]@($record['loadPaths']), [Text.UTF8Encoding]::new($true))
-        Invoke-RepositoryTransferDesigner -DesignerArgs @('/LoadConfigFromFiles', [string]$record['exportPath'], '-listFile', $listPath, '-partial', '-Format', 'Hierarchical') | Out-Null
+        Invoke-RepositoryTransferLoad -Record $record -WorkRoot $workRoot
         $after = Test-RepositoryTransferAppliedResult -Record $record -ReportPath (Join-Path $workRoot "attempt-$($record['attempt'])-main-vs-cf.txt")
         $after = Sync-RepositoryTransferSource -Record $record -Proof $after -WorkRoot $workRoot -FreshLoad
         if (-not $after.matches) {
@@ -1793,6 +2017,13 @@ function Invoke-RepositoryTransferCommit {
         $record['commitComment'] = $RepositoryTransferComment
     } else {
         $found = @(Find-RepositoryTransferCommittedVersion -Record $record -WorkRoot $workRoot)
+        if ($record['committedVersion']) {
+            $found = @($found | Where-Object version -eq $record['committedVersion'])
+            if ($found.Count -ne 1) {
+                Set-RunFailureContext -Category 'source-integrity' -RequiredAction ((Format-RepositoryTransferDecisionOptions -Situation 'commit-ambiguous') -join "`n")
+                throw "REPOSITORY_TRANSFER_COMMIT_UNCONFIRMED: verify recorded version $($record['committedVersion']) in the repository history before resuming commit."
+            }
+        }
         if ($found.Count -gt 1) {
             Set-RunFailureContext -Category 'source-integrity' -RequiredAction ((Format-RepositoryTransferDecisionOptions -Situation 'commit-ambiguous') -join "`n")
             throw "REPOSITORY_TRANSFER_COMMIT_AMBIGUOUS: versions $(@($found.version) -join ', ') match this transfer. A human chooses the version."
@@ -1800,7 +2031,7 @@ function Invoke-RepositoryTransferCommit {
         if ($found.Count -eq 1) { return (Complete-RepositoryTransferCommit -State $State -Record $record -Version $found[0] -WorkRoot $workRoot -Reconcile) }
     }
     $before = Get-RepositoryTransferSourceVersion $record
-    $probe = Test-RepositoryTransferAppliedResult -Record $record -ReportPath (Join-Path $workRoot 'commit-probe.txt')
+    $probe = Test-RepositoryTransferAppliedResult -Record $record -ReportPath (Join-Path $workRoot 'commit-probe.txt') -BeforeCommit
     $probe = Sync-RepositoryTransferSource -Record $record -Proof $probe -WorkRoot $workRoot
     if (-not $probe.matches) {
         Set-RunFailureContext -Category 'source-integrity' -RequiredAction ((Format-RepositoryTransferDecisionOptions -Situation 'source-changed') -join "`n")
@@ -1838,15 +2069,28 @@ function Complete-RepositoryTransferCommit {
             throw "REPOSITORY_TRANSFER_COMMIT_INCOMPLETE: version $($Version.version) differs from the reviewed objects. Report: $($checkCf.path)"
         }
     }
-    if (-not $check.empty) {
+    if (-not $check.empty -or $Record['rootRequired']) {
         if ((Split-RepositoryTransferCompare -Report $check -Scope $Record).selected.Count) {
             Set-RunFailureContext -Category 'source-integrity' -RequiredAction ((Format-RepositoryTransferDecisionOptions -Situation 'commit-ambiguous') -join "`n")
             throw "REPOSITORY_TRANSFER_COMMIT_INCOMPLETE: version $($Version.version) differs from the reviewed objects. Report: $($check.path)"
         }
+        # A clean comparison does not prove that the local repository binding
+        # can receive changes after a root load. Pin the version before receiving.
+        $Record['committedVersion'] = [int]$Version.version
         $Record['postCommitUpdatePending'] = $true
         Save-RepositoryTransferRecord -State $State -Record $Record
-        $before = Test-RepositoryTransferAppliedResult -Record $Record -ReportPath (Join-Path $WorkRoot 'post-commit-before-sync.txt')
-        $after = Sync-RepositoryTransferSource -Record $Record -Proof $before -WorkRoot $WorkRoot -ScopeBase $Version.version
+        $before = if ($check.empty) { [pscustomobject]@{ matches = $true } } else {
+            Test-RepositoryTransferAppliedResult -Record $Record -ReportPath (Join-Path $WorkRoot 'post-commit-before-sync.txt')
+        }
+        try {
+            $after = Sync-RepositoryTransferSource -Record $Record -Proof $before -WorkRoot $WorkRoot -ScopeBase $Version.version
+        } catch {
+            if ($_.Exception.Message -match 'Объект в хранилище конфигурации не обнаружен|Ошибка обновления конфигурации из хранилища') {
+                Set-RunFailureContext -Category 'source-integrity' -RequiredAction "Версия $($Version.version) уже создана. Проверьте обновление подключённой ИБ из хранилища, затем повторите шаг commit для сверки этой версии без повторного помещения."
+                throw "REPOSITORY_TRANSFER_COMMIT_INCOMPLETE: версия $($Version.version) создана, получение не подтверждено. $($_.Exception.Message)"
+            }
+            throw
+        }
         if (-not $after.matches) {
             Set-RunFailureContext -Category 'source-integrity' -RequiredAction ((Format-RepositoryTransferDecisionOptions -Situation 'commit-ambiguous') -join "`n")
             throw "REPOSITORY_TRANSFER_COMMIT_INCOMPLETE: version $($Version.version) exists; the source infobase is not verified. Report: $($after.path)"
@@ -1901,7 +2145,7 @@ function Invoke-RepositoryTransferCancel {
     param([object]$State, [object]$Existing)
     $record = ConvertTo-RepositoryTransferHashtable -Value $Existing
     $stage = [string](Get-RepositoryTransferValue -Record $record -Name 'stage' -Default '')
-    if ($stage -in @('committed', 'master-updated', 'completed')) {
+    if ($record['committedVersion'] -or $stage -in @('committed', 'master-updated', 'completed')) {
         throw "REPOSITORY_TRANSFER_ALREADY_COMMITTED: version $($record['committedVersion']) exists; continue with: $(Get-RepositoryTransferNextAction -Stage $stage -Mode ([string]$record['mode']))."
     }
     $done = @()

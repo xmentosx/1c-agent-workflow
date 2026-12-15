@@ -7,6 +7,26 @@ Describe "Branch-first verification suite selection" {
         $HelperPath = Join-Path $RepoRoot ".agents\skills\1c-workflow\scripts\agent-1c.ps1"
     }
 
+    It 'counts only executable scenario steps and recognizes multiline BSL at <steps>/<lines>' -TestCases @(
+        @{steps=30;lines=100},@{steps=31;lines=100},@{steps=30;lines=101},@{steps=31;lines=101}
+    ) {
+        $file = Join-Path $TestDrive 'Сценарий с пробелом.feature'
+        $body = @('Функционал: Пример','Контекст:','Дано подключение','Структура сценария: Пример',
+            'И я выполняю код встроенного языка на сервере (Расширение)','"""') +
+            (@('Если проверка Тогда') * $lines) + @('','"""','# Then comment','| Then fake |') +
+            (@('Then check') * ($steps-1)) + @('Примеры:','| test |','| 1 |','| 2 |')
+        [IO.File]::WriteAllLines($file,[string[]]$body,[Text.UTF8Encoding]::new($true))
+        $result = & {
+            . $ModulePath
+            . (Join-Path (Split-Path -Parent $ModulePath) 'agent-1c.vanessa.ps1')
+            $scenario = @(Get-VanessaFeatureScenarioDefinitions -FeatureFiles @($file))[0]
+            $scenario.steps[0] | Should -Be 'Дано подключение'
+            Get-VerificationScenarioAdvice -Scenario $scenario
+        }
+        ($result -join ' ') -match 'SUITE_SCENARIO_LONG' | Should -Be ($steps -gt 30)
+        ($result -join ' ') -match 'SUITE_INLINE_BSL_LARGE' | Should -Be ($lines -gt 100)
+    }
+
     It "requires classification instead of running every feature when no catalog exists" {
         $tempRoot = Join-Path ([IO.Path]::GetTempPath()) ("itl-selection-legacy-" + [guid]::NewGuid().ToString("N"))
         try {
@@ -753,6 +773,104 @@ Describe "Branch-first verification suite selection" {
         $result.eventLogCalls | Should -Be 1
         $result.proofCalls | Should -Be 1
         $result.reuseUpdateCount | Should -Be 1
+    }
+
+    It 'reuses YAxUnit only for an independent modification of an existing classified feature' {
+        $root = Join-Path $TestDrive 'Отбор с пробелами'
+        New-Item -ItemType Directory -Force -Path "$root/.agent-1c", "$root/tests/features/Libraries", "$root/build" | Out-Null
+        [IO.File]::WriteAllText("$root/.agent-1c/project.json", '{}')
+        $feature = 'tests/features/Проверка суммы.feature'
+        $support = 'tests/features/Libraries/Шаг.feature'
+        $junit = "$root/build/junit.xml"
+        [IO.File]::WriteAllText($junit, '<testsuites><testsuite name="М" tests="1" failures="0" errors="0" skipped="0"><testcase classname="М" name="Сумма"/></testsuite></testsuites>')
+        foreach ($file in @($feature, $support)) { [IO.File]::WriteAllText("$root/$file", 'one') }
+        & git -C $root init --quiet
+        & git -C $root add -- tests
+        & git -C $root -c user.email=test@example.invalid -c user.name=test commit --quiet -m base
+        & {
+            . $HelperPath -ProjectRoot $root -Action help *> $null
+            function Get-VanessaVerificationFeaturesPath { 'tests/features' }
+            function Get-VerificationFingerprintScopePaths { @('src/cf','tests/features','tests/yaxunit') }
+            function Get-VanessaApplicationFeatureFiles { "$root/$feature" }
+            function Get-YAxUnitModuleFiles {}
+            function Get-VerificationOneOffObligations {}
+            function Read-VerificationSuiteCatalog {
+                [pscustomobject]@{available=$true; valid=$true; classificationComplete=$classified
+                    assignments=@([pscustomobject]@{path=$feature; purpose='acceptance'; suiteId='s'})}
+            }
+            function Read-YAxUnitSuiteCatalog {
+                [pscustomobject]@{available=$true; valid=$true; classificationComplete=$true; registrationPaths=@()
+                    groups=@([pscustomobject]@{ownerPaths=@($ownerPattern);modulePaths=@('tests/yaxunit/**')}); obligations=@()}
+            }
+            $classified = $true
+            $ownerPattern = 'src/cf/**'
+            $state = [pscustomobject]@{lastConfigDesignerFingerprint='loaded';toolingInfoBaseGeneration='A'}
+            $updates = @{}
+            Add-VerificationComponentEvidenceUpdates -State $state -Updates $updates -Component yaxunit -Status passed -ArtifactPaths @($junit)
+            $state | Add-Member lastVerificationComponentEvidence $updates.lastVerificationComponentEvidence
+            $prior = $state.lastVerificationComponentEvidence.yaxunit.inputFingerprint
+            [IO.File]::WriteAllText("$root/$feature", 'two')
+            $current = Get-VerificationFingerprint
+            $current | Should -Not -BeExactly $prior
+            Test-YAxUnitIndependentFeatureEdit -Previous $prior -Current $current | Should -BeTrue
+            Test-VerificationComponentEvidenceReusable -State $state -Component yaxunit | Should -BeTrue
+            Assert-VerificationComponentEvidence -State $state -Component yaxunit -Fingerprint $current
+            $state.lastVerificationComponentEvidence.yaxunit.inputFingerprint | Should -BeExactly $prior
+            $classified = $false
+            Test-VerificationComponentEvidenceReusable -State $state -Component yaxunit | Should -BeFalse
+            $classified = $true
+            $ownerPattern = 'tests/features/**'
+            Test-VerificationComponentEvidenceReusable -State $state -Component yaxunit | Should -BeFalse
+            $ownerPattern = 'src/cf/**'
+            [IO.File]::WriteAllText("$root/$support", 'different')
+            Test-VerificationComponentEvidenceReusable -State $state -Component yaxunit | Should -BeFalse
+            [IO.File]::WriteAllText("$root/$support", 'one')
+            [IO.File]::WriteAllText("$root/tests/features/new.feature", 'new')
+            Test-VerificationComponentEvidenceReusable -State $state -Component yaxunit | Should -BeFalse
+            Remove-Item -LiteralPath "$root/tests/features/new.feature"
+            $state.toolingInfoBaseGeneration = 'B'
+            Test-VerificationComponentEvidenceReusable -State $state -Component yaxunit | Should -BeFalse
+            $state.toolingInfoBaseGeneration = 'A'
+            [IO.File]::AppendAllText($junit, ' ')
+            Test-VerificationComponentEvidenceReusable -State $state -Component yaxunit | Should -BeFalse
+        }
+    }
+
+    It 'shares one read for proof consumers but rejects edits during assessment and refreshes the next read' {
+        $root = Join-Path $TestDrive 'Повтор проверки'
+        New-Item -ItemType Directory -Force -Path "$root/.agent-1c", "$root/src/cf" | Out-Null
+        [IO.File]::WriteAllText("$root/.agent-1c/project.json", '{}')
+        $file = "$root/src/cf/Тест.bsl"
+        [IO.File]::WriteAllText($file, 'initial')
+        & git -C $root init --quiet
+        & git -C $root add -- src
+        & git -C $root -c user.email=test@example.invalid -c user.name=test commit --quiet -m base
+        & {
+            . $HelperPath -ProjectRoot $root -Action help *> $null
+            function Get-VerificationFingerprintScopePaths { @('src/cf') }
+            function Get-VerificationModel { 'change' }
+            function Read-VerificationSelectionProof {}
+            $script:Reads = 0
+            $script:LateEdit = $true
+            $original = (Get-Command Get-VerificationWorkingTreeChangePaths).ScriptBlock
+            function Get-VerificationWorkingTreeChangePaths { param($PathSpec) $script:Reads++; & $original -PathSpec $PathSpec }
+            function Get-VerificationChangeAssessment {
+                $first = Get-VerificationSelectionEffectiveTree
+                if ($script:LateEdit) { [IO.File]::WriteAllText($file, 'changed after selection') }
+                $again = Get-VerificationSelectionEffectiveTree
+                [pscustomobject]@{passed=($first -ceq $again);issues=@();oneOffIssues=@();taskAccepted=$true;acceptanceRemaining=@()}
+            }
+            $late = Get-VerificationState -State ([pscustomobject]@{})
+            $late.isFreshPassed | Should -BeFalse
+            $late.changeFreshPassed | Should -BeFalse
+            $late.assessmentIssues | Should -Match 'inputs changed'
+            $script:Reads | Should -Be 2
+            $script:LateEdit = $false
+            $next = Get-VerificationState -State ([pscustomobject]@{})
+            $next.currentFingerprint | Should -Not -BeExactly $late.currentFingerprint
+            $next.isFreshPassed | Should -BeTrue
+            $script:Reads | Should -Be 4
+        }
     }
 
     It 'reuses a passed YAxUnit receipt only for the same inputs, loaded infobase and an unnamed request' {

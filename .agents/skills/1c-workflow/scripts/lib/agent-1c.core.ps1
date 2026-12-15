@@ -2679,6 +2679,8 @@ function Invoke-GitCommand {
         [switch]$PassThru
     )
 
+    $itlSampleClock = if ($env:ITL_CHECK_PROFILE -eq '1' -and (Test-Path variable:script:ItlCheckProfile) -and $script:ItlCheckProfile) { [Diagnostics.Stopwatch]::StartNew() }
+    try {
     $resolvedRoot = Resolve-Agent1cFullPath -Path $Root
     $gitArgs = @("-C", $resolvedRoot) + @($Arguments)
     $exitCode = 1
@@ -2731,6 +2733,7 @@ function Invoke-GitCommand {
     if ($PassThru) {
         return $standardOutput
     }
+    } finally { if ($itlSampleClock) { Add-ItlCheckSample -Name (Get-ItlGitSampleName -Verb $Arguments[0]) -Timer $itlSampleClock } }
 }
 
 function Test-GitBenignSuccessfulOutputLine {
@@ -3286,10 +3289,14 @@ function Ensure-GitIgnore {
     } else {
         $required = $fallbackRequired
     }
-    # Keep crash dumps and tooling probe runtime mandatory in code and template. A refreshed
-    # master helper can checkpoint an older branch before that branch receives
-    # the updated template through its master merge.
-    $required = @($required + @("/handoffs/", "*.mdmp", "__pycache__/", "*.pyc", ".agent-1c/tools/tooling-probe/", ".agent-1c/tools/openspec-cli/", "build/tooling-probe/") + @(Get-ItlGeneratedCodexSkillIgnorePaths) | Select-Object -Unique)
+    # A refreshed master helper can checkpoint a branch before it receives the
+    # updated template. Include both task outputs and their retention receipts.
+    $mandatory = @(
+        "/handoffs/", "*.mdmp", "__pycache__/", "*.pyc", ".agent-1c/tools/tooling-probe/",
+        ".agent-1c/tools/openspec-cli/", "build/tooling-probe/", "build/agent-artifacts/",
+        ((Get-ItlDiagnosticArtifactReceiptRoot) + '/')
+    )
+    $required = @($required + $mandatory + @(Get-ItlGeneratedCodexSkillIgnorePaths) | Select-Object -Unique)
 
     if (Test-Path -LiteralPath $gitignorePath) {
         $current = Read-Utf8Lines -Path $gitignorePath
@@ -5426,7 +5433,7 @@ function Assert-InitAnswers {
     if ($clients.Count -eq 0 -or @($clients | Where-Object { $_ -notin (Get-SupportedAgentTargets) }).Count -gt 0 -or $Answers.agentTarget -notin $clients) {
         $missing += "agentTargets(non-empty supported client set containing agentTarget)"
     }
-    if ($Answers.agentModel -and $Answers.agentModel -notin @("opus5", "sonnet5", "fable5", "gpt56")) { $missing += "agentModel(opus5|sonnet5|fable5|gpt56|empty)" }
+    if ($Answers.agentModel -and $Answers.agentModel -notin @("opus5", "sonnet5", "fable5", "gpt56", "gpt6", "off")) { $missing += "agentModel(opus5|sonnet5|fable5|gpt56|gpt6|off|empty)" }
     if (-not $Answers.platformPath) { $missing += "platformPath" }
     if ($Answers.infoBaseKind -ne "file" -and $Answers.infoBaseKind -ne "server") { $missing += "infoBaseKind(file|server)" }
     if ($Answers.infoBaseKind -eq "server") {
@@ -5919,12 +5926,16 @@ function Initialize-ItlClientModelTiers {
     $envPath = Join-Path $script:ProjectRoot '.dev.env'
     if (Test-Path -LiteralPath $envPath -PathType Leaf) {
         $envText = Read-Utf8Text -Path $envPath
+        # A blank assignment selects inheritance. Never consume a newline
+        # (or the next setting) as whitespace after the equals sign.
+        $analysisAssigned = $false
         foreach ($tier in @($models.Keys)) {
             $key = 'SUBAGENT_MODEL_' + $tier.ToUpperInvariant()
-            $match = [regex]::Match($envText, '(?m)^\s*' + [regex]::Escape($key) + '\s*=\s*([^\r\n]*)')
+            $match = [regex]::Match($envText, '(?m)^[ \t]*' + [regex]::Escape($key) + '[ \t]*=([^\r\n]*)')
             if ($match.Success) { $models[$tier] = $match.Groups[1].Value.Trim() }
+            if ($tier -eq 'analysis') { $analysisAssigned = $match.Success }
         }
-        if ($models['coding'] -and -not [regex]::IsMatch($envText, '(?m)^\s*SUBAGENT_MODEL_ANALYSIS\s*=')) {
+        if ($models['coding'] -and -not $analysisAssigned) {
             $models['analysis'] = $models['coding']
             $models['analysisExplicit'] = $false
         }
@@ -8449,6 +8460,8 @@ function Invoke-Designer {
 
     # Only a license refusal repeats the same command: it never reached the
     # infobase. Every other failure, and the last refusal, propagate unchanged.
+    $itlSampleClock = if ($env:ITL_CHECK_PROFILE -eq '1' -and (Test-Path variable:script:ItlCheckProfile) -and $script:ItlCheckProfile) { [Diagnostics.Stopwatch]::StartNew() }
+    try {
     $policy = Get-DesignerLicenseRetryPolicy
     for ($retry = 0; ; $retry++) {
         try {
@@ -8460,6 +8473,7 @@ function Invoke-Designer {
             Start-Sleep -Seconds ([int]$policy.delaySeconds)
         }
     }
+    } finally { if ($itlSampleClock) { Add-ItlDesignerCheckSample -Arguments $DesignerArgs -Timer $itlSampleClock } }
 }
 
 function Invoke-DesignerAttempt {
@@ -9131,6 +9145,8 @@ function Invoke-Enterprise {
         [scriptblock]$OwnedProcessCleanup = $null
     )
 
+    $itlSampleClock = if ($env:ITL_CHECK_PROFILE -eq '1' -and (Test-Path variable:script:ItlCheckProfile) -and $script:ItlCheckProfile) { [Diagnostics.Stopwatch]::StartNew() }
+    try {
     $platformPath = Resolve-EnterpriseClientExecutablePath -ClientType $ClientType
 
     Assert-InfoBaseAvailable -Kind $InfoBaseKind -Path $InfoBasePath -SettingName "infobase path"
@@ -9298,4 +9314,5 @@ function Invoke-Enterprise {
     }
 
     return $logPath
+    } finally { if ($itlSampleClock) { Add-ItlCheckSample -Name 'Invoke-Enterprise' -Timer $itlSampleClock } }
 }

@@ -127,7 +127,8 @@ param(
     [ValidateSet("", "path")]
     [string]$BootstrapWorkflowSource = "",
     [string]$AgentTarget = "",
-    [ValidateSet("", "opus5", "sonnet5", "fable5", "gpt56")]
+    [string]$AiRulesPacks = "",
+    [ValidateSet("", "opus5", "sonnet5", "fable5", "gpt56", "gpt6", "off")]
     [string]$AgentModel = "",
     [string]$Client = "",
     [string]$Mode = "status",
@@ -164,6 +165,7 @@ param(
     [switch]$SkipAiRules,
     [switch]$InstallVanessaIfMissing,
     [switch]$AllowUnverifiedResult,
+    [switch]$Fast,
     [ValidateSet('development', 'production')]
     [string]$ResultPurpose = 'development',
     [switch]$AllowUnverifiedClose,
@@ -202,6 +204,10 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
+if ($Fast -and ($Action -ne 'check-dev-branch' -or $ResultPurpose -ne 'development' -or
+    $VerificationTrigger -notin @('','command') -or $ConfigLoadMode -ne 'Auto' -or $InternalOnDemandOperation)) {
+    throw 'ITL_FAST_SCOPE_INVALID: use -Fast only with check-dev-branch in ordinary development. Repeat the requested action without -Fast.'
+}
 if ($ResultPurpose -eq 'production' -and $Action -notin @('export-dev-branch-result', 'close-dev-branch', 'export-auxiliary-contour-result', 'check-dev-branch', 'verify-dev-branch')) {
     throw 'RESULT_PURPOSE_ACTION_INVALID: production preparation requires an explicit result export, close or branch check; it never authorizes production deployment.'
 }
@@ -387,6 +393,7 @@ function Get-Agent1cReexecArguments {
     Add-Agent1cReexecArgument -Arguments $arguments -Name "DependencySelectionFile" -Value $DependencySelectionFile
     if ($DependencyHotfixOnly) { $arguments.Add('-DependencyHotfixOnly') }
     Add-Agent1cReexecArgument -Arguments $arguments -Name "AgentTarget" -Value $AgentTarget
+    Add-Agent1cReexecArgument -Arguments $arguments -Name "AiRulesPacks" -Value $AiRulesPacks
     Add-Agent1cReexecArgument -Arguments $arguments -Name "AgentModel" -Value $AgentModel
     Add-Agent1cReexecArgument -Arguments $arguments -Name "Client" -Value $Client
     Add-Agent1cReexecArgument -Arguments $arguments -Name "Mode" -Value $Mode
@@ -410,6 +417,7 @@ function Get-Agent1cReexecArguments {
     Add-Agent1cReexecArgument -Arguments $arguments -Name "Force" -Value $Force
     Add-Agent1cReexecArgument -Arguments $arguments -Name "SkipAiRules" -Value $SkipAiRules
     Add-Agent1cReexecArgument -Arguments $arguments -Name "InstallVanessaIfMissing" -Value $InstallVanessaIfMissing
+    Add-Agent1cReexecArgument -Arguments $arguments -Name "Fast" -Value $Fast
     Add-Agent1cReexecArgument -Arguments $arguments -Name "AllowUnverifiedResult" -Value $AllowUnverifiedResult
     foreach ($name in @('RepositoryTransferStep', 'RepositoryTransferMode', 'RepositoryTransferAsIs', 'RepositoryTransferDecidedBy', 'RepositoryTransferSmoke', 'RepositoryTransferMantis', 'RepositoryTransferComment')) {
         Add-Agent1cReexecArgument -Arguments $arguments -Name $name -Value (Get-Variable -Name $name -ValueOnly)
@@ -569,6 +577,9 @@ $script:InitDatabaseSettingsReady = $false
 $script:CatalogRegistryOperationOwned=$false
 $script:PreparedCatalogCandidate=$null
 try {
+    if ($AiRulesPacks -and $Action -notin @('update-workflow','update-workflow-branch')) {
+        throw 'ITL_RULE_PACK_SCOPE: use update-workflow -AiRulesPacks with the desired project set.'
+    }
     if($MemoryAction){
         if($InternalOnDemandOperation -or $CatalogAction -or $Action -notin @('vibecoding1c-mcp-select','vibecoding1c-mcp-status') -or ($Action -eq 'vibecoding1c-mcp-status' -and $MemoryAction -ne 'status')){throw 'MEMORY_ACTION_SCOPE: use existing MCP select for explicit mutation, status for local read-only diagnostics.'}
         . Import-ItlMemory

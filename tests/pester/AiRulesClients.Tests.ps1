@@ -22,6 +22,84 @@
         [Environment]::SetEnvironmentVariable('ITL_ARTIFACT_CACHE_ROOT', $savedArtifactCache, 'Process')
     }
 
+    It 'uses the shared project skill only for the precise bundled source and owner' {
+        & {
+            . $HelperPath -ProjectRoot $TestDrive -Action help *> $null
+            $path = '.agents/skills/grill-me/SKILL.md'
+            $entry = [pscustomobject]@{ source='content/skills/grill-me'; owners=@('codex','kimi','pi','command-code') }
+            $manifest = [pscustomobject]@{files=[pscustomobject]@{$path=$entry}}
+            foreach ($client in 'kimi','pi','command-code') {
+                (Get-AiRules1cInstalledSkillRoot -SkillName grill-me -Client $client -Manifest $manifest) |
+                    Should -Be (Join-Path $TestDrive '.agents/skills/grill-me')
+            }
+            $entry.owners = @('codex')
+            (Get-AiRules1cInstalledSkillRoot -SkillName grill-me -Client kimi -Manifest $manifest) |
+                Should -Be (Join-Path $TestDrive '.kimi-code/skills/grill-me')
+            $entry.owners = @('kimi')
+            $entry.source = 'content/skills/another-skill'
+            (Get-AiRules1cInstalledSkillRoot -SkillName grill-me -Client kimi -Manifest $manifest) |
+                Should -Be (Join-Path $TestDrive '.kimi-code/skills/grill-me')
+        }
+    }
+
+    It 'keys shared installer planning by the exact project pack set' {
+        & {
+            . $HelperPath -ProjectRoot $TestDrive -Action help *> $null
+            $checkout = [pscustomobject]@{ root=$TestDrive; commit=('f' * 40) }
+            function Assert-AiRulesMigrationCandidateScope { param($RulesRoot) }
+            function Get-AiRulesCandidateInstallInventoryCore {
+                param($Checkout,$Tools)
+                $selection = Get-ItlRulePackSelection
+                $calls.Add($selection)
+                return @("rules/$selection.md")
+            }
+            $calls = [Collections.Generic.List[string]]::new()
+            $results = @(Invoke-WorkflowUpdateRunSharedInputs {
+                foreach ($AiRulesPacks in 'zup-hr','data-exchange','zup-hr','none') {
+                    Get-AiRulesCandidateInstallInventory -Checkout $checkout -Tools @('codex','kimi')
+                }
+            })
+            @($calls) | Should -Be @('zup-hr','data-exchange','none')
+            $results | Should -Be @('rules/zup-hr.md','rules/data-exchange.md','rules/zup-hr.md','rules/none.md')
+        }
+    }
+
+    It 'keeps one explicit pack set across preflight, branch replay and subsequent installs' {
+        & {
+            $project = Join-Path $TestDrive 'pack selection'
+            [void][IO.Directory]::CreateDirectory((Join-Path $project '.agent-1c'))
+            . $HelperPath -ProjectRoot $project -Action help *> $null
+            $script:ConfigPath = Join-Path $project '.agent-1c/project.json'
+            $script:ProjectRoot = $project
+            [IO.File]::WriteAllText($script:ConfigPath, '{"aiRules":{"tools":["codex","kimi"]},"foreign":"keep"}')
+            function Read-ProjectConfig { $script:Config = Read-Utf8Text $script:ConfigPath | ConvertFrom-Json }
+            function Get-AgentTargets { 'codex','kimi' }
+            Read-ProjectConfig
+            $before = (Get-FileHash $script:ConfigPath).Hash
+            Get-ItlRulePackSelection | Should -Be ''
+            foreach ($value in 'meeting-to-tasks','none,zup-hr','all','unknown') {
+                { Get-ItlRulePackSelection -Requested $value } | Should -Throw '*ITL_RULE_PACK_UNKNOWN*'
+            }
+            $AiRulesPacks = 'zup-hr,1c-compatible,data-exchange,zup-hr'
+            $desired = Get-ItlRulePackSelection
+            $desired | Should -Be '1c-compatible,data-exchange,zup-hr'
+            { Save-ItlRulePackSelection -Selection $desired } | Should -Throw '*ITL_RULE_PACK_INCOMPLETE*'
+            (Get-FileHash $script:ConfigPath).Hash | Should -Be $before
+            $manifestPath = Join-Path $project '.ai-rules.json'
+            [IO.File]::WriteAllText($manifestPath, '{"packs":["zup-hr","data-exchange","1c-compatible"]}')
+            Save-ItlRulePackSelection -Selection $desired
+            $AiRulesPacks = ''
+            Get-ItlRulePackSelection | Should -Be $desired
+            $before = (Get-FileHash $script:ConfigPath).Hash
+            Save-ItlRulePackSelection -Selection $desired
+            (Get-FileHash $script:ConfigPath).Hash | Should -Be $before
+            [IO.File]::WriteAllText($manifestPath, '{"packs":[]}')
+            Save-ItlRulePackSelection -Selection 'none'
+            Get-ItlRulePackSelection | Should -Be 'none'
+            $script:Config.foreign | Should -Be 'keep'
+        }
+    }
+
     It "offers the executing client first as recommended and selects it when the wizard answer is skipped" {
         $results = & {
             . $HelperPath -ProjectRoot $RepoRoot -Action help *> $null

@@ -77,7 +77,7 @@ After a real file load, `/itl-check`, `update-dev-branch-base`, `verify-dev-bran
 
 ## Large OpenSpec changes
 
-Large OpenSpec changes use the hybrid cadence: each slice with observable behavior gets sufficient current proof and the applicable targeted/static checks; a retained regression is added separately when useful for future runs. An intermediate `/itl-check` is needed at a milestone whose runtime result decides further implementation. Preparatory tasks are recorded as pending verification. After the last verification-relevant edit an ordinary unfiltered `/itl-check` assesses the whole applicable obligation set and reuses fresh proof.
+Large OpenSpec changes use the hybrid cadence: each slice with observable behavior gets sufficient current proof and the applicable targeted/static checks; a retained regression is added separately when useful for future runs. An intermediate `/itl-check` is needed at a milestone whose runtime result decides further implementation. For an agent-selected BSL milestone on the isolated file branch, use `/itl-check -Fast` as described in `verification-result.md`. A direct ordinary request stays ordinary. Preparatory tasks are recorded as pending verification. After the last verification-relevant edit an ordinary unfiltered `/itl-check` assesses the whole applicable obligation set and reuses fresh proof.
 
 ## Choosing the mode
 
