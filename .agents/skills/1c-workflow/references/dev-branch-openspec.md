@@ -10,7 +10,7 @@ At a full-cycle delegation decision, use [adaptive-delegation.md](adaptive-deleg
 
 Here `itldev/*` means the current Git branch name (`git branch --show-current`), not a directory or a file glob. In such a branch a change under `exportPath`/`extensionsPath` passes the assessment of applicable obligations and a fresh passed `/itl-check`; `testsPath` stores retained tests, and sufficient one-off proof needs no placeholder test file. A started runner with zero tests, invalid JUnit or a failure remains an error. On `master` a source edit remains a branch-safety blocker.
 
-Before algorithm tests read `references/yaxunit-tests.md`; before Vanessa tests read `references/vanessa-tests.md`. Mode `off` forbids the automatic run, not authoring a test or reusing already fresh sufficient proof. Without such proof the skip stays partial: `verificationPolicy=block` blocks result/close, `warn` permits a warned export; closing the branch needs a separate confirmation.
+Before 1C algorithm tests read `references/yaxunit-tests.md`; before Vanessa tests read `references/vanessa-tests.md`. Mode `off` forbids the automatic run, not authoring a test or reusing already fresh sufficient proof. Without such proof the skip stays partial: `verificationPolicy=block` blocks result/close, `warn` permits a warned export; closing the branch needs a separate confirmation.
 
 Large OpenSpec changes use the hybrid cadence: each slice with observable behavior is linked to sufficient current proof and the applicable targeted/static checks of the changed BSL, XML, form and feature file. Retained YAxUnit/Vanessa tests are added for their future value, not by the number of tasks or iterations. An intermediate `/itl-check` is needed at a milestone whose runtime result decides further implementation. Preparatory tasks are recorded as pending verification. After the last verification-relevant edit an ordinary unfiltered `/itl-check` assesses the whole applicable obligation set and reuses fresh proof.
 
@@ -81,7 +81,7 @@ An ordinary unfiltered `/itl-check` without `VanessaFeaturePath` and `VanessaFil
 
 Vanessa Automation is the standard test framework of the development branch. Tests live in `tests/features`, reports in `build/test-results/vanessa`.
 
-Before creating or editing tests read only the matching layer: `references/yaxunit-tests.md` for algorithms or `references/vanessa-tests.md` for integration/UI; ordinary lifecycle commands need neither.
+Before creating or editing tests read only the matching layer: `references/yaxunit-tests.md` for 1C algorithms or `references/vanessa-tests.md` for integration/UI; ordinary lifecycle commands need neither.
 
 The minimal check set:
 

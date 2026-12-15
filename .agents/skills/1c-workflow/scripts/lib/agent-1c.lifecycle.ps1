@@ -3737,6 +3737,66 @@ function Get-DevBranchAutoUpdateTimeoutSeconds {
     return $value
 }
 
+function New-AutoUpdateSecurityWatch {
+    param([object]$State, [string]$EpfPath, [string]$ResultPath)
+
+    # Only an unconfirmed hidden branch launch can leave this question
+    # unattended. Do not monitor interactive users or server logs.
+    if ($State.infoBaseKind -ne 'file' -or
+        (Get-StateValue $State 'unsafeActionProtectionResolution' '') -ne 'skip' -or
+        (Get-StateValue $State 'unsafeActionProtectionConfirmed' $false) -or
+        (Get-OneCWindowMode) -ne 'hidden') { return }
+    try {
+        $directory = Get-DevBranchEventLogDirectory -State $State
+        $header = Get-Item -LiteralPath (Join-Path $directory '1Cv8.lgf') -ErrorAction Stop
+        if ($header.Length -gt 1MB) { return }
+        $tail = Get-ChildItem -LiteralPath $directory -Filter '*.lgp' -File -ErrorAction Stop |
+            Sort-Object Name | Select-Object -Last 1
+        if (-not $tail) { return }
+        [pscustomobject]@{
+            state = $State; epf = $EpfPath; result = $ResultPath; header = $header
+            tail = $tail; nextPoll = 2; observed = ''; denied = $false
+        }
+    } catch { return }
+}
+
+function Test-AutoUpdateSecurityDenial {
+    param([object]$Watch, [object]$Probe)
+    # This optional diagnostic never supplies success proof. Use only a
+    # complete, newly appended event for the launched EPF in this file IB.
+    try {
+        if ($Probe.launcherExited -or $Probe.elapsedSeconds -lt $Watch.nextPoll -or
+            $Probe.elapsedSeconds -gt 120 -or -not $Probe.processStartTimeUtc) { return $false }
+        $Watch.nextPoll = $Probe.elapsedSeconds + 2
+        if (Test-Path -LiteralPath $Watch.result) { return $false }
+        $start = [DateTimeOffset]::Parse($Probe.processStartTimeUtc).LocalDateTime
+        $start = $start.AddTicks(-($start.Ticks % [TimeSpan]::TicksPerSecond))
+        $header = Get-Item -LiteralPath $Watch.header.FullName -ErrorAction Stop
+        if ($header.Length -gt 1MB -or $header.CreationTimeUtc -ne $Watch.header.CreationTimeUtc) { return $false }
+        $tail = Get-ChildItem -LiteralPath $header.DirectoryName -Filter '*.lgp' -File -ErrorAction Stop |
+            Sort-Object Name | Select-Object -Last 1
+        if (-not $tail -or $tail.Name -lt $Watch.tail.Name) { return $false }
+        $offset = 0L
+        if ($tail.Name -eq $Watch.tail.Name) {
+            if ($tail.CreationTimeUtc -ne $Watch.tail.CreationTimeUtc) { return $false }
+            $offset = $Watch.tail.Length
+        } elseif ($tail.CreationTime -lt $start) { return $false }
+        $stamp = "$($tail.Name)/$($tail.Length)/$($header.Length)"
+        if ($tail.Length -le $offset -or $tail.Length - $offset -gt 128KB -or $Watch.observed -eq $stamp) { return $false }
+        $selection = [pscustomobject]@{path=$tail.FullName;startOffset=$offset;endOffset=$tail.Length}
+        $errors = @(Read-OneCEventLogDirectCore -State $Watch.state -Levels @('Error') -SegmentSelections @($selection) -StartTime $start -EndTime (Get-Date))
+        $Watch.observed = $stamp
+        foreach ($event in $errors) {
+            if ($event.event -ceq '_$Session$_.ExternalDataProcessorConnectError' -and
+                $event.comment.StartsWith('Предупреждение безопасности') -and
+                $event.comment.Contains('"' + $Watch.epf + '"') -and
+                $event.comment.Contains('Разрешить открывать данный файл?') -and
+                -not (Test-Path -LiteralPath $Watch.result)) { return $true }
+        }
+    } catch { return $false }
+    return $false
+}
+
 function Invoke-DevBranchEnterpriseAutoUpdate {
     param(
         [object]$State,
@@ -3758,6 +3818,19 @@ function Invoke-DevBranchEnterpriseAutoUpdate {
     if ($ApplicationTitle) { $runParams["applicationTitle"] = $ApplicationTitle }
     Write-Utf8TextAtomic -Path $paramsPath -Value (($runParams | ConvertTo-Json -Compress) + [Environment]::NewLine)
     $script:LastEnterpriseAutoUpdateResultPath = $resultPath
+    $autoUpdateWatch = New-AutoUpdateSecurityWatch -State $State -EpfPath $epfPath -ResultPath $resultPath
+    $autoUpdateProbeOptions = @{}
+    if ($autoUpdateWatch) {
+        $autoUpdateProbeOptions.CompletionGraceSeconds = 0
+        $autoUpdateProbeOptions.CompletionProbe = {
+            param($sample)
+            if (Test-AutoUpdateSecurityDenial -Watch $autoUpdateWatch -Probe $sample) {
+                $autoUpdateWatch.denied = $true
+                throw 'ITL_AUTO_UPDATE_SECURITY_DENIED'
+            }
+            return $true
+        }
+    }
     Write-Host "Running development branch Enterprise auto-update: $epfPath"
     Write-Host "Development branch Enterprise auto-update timeout: $timeoutSeconds seconds"
     $nativeError = $null
@@ -3770,13 +3843,18 @@ function Invoke-DevBranchEnterpriseAutoUpdate {
             -Password $Password `
             -EnterpriseArgs @("/Execute", $epfPath, "/C$paramsPath") `
             -RequireOwnedProcessRelease `
-            -TimeoutSeconds $timeoutSeconds | Out-Null
+            -TimeoutSeconds $timeoutSeconds @autoUpdateProbeOptions | Out-Null
     } catch {
         $nativeError = $_.Exception.Message
     } finally {
         if ($itlSampleClock) { Add-ItlCheckSample -Name 'enterprise.autoUpdate' -Timer $itlSampleClock }
     }
 
+    if ($autoUpdateWatch -and $autoUpdateWatch.denied -and
+        $nativeError -match '^ENTERPRISE_COMPLETION_PROBE_FAILED .*ITL_AUTO_UPDATE_SECURITY_DENIED.*terminationConfirmed=True' -and
+        -not (Test-Path -LiteralPath $resultPath)) {
+        throw "ITL_AUTO_UPDATE_SECURITY_DENIED: 1C blocked the auto-update EPF in the copied branch. Use configure-dev-branch-unsafe-action-protection there with the developer, then repeat the original operation. log='$script:LastLogPath'"
+    }
     $proof = $null
     try {
         if (-not (Test-Path -LiteralPath $resultPath -PathType Leaf)) {
@@ -7154,7 +7232,7 @@ function Invoke-AiRules1cManagedMcpConfigReconcile {
 
     $managedServerIds = @(Get-AiRules1cManagedMcpServerIds)
     if (-not (Test-Vibecoding1cMcpLegacySelectionPresent)) {
-        if (-not (Get-ConfigValue -Path productProject -Default $null)) {
+        if (-not (Get-ConfigValue -Path productProject -Default $null) -and -not (Test-ItlLocalProject)) {
             Write-AiRules1cMcpPreservedWarning -Operation $Operation -Reasons @("legacy vibecoding1c MCP selection is missing; catalog-only preferences do not enable legacy setup")
         }
         return [pscustomobject]@{
@@ -10835,15 +10913,38 @@ function Get-WorkflowUpdateRootWriteSetConflicts {
         @($ownedContentConflicts) | Select-Object -Unique)
 }
 
+function Test-RegisteredWorktreeAlias {
+    param([string]$Root, [string]$RegisteredRoot, [switch]$Linked)
+
+    # Git for Windows expands SUBST. Pin discovery to this checkout even if
+    # GIT_DIR/GIT_WORK_TREE point elsewhere. A copied .git file alone cannot
+    # prove a linked worktree's identity.
+    $dotGit = Join-Path $Root '.git'
+    $type = if ($Linked) { 'Leaf' } else { 'Container' }
+    if (-not (Test-Path -LiteralPath $dotGit -PathType $type) -or
+        ([IO.File]::GetAttributes($dotGit) -band [IO.FileAttributes]::ReparsePoint)) { return $false }
+    if ($Linked) {
+        $actual = (Get-GitOutputAt -Root $Root -Arguments @('--git-dir=.git','--work-tree=.','rev-parse','--show-toplevel')).Trim()
+        $expected = $RegisteredRoot
+    } else {
+        $actual = (Get-GitOutputAt -Root $Root -Arguments @('--git-dir=.git','rev-parse','--absolute-git-dir')).Trim()
+        $expected = Join-Path $RegisteredRoot '.git'
+    }
+    return ([IO.Path]::IsPathRooted($actual) -and [IO.Path]::GetFullPath($actual) -ieq [IO.Path]::GetFullPath($expected))
+}
+
 function Get-WorkflowUpdateWorktreeInventory {
     param([string]$TargetCommit = '', [string[]]$SelectedRoot = @())
 
     $mainRoot = [IO.Path]::GetFullPath($script:ProjectRoot).TrimEnd('\', '/')
     $worktrees = @(Get-GitWorktrees)
-    if (@($worktrees | Where-Object {
-        [string]::Equals(([IO.Path]::GetFullPath([string]$_.path).TrimEnd('\', '/')), $mainRoot, [StringComparison]::OrdinalIgnoreCase) -and
-        [string]$_.branch -eq (Get-MasterBranch)
-    }).Count -ne 1) {
+    $masters = @($worktrees | Where-Object { $_.branch -eq (Get-MasterBranch) })
+    $registeredMaster = if ($masters.Count -eq 1) { [IO.Path]::GetFullPath([string]$masters[0].path).TrimEnd('\', '/') }
+    if ($registeredMaster -and $registeredMaster -ine $mainRoot -and
+        (Test-RegisteredWorktreeAlias -Root $mainRoot -RegisteredRoot $registeredMaster)) {
+        $mainRoot = $registeredMaster
+    }
+    if (-not $registeredMaster -or $registeredMaster -ine $mainRoot) {
         throw "WORKFLOW_UPDATE_MASTER_INVENTORY_MISSING: '$mainRoot' must be the registered master worktree."
     }
     $inventory = @()
@@ -13952,6 +14053,10 @@ function Add-Vibecoding1cRunUserReportLines {
     )
 
     try {
+        if (Test-ItlLocalReferenceOnly) {
+            Add-RunUserReportLine -Lines $Lines -Label 'Локальный проект' -Value 'Каталог не требуется. Справочные MCP не подтверждают состав целевой ИБ.'
+            return
+        }
         $summary = Get-Vibecoding1cMcpStatusSummary
         Add-RunUserReportLine -Lines $Lines -Label "Настроены в клиенте vibecoding1c" -Value (Format-Vibecoding1cRunUserReportList -Items $summary.active) -Default "<нет>"
         Add-RunUserReportLine -Lines $Lines -Label "Пропущенные vibecoding1c" -Value (Format-Vibecoding1cRunUserReportList -Items $summary.skipped) -Default "<нет>"
@@ -14173,7 +14278,7 @@ function Write-InitRunUserReport {
     if (-not $facadeExecutable -or -not (Test-Path -LiteralPath $facadeExecutable -PathType Leaf)) {
         $advice.Add("- Шлюз ITL on-demand MCP не найден. Перед использованием branch-local MCP проверьте журнал инициализации.")
     }
-    if ($VibecodingDeferred) {
+    if ($VibecodingDeferred -and -not (Test-ItlLocalProject)) {
         $advice.Add("- Настройка vibecoding1c MCP отложена. Попросите агента настроить её, когда она понадобится.")
     }
     if ($script:RunRequiredAction) {
@@ -15739,7 +15844,7 @@ function Initialize-ProjectCore {
         }
     }
 
-    $vibecodingRequested = $script:InitVibecoding1cMcpSetupRequested -or (ConvertTo-YesNoBool -Value (Get-EnvValue -Name "VIBECODING1C_MCP_SETUP_DURING_INIT" -Default $true) -Default $true)
+    $vibecodingRequested = -not (Test-ItlLocalProject) -and ($script:InitVibecoding1cMcpSetupRequested -or (ConvertTo-YesNoBool -Value (Get-EnvValue -Name "VIBECODING1C_MCP_SETUP_DURING_INIT" -Default $true) -Default $true))
     $vibecodingAlreadyCompleted = $InitMode -eq "resume" -and (Test-InitStageAtLeast -Stage $resumeStage -Expected "init.final-git-clean")
     if ($vibecodingRequested -and -not $vibecodingAlreadyCompleted) {
         Set-RunStage -Stage "init.mcp-selection" -Detail "Collecting vibecoding1c MCP choices before unattended initialization"
@@ -15862,6 +15967,8 @@ function Initialize-ProjectCore {
     if ($vibecodingRequested -and -not $vibecodingAlreadyCompleted) {
         Set-RunStage -Stage "init.vibecoding1c-mcp" -Detail "Setting up vibecoding1c MCP"
         Setup-Vibecoding1cMcp -AllowPrompt:$false
+    } elseif (Test-ItlLocalProject) {
+        Write-Host 'Local project. Remote MCP setup was not requested.'
     } elseif ($vibecodingAlreadyCompleted) {
         Write-Host "Resume confirmed that vibecoding1c MCP setup completed in the interrupted run."
     } else {
@@ -18392,7 +18499,8 @@ function Get-ResumableDevBranchState {
     }
 
     $stateWorktreePath = Get-StateValue -State $state -Name "worktreePath" -Default (Get-StateValue -State $state -Name "stateProjectRoot" -Default "")
-    if ($stateWorktreePath -and ((Get-FullPathNormalized $stateWorktreePath) -ne (Get-FullPathNormalized $worktree.path))) {
+    if ($stateWorktreePath -and ((Get-FullPathNormalized $stateWorktreePath) -ne (Get-FullPathNormalized $worktree.path)) -and
+        -not (Test-RegisteredWorktreeAlias -Root $stateWorktreePath -RegisteredRoot $worktree.path -Linked)) {
         throw "Existing development branch state points to a different worktree. State: $stateWorktreePath. Git worktree: $($worktree.path)."
     }
 
@@ -19759,6 +19867,11 @@ function Invoke-ExtensionInitializationInWorktree {
         throw "Extension initialization helper is missing from the new worktree: $helperPath"
     }
     Set-RunStage -Stage "extension-init.delegate" -Detail "Running the transactional extension initialization under the new worktree lifecycle lock."
+    # A fresh branch still owns its runtime lock. A resumed one owns the
+    # master lock. Finish that phase before the child admits the target.
+    # Same-worktree initialization above stays under its current owner.
+    Complete-Agent1cLifecycleOperation -Status 'succeeded' -ExitCode 0
+    Exit-Agent1cLifecycleOperation
     $childArgs = @(
         "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $helperPath,
         "-ProjectRoot", $resolvedWorktree,
@@ -19782,10 +19895,6 @@ function New-ExtensionDevBranch {
     if ($state) {
         Assert-MasterWorktreeContext -Operation "resume extension development branch provisioning"
         Assert-CleanGit -Operation new-extension-dev-branch
-        # The delegated initializer obtains its own target admission. It must
-        # never wait for that target while this parent holds the master lock.
-        Complete-Agent1cLifecycleOperation -Status 'succeeded' -ExitCode 0
-        Exit-Agent1cLifecycleOperation
     } else {
         New-DevBranchCore -DevBranchKind "extension" -DeferHandoff
         $state = Read-DevBranchState -Name $DevBranchName
@@ -24164,6 +24273,24 @@ function Export-DevBranchResult {
     Add-RunUserReportLine -Lines $reportLines -Label "Ветка" -Value $state.devBranch
     Add-RunUserReportLine -Lines $reportLines -Label "Проверка" -Value $(if ($RepositoryTransferAsIs) { "Помещение как есть по решению пользователя. Статус проверок ветки: $($verificationAfterExport.effectiveStatus)" } elseif ($scopedExport) { "Проверен состав переноса. Открытые пункты задачи: $($verificationAfterExport.acceptanceRemaining -join ', ')" } elseif ($verificationDecision -eq "warn-unverified") { "ВНИМАНИЕ: fresh passed отсутствует; выгружено по политике warn" } else { "fresh passed" })
     Add-RunUserReportLine -Lines $reportLines -Label 'Назначение' -Value $(if ($platformPreparation.purpose -eq 'production') { 'Подготовка к рабочей ИБ' } else { 'Промежуточный результат' })
+    if ($verificationDecision -eq 'warn-unverified') {
+        # Report the same assessment used for the manifest, without rerunning checks.
+        $reason = ConvertTo-RunUserReportValue -Value $verificationAfterExport.reason -Default 'см. манифест'
+        if ($reason.Length -gt 320) { $reason = $reason.Substring(0, 317) + '… (подробнее в манифесте)' }
+        Add-RunUserReportLine -Lines $reportLines -Label 'Статус проверки' -Value "$($verificationAfterExport.effectiveStatus) — $reason"
+        $remaining = @(Get-StateValue $verificationAfterExport 'acceptanceRemaining' @())
+        if ($remaining.Count) {
+            $open = ($remaining | Select-Object -First 8) -join ', '
+            if ($remaining.Count -gt 8) { $open += " (ещё $($remaining.Count - 8))" }
+            Add-RunUserReportLine -Lines $reportLines -Label 'Остаток приёмки' -Value $open
+        }
+        $next = if (Get-StateValue $verificationAfterExport 'changeFreshPassed' $false) {
+            'Проверки текущего изменения пройдены. После новой правки повторите /itl-check. Когда все критерии подтверждены, завершите приёмку через complete-verification-change.'
+        } else {
+            'Устраните причину, выполните недостающие проверки и повторите /itl-check перед подтверждением готовности.'
+        }
+        Add-RunUserReportLine -Lines $reportLines -Label 'Продолжение' -Value $next
+    }
     if ((Get-VerificationModel) -eq 'change') {
         # Information for the person accepting the result; it never blocks export.
         $coverage = Get-ItlBranchSuiteCoverageSummary -State $state

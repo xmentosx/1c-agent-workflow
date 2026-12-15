@@ -218,10 +218,19 @@ continuations for complete stored relations and `read_sppr_object` for fields.
 
 ## Product and MCP source context
 
+For an explicitly local project without legacy selection, `sync-client-mcp
+-Client <client>` discovers optional published Code/Graph references without
+binding the project. New references start disabled. Use only a deliberately
+enabled reference and report its origin and known limitations. For example,
+when using standard PM CORP to understand customized PM PROF, confirm each
+relevant field and behavior in PROF. Absence from CORP proves nothing about
+PROF. A reference grants no permission to transmit customer data. If offline,
+continue from target files and metadata. No registry is required for local init.
+
 For Codex, run these from the worktree that should use the reference:
 
 ```powershell
-& .\.agents\skills\1c-workflow\scripts\agent-1c.ps1 -Action vibecoding1c-mcp-status -CatalogAction reference-list
+& .\.agents\skills\1c-workflow\scripts\agent-1c.ps1 -Action vibecoding1c-mcp-status -CatalogAction reference-list | Select-Object -ExpandProperty servers
 & .\.agents\skills\1c-workflow\scripts\agent-1c.ps1 -Action vibecoding1c-mcp-select -CatalogAction reference-enable -McpServerId <name-from-list>
 & .\.agents\skills\1c-workflow\scripts\agent-1c.ps1 -Action vibecoding1c-mcp-select -CatalogAction reference-disable -McpServerId <name-from-list>
 ```
@@ -232,7 +241,10 @@ The switch belongs to the local Codex file in this worktree. A branch refresh or
 selection without network calls or settings writes. The CLI emits compact UTF-8
 JSON, including nested values; no extra serialization pipeline is needed.
 Internal `Invoke-ItlProductProjectCommand context` callers keep the object result.
-It shows the current project,
+At `binding-mismatch` the saved context belongs to a different selection.
+Continue from local sources. Do not infer sources or write destinations from
+the previous selection. Preview the intended project and profile before sync.
+For a matching selection the report shows the current project,
 its declared differences, and selected Code/Graph sources with explicit origin,
 usage, limitations and configuration/index information from registry. Preview
 uses the same source summary. Missing origin/usage is shown as incomplete; it is

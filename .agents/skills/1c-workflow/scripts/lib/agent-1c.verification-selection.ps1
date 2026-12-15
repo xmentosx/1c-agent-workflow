@@ -2140,7 +2140,15 @@ function Get-YAxUnitProductionApplicability {
         $change = Read-VerificationChange
         if ($null -ne $change -and $change.acceptedArtifact) {
             $accepted = Read-VerificationChangeAcceptedRecord -Change $change
-            if ([string]$accepted.targetIdentity -ceq (Get-VerificationRetainedTargetIdentity -State $state)) {
+            # A change accepted without a retained Vanessa run may have only
+            # the strict IB projection. Never substitute it for a bound runner.
+            $sameTarget = if ([string]$accepted.targetIdentity) {
+                [string]$accepted.targetIdentity -ceq (Get-VerificationRetainedTargetIdentity -State $state)
+            } else {
+                $unbound = [string](Get-VerificationCatalogValue -Value $accepted -Name 'unboundTargetIdentity' -Default '')
+                $unbound -and $unbound -ceq (Get-VerificationChangeTarget -State $state -ReadOnly).unbound
+            }
+            if ($sameTarget) {
                 $acceptedChangeTree = [string]$accepted.tree
             }
         }

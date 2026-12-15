@@ -703,6 +703,10 @@ function Set-RunFailureContextFromMessage {
         Set-RunFailureContext -Category "infobase-readiness" -RequiredAction "update-dev-branch-base"
         return
     }
+    if ($Message -match '^ITL_AUTO_UPDATE_SECURITY_DENIED:') {
+        Set-RunFailureContext -Category "infobase-readiness" -RequiredAction "configure-dev-branch-unsafe-action-protection"
+        return
+    }
     if ($Message -match '^(?i:ITL_ENTERPRISE_AUTO_UPDATE_FAILED)\b') {
         $recovery = if ($RequestedAction -like "*auxiliary-contour*") {
             "fix-update-handler-then-run-update-auxiliary-contour"
@@ -4126,7 +4130,28 @@ function Get-DependencyMode {
     return 'workflow'
 }
 
+function Test-ItlLocalProject {
+    return ((Get-ConfigValue -Path catalogMode -Default '') -eq 'local' -and
+        -not (Get-ConfigValue -Path productProject -Default $null))
+}
+
 function Get-BaseConfigurationVersion {
+    # Only explicit local initialization opts out of the historical PM5 default.
+    # A later catalog binding still owns its family, including after a restart.
+    if ((Get-ConfigValue -Path catalogMode -Default '') -eq 'local') {
+        $family = [string](Get-ConfigValue -Path baseConfigurationVersion -Default '')
+        if (-not $family) {
+            $binding = Get-ConfigValue -Path productProject -Default $null
+            if (-not $binding) { return '' }
+            . Import-ItlProductProject
+            $applied = Read-ItlProductProjectRecord applied
+            if (-not $applied -or $applied.context.projectId -cne $binding.projectId -or
+                $applied.context.productId -cne $binding.productId) { return '' }
+            $family = [string](Get-ItlCatalogField $applied.context 'baseConfigurationVersion' '')
+            if (-not $family) { return '' }
+        }
+        return ConvertTo-BaseConfigurationVersion -Value $family
+    }
     $value = Get-Setting -EnvName "BASE_CONFIGURATION_VERSION" -ConfigName "baseConfigurationVersion" -Default "PM5"
     return ConvertTo-BaseConfigurationVersion -Value $value
 }
@@ -4157,14 +4182,15 @@ function Get-ProductDocsRegistryResolution {
 }
 
 function Set-ProjectBaseConfigurationVersion {
-    param([string]$Version)
+    param([string]$Version, [switch]$LocalProject)
 
-    $normalizedVersion = ConvertTo-BaseConfigurationVersion -Value $Version
+    $normalizedVersion = if ($LocalProject -and -not $Version) { '' } else { ConvertTo-BaseConfigurationVersion -Value $Version }
     $config = if (Test-Path -LiteralPath $script:ConfigPath -PathType Leaf -ErrorAction SilentlyContinue) {
         ConvertTo-Agent1cHashtable -Object (Read-Utf8Text -Path $script:ConfigPath | ConvertFrom-Json)
     } else {
         New-DefaultProjectConfig
     }
+    if ($LocalProject) { $config['catalogMode'] = 'local' }
     $config["baseConfigurationVersion"] = $normalizedVersion
     Write-Utf8Text -Path $script:ConfigPath -Value (($config | ConvertTo-Json -Depth 8) + [Environment]::NewLine)
     Read-ProjectConfig
@@ -5229,6 +5255,7 @@ function Read-InitWizardAnswersOnce {
     $platformPath = Read-InitPlatformPath
     . Import-ItlProductProjectSetup
     $baseConfigurationVersion = Read-ItlProductProjectInitFamily
+    $localProject = -not $baseConfigurationVersion
     $infoBaseKind = Read-InitInfoBaseKind
 
     $answers = [ordered]@{
@@ -5237,9 +5264,9 @@ function Read-InitWizardAnswersOnce {
         agentModel = $AgentModel.Trim().ToLowerInvariant()
         platformPath = $platformPath
         baseConfigurationVersion = $baseConfigurationVersion
-        catalogMode = 'catalog'
-        projectId = $script:PreparedCatalogCandidate.binding.projectId
-        catalogProfileId = (Get-ItlCatalogField $script:PreparedCatalogCandidate.binding 'profileId' '')
+        catalogMode = $(if ($localProject) { 'local' } else { 'catalog' })
+        projectId = $(if ($localProject) { '' } else { $script:PreparedCatalogCandidate.binding.projectId })
+        catalogProfileId = $(if ($localProject) { '' } else { Get-ItlCatalogField $script:PreparedCatalogCandidate.binding 'profileId' '' })
         infoBaseKind = $infoBaseKind
         sourceUsesRepository = $false
         sourceInfoBasePath = ""
@@ -5275,7 +5302,8 @@ function Read-InitWizardAnswersOnce {
     }
 
     $answers.dependencyMode = "workflow"
-    $answers.vibecoding1cMcpSetupDuringInit = $true
+    if ($localProject) { $answers.vibecoding1cMcpSetupDuringInit = $false }
+    else { $answers.vibecoding1cMcpSetupDuringInit = $true }
 
     return [pscustomobject]$answers
 }
@@ -5289,7 +5317,9 @@ function Write-InitWizardAnswersSummary {
     Write-Host ("Agent clients: " + (@(Get-AnswerValue -Answers $answers -Names @("agentTargets", "agentTarget")) -join ", "))
     Write-Host ("Agent model profile: " + $(if ($answers.agentModel) { $answers.agentModel } else { "auto" }))
     Write-Host ((Get-Agent1cUtf8Text "0J/Qu9Cw0YLRhNC+0YDQvNCwOiA=") + $answers.platformPath)
-    Write-Host ("Base configuration version: " + $answers.baseConfigurationVersion)
+    if ((Get-AnswerValue -Answers $answers -Names @('catalogMode')) -eq 'local') {
+        Write-Host 'Local project, no catalog binding or remote MCP setup.'
+    } else { Write-Host ("Base configuration version: " + $answers.baseConfigurationVersion) }
     Write-Host ((Get-Agent1cUtf8Text "0KLQuNC/INC40YHRhdC+0LTQvdC+0Lkg0LHQsNC30Ys6IA==") + $answers.infoBaseKind)
     if ($answers.infoBaseKind -eq "server") {
         Write-Host ((Get-Agent1cUtf8Text "0JjRgdGF0L7QtNC90YvQuSDRgdC10YDQstC10YA6IA==") + $answers.sourceServerName)
@@ -5343,11 +5373,14 @@ function Read-InitAnswersFromWizard {
 function Normalize-InitAnswers {
     param([object]$Answers)
 
-    $baseConfigurationVersion = ConvertTo-BaseConfigurationVersion -Value (Get-AnswerValue -Answers $Answers -Names @("baseConfigurationVersion", "BASE_CONFIGURATION_VERSION") -Default "PM5")
+    $family = [string](Get-AnswerValue -Answers $Answers -Names @('baseConfigurationVersion','BASE_CONFIGURATION_VERSION') -Default '')
+    $localProject = (Get-AnswerValue -Answers $Answers -Names @('catalogMode') -Default '') -eq 'local'
+    $baseConfigurationVersion = if ($localProject -and -not $family.Trim()) { '' } else { ConvertTo-BaseConfigurationVersion -Value $family }
     $catalogMode='legacy';$catalogProjectId='';$catalogProfileId=''
-    if((Get-AnswerValue -Answers $Answers -Names @('projectId','catalogProjectId') -Default '') -or (Get-AnswerValue -Answers $Answers -Names @('catalogMode') -Default '') -eq 'catalog'){
+    if($localProject -or (Get-AnswerValue -Answers $Answers -Names @('projectId','catalogProjectId') -Default '') -or (Get-AnswerValue -Answers $Answers -Names @('catalogMode') -Default '') -eq 'catalog'){
         . Import-ItlProductProjectSetup
         $candidate=Resolve-ItlProductProjectInitAnswers $Answers
+        if($localProject){$catalogMode='local'}
         if($candidate){$baseConfigurationVersion=$candidate.context.baseConfigurationVersion;$catalogMode='catalog';$catalogProjectId=$candidate.binding.projectId;$catalogProfileId=[string](Get-ItlCatalogField $candidate.binding 'profileId' '')}
     }
     $sourceUsesRepository = ConvertTo-YesNoBool -Value (Get-AnswerValue -Answers $Answers -Names @("sourceUsesRepository", "SOURCE_USES_REPOSITORY") -Default $true) -Default $true
@@ -5384,7 +5417,7 @@ function Normalize-InitAnswers {
         webPublishAuto = $false
         dependencyMode = ConvertTo-DependencyMode -Value $dependencyModeValue
         sourceInfoBaseUnsafeActionProtectionMode = ConvertTo-SourceInfoBaseUnsafeActionProtectionMode (Get-AnswerValue -Answers $Answers -Names @("sourceInfoBaseUnsafeActionProtectionMode", "SOURCE_INFOBASE_UNSAFE_ACTION_PROTECTION_MODE") -Default "")
-        vibecoding1cMcpSetupDuringInit = $true
+        vibecoding1cMcpSetupDuringInit = -not $localProject
         installVanessaIfMissing = (ConvertTo-YesNoBool -Value (Get-AnswerValue -Answers $Answers -Names @("installVanessaIfMissing", "INSTALL_VANESSA_IF_MISSING") -Default $false) -Default $false)
     }
 }
@@ -5448,7 +5481,7 @@ function Save-InitAnswers {
     # Keep the selected initial client for this invocation, including a manual
     # terminal where executor detection has no client marker.
     $script:AgentTarget = $Answers.agentTarget
-    Set-ProjectBaseConfigurationVersion -Version $Answers.baseConfigurationVersion
+    Set-ProjectBaseConfigurationVersion -Version $Answers.baseConfigurationVersion -LocalProject:((Get-AnswerValue -Answers $Answers -Names @('catalogMode')) -eq 'local')
     Set-DependencyLockMode -Mode $Answers.dependencyMode
     Import-DotEnv -Path (Join-Path $script:ProjectRoot ".dev.env") -Overwrite
     $script:InitVibecoding1cMcpSetupRequested = [bool]$Answers.vibecoding1cMcpSetupDuringInit
@@ -5481,9 +5514,11 @@ function Prepare-InitProjectSettings {
     . Import-ItlProductProjectSetup
     $candidate=Resolve-ItlProductProjectInitAnswers $rawAnswers
     $rawAnswers=ConvertTo-Agent1cHashtable $rawAnswers
-    $rawAnswers['projectId']=$candidate.binding.projectId
-    $rawAnswers['catalogProfileId']=[string](Get-ItlCatalogField $candidate.binding 'profileId' '')
-    $rawAnswers['catalogMode']='catalog'
+    if ($candidate) {
+        $rawAnswers['projectId']=$candidate.binding.projectId
+        $rawAnswers['catalogProfileId']=[string](Get-ItlCatalogField $candidate.binding 'profileId' '')
+        $rawAnswers['catalogMode']='catalog'
+    }
     $answers = Normalize-InitAnswers -Answers ([pscustomobject]$rawAnswers)
     Assert-InitAnswers -Answers $answers
     Save-InitAnswers -Answers $answers
@@ -5495,7 +5530,7 @@ function Prepare-ConfiguredInitProjectSettings {
     Read-ProjectConfig
 
     . Import-ItlProductProjectSetup
-    if(-not (Get-ItlProductProjectBinding)){
+    if(-not (Get-ItlProductProjectBinding) -and (-not (Test-ItlLocalProject) -or $CatalogProjectId)){
         $null=Get-ItlProductProjectTransitionSelection
         $family=Get-ConfigValue -Path baseConfigurationVersion -Default ''
         if($family -and $family -cne $script:PreparedCatalogCandidate.context.baseConfigurationVersion){throw 'CATALOG_PRODUCT_FAMILY_CHANGED: select the matching published project; initialization cannot change the configured family.'}

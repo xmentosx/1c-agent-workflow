@@ -4,13 +4,13 @@
     $script:SharedExportHelper = $context.HelperPath
 
     function Invoke-SharedBaseExportFixture {
-        param([string]$Kind = 'configuration', [string]$Failure = '', [string]$Operation = 'export')
+        param([string]$Kind = 'configuration', [string]$Failure = '', [string]$Operation = 'export', [switch]$StrictPolicy)
         $root = Join-Path $TestDrive (([guid]::NewGuid().ToString('N')) + '/Экспорт с пробелом')
         $base = Join-Path $root 'База с пробелом'
         New-Item -ItemType Directory -Path $base -Force | Out-Null
         New-Item -ItemType File -Path (Join-Path $root '1cv8.exe'), (Join-Path $base '1Cv8.1CD') -Force | Out-Null
         & {
-            param($Root, $Base, $Kind, $Failure, $Operation)
+            param($Root, $Base, $Kind, $Failure, $Operation, $StrictPolicy)
             . $script:SharedExportHelper -ProjectRoot $Root -Action help *> $null
             $script:Config = [pscustomobject]@{
                 platformPath = (Join-Path $Root '1cv8.exe'); logsPath = 'logs'; artifactsPath = 'Результаты экспорта'
@@ -49,12 +49,22 @@
                 $fingerprint = if ($script:CaseFailure -eq 'source-changed' -and $script:VerificationReads -ge 3) { 'changed' } else { 'v3|fixture' }
                 $fresh = -not ($script:CaseFailure -eq 'verification-lost' -and $script:VerificationReads -ge 3)
                 if ($script:CaseFailure -eq 'unverified') { $fresh = $false }
-                [pscustomobject]@{
+                $verification = [pscustomobject]@{
                     status = 'passed'; effectiveStatus = $(if ($fresh) { 'passed' } else { 'stale' }); isFreshPassed = $fresh
                     verifiedCommit = 'fixture-commit'; currentCommit = 'fixture-commit'
                     verifiedFingerprint = 'v3|fixture'; currentFingerprint = $fingerprint
                     verifiedAt = '2026-09-09T00:00:00Z'; reportPath = 'report'; logPath = 'verification.log'; reason = 'fixture'
                 }
+                if ($script:CaseFailure -in @('failed','unavailable','skipped','task-pending')) {
+                    $verification.status = if ($script:CaseFailure -eq 'failed') { 'failed' } else { 'partial' }
+                    $verification.effectiveStatus = $verification.status
+                    $verification.isFreshPassed = $false
+                    $verification.reason = "Migration: $script:CaseFailure"
+                    $verification | Add-Member taskAccepted $false
+                    $verification | Add-Member changeFreshPassed ($script:CaseFailure -eq 'task-pending')
+                    $verification | Add-Member acceptanceRemaining @('AC-02')
+                }
+                return $verification
             }
             function New-ConfigDumpInfoLoadSnapshot { [pscustomobject]@{} }
             function Restore-ConfigDumpInfoLoadSnapshot {}
@@ -150,7 +160,8 @@
                 $path = ''
                 try {
                     if ($Operation -in @('public-export','transfer-as-is')) {
-                        if ($Failure -eq 'unverified') { function Get-VerificationPolicy { 'block' } }
+                        if ($Failure -eq 'unverified' -or $StrictPolicy) { function Get-VerificationPolicy { 'block' } }
+                        elseif ($Failure -in @('failed','unavailable','skipped','task-pending')) { function Get-VerificationPolicy { 'warn' } }
                         if ($Operation -eq 'transfer-as-is') {
                             $RepositoryTransferMode = 'auto'
                             $RepositoryTransferAsIs = $true
@@ -183,13 +194,14 @@
                     lockedAfter = (-not (Test-DesignerInfoBaseReleased -InfoBaseKind file -InfoBasePath $Base))
                     holderOpen = $holder.CanRead
                     manifestPath = $script:PublishedManifest
+                    report = $script:RunUserReport
                     manifestFiles = @(Get-ChildItem -LiteralPath $Root -Filter '*.manifest.json' -Recurse)
                     loadRequests = $script:LoadRequests; verificationReads = $script:VerificationReads
                     nativeReleased = (Test-OneCNativeOperationJournalReleased -Journal $script:OneCNativeOperationJournal)
                     nativeRecordCount = $script:OneCNativeOperationJournal.entries.Count
                 }
             } finally { $holder.Dispose() }
-        } $root $base $Kind $Failure $Operation
+        } $root $base $Kind $Failure $Operation $StrictPolicy
     }
 }
 
@@ -228,6 +240,31 @@ Describe 'Designer exports with another infobase session' {
         $result.releaseProbeRequests | Should -Be 0
         $result.nativeRecordCount | Should -Be 1
         $result.nativeReleased | Should -BeTrue
+    }
+
+    It 'reports <Failure> without granting acceptance on warn and refuses block before export' -TestCases @(
+        @{Failure='failed'}, @{Failure='unavailable'}, @{Failure='skipped'}, @{Failure='task-pending'}
+    ) {
+        param($Failure)
+        $warn = Invoke-SharedBaseExportFixture -Operation public-export -Failure $Failure
+        $warn.error | Should -BeNullOrEmpty
+        $manifest = Get-Content -LiteralPath $warn.manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        $manifest.artifact.sha256 | Should -Be (Get-FileHash -LiteralPath $warn.outputPath).Hash.ToLowerInvariant()
+        $manifest.verification.decision | Should -BeExactly 'warn-unverified'
+        $manifest.verification.freshPassed | Should -BeFalse
+        $manifest.verification.reason | Should -BeExactly "Migration: $Failure"
+        $warn.report | Should -Match "Migration: $Failure"
+        $warn.report | Should -Match 'AC-02'
+        $warn.report | Should -Match '/itl-check'
+        if ($Failure -eq 'task-pending') {
+            $warn.report | Should -Match 'complete-verification-change'
+        } else {
+            $warn.report | Should -Not -Match 'complete-verification-change'
+        }
+        $blocked = Invoke-SharedBaseExportFixture -Operation public-export -Failure $Failure -StrictPolicy
+        $blocked.error | Should -Match 'verificationPolicy=block'
+        $blocked.manifestFiles.Count | Should -Be 0
+        $blocked.nativeRecordCount | Should -Be 0
     }
 
     It 'does not publish a manifest after <Failure>' -TestCases @(

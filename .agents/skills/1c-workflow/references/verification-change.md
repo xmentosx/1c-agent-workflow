@@ -97,6 +97,21 @@ fixture preparation, tool interaction, execution and result analysis. It selects
 the method and informs test retention; it never makes incomplete proof sufficient
 or waives approved criteria and independently required checks.
 
+Keep optional release trials (clean install, upgrade, client matrix or load)
+outside the ordinary check. Use separately selectable explicit suites for
+these trials. If upgrade is an acceptance criterion, verify migration from
+the specified earlier version or leave that criterion pending. A clean
+install cannot establish migration.
+
+After registering a plan, inspect `declaredVanessaScope` when available.
+`lastRecordedSecondsSum` adds the last known feature times by title for
+files named by checks or run decisions. It excludes setup and unknowns.
+Actual runtime also depends on mandatory additions and reuse.
+`unknownDurationFiles` counts missing measurements. For uncertain
+optional work start with a small representative case. Explain the risk,
+observed cost and next step before a costly expansion. Offer the available
+result under the current export policy. Never credit unrun explicit suites.
+
 Group cases by an established shared processing path. Exercise its common
 mechanism with representative cases; check the remaining cases for differing
 transformations, constraints and side effects. Repeat a full cycle for a distinct
@@ -124,6 +139,15 @@ recovery rules. Decide whether to retain a test separately under
 
 Run the normal unfiltered `/itl-check` against the current branch copy. The
 existing runner, applicability, event-log and load checks stay authoritative.
+If a selected observation needs Vanessa UI, finish the necessary client
+preparation on the current loaded base before `begin-one-off-proof`. The
+first [Vanessa UI](../../itl-vanessa-ui-mcp/SKILL.md) `call_tool` can initialize
+the service infobase and change the target identity. Resolving a tool name
+alone does not prepare the client. If initialization invalidates event-log
+evidence, repeat the unfiltered check. Keep valid observations. After
+`VERIFICATION_ONE_OFF_CONTEXT_CHANGED`, begin a new observation on the
+current target, reconciling any earlier write before repeating an action.
+
 For a selected one-off observation, use `begin-one-off-proof`, perform the
 authorized check, retain expected/actual evidence, then `complete-one-off-proof`.
 No `.feature` is required for an admissible runtime observation; do not convert

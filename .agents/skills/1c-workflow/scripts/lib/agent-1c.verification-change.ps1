@@ -49,13 +49,13 @@ function Get-VerificationChangeScopeIdentity {
 }
 
 function Get-VerificationChangeTarget {
-    param([Parameter(Mandatory=$true)][object]$State)
+    param([Parameter(Mandatory=$true)][object]$State, [switch]$ReadOnly)
     # The Vanessa runner is prepared inside the first check, so planning cannot
     # require it. The unbound identity keeps every other target field strict;
     # the first observation after runner preparation binds the exact runner.
     # A new branch has no tooling generation until its first tooling step;
     # establish it through that owner so the infobase identity stays strict.
-    if (-not [string](Get-StateValue -State $State -Name 'toolingInfoBaseGeneration' -Default '')) { $State=Ensure-DevBranchToolingGeneration -State $State }
+    if (-not $ReadOnly -and -not [string](Get-StateValue -State $State -Name 'toolingInfoBaseGeneration' -Default '')) { $State=Ensure-DevBranchToolingGeneration -State $State }
     $projection=[ordered]@{}
     $names=if ($State -is [Collections.IDictionary]) { @($State.Keys) } else { @($State.PSObject.Properties.Name) }
     foreach ($name in $names) {
@@ -549,6 +549,10 @@ function Start-VerificationChange {
     Write-Utf8TextAtomic -Path (Get-VerificationChangePath) -Value (($value | ConvertTo-Json -Depth 16) + "`n")
     # Reported only; the persisted record and its scope identity stay unchanged.
     $value | Add-Member -NotePropertyName lineEndingRepairedPaths -NotePropertyValue $lineEndingRepairs
+    try {
+        $scope = Get-VerificationDeclaredVanessaScope -Catalog $suiteCatalog -Change $value -State $state
+        if ($scope) { $value | Add-Member -NotePropertyName declaredVanessaScope -NotePropertyValue $scope }
+    } catch { Write-Verbose "Optional Vanessa history unavailable: $($_.Exception.Message)" }
     return $value
 }
 
@@ -604,6 +608,48 @@ function Get-VerificationChangeUnsettledSuites {
         Where-Object { -not (Test-VerificationSuiteReceiptSettled -Receipt $_) -and [string]$_.id -cin $AcceptanceSuiteIds } | ForEach-Object { [string]$_.id } | Sort-Object -Unique)
 }
 
+function Get-VerificationDeclaredSuiteIds {
+    param($Change)
+    foreach ($check in @($Change.checks)) {
+        $suiteId = [string](Get-VerificationCatalogValue -Value $check -Name 'suiteId' -Default '')
+        if ($suiteId) { $suiteId }
+    }
+    foreach ($decision in @($Change.retainedDispositions | Where-Object decision -eq 'run')) { [string]$decision.suiteId }
+}
+
+function Get-VerificationDeclaredVanessaScope {
+    # Advisory only. Use the existing journal, never a runner, queue or timing
+    # threshold. The plan identity must not depend on timing history.
+    param($Catalog, $Change, $State)
+    if (-not $Catalog.classificationComplete) { return }
+    $explicit = @($Catalog.assignments | Where-Object purpose -eq 'explicit' | Select-Object -ExpandProperty suiteId -Unique)
+    $ids = @(Get-VerificationDeclaredSuiteIds $Change)
+    if (-not $explicit.Count -and -not $ids.Count) { return }
+    $files = @($Catalog.assignments | Where-Object { $_.suiteId -cin $ids } | Select-Object -ExpandProperty fullPath -Unique)
+    $known = 0
+    $seconds = 0.0
+    if ($files.Count) {
+        $history = Get-ItlCheckFeatureDurations -State $State
+        if ($history.Count) {
+            # The journal is keyed by title. Do not assign a shared timing twice.
+            $titles = @($files | ForEach-Object { Get-VanessaFeatureTitle -Path $_ } | Where-Object { $_ })
+            foreach ($group in @($titles | Group-Object)) {
+                if ($group.Count -ne 1 -or -not $history.ContainsKey($group.Name)) { continue }
+                $last = $history[$group.Name][-1]
+                if ([double]::IsInfinity($last) -or [double]::IsNaN($last)) { continue }
+                $seconds += $last
+                $known++
+            }
+        }
+    }
+    return [ordered]@{
+        declaredFiles = $files.Count
+        unknownDurationFiles = $files.Count - $known
+        lastRecordedSecondsSum = $(if ($known) { [Math]::Round($seconds, 2) } else { $null })
+        explicitSuitesOutsidePlan = $explicit.Count
+    }
+}
+
 function Get-VerificationChangeRequiredSuites {
     # The acceptance suites the current change must observe. The agent's plan
     # names them (checks by suiteId, run dispositions); the catalog's always
@@ -613,11 +659,7 @@ function Get-VerificationChangeRequiredSuites {
     param([Parameter(Mandatory = $true)][object]$Change, [Parameter(Mandatory = $true)][object]$Catalog, [string]$CurrentTree = '')
     $acceptance = @(Get-VerificationChangeAcceptanceSuiteIds -Catalog $Catalog)
     $ids = [Collections.Generic.List[string]]::new()
-    foreach ($check in @($Change.checks)) {
-        $suiteId = [string](Get-VerificationCatalogValue -Value $check -Name 'suiteId' -Default '')
-        if ($suiteId) { $ids.Add($suiteId) }
-    }
-    foreach ($decision in @($Change.retainedDispositions | Where-Object decision -eq 'run')) { $ids.Add([string]$decision.suiteId) }
+    foreach ($id in @(Get-VerificationDeclaredSuiteIds $Change)) { $ids.Add($id) }
     $always = @((Get-VerificationCatalogValue -Value $Catalog -Name suites -Default @()) | Where-Object { $_.purpose -eq 'acceptance' -and $_.always } | ForEach-Object { [string]$_.id })
     foreach ($id in $always) { $ids.Add($id) }
     $infrastructure = @()

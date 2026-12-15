@@ -333,13 +333,14 @@
         $Action=$Requested;$LifecyclePhase=$Phase
         $InternalOnDemandOperation='';$CatalogAction='';$WorkflowUpdateRecovery='';$CatalogDecision=''
         function Import-ItlProductProject {}
-        function Initialize-ItlProductProjectContext {param($Decision,[switch]$AllowPrompt,[switch]$IncludeClientSurfaces)}
+        function Initialize-ItlProductProjectContext {param($Decision,[switch]$AllowPrompt,[switch]$IncludeClientSurfaces,$StartupAction)}
         Mock Initialize-ItlProductProjectContext {}
         Mock Read-ProjectConfig {}
         Mock Test-InteractiveInputAvailable {return $false}
         try {
             & ([scriptblock]::Create($startup.Extent.Text))
             Should -Invoke Initialize-ItlProductProjectContext -Times $Expected -Exactly
+            if ($Expected) { Should -Invoke Initialize-ItlProductProjectContext -Times 1 -Exactly -ParameterFilter {$StartupAction -eq $Requested} }
             Should -Invoke Read-ProjectConfig -Times $Expected -Exactly
         } finally {Remove-Variable ItlMcpRegistryOperation -Scope Script -ErrorAction SilentlyContinue}
     }

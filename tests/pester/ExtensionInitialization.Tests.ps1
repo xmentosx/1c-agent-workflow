@@ -322,6 +322,46 @@
         }
     }
 
+    It 'hands off the <Phase> lock before the extension child opens the target' -ForEach @(
+        @{Phase='fresh';OwnerAction='initialize-dev-branch-runtime'}
+        @{Phase='resumed';OwnerAction='new-extension-dev-branch'}
+    ) {
+        $main=Join-Path $TestDrive "Проект $Phase"
+        $branch=Join-Path $TestDrive "Ветка $Phase"
+        $child=Join-Path $branch '.agents\skills\1c-workflow\scripts\agent-1c.ps1'
+        [void][IO.Directory]::CreateDirectory($main)
+        [void][IO.Directory]::CreateDirectory((Split-Path -Parent $child))
+        # A separate process checks both the completed phase and the ability
+        # to take the target lock. Fail immediately instead of waiting an hour.
+        [IO.File]::WriteAllText($child, @'
+param($ProjectRoot,$Action,$DevBranchName,$ExtensionInitMode,$ExtensionName)
+$ErrorActionPreference='Stop'
+if ($Action -ne 'init-dev-branch-extension' -or $ExtensionName -ne 'ShipModel') {throw 'unexpected delegation'}
+foreach ($root in @($ProjectRoot,(Join-Path (Split-Path -Parent $ProjectRoot) 'MASTER_FOLDER'))) {
+    $dir=Join-Path $root '.agent-1c\locks'
+    $state=Join-Path $dir 'lifecycle-operation.json'
+    if (Test-Path -LiteralPath $state) {
+        if ((Get-Content -LiteralPath $state -Raw -Encoding UTF8|ConvertFrom-Json).status -ne 'succeeded') { throw 'incomplete parent phase' }
+        $handle=[IO.File]::Open((Join-Path $dir 'lifecycle.lock'),'OpenOrCreate','ReadWrite','Read')
+        $handle.Dispose()
+    }
+}
+[IO.File]::WriteAllText((Join-Path $ProjectRoot 'handoff.txt'),$DevBranchName)
+'@.Replace('MASTER_FOLDER',(Split-Path -Leaf $main)),[Text.UTF8Encoding]::new($true))
+        & {
+            . $HelperPath -ProjectRoot $main -Action help -DevBranchName ship -ExtensionInitMode Empty -ExtensionName ShipModel *> $null
+            $ownerRoot=if($Phase -eq 'fresh'){$branch}else{$main}
+            try {
+                Invoke-InProjectContext -Root $ownerRoot -ScriptBlock {
+                    Enter-ItlInitializationRuntimeAdmission -Operation $OwnerAction
+                }
+                $script:LifecycleOperationHandles.Count | Should -BeGreaterThan 0
+                Invoke-ExtensionInitializationInWorktree -WorktreePath $branch
+                [IO.File]::ReadAllText((Join-Path $branch 'handoff.txt')) | Should -BeExactly 'ship'
+            } finally { Exit-Agent1cLifecycleOperation }
+        }
+    }
+
     It "orchestrates branch creation and extension initialization as one user scenario" {
         $result = & {
             . $HelperPath -ProjectRoot $RepoRoot -Action help -DevBranchName "ship" -ExtensionInitMode Empty -ExtensionName "ShipModel" *> $null

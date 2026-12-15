@@ -605,23 +605,39 @@ function Set-ItlProductProjectMcpSelection {
     }
 }
 
+function Test-ItlProductProjectAppliedBinding {
+    param([object]$Applied,[object]$Binding)
+    if(-not $Applied -or -not $Binding){return $false}
+    $context=$Applied.context
+    # An omitted profile can be supplied by the registered project's defaults.
+    $profile=Get-ItlCatalogField $Binding 'profileId'
+    $family=Get-ConfigValue -Path baseConfigurationVersion -Default ''
+    $appliedFamily=Get-ItlCatalogField $context 'baseConfigurationVersion'
+    return ($context.projectId -ceq $Binding.projectId -and $context.productId -ceq $Binding.productId -and
+        (-not $profile -or $profile -ceq (Get-ItlCatalogField $context 'profileId')) -and
+        (-not $family -or -not $appliedFamily -or $family -ceq $appliedFamily))
+}
+
 function Initialize-ItlProductProjectContext {
-    param([ValidateSet('','keep-local','registry','defer')][string]$Decision='', [bool]$AllowPrompt=$false,[switch]$IncludeClientSurfaces)
+    param([ValidateSet('','keep-local','registry','defer')][string]$Decision='', [bool]$AllowPrompt=$false,[switch]$IncludeClientSurfaces,[string]$StartupAction='')
     Assert-ItlProductProjectOperationIdle
     $binding=Get-ItlProductProjectBinding
     if(-not $binding){return}
     $applied=Read-ItlProductProjectRecord applied
+    $matchesBinding=Test-ItlProductProjectAppliedBinding $applied $binding
     $preferences=ConvertTo-Vibecoding1cMcpHashtable (Read-ItlProductProjectSetting selection)
     $publisherContext=$null
     Write-ItlWorkflowMcpStepMarker 'resolve-catalog'
     try{
-        $family=Get-ConfigValue -Path baseConfigurationVersion -Default ''
-        $appliedFamily=Get-ItlCatalogField (Get-ItlCatalogField $applied 'context') 'baseConfigurationVersion' ''
-        $noOpApplied=if(-not $Decision -and $applied -and $applied.context.projectId -ceq $binding.projectId -and $applied.context.productId -ceq $binding.productId -and (-not $family -or -not $appliedFamily -or $family -ceq $appliedFamily)){$applied}else{$null}
+        $noOpApplied=if(-not $Decision -and $matchesBinding){$applied}else{$null}
         $snapshot=Read-ItlProductProjectSnapshot -NoOpApplied $noOpApplied -IncludeClientSurfaces:$IncludeClientSurfaces
         $reused=Get-ItlCatalogField $snapshot 'reusedAppliedContext'
         if($reused){Set-ItlProductProjectOperationContext $reused;Register-ItlProductProjectPostCopyVerification -IncludeClientSurfaces:$IncludeClientSurfaces;return}
-        if((Get-ItlCatalogField $snapshot 'stale' $false) -and $applied){Set-ItlProductProjectAppliedContext $applied 'Catalog is offline; the validated applied revision is retained without client writes.';return}
+        if((Get-ItlCatalogField $snapshot 'stale' $false) -and $applied){
+            if(-not $matchesBinding){throw 'CATALOG_REFRESH_UNAVAILABLE: saved MCP context differs from the tracked binding. Restore catalog access and repeat catalog preview/select.'}
+            Set-ItlProductProjectAppliedContext $applied 'Catalog is offline; the validated applied revision is retained without client writes.'
+            return
+        }
         $publisherContext=if(-not $Decision -and -not (Get-ItlCatalogField $preferences 'defer')){Get-ItlProductProjectPublisherContext $snapshot $noOpApplied}else{$null}
         if(-not $publisherContext){
             $effective=Get-ItlProductProjectEffectiveSnapshot $snapshot $preferences
@@ -629,7 +645,23 @@ function Initialize-ItlProductProjectContext {
             $context['catalogPublication']=$effective.publication
         }
     }catch{
-        if($applied -and $applied.context.projectId -ceq $binding.projectId -and $applied.context.productId -ceq $binding.productId){Set-ItlProductProjectAppliedContext $applied ('Catalog refresh/validation failed; continuing with applied revision '+$applied.catalogRevision+'. Freshness and current native readiness are unverified.');return}
+        if($matchesBinding){Set-ItlProductProjectAppliedContext $applied ('Catalog refresh/validation failed; continuing with applied revision '+$applied.catalogRevision+'. Freshness and current native readiness are unverified.');return}
+        # A branch may have no matching private snapshot. Only the optional
+        # startup refresh may be left unresolved.
+        # Explicit setup, pending recovery and validation errors remain strict.
+        if (-not $Decision -and $_.Exception.Message -like 'CATALOG_REFRESH_UNAVAILABLE:*' -and
+            $StartupAction -in @('new-dev-branch','new-extension-dev-branch','fork-dev-branch','activate-dev-branch-context',
+                'init-dev-branch-extension','set-dev-branch-extension','dump-dev-branch-extension','update-dev-branch-base',
+                'begin-verification-change','complete-verification-change','begin-one-off-proof','complete-one-off-proof',
+                'check-dev-branch','verify-dev-branch','get-review-scope','export-dev-branch-result','close-dev-branch',
+                'refresh-dev-branch','refresh-dev-branch-lite','refresh-all-dev-branches','sync-dev-branches',
+                'reset-dev-branch','switch-dev-branch','switch-master','sync-master') -and
+            (Get-ItlCatalogField $script:ItlMcpRegistryOperation 'catalogRefreshError')) {
+            # Prevent lazy resolution from a stale catalog for this root only.
+            Set-ItlProductProjectOperationContext $null
+            Write-Warning 'Catalog offline. No matching MCP context in use. Keeping the tracked binding and client settings. Continue with local inputs. Retry catalog sync after connectivity returns.'
+            return
+        }
         throw
     }finally { Write-ItlWorkflowMcpStepMarker 'resolve-catalog' -End }
     if($publisherContext){
@@ -744,7 +776,7 @@ function Get-ItlProductProjectSetupContext {
     $applied=Read-ItlProductProjectRecord applied
     if($applied){
         $binding=Get-ItlProductProjectBinding
-        if($applied.context.projectId -cne $binding.projectId -or $applied.context.productId -cne $binding.productId){throw 'CATALOG_BINDING_CONFLICT: the saved init context differs from the tracked binding; use explicit catalog preview/select.'}
+        if(-not (Test-ItlProductProjectAppliedBinding $applied $binding)){throw 'CATALOG_BINDING_CONFLICT: the saved init context differs from the tracked binding; use explicit catalog preview/select.'}
         Set-ItlProductProjectAppliedContext $applied
     }else{Initialize-ItlProductProjectContext}
     return Get-ItlProductProjectOperationContext

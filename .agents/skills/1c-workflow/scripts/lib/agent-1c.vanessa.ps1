@@ -1647,16 +1647,21 @@ function Sync-ItlVanessaLibraries {
 
     New-Item -ItemType Directory -Force -Path $itlRoot | Out-Null
     $edition = Get-BaseConfigurationVersion
-    foreach ($name in @("Core", $edition)) {
+    $layers = @('Core')
+    if ($edition) { $layers += $edition }
+    foreach ($name in $layers) {
         $source = Join-Path $sourceRoot $name
         $target = Join-Path $itlRoot $name
         if (-not (Test-Path -LiteralPath $source -PathType Container)) { throw "Managed Vanessa library layer is missing: $source" }
         if (Test-Path -LiteralPath $target -ErrorAction SilentlyContinue) { Remove-Item -LiteralPath $target -Recurse -Force }
         Copy-Item -LiteralPath $source -Destination $target -Recurse -Force
     }
-    $inactive = Join-Path $itlRoot $(if ($edition -eq "PM4") { "PM5" } else { "PM4" })
-    if (Test-Path -LiteralPath $inactive -ErrorAction SilentlyContinue) { Remove-Item -LiteralPath $inactive -Recurse -Force }
-    Write-Host "Managed Vanessa libraries: Core + $edition ($itlRoot)"
+    foreach ($other in @('PM4','PM5')) {
+        if ($other -eq $edition) { continue }
+        $inactive = Join-Path $itlRoot $other
+        if (Test-Path -LiteralPath $inactive -ErrorAction SilentlyContinue) { Remove-Item -LiteralPath $inactive -Recurse -Force }
+    }
+    Write-Host "Managed Vanessa libraries: $($layers -join ' + ') ($itlRoot)"
 }
 
 function Assert-VanessaVerificationPreflight {
@@ -1826,12 +1831,15 @@ function Get-VanessaJUnitFeatureSeconds {
 
 function Get-VanessaFeatureTitle {
     param([string]$Path)
+    $reader = $null
     try {
-        foreach ($line in [IO.File]::ReadLines($Path, [Text.Encoding]::UTF8)) {
+        $reader = [IO.StreamReader]::new($Path, [Text.Encoding]::UTF8, $true)
+        while ($null -ne ($line = $reader.ReadLine())) {
             $match = [regex]::Match($line, '^\s*(?:Функционал|Функциональность|Feature)\s*:\s*(?<title>.+?)\s*$')
             if ($match.Success) { return $match.Groups['title'].Value }
         }
     } catch { }
+    finally { if ($reader) { $reader.Dispose() } }
     return ''
 }
 

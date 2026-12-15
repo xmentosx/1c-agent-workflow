@@ -5,6 +5,67 @@
 }
 
 Describe 'Git worktree inventory for workflow rollout' {
+    It 'does not resume in a different linked checkout or a copy of the registered gitfile' {
+        $root = Join-Path $TestDrive 'Копия ветки'
+        $branch = Join-Path $TestDrive 'Исходная ветка'
+        $copy = Join-Path $TestDrive 'Ложная ветка'
+        [void][IO.Directory]::CreateDirectory($root)
+        [void][IO.Directory]::CreateDirectory($copy)
+        & git -C $root init --quiet -b master
+        & git -C $root -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet --allow-empty -m base
+        & git -C $root worktree add --quiet -b itldev/resume $branch master
+        $LASTEXITCODE | Should -Be 0
+        Copy-Item -LiteralPath (Join-Path $branch '.git') -Destination $copy -Force
+        & {
+            . $HelperPath -ProjectRoot $root -Action help *> $null
+            $registered=(Find-GitWorktreeByBranch -Branch 'itldev/resume').path
+            Test-RegisteredWorktreeAlias $branch $registered -Linked | Should -BeTrue
+            Test-RegisteredWorktreeAlias $root $registered -Linked | Should -BeFalse
+            $previous=[Environment]::GetEnvironmentVariable('GIT_WORK_TREE','Process')
+            try {
+                $env:GIT_WORK_TREE=$registered
+                Test-RegisteredWorktreeAlias $copy $registered -Linked | Should -BeFalse
+            } finally { [Environment]::SetEnvironmentVariable('GIT_WORK_TREE',$previous,'Process') }
+        }
+    }
+
+    It 'checks the actual Git directory for a drive alias and rejects a different master or a subdirectory' {
+        $root = Join-Path $TestDrive 'Копия с пробелами'
+        $other = Join-Path $TestDrive 'Чужая копия'
+        $child = Join-Path $root 'Вложенный каталог'
+        [void][IO.Directory]::CreateDirectory($child)
+        [void][IO.Directory]::CreateDirectory($other)
+        foreach($repo in @($root,$other)){
+            & git -C $repo init --quiet -b master
+            & git -C $repo -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet --allow-empty -m base
+            $LASTEXITCODE | Should -Be 0
+        }
+        & {
+            . $HelperPath -ProjectRoot $root -Action help *> $null
+            $registered = $root
+            function Get-GitWorktrees { [pscustomobject]@{path=$registered; branch='master'; head=('1'*40)} }
+            function Get-WorkflowUpdateRootBusyReason { return 'busy-fixture' }
+            # Only the Git path spelling differs. Leave the filesystem and
+            # lifecycle checks intact and exercise the real Git dir on rejection.
+            $registered = $other
+            {Get-WorkflowUpdateWorktreeInventory} | Should -Throw '*WORKFLOW_UPDATE_MASTER_INVENTORY_MISSING*'
+            $registered = $root
+            $script:ProjectRoot = $child
+            {Get-WorkflowUpdateWorktreeInventory} | Should -Throw '*WORKFLOW_UPDATE_MASTER_INVENTORY_MISSING*'
+            $script:ProjectRoot = $root
+            $registered = $other
+            function Get-GitOutputAt {
+                param($Root,$Arguments)
+                $Arguments -join ' ' | Should -BeExactly '--git-dir=.git rev-parse --absolute-git-dir'
+                return (Join-Path $registered '.git').Replace('\','/')
+            }
+            $items = @(Get-WorkflowUpdateWorktreeInventory)
+            $items.Count | Should -Be 1
+            $items[0].kind | Should -Be master
+            $items[0].root | Should -Be $registered
+        }
+    }
+
     It 'retries a deferred root without reapplying a completed root' {
         $root = Join-Path $TestDrive 'Основной проект rollout'
         $free = Join-Path $TestDrive 'Готовая ветка'
@@ -71,6 +132,28 @@ Describe 'Git worktree inventory for workflow rollout' {
         @($retry.report.roots | Where-Object status -eq 'completed') | Should -HaveCount 2
         $retry.calls | Should -HaveCount 1
         $retry.calls[0] | Should -Be $busy
+    }
+
+    It 'rejects a foreign master even when inherited GIT_DIR points to its actual Git directory' {
+        $root = Join-Path $TestDrive 'GIT_DIR/Копия с пробелами'
+        $other = Join-Path $TestDrive 'GIT_DIR/Чужая копия'
+        [void][IO.Directory]::CreateDirectory((Join-Path $root 'Вложенный каталог'))
+        foreach ($repo in @($root, $other)) {
+            [void][IO.Directory]::CreateDirectory($repo)
+            & git -C $repo init --quiet -b master
+            & git -C $repo -c user.name=Fixture -c user.email=fixture@example.invalid commit --quiet --allow-empty -m base
+            $LASTEXITCODE | Should -Be 0
+        }
+        & {
+            . $HelperPath -ProjectRoot $root -Action help *> $null
+            function Get-GitWorktrees { [pscustomobject]@{path=$other; branch='master'; head=('1'*40)} }
+            function Get-WorkflowUpdateRootBusyReason { return 'busy-fixture' }
+            $previousGitDir = [Environment]::GetEnvironmentVariable('GIT_DIR','Process')
+            try {
+                $env:GIT_DIR = Join-Path $other '.git'
+                {Get-WorkflowUpdateWorktreeInventory} | Should -Throw '*WORKFLOW_UPDATE_MASTER_INVENTORY_MISSING*'
+            } finally { [Environment]::SetEnvironmentVariable('GIT_DIR',$previousGitDir,'Process') }
+        }
     }
 
     It 'keeps Cyrillic and whitespace paths and branch identity from porcelain -z' {

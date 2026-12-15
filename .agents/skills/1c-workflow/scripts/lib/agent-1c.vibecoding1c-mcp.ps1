@@ -607,6 +607,10 @@ function Test-Vibecoding1cMcpLegacySelectionPresent {
     return -not ($saved.Contains('productProject') -and $saved.Count -eq 1)
 }
 
+function Test-ItlLocalReferenceOnly {
+    return ((Test-ItlLocalProject) -and -not (Test-Vibecoding1cMcpLegacySelectionPresent))
+}
+
 function Read-Vibecoding1cMcpSelection {
     $path = Get-Vibecoding1cMcpSelectionPath
     $defaultConfigId = [string](Get-EnvValue -Name "VIBECODING1C_MCP_CONFIG_ID" -Default (Get-ConfigValue -Path "vibecoding1cMcp.remoteConfigId" -Default ""))
@@ -3533,7 +3537,7 @@ function Get-Vibecoding1cMcpStatusSummary {
         . Import-ItlProductProject
         $binding = Get-ItlProductProjectBinding
         $applied = Read-ItlProductProjectRecord applied
-        if ($applied -and $applied.context.projectId -ceq $binding.projectId -and $applied.context.productId -ceq $binding.productId) {
+        if (Test-ItlProductProjectAppliedBinding $applied $binding) {
             $productContext = $applied.context
         }
         $catalogProject = [string]$binding.projectId
@@ -4272,6 +4276,10 @@ function Write-Vibecoding1cMcpClientConfig {
 
 function Show-Vibecoding1cMcpStatus {
     Write-Section "vibecoding1c MCP status"
+    if (Test-ItlLocalReferenceOnly) {
+        Write-Vibecoding1cMcpStatusLines
+        return
+    }
 
     $state = Read-Vibecoding1cMcpState
     $context = Get-Vibecoding1cMcpScopeContext
@@ -4380,6 +4388,10 @@ function Show-Vibecoding1cMcpStatus {
 function Write-Vibecoding1cMcpStatusLines {
     param([string]$Indent = "")
 
+    if (Test-ItlLocalReferenceOnly) {
+        Write-Host "${Indent}Local project. Optional references only, not the target configuration. Use sync-client-mcp for discovery."
+        return
+    }
     $state = Read-Vibecoding1cMcpState
     $model = Get-Vibecoding1cMcpObjectValue -Object $state -Name "model" -Default $null
     if ($model) {
