@@ -47,20 +47,26 @@ $overlay=Join-Path $PSScriptRoot 'overlay'
 $metadata=Get-Content (Join-Path $overlay 'sections.json') -Raw|ConvertFrom-Json
 if ($metadata.intakeUpstreamCommit -cne $pin.aiRules1c.upstreamCommit) { throw 'Wrong upstream ledger.' }
 [void][IO.Directory]::CreateDirectory($out)
+function Copy-CodeModeCandidateTree {
+    param([string]$Repository, [string]$Destination, [string]$Commit)
+    git clone --quiet --no-checkout --no-hardlinks --no-tags -- $Repository $Destination
+    if ($LASTEXITCODE) { throw 'Could not clone local sources.' }
+    git -C $Destination remote remove origin
+    if ($LASTEXITCODE) { throw 'Could not detach the local source remote.' }
+    git -C $Destination -c core.longpaths=true checkout --quiet --detach $Commit
+    if ($LASTEXITCODE) { throw 'Could not materialize the pinned source tree.' }
+}
 $source=Join-Path $out 'source'
-git clone --quiet --no-checkout --no-hardlinks -- $root $source
-if ($LASTEXITCODE) { throw 'Could not clone local sources.' }
-git -C $source remote remove origin
-if ($LASTEXITCODE) { throw 'Could not detach the local source remote.' }
-git -C $source -c core.longpaths=true checkout --quiet --detach $head
-if ($LASTEXITCODE) { throw 'Could not materialize the pinned source tree.' }
+$fork=Join-Path $out 'rules'
+Copy-CodeModeCandidateTree $root $source $head
+Copy-CodeModeCandidateTree $ForkRoot $fork $forkCommit
 $templates=Join-Path $source 'templates'
 foreach ($leaf in 'AGENTS.md','USER-RULES.md','root-contract.json','sections.json') {
     Copy-Item -LiteralPath (Join-Path $overlay $leaf) -Destination (Join-Path $templates "ai-rules-overlay/$leaf")
 }
 $policyPath=Join-Path $source '.agents/skills/1c-workflow/assets/scoped-memory-policy.json'
 $policy=Get-Content $policyPath -Raw|ConvertFrom-Json
-$memory=Get-Content (Join-Path $ForkRoot 'content/rules/project-memory.md') -Raw
+$memory=Get-Content (Join-Path $fork 'content/rules/project-memory.md') -Raw
 $clause=[regex]::Match($memory,'(?s)<!-- ITL-SCOPED-MEMORY-V1 -->\s*(.*?)\s*<!-- /ITL-SCOPED-MEMORY-V1 -->')
 $bytes=[Text.Encoding]::UTF8.GetBytes($clause.Groups[1].Value.Replace("`r`n","`n"))
 if (!$clause.Success -or [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)) -ine $policy.clauseSha256) {
@@ -75,6 +81,52 @@ $lock.dependencies|Add-Member -NotePropertyName itlCodeMode -NotePropertyValue $
 $lock|ConvertTo-Json -Depth 100|Set-Content -LiteralPath $lockPath -Encoding utf8NoBOM
 # Check committed result bytes against all ledger entries. Upstream intake
 # verification and release qualification are independent of this projection.
-$result=& (Join-Path $source 'scripts/test-ai-rules-overlay-lock.ps1') -AiRulesRoot $ForkRoot -WorkingDirectory (Join-Path $out 'lock-proof')
+$result=& (Join-Path $source 'scripts/test-ai-rules-overlay-lock.ps1') -AiRulesRoot $fork -WorkingDirectory (Join-Path $out 'lock-proof')
 if ($result.status -cne 'passed' -or $result.commit -cne $forkCommit -or $result.decisions -ne $metadata.pathDecisions.Count) { throw 'Incomplete candidate verification.' }
-[ordered]@{workflow=$head;fork=$forkCommit;gateway=$sha;catalogVersion=$pin.itlCodeMode.catalogVersion;compatibilityStatus='pending';decisions=$metadata.pathDecisions.Count;source=$source} | ConvertTo-Json
+# Exercise the real pre-copy owner on a disposable project. Never grant a
+# pending pair to the installer, even in this local checkout.
+$check=& {
+    $project=Join-Path $out 'package probe'
+    $state=Join-Path $project '.agent-1c'
+    [void][IO.Directory]::CreateDirectory($state)
+    [void][IO.Directory]::CreateDirectory((Join-Path $project 'templates'))
+    $baseline=Join-Path $root 'templates/dependency-lock.json'
+    $installed=Join-Path $state 'dependency-lock.json'
+    Copy-Item -LiteralPath $baseline -Destination $installed
+    Copy-Item -LiteralPath $baseline -Destination (Join-Path $project 'templates/dependency-lock.json')
+    Set-Content -LiteralPath (Join-Path $state 'project.json') -Value '{"catalogMode":"local","aiRules":{"tools":["codex"]}}' -Encoding utf8NoBOM
+    $scripts=Join-Path $source '.agents/skills/1c-workflow/scripts'
+    . (Join-Path $scripts 'agent-1c.ps1') -ProjectRoot $project -Action help *> $null
+    . Import-ItlProductProject
+    . (Join-Path $scripts 'lib/agent-1c.code-mode.ps1')
+    foreach ($SkipAiRules in @($false,$true)) {
+        try {
+            Assert-WorkflowSourceAiRulesInstallable -SourceRoot $source
+            throw 'Pending pair passed update preflight.'
+        } catch { if ($_.Exception.Message -notlike 'ITL_CODE_MODE_PACKAGE:*') { throw } }
+        Assert-WorkflowSourceAiRulesInstallable -SourceRoot $root
+    }
+    $SkipAiRules=$false
+    # The artifact and disposable role projections have no client registration.
+    $artifact=Install-ItlCodeModeArtifact -Dependencies $pin -SourcePath $exe
+    $count=Get-AiRulesCandidateInstallInventoryCore -Checkout @{root=$fork} -Tools @('codex') -InspectCandidate {
+        param($candidateRoot)
+        $roles=New-ItlCodexRoleMaps $artifact.codexRoleHashes 'ITL qualification' $candidateRoot
+        $actual=@(Get-ChildItem -LiteralPath (Join-Path $candidateRoot '.codex/agents') -Filter '*.toml' -File | ForEach-Object { '1c-'+$_.BaseName })
+        if (!$actual.Count -or (Compare-Object @($roles.Keys) $actual -CaseSensitive)) { throw 'Incomplete Codex role inventory.' }
+        $inputs=@(Get-ItlCodexRoleInputs @{roleMaps=$roles} -Verify -RoleRoot $candidateRoot)
+        if ($inputs.Count -ne 2*$actual.Count) { throw 'Incomplete role inputs.' }
+        $actual.Count
+    }
+    if ((Get-FileHash $installed).Hash -cne (Get-FileHash $baseline).Hash -or (Get-ItlCodeModeDependencies) -or
+        (Test-Path -LiteralPath (Get-ItlManagedMcpStatePath)) -or (Test-Path -LiteralPath (Join-Path $project '.codex/config.toml'))) {
+        throw 'Preflight changed the installed baseline or the client.'
+    }
+    [pscustomobject]@{roles=$count;binary=$artifact.path}
+}
+$proof=[ordered]@{workflow=$head;fork=$forkCommit;gateway=$sha;catalogVersion=$pin.itlCodeMode.catalogVersion
+    compatibilityStatus='pending';decisions=$metadata.pathDecisions.Count;source=$source;rules=$fork;binary=$check.binary
+    lockSha256=(Get-FileHash $lockPath).Hash.ToLowerInvariant();roles=$check.roles;pendingRejected=$true;installed=$false}
+$json=$proof | ConvertTo-Json
+$json | Set-Content -LiteralPath (Join-Path $out 'candidate-proof.json') -Encoding utf8NoBOM
+$json

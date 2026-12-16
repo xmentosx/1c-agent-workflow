@@ -69,6 +69,43 @@
         }
     }
 
+    It 'previews the complete candidate before replacing roles without legacy MCP selection for <mode>' -ForEach @(
+        @{mode='local'},@{mode='registry'}
+    ) {
+        $root=Join-Path $TestDrive ('preflight '+$mode)
+        [void][IO.Directory]::CreateDirectory((Join-Path $root '.agent-1c'))
+        $project=@{catalogMode=$mode;aiRules=@{tools=@('codex','cursor')}}
+        if ($mode -eq 'registry') { $project.productProject=@{projectId='dev';productId='corp'} }
+        [IO.File]::WriteAllText((Join-Path $root '.agent-1c/project.json'),($project|ConvertTo-Json -Depth 6))
+        & {
+            . $HelperPath -ProjectRoot $root -Action help *> $null
+            $trace=[Collections.Generic.List[string]]::new()
+            function Get-ItlCodeModeDependencies { if ($enabled) { @{itlCodeMode=@{}} } }
+            function Get-AiRulesCandidateInstallInventoryCore {
+                param($Checkout,$Tools,$InspectCandidate)
+                $trace.Add(($Tools -join ','))
+                & $InspectCandidate $Checkout.root
+            }
+            function Write-Vibecoding1cMcpClientConfig {
+                param($Clients,$RolePreviewRoot,[switch]$PlanOnly,$ReplaceAiRulesServerIds)
+                if (!$PlanOnly -or @($ReplaceAiRulesServerIds).Count) { throw 'unexpected write or legacy removal' }
+                $trace.Add($RolePreviewRoot)
+                if ($reject) { throw 'ITL_CODE_MODE_ROLE_CHANGED' }
+            }
+            $enabled=$false
+            $checkout=@{root='candidate roles'}
+            (Invoke-AiRules1cManagedMcpConfigReconcile -PlanOnly -RulesCheckout $checkout).preserved | Should -BeTrue
+            $trace.Count | Should -Be 0
+            $enabled=$true
+            $reject=$true
+            { Invoke-AiRules1cManagedMcpConfigReconcile -PlanOnly -RulesCheckout $checkout } | Should -Throw '*ITL_CODE_MODE_ROLE_CHANGED*'
+            $reject=$false
+            (Invoke-AiRules1cManagedMcpConfigReconcile -PlanOnly -RulesCheckout $checkout).planned | Should -BeTrue
+            @($trace) | Should -Be @('codex,cursor','candidate roles','codex,cursor','candidate roles')
+            Test-Path -LiteralPath (Get-ItlManagedMcpStatePath) | Should -BeFalse
+        }
+    }
+
     It "writes deterministic MCP entries and registers every client layout" {
         $tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("itl-client-mcp-order-" + [guid]::NewGuid().ToString("N"))
         try {

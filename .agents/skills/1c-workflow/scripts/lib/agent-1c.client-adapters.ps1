@@ -1578,7 +1578,8 @@ function Write-ItlClientMcpEndpoints {
                 $lines.Add($section.Value.TrimEnd())
             }
         }
-        $content = Set-Vibecoding1cMcpManagedTextBlock -Path $path -BlockId $Owner -Body ((@($lines) -join [Environment]::NewLine).TrimEnd()) -ExistingText $writeText -PlanOnly
+        $gatewaySet = $Client -eq 'codex' -and ($Owner -eq 'itl-code-mode' -or 'codex/itl-code-mode' -in $FinalSetOwnerKeys)
+        $content = Set-Vibecoding1cMcpManagedTextBlock -KeepPosition:$gatewaySet -Path $path -BlockId $Owner -Body ((@($lines) -join [Environment]::NewLine).TrimEnd()) -ExistingText $writeText -PlanOnly
         if ($Client -eq 'codex' -and $Owner -eq 'itl-code-mode') {
             $pointers=ConvertTo-Vibecoding1cMcpHashtable $state['codeMode']
             $content=Set-ItlCodeModeStartupBlock $content $pointers["$Client/$Owner"] $CodeModePointer
@@ -3203,7 +3204,7 @@ function Sync-ItlClientMcpConfigCore {
 
 function Test-ItlMcpFailurePreservesCurrentState {
     param([string]$Message)
-    return $Message -match 'CLIENT_MCP_(?:USER_COLLISION|OWNER_CONFLICT|FINAL_SET_|PATH_NOT_FILE|OWNER_STATE_INVALID|CONTAINER_INVALID)|CLIENT_JSONC_|MIMOCODE_CONFIG_COLLISION|ITL_CODE_MODE_(?:INSTRUCTIONS_CONFLICT|OWNER_CONFLICT|INPUT_CHANGED)'
+    return $Message -match 'CLIENT_MCP_(?:USER_COLLISION|OWNER_CONFLICT|PREVIEW_CHANGED|FINAL_SET_|PATH_NOT_FILE|OWNER_STATE_INVALID|CONTAINER_INVALID)|CLIENT_JSONC_|MIMOCODE_CONFIG_COLLISION|ITL_CODE_MODE_(?:INSTRUCTIONS_CONFLICT|OWNER_CONFLICT|INPUT_CHANGED|SWITCH_CHANGED)'
 }
 
 function Get-ItlMcpMigrationPreservePaths {

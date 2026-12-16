@@ -197,6 +197,7 @@ Do not write.
             $off=$enabled.Replace('enabled = true','enabled = false')
             Write-Utf8TextAtomic $path $off
             { Write-ItlClientMcpEndpointSet @($req) -PreserveUserChanges } | Should -Throw '*ITL_CODE_MODE_SWITCH_CHANGED*'
+            Test-ItlMcpFailurePreservesCurrentState 'ITL_CODE_MODE_SWITCH_CHANGED: disabled' | Should -BeTrue
             $req=New-ItlCodeModePreparedRequest $artifact codex '{}'
             $req.codeMode.suspended | Should -BeTrue
             $req.codeMode.memory | Should -BeFalse
@@ -548,7 +549,8 @@ Describe 'Code Mode package and client continuity' {
         $entry=@{rulesCommit=('1'*40);catalogVersion=1;sha256=('2'*64);version='1.0.0';assetName='itl-code-mode.exe';os='windows';arch='amd64'}
         $rules=@{commit=('1'*40);compatibilityStatus='passed';ref='itl-fixture'}
         $lockPath=Join-Path $root '.agent-1c/dependency-lock.json'
-        Mock Get-WorkflowDependencyPlan { @{manifest=@{dependencies=@{itlCodeMode=$entry;aiRules1c=$rules}};blocked=@()} }
+        $entry.codexRoleHashes=@{'1c-explorer'='3'*64}
+        Mock Get-WorkflowDependencyPlan { @{manifest=@{dependencies=@{itlCodeMode=$entry;aiRules1c=$rules};baselineFingerprints=@{itlCodeMode=(Get-WorkflowDependencyFingerprint $entry)}};blocked=@()} }
     }
     It 'keeps the complete executable digest within the Windows launch limit for a deep project' {
         $prefix='C:\' + [char]0x0418 + [char]0x0411 + ' '
@@ -573,6 +575,26 @@ Describe 'Code Mode package and client continuity' {
         $rules.compatibilityStatus='pending'
         Write-Utf8TextAtomic $lockPath ($manifest|ConvertTo-Json -Depth 8)
         { Get-ItlCodeModeDependencies } | Should -Throw '*ITL_CODE_MODE_PACKAGE*'
+    }
+    It 'binds each role to the selected package and retires absent roles without merging old values' {
+        $baseline=@{dependencies=@{itlCodeMode=$entry;aiRules1c=$rules}}
+        $old=$baseline | ConvertTo-Json -Depth 10 | ConvertFrom-Json
+        $old.dependencies.itlCodeMode.codexRoleHashes | Add-Member -NotePropertyName '1c-obsolete' -NotePropertyValue ('8'*64)
+        $old.dependencies.itlCodeMode | Add-Member -NotePropertyName url -NotePropertyValue 'https://old.invalid/'
+        $plan=New-WorkflowDependencyPlan -Template $baseline -InstalledTemplate $old -Manifest $old
+        $plan.blocked.Count | Should -Be 0
+        Assert-WorkflowCodeModePair $plan $plan.manifest.dependencies
+        $plan.manifest.dependencies.itlCodeMode.Contains('url') | Should -BeFalse
+        $plan.manifest.dependencies.itlCodeMode.codexRoleHashes.Count | Should -Be 1
+        { Assert-WorkflowCodeModePair $plan $old.dependencies } | Should -Throw '*ITL_CODE_MODE_PACKAGE*'
+        $altered=$baseline | ConvertTo-Json -Depth 10 | ConvertFrom-Json
+        $altered.dependencies.itlCodeMode.codexRoleHashes.'1c-explorer'='4'*64
+        Write-DependencyLockManifest $altered
+        { Get-ItlCodeModeDependencies } | Should -Throw '*ITL_CODE_MODE_PACKAGE*'
+        Write-DependencyLockManifest $baseline
+        (Get-ItlCodeModeDependencies).itlCodeMode.codexRoleHashes.'1c-explorer' | Should -BeExactly ('3'*64)
+        $orphan=New-WorkflowDependencyPlan -Template @{dependencies=@{aiRules1c=$rules}} -Manifest $baseline
+        { Assert-WorkflowCodeModePair $orphan $baseline.dependencies } | Should -Throw '*ITL_CODE_MODE_PACKAGE*'
     }
     It 'routes the complete multi-client sync through one writer before any direct facade write' {
         Mock Get-AgentTargets { @('codex','cursor') }
@@ -661,6 +683,22 @@ Describe 'Managed gateway writes after integration' {
         Get-ItlMcpFileState $file | Should -BeExactly $gatewayState
         (Invoke-ItlProductProjectClientApply -Mode restore).status | Should -BeExactly restored
         (Read-ItlClientMcpEntries codex).Keys | Sort-Object | Should -Be @($names|Sort-Object)
+    }
+    It 'keeps late TOML edits byte-exact across repeated gateway and direct-owner retirement writes' {
+        $file=Join-Path $root '.codex/config.toml'
+        $retire=[pscustomobject]@{client='codex';owner='vibecoding1c';endpoints=@()}
+        $transition=@($retire,$versions[0])
+        $null=Write-ItlClientMcpEndpointSet $transition -PreserveUserChanges
+        $text=(Read-Utf8Text $file)+"`n# late edit`n"
+        Write-Utf8TextAtomic $file $text
+        $edited=Get-ItlMcpFileState $file
+        $null=Write-ItlClientMcpEndpointSet $transition -PreserveUserChanges
+        Get-ItlMcpFileState $file | Should -BeExactly $edited
+        $suffix='[projects."C:\\work"]'+"`r`n"+'trust_level = "untrusted"'+"`r`n"
+        Write-Utf8TextAtomic $file ($text+$suffix)
+        $null=Write-ItlClientMcpEndpointSet @($retire,$versions[1]) -PreserveUserChanges
+        (Read-Utf8Text $file).EndsWith("`n# late edit`n"+$suffix,[StringComparison]::Ordinal) | Should -BeTrue
+        Assert-ItlProductProjectClientProof (Get-ItlProductProjectClientProof @($versions[1]))
     }
     It 'recognizes a grant-only revision with an identical endpoint as a client change' {
         $null=Write-ItlClientMcpEndpointSet @($versions[0]) -PreserveUserChanges

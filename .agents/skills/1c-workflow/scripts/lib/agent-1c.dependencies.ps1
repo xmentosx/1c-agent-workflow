@@ -18,10 +18,12 @@ function Get-WorkflowDependencyIdentity {
         $fields = @('version','compatibilityVersion','downstreamRevision','repo','ref','commit','upstreamCommit',
             'assetName','releaseTag','integrity','packageLockSha256','sha256','epfSha256',
             'manifestSha256','patchSha256','protocol','os','arch','sourceRegistry','source','images','profiles')
+        $gateway = $map.Contains('rulesCommit') -and $map.Contains('catalogVersion')
+        if ($gateway) { $fields += @('rulesCommit','catalogVersion') }
         foreach ($key in @($map.Keys | Sort-Object)) {
             $value = $map[$key]
             if ([string]$key -eq 'source' -and [string]$value -notmatch '^(npm:|pypi:)') { continue }
-            if ([string]$key -in @('images','profiles')) {
+            if ([string]$key -in @('images','profiles') -or ($gateway -and $key -eq 'codexRoleHashes')) {
                 $identity[[string]$key] = ConvertTo-DependencyLockComparableValue -Value $value
                 continue
             }
@@ -314,6 +316,12 @@ function New-WorkflowDependencyPlan {
                 $blocked += [pscustomobject]@{ component=$name; reason='legacy custom pin'; choices=@('workflow','qualified hotfix') }
             }
         }
+        # This is one immutable set. A recursive merge would retain retired
+        # roles or a release URL from the previous gateway.
+        if ($name -eq 'itlCodeMode') {
+            $entries[$name] = $baseline[$name]
+            continue
+        }
         $merged = Merge-WorkflowManagedDependencyLockValue -Current $(if($entries.Contains($name)){$entries[$name]}else{$null}) -Template $baseline[$name]
         $entries[$name] = $merged.value
     }
@@ -412,6 +420,31 @@ function Assert-WorkflowDependencyPlan {
     $report = [ordered]@{ schemaVersion=1; worktreePath=$script:ProjectRoot; blocked=@($Plan.blocked); installed=$Plan.installed; proposed=$Plan.manifest }
     Write-Utf8TextAtomic -Path $reportPath -Value (($report | ConvertTo-Json -Depth 100) + [Environment]::NewLine)
     throw "DEPENDENCY_SELECTION_REQUIRED: review '$reportPath'; supply decisions or a complete compatible hotfix with -DependencySelectionFile <UTF-8 JSON> and repeat the original helper operation. Current dependencies have not been replaced."
+}
+
+function Assert-WorkflowCodeModePair {
+    param([object]$Plan, [object]$InstalledDependencies = $null)
+    $pin = Get-WorkflowDependencyEntry -Name itlCodeMode -Plan $Plan
+    $rules = Get-WorkflowDependencyEntry -Name aiRules1c -Plan $Plan
+    # The plan retains unrelated installed records. Only a package-managed
+    # selection has a fingerprint computed from the destination template.
+    $expected = Get-ConfigValueFromObject $Plan.manifest 'baselineFingerprints.itlCodeMode' ''
+    $roles = ConvertTo-Agent1cHashtable (Get-ConfigValueFromObject $pin 'codexRoleHashes' $null)
+    $rulesCommit = Get-ConfigValueFromObject $pin 'rulesCommit' ''
+    if (!$pin -or !$rules -or !$roles.Count -or (Get-ConfigValueFromObject $pin 'catalogVersion' 0) -ne 1 -or
+        (Get-ConfigValueFromObject $pin 'sha256' '') -cnotmatch '^[a-f0-9]{64}$' -or $rulesCommit -cnotmatch '^[a-f0-9]{40}$' -or
+        $rulesCommit -cne (Get-ConfigValueFromObject $rules 'commit' '') -or (Get-ConfigValueFromObject $rules 'compatibilityStatus' '') -cne 'passed' -or
+        $expected -cne (Get-WorkflowDependencyFingerprint $pin)) {
+        throw 'ITL_CODE_MODE_PACKAGE: use a qualified workflow package with its matching rules, role catalog and gateway. Repeat the complete update or restore its prior snapshot.'
+    }
+    if ($null -eq $InstalledDependencies) { return }
+    $installedRules = Get-ConfigValueFromObject $InstalledDependencies 'aiRules1c' $null
+    $installedPin = Get-ConfigValueFromObject $InstalledDependencies 'itlCodeMode' $null
+    if (!$installedPin -or !$installedRules -or (Get-ConfigValueFromObject $installedRules 'compatibilityStatus' '') -cne 'passed' -or
+        (Get-WorkflowDependencyFingerprint $rules) -cne (Get-WorkflowDependencyFingerprint $installedRules) -or
+        $expected -cne (Get-WorkflowDependencyFingerprint $installedPin)) {
+        throw 'ITL_CODE_MODE_PACKAGE: repeat the complete workflow update without -SkipAiRules or restore the prior snapshot. Installed rules and gateway must match the same verified package.'
+    }
 }
 
 function Get-WorkflowDependencyWireFormat {

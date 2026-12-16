@@ -7277,11 +7277,34 @@ function Remove-StaleAiRules1cDataMcpConfig {
     return @($removed)
 }
 
+function Invoke-AiRules1cMcpConfigPreflight {
+    param([object]$RulesCheckout,[string[]]$ReplacementServerIds = @())
+
+    $clients=@(Get-AgentTargets)
+    $previewArgs=@{Clients=$clients;ReplaceAiRulesServerIds=$replacementServerIds;AdditionalInputPaths=(Get-AiRules1cMcpReconcileSnapshotPaths);PlanOnly=$true}
+    if ($RulesCheckout -and 'codex' -in $clients -and (Get-ItlCodeModeDependencies)) {
+        # The actual project still contains the previous fork (or none).
+        # Render the pinned base roles only for this non-writing preflight.
+        # Apply verifies the real installed roles and their model hints.
+        Get-AiRulesCandidateInstallInventoryCore -Checkout $RulesCheckout -Tools $clients -InspectCandidate {
+            param($candidateRoot)
+            Write-Vibecoding1cMcpClientConfig @previewArgs -RolePreviewRoot $candidateRoot
+        } | Out-Null
+    } else { Write-Vibecoding1cMcpClientConfig @previewArgs }
+    return [pscustomobject]@{planned=$true;reconciled=$false;preserved=$true;replacements=@($replacementServerIds);pruned=@()}
+}
+
 function Invoke-AiRules1cManagedMcpConfigReconcile {
     param([string]$Operation = "MCP reconcile", [switch]$PlanOnly, [object]$RulesCheckout=$null)
 
     $managedServerIds = @(Get-AiRules1cManagedMcpServerIds)
     if (-not (Test-Vibecoding1cMcpLegacySelectionPresent)) {
+        # Check the candidate before replacing roles. The final client and
+        # catalog owners apply after setup, without legacy pruning.
+        if ($PlanOnly -and (Get-ItlCodeModeDependencies) -and
+            ((Test-ItlLocalProject) -or (Get-ConfigValue -Path productProject -Default $null))) {
+            return Invoke-AiRules1cMcpConfigPreflight $RulesCheckout
+        }
         if (-not (Get-ConfigValue -Path productProject -Default $null) -and -not (Test-ItlLocalProject)) {
             Write-AiRules1cMcpPreservedWarning -Operation $Operation -Reasons @("legacy vibecoding1c MCP selection is missing; catalog-only preferences do not enable legacy setup")
         }
@@ -7327,20 +7350,7 @@ function Invoke-AiRules1cManagedMcpConfigReconcile {
 
     $replacementServerIds = @($readyClientNames | Where-Object { $managedServerIds -contains $_ } | Select-Object -Unique)
 
-    if ($PlanOnly) {
-        $clients=@(Get-AgentTargets)
-        $previewArgs=@{Clients=$clients;ReplaceAiRulesServerIds=$replacementServerIds;AdditionalInputPaths=(Get-AiRules1cMcpReconcileSnapshotPaths);PlanOnly=$true}
-        if ($RulesCheckout -and 'codex' -in $clients -and (Get-ItlCodeModeDependencies)) {
-            # The actual project still contains the previous fork (or none).
-            # Render the pinned base roles only for this non-writing preflight.
-            # Apply verifies the real installed roles and their model hints.
-            Get-AiRulesCandidateInstallInventoryCore -Checkout $RulesCheckout -Tools $clients -InspectCandidate {
-                param($candidateRoot)
-                Write-Vibecoding1cMcpClientConfig @previewArgs -RolePreviewRoot $candidateRoot
-            } | Out-Null
-        } else { Write-Vibecoding1cMcpClientConfig @previewArgs }
-        return [pscustomobject]@{planned=$true;reconciled=$false;preserved=$true;replacements=@($replacementServerIds);pruned=@()}
-    }
+    if ($PlanOnly) { return Invoke-AiRules1cMcpConfigPreflight $RulesCheckout $replacementServerIds }
 
     $snapshot = New-AiRules1cMcpConfigSnapshot -Paths (Get-AiRules1cMcpReconcileSnapshotPaths)
     try {
@@ -9243,14 +9253,19 @@ function Invoke-WorkflowLocalPatchStep {
 function Assert-WorkflowSourceAiRulesInstallable {
     param([Parameter(Mandatory = $true)][string]$SourceRoot)
 
-    if ($SkipAiRules) { return }
     $lockPath = Join-Path $SourceRoot "templates\dependency-lock.json"
+    if ($SkipAiRules -and !(Test-Path -LiteralPath $lockPath -PathType Leaf)) { return }
     if (-not (Test-Path -LiteralPath $lockPath -PathType Leaf)) {
         throw "Workflow source dependency lock is missing before update: $lockPath"
     }
     $lock = Read-Utf8Text -Path $lockPath | ConvertFrom-Json
+    if ($SkipAiRules -and !(Get-ConfigValueFromObject $lock 'dependencies.itlCodeMode' $null)) { return }
     $plan = Get-WorkflowDependencyPlan -SourceRoot $SourceRoot
     Assert-WorkflowDependencyPlan -Plan $plan
+    if (Get-ConfigValueFromObject $plan.manifest 'dependencies.itlCodeMode' $null) {
+        $installed = if ($SkipAiRules) { Get-ConfigValueFromObject $plan.installed 'dependencies' @{} }
+        Assert-WorkflowCodeModePair -Plan $plan -InstalledDependencies $installed
+    }
     $entry = Get-ConfigValueFromObject -Object $plan.manifest -Path "dependencies.aiRules1c" -Default $null
     $ref = [string](Get-ConfigValueFromObject -Object $entry -Path "ref" -Default "")
     $commit = [string](Get-ConfigValueFromObject -Object $entry -Path "commit" -Default "")

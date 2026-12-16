@@ -5,6 +5,42 @@
         $HelperPath = $context.HelperPath
     }
 
+    It 'checks a gateway pair before copy and admits a repeat with the matching installed pair' {
+        $root=Join-Path $TestDrive 'package project'
+        $source=Join-Path $TestDrive 'package source'
+        [void][IO.Directory]::CreateDirectory((Join-Path $source 'templates'))
+        [void][IO.Directory]::CreateDirectory((Join-Path $root '.agent-1c'))
+        & {
+            . $HelperPath -ProjectRoot $root -Action help *> $null
+            $rules=(New-DefaultDependencyLockManifest).dependencies.aiRules1c
+            $fixture=@{rulesCommit=$rules.commit;catalogVersion=1;sha256=('2'*64);codexRoleHashes=@{'1c-explorer'='3'*64}}
+            $pair=@{dependencies=@{aiRules1c=$rules;itlCodeMode=$fixture}}
+            $destination=Join-Path $source 'templates/dependency-lock.json'
+            Write-Utf8TextAtomic $destination ($pair | ConvertTo-Json -Depth 20)
+            Write-DependencyLockManifest @{dependencies=@{aiRules1c=$rules}}
+            $before=Get-ItlMcpFileState (Get-DependencyLockPath)
+            $SkipAiRules=$true
+            { Assert-WorkflowSourceAiRulesInstallable $source } | Should -Throw '*ITL_CODE_MODE_PACKAGE*'
+            $SkipAiRules=$false
+            Assert-WorkflowSourceAiRulesInstallable $source
+            $fixture.rulesCommit='0'*40
+            Write-Utf8TextAtomic $destination ($pair | ConvertTo-Json -Depth 20)
+            { Assert-WorkflowSourceAiRulesInstallable $source } | Should -Throw '*ITL_CODE_MODE_PACKAGE*'
+            Get-ItlMcpFileState (Get-DependencyLockPath) | Should -BeExactly $before
+            $fixture.rulesCommit=$rules.commit
+            Write-Utf8TextAtomic $destination ($pair | ConvertTo-Json -Depth 20)
+            Write-DependencyLockManifest $pair
+            $SkipAiRules=$true
+            Assert-WorkflowSourceAiRulesInstallable $source
+            $unqualified=$pair | ConvertTo-Json -Depth 20 | ConvertFrom-Json
+            $unqualified.dependencies.aiRules1c.compatibilityStatus='pending'
+            Write-Utf8TextAtomic $destination ($unqualified | ConvertTo-Json -Depth 20)
+            foreach ($SkipAiRules in @($true,$false)) {
+                { Assert-WorkflowSourceAiRulesInstallable $source } | Should -Throw '*ITL_CODE_MODE_PACKAGE*'
+            }
+        }
+    }
+
     It 'captures one registry publication across nested operations and discards it on exit' {
         $root = Join-Path $TestDrive 'Снимок реестра с пробелом'
         New-Item -ItemType Directory -Force -Path $root | Out-Null

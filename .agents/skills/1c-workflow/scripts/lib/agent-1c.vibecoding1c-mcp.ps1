@@ -3982,7 +3982,8 @@ function Set-Vibecoding1cMcpManagedTextBlock {
         [string]$BlockId,
         [string]$Body,
         [switch]$PlanOnly,
-        [string]$ExistingText
+        [string]$ExistingText,
+        [switch]$KeepPosition
     )
 
     $start = "# >>> vibecoding1c-mcp $BlockId"
@@ -3994,13 +3995,22 @@ function Set-Vibecoding1cMcpManagedTextBlock {
         $text = Read-Utf8Text -Path $Path
     }
     $pattern = "(?ms)^" + [regex]::Escape($start) + ".*?^" + [regex]::Escape($end) + "\r?\n?"
-    $text = [regex]::Replace($text, $pattern, "")
     $block = $start + [Environment]::NewLine + $Body.TrimEnd() + [Environment]::NewLine + $end + [Environment]::NewLine
-    if ($text -and -not $text.EndsWith([Environment]::NewLine)) {
-        $text += [Environment]::NewLine
+    if ($KeepPosition) {
+        # Replacing each owner at EOF reorders user text after a gateway sync.
+        # Match complete markers only and insert the literal body (including $).
+        $pattern = '(?ms)^' + [regex]::Escape($start) + '\r?\n.*?^' + [regex]::Escape($end) + '(?:\r?\n|$)'
+        $found = [regex]::Matches($text, $pattern)
     }
-    if ($PlanOnly) { return ($text + $block) }
-    Write-Utf8TextIfChanged -Path $Path -Value ($text + $block) | Out-Null
+    if ($KeepPosition -and $found.Count -eq 1) {
+        $text = $text.Remove($found[0].Index, $found[0].Length).Insert($found[0].Index, $block)
+    } else {
+        $text = [regex]::Replace($text, $pattern, "")
+        if ($text -and -not $text.EndsWith([Environment]::NewLine)) { $text += [Environment]::NewLine }
+        $text += $block
+    }
+    if ($PlanOnly) { return $text }
+    Write-Utf8TextIfChanged -Path $Path -Value $text | Out-Null
 }
 
 function Get-Vibecoding1cMcpTomlSectionValue {
@@ -4181,17 +4191,7 @@ function Get-ItlCodeModeDependencies {
     if (!$text.Contains('"itlCodeMode"')) { return $null }
     $installed=($text | ConvertFrom-Json).dependencies
     $plan=Get-WorkflowDependencyPlan
-    $pin=Get-WorkflowDependencyEntry -Name itlCodeMode -Plan $plan
-    $rules=Get-WorkflowDependencyEntry -Name aiRules1c -Plan $plan
-    if (!$pin -or !$rules -or $pin.rulesCommit -cne $rules.commit -or
-        $pin.rulesCommit -cne $installed.aiRules1c.commit -or
-        $pin.catalogVersion -ne 1 -or $installed.itlCodeMode.catalogVersion -ne 1 -or
-        $installed.itlCodeMode.rulesCommit -cne $pin.rulesCommit -or
-        $rules.compatibilityStatus -cne 'passed' -or $installed.aiRules1c.compatibilityStatus -cne 'passed' -or
-        (Get-WorkflowDependencyFingerprint $rules) -cne (Get-WorkflowDependencyFingerprint $installed.aiRules1c) -or
-        (Get-WorkflowDependencyFingerprint $pin) -cne (Get-WorkflowDependencyFingerprint $installed.itlCodeMode)) {
-        throw 'ITL_CODE_MODE_PACKAGE: repeat the complete workflow update with a compatible qualified rules and gateway lock, or restore its prior snapshot.'
-    }
+    Assert-WorkflowCodeModePair -Plan $plan -InstalledDependencies $installed
     return $installed
 }
 
