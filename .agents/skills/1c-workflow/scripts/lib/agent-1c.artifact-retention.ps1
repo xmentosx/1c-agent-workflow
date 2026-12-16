@@ -404,11 +404,13 @@ function Get-ItlResultArtifactCandidates {
         if (-not (Test-ItlArtifactPathWithoutReparse -Root $ProjectRoot -Path $folder)) { continue }
         foreach ($manifestFile in @(Get-ChildItem -LiteralPath $folder -File -Filter '*.manifest.json' -ErrorAction SilentlyContinue)) {
             $artifactPath = $manifestFile.FullName.Substring(0, $manifestFile.FullName.Length - '.manifest.json'.Length)
-            if ($artifactPath -notmatch '(?i)\.(cf|cfe)$' -or -not (Test-Path -LiteralPath $artifactPath -PathType Leaf)) { continue }
+            $bundle = $folder -ne $resultRoot -and (Split-Path -Leaf $artifactPath) -cmatch ('^' + [regex]::Escape((Split-Path -Leaf $folder)) + '-[0-9a-f]{32}\.zip$')
+            if ((-not $bundle -and $artifactPath -notmatch '(?i)\.(cf|cfe)$') -or -not (Test-Path -LiteralPath $artifactPath -PathType Leaf)) { continue }
             if (-not (Test-ItlArtifactPathWithoutReparse -Root $resultRoot -Path $artifactPath) -or
                 -not (Test-ItlArtifactPathWithoutReparse -Root $resultRoot -Path $manifestFile.FullName)) { continue }
             try {
                 $manifest = Read-Utf8Text -Path $manifestFile.FullName | ConvertFrom-Json
+                if ($bundle -and ($manifest.kind -cne 'auxiliary-bundle' -or $manifest.contour -cne (Split-Path -Leaf $folder))) { continue }
                 $recordedPath = if ($manifest.PSObject.Properties.Name -contains 'artifact') { [string]$manifest.artifact.path } else { [string]$manifest.resultPath }
                 $hash = if ($manifest.PSObject.Properties.Name -contains 'artifact') { [string]$manifest.artifact.sha256 } else { [string]$manifest.sha256 }
                 if (-not [string]::Equals([IO.Path]::GetFullPath($recordedPath), $artifactPath, [StringComparison]::OrdinalIgnoreCase) -or

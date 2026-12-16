@@ -147,6 +147,25 @@ Describe 'ITL artifact retention' {
         { Get-ItlArtifactRetentionPolicy } | Should -Throw '*ITL_RESULT_ARTIFACT_KEEP_COUNT*'
     }
 
+    It 'counts one auxiliary package and leaves other ZIP files outside retention' {
+        $root = Join-Path $TestDrive 'Контур получатель'
+        $folder = Join-Path $root 'build/result/auxiliary/receiver'
+        [void][IO.Directory]::CreateDirectory($folder)
+        $name = 'receiver-' + [guid]::NewGuid().ToString('N') + '.zip'
+        foreach ($leaf in $name,'manual.zip',('receiver-' + [guid]::NewGuid().ToString('N') + '.zip')) {
+            $file = Join-Path $folder $leaf
+            [IO.File]::WriteAllText($file,'test')
+            $manifest = @{kind='auxiliary-bundle';contour=if ($leaf -eq $name -or $leaf -eq 'manual.zip') {'receiver'} else {'other'};resultPath=$file;sha256=(Get-FileHash -LiteralPath $file).Hash}
+            [IO.File]::WriteAllText("$file.manifest.json",($manifest|ConvertTo-Json))
+        }
+        $script:ProjectRoot = $root
+        Mock Get-ConfigValue { param($Path, $Default) return $Default }
+        $found = @(Get-ItlResultArtifactCandidates -ProjectRoot $root)
+        $found.Count | Should -Be 1
+        $found[0].path | Should -Be (Join-Path $folder $name)
+        $found[0].group | Should -Be 'auxiliary/receiver'
+    }
+
     It 'discovers only manifest-backed CF pairs in a Cyrillic path with spaces' {
         $root = Join-Path $TestDrive 'Проект с пробелами'
         $resultRoot = Join-Path $root 'build/result'
