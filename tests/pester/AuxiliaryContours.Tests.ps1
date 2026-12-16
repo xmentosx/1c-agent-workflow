@@ -119,6 +119,99 @@
             Test-Path -LiteralPath $first.lastResultPath | Should -BeTrue
         }
 
+        Context 'Prepared extension-only copy' {
+            BeforeEach {
+                $raw = $script:Config.auxiliaryContours.exchange
+                $raw.baseMode = 'attached-disposable'
+                $raw | Add-Member -NotePropertyName sourceMode -NotePropertyValue 'extensions-only'
+                $Action = 'update-auxiliary-contour'
+                $reference = Join-Path $root 'src/configs/exchange/cf'
+                Set-Content (Join-Path $reference 'ConfigDumpInfo.xml') -Value 'reference index'
+                $original = [IO.File]::ReadAllBytes((Join-Path $reference 'Configuration.xml'))
+                $live = $original.Clone()
+                function Get-AuxiliaryContourConnection { $connection }
+                function Ensure-AuxiliaryManagedInfoBase {}
+                function Stop-AuxiliaryContourRuntimeBeforeMutation {}
+                function Ensure-AuxiliaryContourUnsafeActionProtection {}
+                function Invoke-Designer {
+                    param($DesignerArgs)
+                    $calls.Add($DesignerArgs[0])
+                    if ($DesignerArgs[0] -eq '/DumpConfigToFiles') {
+                        [IO.File]::WriteAllBytes((Join-Path $DesignerArgs[1] 'Configuration.xml'), $live)
+                        Set-Content (Join-Path $DesignerArgs[1] 'ConfigDumpInfo.xml') -Value 'live index'
+                        if ($failure -eq 'extra') { Set-Content (Join-Path $DesignerArgs[1] 'New.xml') -Value 'extra' }
+                    } else {
+                        [IO.File]::WriteAllText($DesignerArgs[1], $DesignerArgs[-1])
+                    }
+                }
+                function Invoke-ConfigLoadWithFallback {
+                    param($ContentKind,$ExtensionName)
+                    $calls.Add("$ContentKind/$ExtensionName")
+                    if ($failure -eq $ExtensionName) { throw 'extension-error' }
+                    [pscustomobject]@{configLoadStatus='passed';loadModeUsed='Full'}
+                }
+                function Invoke-DevBranchEnterpriseAutoUpdate {
+                    $calls.Add('normalize')
+                    [pscustomobject]@{updatedAt='2026-12-17';resultPath='result.json';logPath='log'}
+                }
+            }
+
+            It 'invalidates full-load proof, checks the live baseline and only applies named extensions in order' {
+                Update-AuxiliaryContour
+                ($calls -join ',') | Should -Be '/DumpConfigToFiles,extension/График,extension/Обмен,normalize'
+                $saved = Read-AuxiliaryContourState -Contour $contour
+                $saved.readinessStatus | Should -Be 'ready'
+                $saved.lastLoadMode | Should -Be 'extensions-only'
+                $saved.lastVerificationStatus | Should -Be 'stale'
+                $saved.sourceFingerprint | Should -Not -Be $source.combined
+                { Dump-AuxiliaryContour } | Should -Throw '*ITL_AUXILIARY_DUMP_LOAD_ONLY_FORBIDDEN*'
+                $AllowUnverifiedResult = $true
+                foreach ($choice in @('', 'График, @CF')) {
+                    $AuxiliaryExtension = if ($choice) { ,@($choice) } else { ,@() }
+                    { Export-AuxiliaryContourResult } | Should -Throw '*ITL_AUXILIARY_EXTENSIONS_ONLY_SELECTION*'
+                }
+                $calls.Clear()
+                $AuxiliaryExtension = @('График,Обмен')
+                Export-AuxiliaryContourResult
+                ($calls -join ',') | Should -Be '/DumpConfigToFiles,/DumpCfg,/DumpCfg'
+                $saved = Read-AuxiliaryContourState -Contour $contour
+                $manifest = Read-Utf8Text -Path $saved.lastResultManifestPath | ConvertFrom-Json
+                $manifest.components[0].file | Should -BeNullOrEmpty
+                $manifest.components[2].file | Should -Be 'extension-Обмен.cfe'
+                $live[0] = $live[0] -bxor 1
+                { Export-AuxiliaryContourResult } | Should -Throw '*ITL_AUXILIARY_BASELINE_MISMATCH*'
+                (Read-AuxiliaryContourState -Contour $contour).lastResultPath | Should -Be $saved.lastResultPath
+            }
+
+            It 'stops before a write for content or inventory drift and can continue with the matching copy' {
+                $live[0] = $live[0] -bxor 1
+                { Update-AuxiliaryContour } | Should -Throw '*ITL_AUXILIARY_BASELINE_MISMATCH*'
+                $live = $original
+                $failure = 'extra'
+                { Update-AuxiliaryContour } | Should -Throw '*ITL_AUXILIARY_BASELINE_MISMATCH*'
+                ($calls -join ',') | Should -Be '/DumpConfigToFiles,/DumpConfigToFiles'
+                [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $reference 'Configuration.xml'))) | Should -Be ([Convert]::ToBase64String($original))
+                @(Get-ChildItem (Join-Path $root '.agent-1c') -Filter 'cf-*').Count | Should -Be 0
+                $failure = 'Обмен'
+                { Update-AuxiliaryContour } | Should -Throw '*extension-error*'
+                (Read-AuxiliaryContourState -Contour $contour).readinessStatus | Should -Be 'failed'
+                $calls | Should -Not -Contain 'normalize'
+                $failure = ''
+                Update-AuxiliaryContour
+                (Read-AuxiliaryContourState -Contour $contour).readinessStatus | Should -Be 'ready'
+            }
+
+            It 'requires an existing disposable target and at least one extension' {
+                foreach ($kind in @('managed-file','attached-readonly')) {
+                    $raw.baseMode = $kind
+                    { Get-AuxiliaryContour } | Should -Throw '*ITL_AUXILIARY_EXTENSIONS_ONLY_INVALID*'
+                }
+                $raw.baseMode = 'attached-disposable'
+                $raw.extensions = @()
+                { Get-AuxiliaryContour } | Should -Throw '*ITL_AUXILIARY_EXTENSIONS_ONLY_INVALID*'
+            }
+        }
+
         It 'keeps the original normalization error and does not inherit a previous run path' {
             $script:LastEnterpriseAutoUpdateResultPath = 'previous.result.json'
             $Action = 'update-auxiliary-contour'
@@ -700,6 +793,25 @@
             $archives = @(Get-ChildItem -LiteralPath (Join-Path $root ".agent-1c\auxiliary-archives\itldev-auxiliary-fixture") -Directory)
             $archives.Count | Should -Be 1
             Test-Path -LiteralPath (Join-Path $archives[0].FullName "1Cv8.1CD") -PathType Leaf | Should -BeTrue
+        } finally { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
+    It 'preserves extension-only setup on reconfiguration without an explicit mode change' {
+        $root = New-AuxiliaryFixture -AuxiliaryContours ([ordered]@{})
+        try {
+            $settings = @{
+                ProjectRoot=$root; Action='configure-auxiliary-contour'; AuxiliaryContourName='exchange'
+                AuxiliaryBaseMode='attached-disposable'; AuxiliaryConfigurationPath='src/configs/exchange/cf'
+                AuxiliaryInfoBaseKind='file'; AuxiliaryInfoBasePath=(Join-Path $root 'Тестовая копия')
+                AuxiliaryExtension=@('Контроль=src/cfe/Контроль','Маршрут=src/cfe/Маршрут')
+            }
+            & $HelperPath @settings -AuxiliarySourceMode extensions-only *> $null
+            $LASTEXITCODE | Should -Be 0
+            & $HelperPath @settings -AuxiliaryDisplayName 'Обмен' *> $null
+            $LASTEXITCODE | Should -Be 0
+            $config = Get-Content -LiteralPath (Join-Path $root '.agent-1c/project.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+            $config.auxiliaryContours.exchange.sourceMode | Should -Be 'extensions-only'
+            $config.auxiliaryContours.exchange.extensions.Count | Should -Be 2
         } finally { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }
     }
 
