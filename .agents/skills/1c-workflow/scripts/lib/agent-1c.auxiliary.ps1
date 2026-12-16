@@ -113,6 +113,9 @@ function Configure-AuxiliaryContour {
     $originalConfig = if ($configExisted) { Read-Utf8Text -Path $configPath } else { "" }
     $config = if ($configExisted) { ConvertTo-Agent1cHashtable -Object ($originalConfig | ConvertFrom-Json) } else { New-DefaultProjectConfig }
     $contours = if ($config.Contains("auxiliaryContours") -and $null -ne $config["auxiliaryContours"]) { ConvertTo-Agent1cHashtable -Object $config["auxiliaryContours"] } else { [ordered]@{} }
+    if (-not $AuxiliarySourceMode -and $contours.Contains($id) -and (Test-AuxiliaryExtensionsOnly $contours[$id])) {
+        $entry.sourceMode = 'extensions-only'
+    }
     $contours[$id] = $entry
     $config["auxiliaryContours"] = $contours
 
@@ -182,7 +185,7 @@ function Get-AuxiliaryContourDefinitions {
             throw "ITL_AUXILIARY_BASE_MODE_INVALID: contour='$id' mode='$baseMode'."
         }
         $sourceMode = ([string](Get-StateValue -State $raw -Name "sourceMode" -Default "load-only")).Trim().ToLowerInvariant()
-        if ($sourceMode -notin @("load-only", "read-write")) {
+        if ($sourceMode -notin @("load-only", "read-write", "extensions-only")) {
             throw "ITL_AUXILIARY_SOURCE_MODE_INVALID: contour='$id' mode='$sourceMode'."
         }
         $configurationPath = [string](Get-StateValue -State $raw -Name "configurationPath" -Default (Get-ExportPath))
@@ -214,6 +217,9 @@ function Get-AuxiliaryContourDefinitions {
             }
             [void](Assert-ExportPathInsideProject -ExportPath $extensionPath)
             $extensions += [pscustomobject]@{ name = $extensionName; path = $extensionPath }
+        }
+        if ($sourceMode -eq 'extensions-only' -and ($baseMode -ne 'attached-disposable' -or -not $extensions.Count)) {
+            throw "ITL_AUXILIARY_EXTENSIONS_ONLY_INVALID: contour='$id' requires an attached-disposable copy and declared extensions. Repeat configure-auxiliary-contour."
         }
         $testsIncludePrimary = [bool](Get-StateValue -State $tests -Name "includePrimary" -Default $true)
         $testsPath = [string](Get-StateValue -State $tests -Name "path" -Default "")
@@ -469,6 +475,11 @@ function Invoke-AuxiliaryOwnedRuntimeDrainUnderExecutionGuard {
     }
 }
 
+function Test-AuxiliaryExtensionsOnly {
+    param($Contour)
+    return (Get-StateValue -State $Contour -Name 'sourceMode') -eq 'extensions-only'
+}
+
 function Get-AuxiliaryContourFingerprint {
     param([Parameter(Mandatory = $true)][object]$Contour)
     $configuration = Get-ConfigSourceFingerprint -ExportPath $Contour.configurationPath
@@ -479,6 +490,7 @@ function Get-AuxiliaryContourFingerprint {
     }
     $payload = @($configuration.fingerprint) + @($extensions | ForEach-Object { "$($_.name)`0$($_.fingerprint)" })
     $sha = [System.Security.Cryptography.SHA256]::Create()
+    if (Test-AuxiliaryExtensionsOnly $Contour) { $payload += 'extensions-only' }
     try { $combined = ([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes(($payload -join "`n"))))).Replace('-', '').ToLowerInvariant() }
     finally { $sha.Dispose() }
     return [pscustomobject]@{ combined = "v1|aux-source-sha256|$combined"; configuration = $configuration; extensions = @($extensions) }
@@ -503,6 +515,34 @@ function Sync-AuxiliaryContourMcpClientConfig {
     if (-not $Contour.mcpRoctup -and -not $Contour.mcpVanessaUi) { return }
     try { Write-ItlOnDemandMcpClientConfig -Client (Get-ItlActiveClient) | Out-Null }
     catch { Write-Warning "Auxiliary contour is ready, but MCP client reconciliation is incomplete: $($_.Exception.Message)" }
+}
+
+function Assert-AuxiliaryExtensionBaseline {
+    param($Contour, $Connection)
+    # The supplied tree is never a dump destination. ConfigDumpInfo is a platform
+    # index, excluded by Get-ConfigTreeDigest too. Compare the other files as bytes.
+    $root = Resolve-ProjectPath '.agent-1c'
+    $scratch = Join-Path $root ('cf-' + [guid]::NewGuid().ToString('N'))
+    $reference = $Contour.absoluteConfigurationPath
+    $message = "ITL_AUXILIARY_BASELINE_MISMATCH: contour='$($Contour.name)'. Use the matching disposable copy and its complete hierarchical dump, then repeat update-auxiliary-contour."
+    $expected = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $actual = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    if (-not (Get-DesignerDumpArtifactState -Path $reference -FilePaths $expected).ready) { throw $message }
+    New-Item -ItemType Directory -Path $scratch -ErrorAction Stop | Out-Null
+    try {
+        Invoke-Designer -InfoBasePath $Connection.path -InfoBaseKind $Connection.kind -User $Connection.user -Password $Connection.password -DesignerArgs @('/DumpConfigToFiles', $scratch, '-Format', 'Hierarchical') | Out-Null
+        if (-not (Get-DesignerDumpArtifactState -Path $scratch -FilePaths $actual).ready -or -not $expected.SetEquals($actual)) { throw $message }
+        foreach ($relative in $actual) {
+            if ($relative -ieq 'ConfigDumpInfo.xml') { continue }
+            $original = Get-FileHash -LiteralPath (Join-Path $reference $relative) -Algorithm SHA256 -ErrorAction Stop
+            $current = Get-FileHash -LiteralPath (Join-Path $scratch $relative) -Algorithm SHA256 -ErrorAction Stop
+            if ($original.Hash -cne $current.Hash) { throw "$message file='$relative'" }
+        }
+    } finally {
+        if ((Split-Path -Parent $scratch) -eq $root -and (Split-Path -Leaf $scratch) -cmatch '^cf-[a-f0-9]{32}$') {
+            Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction Stop
+        }
+    }
 }
 
 function Update-AuxiliaryContour {
@@ -547,7 +587,14 @@ function Update-AuxiliaryContour {
         Stop-AuxiliaryContourRuntimeBeforeMutation -Contour $contour -Connection $connection -Reason "auxiliary configuration load"
         $loadUser = if ($newManagedInfoBase) { "" } else { $connection.user }
         $loadPassword = if ($newManagedInfoBase) { "" } else { $connection.password }
-        $configLoad = Invoke-ConfigLoadWithFallback -CheckProfile (Get-PlatformCheckProfile) -InfoBasePath $connection.path -InfoBaseKind $connection.kind -State $null -AbsoluteExportPath $contour.absoluteConfigurationPath -ListFilePath "" -FileCount $source.configuration.fileCount -SourceFingerprint $source.configuration.fingerprint -ContentKind configuration -RequireGate6 -Mode "Full" -User $loadUser -Password $loadPassword
+        if (Test-AuxiliaryExtensionsOnly $contour) {
+            $context = [pscustomobject]@{ contour=$contour; source=$source }
+            $null = Get-AuxiliaryBundlePlan -Ready $context -Selection $contour.extensions.name
+            Assert-AuxiliaryExtensionBaseline -Contour $contour -Connection $connection
+            $configLoad = [pscustomobject]@{ configLoadStatus='unchanged'; loadModeUsed='extensions-only' }
+        } else {
+            $configLoad = Invoke-ConfigLoadWithFallback -CheckProfile (Get-PlatformCheckProfile) -InfoBasePath $connection.path -InfoBaseKind $connection.kind -State $null -AbsoluteExportPath $contour.absoluteConfigurationPath -ListFilePath "" -FileCount $source.configuration.fileCount -SourceFingerprint $source.configuration.fingerprint -ContentKind configuration -RequireGate6 -Mode "Full" -User $loadUser -Password $loadPassword
+        }
         if ($newManagedInfoBase) {
             Save-AuxiliaryContourState -Contour $contour -Updates @{
                 lastLoadStatus = $configLoad.configLoadStatus; lastLoadMode = $configLoad.loadModeUsed
@@ -747,6 +794,10 @@ function Write-AuxiliaryBundle {
 function Export-AuxiliaryContourResult {
     $contour = Get-AuxiliaryContour
     $bundle = $AuxiliaryExtension.Count -gt 0
+    $extensionsOnly = Test-AuxiliaryExtensionsOnly $contour
+    if ($extensionsOnly -and -not $bundle) {
+        throw "ITL_AUXILIARY_EXTENSIONS_ONLY_SELECTION: repeat export-auxiliary-contour-result with -AuxiliaryExtension and declared names only."
+    }
     if ($bundle -and $contour.baseMode -eq 'attached-readonly') {
         throw 'ITL_AUXILIARY_BUNDLE_REQUIRES_LOAD: use a managed-file or attached-disposable contour with the selected sources.'
     }
@@ -769,6 +820,12 @@ function Export-AuxiliaryContourResult {
     }
     if ($bundle) {
         $parts = @(Get-AuxiliaryBundlePlan -Ready $ready -Selection $AuxiliaryExtension)
+        if ($extensionsOnly) {
+            if ($parts[0].file) {
+                throw "ITL_AUXILIARY_EXTENSIONS_ONLY_SELECTION: remove @cf and repeat export-auxiliary-contour-result."
+            }
+            Assert-AuxiliaryExtensionBaseline -Contour $contour -Connection $ready.connection
+        }
         if (-not $verified -and $verificationStatus -eq 'passed') { $verificationStatus = 'stale' }
     }
     $preparation = [ordered]@{purpose='development';status='not-required-development';components=@()}

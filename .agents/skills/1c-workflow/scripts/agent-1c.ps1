@@ -60,7 +60,7 @@ param(
     [string]$AuxiliaryDisplayName = "",
     [ValidateSet("", "managed-file", "attached-readonly", "attached-disposable")]
     [string]$AuxiliaryBaseMode = "",
-    [ValidateSet("", "load-only", "read-write")]
+    [ValidateSet("", "load-only", "read-write", "extensions-only")]
     [string]$AuxiliarySourceMode = "",
     [string]$AuxiliaryConfigurationPath = "",
     [ValidateSet("", "file", "server")]
