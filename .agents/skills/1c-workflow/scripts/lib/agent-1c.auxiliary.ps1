@@ -563,6 +563,7 @@ function Update-AuxiliaryContour {
             lastLoadStatus = $configLoad.configLoadStatus; lastLoadMode = $configLoad.loadModeUsed
         } | Out-Null
         Ensure-AuxiliaryContourUnsafeActionProtection -Contour $contour -Connection $connection
+        $script:LastEnterpriseAutoUpdateResultPath = ''
         $normalizationStarted = $true
         $normalization = Invoke-DevBranchEnterpriseAutoUpdate -State ([pscustomobject]@{ devBranchInfoBasePath = $connection.path; infoBaseKind = $connection.kind }) -User $connection.user -Password $connection.password -RecoveryAction update-auxiliary-contour
         Save-AuxiliaryContourState -Contour $contour -Updates @{
@@ -656,8 +657,99 @@ function Update-ActiveVanessaVerificationState {
     Save-AuxiliaryContourState -Contour $script:ActiveAuxiliaryVanessaContext.contour -Updates $copy | Out-Null
 }
 
+function Get-AuxiliaryBundlePlan {
+    param($Ready, [string[]]$Selection)
+    $selected = @{}
+    foreach ($part in ($Selection -split ',')) {
+        $key = $part.Trim()
+        if (-not $key -or $selected.ContainsKey($key)) {
+            throw "ITL_AUXILIARY_SELECTION_INVALID: supply each declared extension once and optionally @cf."
+        }
+        $selected[$key] = $true
+    }
+    $config = [pscustomobject]@{ path=$Ready.contour.configurationPath; name=''; fingerprint=$Ready.source.configuration.fingerprint }
+    $declared = @{}
+    foreach ($component in (@($config) + @($Ready.source.extensions))) {
+        $isExtension = $component -ne $config
+        $key = if ($isExtension) { Assert-ExtensionInitName -Name $component.name } else { '@cf' }
+        if ($declared.ContainsKey($key)) {
+            throw "ITL_AUXILIARY_EXTENSION_AMBIGUOUS: fix duplicate '$key' in contour '$($Ready.contour.name)' and update the contour."
+        }
+        $declared[$key] = $true
+        if ($isExtension -and -not $selected.ContainsKey($key)) { continue }
+        $directory = Assert-ExportPathInsideProject -ExportPath $component.path
+        $xml = [xml]::new()
+        $xml.XmlResolver = $null
+        $xml.Load((Join-Path $directory 'Configuration.xml'))
+        $properties = $xml.SelectSingleNode("/*[local-name()='MetaDataObject']/*[local-name()='Configuration']/*[local-name()='Properties']")
+        $nameNode = if ($properties) { $properties.SelectSingleNode("*[local-name()='Name']") }
+        $name = if ($nameNode) { $nameNode.InnerText }
+        if (-not $name -or ($isExtension -and $name -ine $key)) {
+            throw "ITL_AUXILIARY_COMPONENT_MISMATCH: check '$key' against '$($component.path)/Configuration.xml' and update the contour."
+        }
+        $version = $properties.SelectSingleNode("*[local-name()='Version']")
+        $file = if (-not $selected.ContainsKey($key)) { '' } elseif ($isExtension) { "extension-$key.cfe" } else { 'configuration.cf' }
+        [pscustomobject][ordered]@{
+            kind = if ($isExtension) { 'cfe' } else { 'cf' }
+            name = $name; version = if ($version) { $version.InnerText } else { '' }
+            sourcePath = $component.path; sourceFingerprint = $component.fingerprint
+            file = $file; sha256 = ''
+        }
+        $selected.Remove($key)
+    }
+    if ($selected.Count) {
+        throw "ITL_AUXILIARY_SELECTION_UNKNOWN: '$($selected.Keys -join ',')' in '$($Ready.contour.name)'. Use declared extension names and optional @cf."
+    }
+}
+
+function Add-AuxiliaryBundleEntry {
+    param($Zip, $Part, $Connection, [string]$Path)
+    $dump = "$Path.$($Part.kind)"
+    $arguments = @('/DumpCfg', $dump)
+    if ($Part.kind -eq 'cfe') { $arguments += @('-Extension', $Part.name) }
+    try {
+        Invoke-Designer -InfoBasePath $Connection.path -InfoBaseKind $Connection.kind -User $Connection.user -Password $Connection.password -DesignerArgs $arguments | Out-Null
+        if (-not [IO.File]::Exists($dump) -or ([IO.FileInfo]$dump).Length -eq 0) {
+            throw "ITL_AUXILIARY_DUMP_MISSING: '$($Part.file)'. Check the Designer log before repeating export."
+        }
+        $inputFile = [IO.File]::OpenRead($dump)
+        try {
+            $Part.sha256 = (Get-FileHash -InputStream $inputFile -Algorithm SHA256).Hash.ToLowerInvariant()
+            $inputFile.Position = 0
+            $outputFile = $Zip.CreateEntry($Part.file, [IO.Compression.CompressionLevel]::NoCompression).Open()
+            try { $inputFile.CopyTo($outputFile) } finally { $outputFile.Dispose() }
+        } finally { $inputFile.Dispose() }
+    } finally { [IO.File]::Delete($dump) }
+}
+
+function Write-AuxiliaryBundle {
+    param($Ready, [object[]]$Components, [string]$Path, [string[]]$FeaturePaths, [string]$VerificationFingerprint)
+    Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+    $archive = "$Path.partial"
+    $connection = $Ready.connection
+    $zip = [IO.Compression.ZipFile]::Open($archive, [IO.Compression.ZipArchiveMode]::Create, [Text.Encoding]::UTF8)
+    try {
+        try {
+            foreach ($part in $Components) {
+                if (-not $part.file) { continue }
+                Add-AuxiliaryBundleEntry -Zip $zip -Part $part -Connection $connection -Path $Path
+            }
+        } finally { $zip.Dispose() }
+        $current = Assert-AuxiliaryContourReady -Contour $Ready.contour -Operation 'bundle export'
+        if ($current.source.combined -cne $Ready.source.combined -or $current.connection.identityHash -cne $connection.identityHash -or
+            ($FeaturePaths.Count -and (Get-AuxiliaryVerificationFingerprint -ReadyContext $current -FeaturePaths $FeaturePaths) -cne $VerificationFingerprint)) {
+            throw 'ITL_AUXILIARY_BUNDLE_CHANGED: update and check the same contour before exporting again.'
+        }
+        [IO.File]::Move($archive, $Path)
+    } finally { [IO.File]::Delete($archive) }
+}
+
 function Export-AuxiliaryContourResult {
     $contour = Get-AuxiliaryContour
+    $bundle = $AuxiliaryExtension.Count -gt 0
+    if ($bundle -and $contour.baseMode -eq 'attached-readonly') {
+        throw 'ITL_AUXILIARY_BUNDLE_REQUIRES_LOAD: use a managed-file or attached-disposable contour with the selected sources.'
+    }
     if ($contour.baseMode -eq "attached-readonly") {
         $connection = Get-AuxiliaryContourConnection -Contour $contour
         Assert-InfoBaseAvailable -Kind $connection.kind -Path $connection.path -SettingName "auxiliary contour '$($contour.name)'"
@@ -671,12 +763,20 @@ function Export-AuxiliaryContourResult {
     if ($contour.testsIncludePrimary) { $requiredFeaturePaths += Get-VanessaFeaturesPath }
     if ($contour.testsPath) { $requiredFeaturePaths += $contour.testsPath }
     $currentVerificationFingerprint = if ($requiredFeaturePaths.Count -gt 0) { Get-AuxiliaryVerificationFingerprint -ReadyContext $ready -FeaturePaths $requiredFeaturePaths } else { "" }
-    if (($verificationStatus -ne "passed" -or -not $currentVerificationFingerprint -or $verificationFingerprint -cne $currentVerificationFingerprint) -and -not $AllowUnverifiedResult) {
+    $verified = $verificationStatus -eq 'passed' -and [bool]$currentVerificationFingerprint -and $verificationFingerprint -ceq $currentVerificationFingerprint
+    if (-not $verified -and -not $AllowUnverifiedResult) {
         throw "ITL_AUXILIARY_RESULT_UNVERIFIED: contour='$($contour.name)' requiredAction=check-auxiliary-contour or pass -AllowUnverifiedResult."
+    }
+    if ($bundle) {
+        $parts = @(Get-AuxiliaryBundlePlan -Ready $ready -Selection $AuxiliaryExtension)
+        if (-not $verified -and $verificationStatus -eq 'passed') { $verificationStatus = 'stale' }
     }
     $preparation = [ordered]@{purpose='development';status='not-required-development';components=@()}
     if ((Get-PlatformCheckProfile) -eq 'production') {
-        $ready = Assert-AuxiliaryContourReady -Contour $contour -Operation 'production preparation'
+        $prepared = Assert-AuxiliaryContourReady -Contour $contour -Operation 'production preparation'
+        if ($prepared.source.combined -cne $ready.source.combined -or $prepared.connection.identityHash -cne $ready.connection.identityHash) {
+            throw 'PRODUCTION_PLATFORM_SOURCE_CHANGED: repeat preparation for the current contour.'
+        }
         $components = @([pscustomobject]@{path=$contour.configurationPath;fingerprint=$ready.source.configuration.fingerprint;name=''}) + @($ready.source.extensions)
         $proofs = @(foreach ($component in $components) {
             $proof = Confirm-ProductionPlatformCheck -ExportPath $component.path -SourceFingerprint $component.fingerprint `
@@ -688,19 +788,32 @@ function Export-AuxiliaryContourResult {
     }
     $artifactDir = Resolve-ProjectPath ((Get-ConfigValue -Path "artifactsPath" -Default "build/result") + "/auxiliary/$($contour.name)")
     New-Item -ItemType Directory -Force -Path $artifactDir | Out-Null
-    $resultPath = Join-Path $artifactDir ("$($contour.name)-" + (Get-Date -Format "yyyyMMdd-HHmmss") + ".cf")
-    Invoke-Designer -InfoBasePath $ready.connection.path -InfoBaseKind $ready.connection.kind -User $ready.connection.user -Password $ready.connection.password -DesignerArgs @("/DumpCfg", $resultPath) | Out-Null
-    if ($preparation.purpose -eq 'production' -and (Get-AuxiliaryContourFingerprint -Contour $contour).combined -cne $ready.source.combined) {
+    $kind = 'auxiliary-cf'
+    if ($bundle) {
+        $kind = 'auxiliary-bundle'
+        $resultPath = Join-Path $artifactDir ("$($contour.name)-" + [guid]::NewGuid().ToString('N') + '.zip')
+        Write-AuxiliaryBundle -Ready $ready -Components $parts -Path $resultPath -FeaturePaths $requiredFeaturePaths -VerificationFingerprint $currentVerificationFingerprint
+    } else {
+        $resultPath = Join-Path $artifactDir ("$($contour.name)-" + (Get-Date -Format "yyyyMMdd-HHmmss") + ".cf")
+        Invoke-Designer -InfoBasePath $ready.connection.path -InfoBaseKind $ready.connection.kind -User $ready.connection.user -Password $ready.connection.password -DesignerArgs @("/DumpCfg", $resultPath) | Out-Null
+    }
+    if (-not $bundle -and $preparation.purpose -eq 'production' -and (Get-AuxiliaryContourFingerprint -Contour $contour).combined -cne $ready.source.combined) {
         throw 'PRODUCTION_PLATFORM_SOURCE_CHANGED: auxiliary preparation stopped; repeat for the current candidate.'
     }
     $manifestPath = $resultPath + ".manifest.json"
-    $manifest = [ordered]@{ schemaVersion = 1; kind = "auxiliary-cf"; contour = $contour.name; resultPath = $resultPath; sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $resultPath).Hash.ToLowerInvariant(); sourceFingerprint = $ready.source.combined; connectionIdentityHash = $ready.connection.identityHash; verificationStatus = $verificationStatus; verificationFingerprint = $verificationFingerprint; currentVerificationFingerprint = $currentVerificationFingerprint; unverifiedOverride = [bool]$AllowUnverifiedResult; commit = Get-CurrentCommit; createdAt = (Get-Date).ToString("o") }
+    $manifest = [ordered]@{ schemaVersion = 1; kind = $kind; contour = $contour.name; resultPath = $resultPath; sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $resultPath).Hash.ToLowerInvariant(); sourceFingerprint = $ready.source.combined; connectionIdentityHash = $ready.connection.identityHash; verificationStatus = $verificationStatus; verificationFingerprint = $verificationFingerprint; currentVerificationFingerprint = $currentVerificationFingerprint; unverifiedOverride = [bool]$AllowUnverifiedResult; commit = Get-CurrentCommit; createdAt = (Get-Date).ToString("o") }
+    if ($bundle) {
+        $manifest.components = $parts
+        $manifest.verificationFresh = $verified
+    }
     $manifest.platformPreparation = $preparation
     Write-Utf8TextAtomic -Path $manifestPath -Value (($manifest | ConvertTo-Json -Depth 8) + [Environment]::NewLine)
     Save-AuxiliaryContourState -Contour $contour -Updates @{ lastResultPath = $resultPath; lastResultManifestPath = $manifestPath; lastResultAt = (Get-Date).ToString("o"); lastLogPath = $script:LastLogPath } | Out-Null
     Set-RunResultArtifacts -ResultPath $resultPath -ResultManifestPath $manifestPath
-    Write-Host "Auxiliary CF saved: $resultPath"
-    Write-Host "Auxiliary CF manifest: $manifestPath"
+    if ($bundle -and -not $verified) { Write-Warning "ITL_AUXILIARY_RESULT_UNVERIFIED: '$($contour.name)' requires check-auxiliary-contour." }
+    $label = if ($bundle) { 'bundle' } else { 'CF' }
+    Write-Host "Auxiliary $label saved: $resultPath"
+    Write-Host "Auxiliary $label manifest: $manifestPath"
     Write-Host "Result purpose: $($preparation.purpose); CheckConfig: $($preparation.status)"
 }
 

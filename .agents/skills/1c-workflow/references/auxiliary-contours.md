@@ -71,6 +71,10 @@ Update, dump, check, export and reset acquire the common database owner before l
 
 Dump is available only to a `read-write` contour and installs a validated staged dump transactionally. Reset is `managed-file` only and moves the old infobase into ignored `.agent-1c/auxiliary-archives/`. Auxiliary CF and manifest files live under `build/result/auxiliary/<id>/` and never overwrite primary evidence. Export without a fresh contour proof requires the explicit unverified override and records it.
 
+For several configurations, bind each source tree to its own target. Report versions, checks, deliverables and gaps per target. Prepare only affected copies. Keep a working result when another target fails. Report exchange as unverified until a joint scenario proves both directions. Never infer write permission from a delivery list, MCP or test access.
+
+For `export-auxiliary-contour-result -AuxiliaryContourName receiver` omit `-AuxiliaryExtension` for the usual CF. On a ready mutable test contour pass `-AuxiliaryExtension '@cf,График,Обмен'` for a ZIP containing CF and the two declared extensions, or `'График,Обмен'` for CFE only. Use names, not setup mappings. Include `@cf` only on request. The load and production checks still cover the configured contour. The manifest binds the target, source versions and file hashes. An empty `file` denotes a dependency. Check `verificationFresh` and disclose an explicit `-AllowUnverifiedResult` override. Never treat a partial file or an archive without its matching manifest as delivery.
+
 `tests.includePrimary=true` reruns the primary feature suite against the contour. `tests.path` adds a contour-owned suite. Suites run sequentially with cleanup between them; when both are configured, only `all` creates canonical contour proof. `primary` or `contour` alone is diagnostic. Results live under `build/test-results/vanessa/auxiliary/<id>/<suite>/`.
 Suite roots must be disjoint; do not put the contour suite inside `tests/features` when that is the primary root.
 

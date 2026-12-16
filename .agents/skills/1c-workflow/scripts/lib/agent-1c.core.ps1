@@ -8419,6 +8419,7 @@ function Test-DesignerLicenseRefusal {
     if ($lines.Count -eq 0) { return $false }
     $russian = -join ([char[]](1053, 1077, 32, 1085, 1072, 1081, 1076, 1077, 1085, 1072, 32, 1083, 1080, 1094, 1077, 1085, 1079, 1080, 1103))
     foreach ($line in $lines) {
+        if ($line -ceq 'Не обнаружено свободной лицензии!') { continue }
         if (-not ($line.StartsWith($russian, [StringComparison]::Ordinal) -or $line.StartsWith('License not found', [StringComparison]::OrdinalIgnoreCase))) { return $false }
     }
     return $true

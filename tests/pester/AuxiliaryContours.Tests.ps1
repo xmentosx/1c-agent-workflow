@@ -29,6 +29,153 @@
         }
     }
 
+    Context 'Component delivery from independent infobases' {
+        BeforeEach {
+            $root = New-AuxiliaryFixture -AuxiliaryContours ([ordered]@{
+                exchange = @{ baseMode='managed-file'; configurationPath='src/configs/exchange/cf'; extensions=@(
+                    @{ name='График'; path='src/cfe/График' }, @{ name='Обмен'; path='src/cfe/Обмен' }
+                ) }
+                sender = @{ baseMode='attached-disposable'; configurationPath='src/cf' }
+            })
+            foreach ($name in 'Приемник','График','Обмен') {
+                $path = if ($name -eq 'Приемник') { 'src/configs/exchange/cf' } else { "src/cfe/$name" }
+                $directory = Join-Path $root $path
+                [void][IO.Directory]::CreateDirectory($directory)
+                Set-Content -LiteralPath (Join-Path $directory 'Configuration.xml') -Encoding UTF8 -Value "<MetaDataObject xmlns='urn:fixture'><Configuration><Properties><Name>$name</Name><Version>1.2</Version></Properties></Configuration></MetaDataObject>"
+            }
+            . $HelperPath -ProjectRoot $root -Action help *> $null
+            $AuxiliaryContourName = 'exchange'
+            $contour = Get-AuxiliaryContour
+            $connection = Get-AuxiliaryContourConnection -Contour $contour
+            $source = Get-AuxiliaryContourFingerprint -Contour $contour
+            $fingerprint = Get-AuxiliaryVerificationFingerprint -ReadyContext ([pscustomobject]@{source=$source}) -FeaturePaths @(Get-VanessaFeaturesPath)
+            Save-AuxiliaryContourState -Contour $contour -Updates @{
+                readinessStatus='ready'; connectionIdentityHash=$connection.identityHash; sourceFingerprint=$source.combined
+                enterpriseNormalizationStatus='passed'; enterpriseNormalizationProofVersion=1
+                lastVerificationStatus='passed'; lastVerificationFingerprint=$fingerprint
+            } | Out-Null
+            $calls = [Collections.Generic.List[string]]::new()
+            $targets = [Collections.Generic.List[string]]::new()
+            $failure = ''
+            function Invoke-Designer {
+                param($InfoBasePath,$InfoBaseKind,$User,$Password,$DesignerArgs)
+                $targets.Add($InfoBasePath)
+                $calls.Add(($DesignerArgs -join '|'))
+                if ($failure -eq 'last' -and $DesignerArgs[-1] -eq 'Обмен') { throw 'native-dump-failed' }
+                if ($failure -eq 'missing') { return }
+                if ($failure -eq 'drift') { Add-Content -LiteralPath (Join-Path $root 'tests/features/smoke.feature') -Value 'changed' -Encoding UTF8 }
+                [IO.File]::WriteAllText($DesignerArgs[1], ($DesignerArgs -join '|'))
+            }
+        }
+        AfterEach {
+            if ($root -and (Split-Path -Leaf $root) -like 'itl-auxiliary-*') { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }
+        }
+
+        It 'exports a single verified snapshot in declaration order with the exact native payload and hash for every member' {
+            $AuxiliaryExtension = @('@cf,Обмен,График')
+            Export-AuxiliaryContourResult
+            $saved = Read-AuxiliaryContourState -Contour $contour
+            $manifest = Read-Utf8Text -Path $saved.lastResultManifestPath | ConvertFrom-Json
+            $manifest.verificationFresh | Should -BeTrue
+            $manifest.unverifiedOverride | Should -BeFalse
+            $manifest.connectionIdentityHash | Should -Be $connection.identityHash
+            $manifest.sha256 | Should -Be (Get-FileHash -LiteralPath $saved.lastResultPath).Hash
+            ($manifest.components.name -join ',') | Should -Be 'Приемник,График,Обмен'
+            $manifest.components[0].version | Should -Be '1.2'
+            $calls.Count | Should -Be 3
+            $calls[0] | Should -Match '^/DumpCfg\|[^|]+\.cf$'
+            $calls[1] | Should -Match '\.cfe\|-Extension\|График$'
+            $calls[2] | Should -Match '\.cfe\|-Extension\|Обмен$'
+            @($targets | Where-Object { $_ -ne $connection.path }).Count | Should -Be 0
+            $dest = Join-Path $root 'Полученный комплект'
+            [IO.Compression.ZipFile]::ExtractToDirectory($saved.lastResultPath, $dest)
+            @(Get-ChildItem -LiteralPath $dest).Count | Should -Be 3
+            foreach ($part in $manifest.components) {
+                (Get-FileHash -LiteralPath (Join-Path $dest $part.file)).Hash | Should -Be $part.sha256
+            }
+            $AuxiliaryContourName = 'sender'
+            { Export-AuxiliaryContourResult } | Should -Throw '*ITL_AUXILIARY_CONNECTION_MISSING*'
+            (Read-AuxiliaryContourState -Contour $contour).lastResultPath | Should -Be $saved.lastResultPath
+            (Get-FileHash -LiteralPath $saved.lastResultPath).Hash | Should -Be $manifest.sha256
+        }
+
+        It 'keeps the normal CF result and never adds CF to extension-only delivery even with an explicit override' {
+            Export-AuxiliaryContourResult
+            $first = Read-AuxiliaryContourState -Contour $contour
+            $first.lastResultPath | Should -Match '\.cf$'
+            $AuxiliaryExtension = @('Обмен')
+            Save-AuxiliaryContourState -Contour $contour -Updates @{lastVerificationStatus='failed'} | Out-Null
+            { Export-AuxiliaryContourResult } | Should -Throw '*ITL_AUXILIARY_RESULT_UNVERIFIED*'
+            $AllowUnverifiedResult = $true
+            Export-AuxiliaryContourResult
+            $saved = Read-AuxiliaryContourState -Contour $contour
+            $manifest = Read-Utf8Text -Path $saved.lastResultManifestPath | ConvertFrom-Json
+            $manifest.verificationFresh | Should -BeFalse
+            $manifest.unverifiedOverride | Should -BeTrue
+            $manifest.components[0].file | Should -BeNullOrEmpty
+            $manifest.components[1].file | Should -Be 'extension-Обмен.cfe'
+            $calls.Count | Should -Be 2
+            $calls[1] | Should -Match '\.cfe\|-Extension\|Обмен$'
+            Test-Path -LiteralPath $first.lastResultPath | Should -BeTrue
+        }
+
+        It 'keeps the original normalization error and does not inherit a previous run path' {
+            $script:LastEnterpriseAutoUpdateResultPath = 'previous.result.json'
+            $Action = 'update-auxiliary-contour'
+            function Ensure-AuxiliaryManagedInfoBase {}
+            function Ensure-AuxiliaryContourUnsafeActionProtection {}
+            function Stop-AuxiliaryContourRuntimeBeforeMutation {}
+            function Invoke-ConfigLoadWithFallback { [pscustomobject]@{configLoadStatus='passed';loadModeUsed='Full'} }
+            function Invoke-DevBranchEnterpriseAutoUpdate { throw 'missing-epf' }
+            [void][IO.Directory]::CreateDirectory($connection.path)
+            [IO.File]::WriteAllText((Join-Path $connection.path '1Cv8.1CD'), 'fixture')
+            Save-AuxiliaryContourState -Contour $contour -Updates @{readinessStatus='pending'} | Out-Null
+            { Update-AuxiliaryContour } | Should -Throw '*missing-epf*'
+            $saved = Read-AuxiliaryContourState -Contour $contour
+            $saved.lastEnterpriseAutoUpdateResultPath | Should -BeNullOrEmpty
+            $saved.lastError | Should -Be 'missing-epf'
+            $saved.readinessStatus | Should -Be 'failed'
+        }
+
+        It 'does not promote a stale test result or export from a read-only attachment' {
+            $AuxiliaryExtension = @('Обмен')
+            $AllowUnverifiedResult = $true
+            Add-Content -LiteralPath (Join-Path $root 'tests/features/smoke.feature') -Encoding UTF8 -Value 'changed'
+            Export-AuxiliaryContourResult
+            $saved = Read-AuxiliaryContourState -Contour $contour
+            $manifest = Read-Utf8Text -Path $saved.lastResultManifestPath | ConvertFrom-Json
+            $manifest.verificationFresh | Should -BeFalse
+            $manifest.verificationStatus | Should -Be 'stale'
+            function Get-AuxiliaryContour { [pscustomobject]@{baseMode='attached-readonly'} }
+            { Export-AuxiliaryContourResult } | Should -Throw '*ITL_AUXILIARY_BUNDLE_REQUIRES_LOAD*'
+            $calls.Count | Should -Be 1
+        }
+
+        It 'rejects unknown, duplicate and ambiguous selections without launching Designer' {
+            $AuxiliaryExtension = @('График','график')
+            { Export-AuxiliaryContourResult } | Should -Throw '*ITL_AUXILIARY_SELECTION_INVALID*'
+            $AuxiliaryExtension = @('VAExtension')
+            { Export-AuxiliaryContourResult } | Should -Throw '*ITL_AUXILIARY_SELECTION_UNKNOWN*'
+            $source.extensions[1].name = 'ГРАФИК'
+            { Get-AuxiliaryBundlePlan -Ready ([pscustomobject]@{source=$source;contour=$contour}) -Selection @('@cf') } | Should -Throw '*ITL_AUXILIARY_EXTENSION_AMBIGUOUS*'
+            $calls.Count | Should -Be 0
+        }
+
+        It 'preserves the prior result and publishes no partial package after <mode>' -TestCases @(
+            @{mode='last'; message='*native-dump-failed*'}, @{mode='missing'; message='*ITL_AUXILIARY_DUMP_MISSING*'},
+            @{mode='drift'; message='*ITL_AUXILIARY_BUNDLE_CHANGED*'}
+        ) {
+            param($mode,$message)
+            Export-AuxiliaryContourResult
+            $prior = (Read-AuxiliaryContourState -Contour $contour).lastResultPath
+            $failure = $mode
+            $AuxiliaryExtension = @('@cf','График','Обмен')
+            { Export-AuxiliaryContourResult } | Should -Throw $message
+            (Read-AuxiliaryContourState -Contour $contour).lastResultPath | Should -Be $prior
+            @(Get-ChildItem -LiteralPath (Split-Path -Parent $prior)).Count | Should -Be 2
+        }
+    }
+
     It "keeps the feature optional and byte-preserves conventional extra configuration trees" {
         $project = Get-Content -LiteralPath (Join-Path $RepoRoot "templates\project.json") -Raw -Encoding UTF8 | ConvertFrom-Json
         @($project.auxiliaryContours.PSObject.Properties).Count | Should -Be 0

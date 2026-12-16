@@ -3250,6 +3250,7 @@ Describe '1C Designer license refusal' {
 
     It 'repeats the same command after a <language> license refusal' -TestCases @(
         @{ language = 'Russian'; text = 'Не найдена лицензия. Не обнаружен ключ защиты программы или полученная программная лицензия!' },
+        @{ language = 'Russian busy'; text = 'Не обнаружено свободной лицензии!' },
         @{ language = 'English'; text = 'License not found. Software protection key or obtained software license not found!' }
     ) {
         param($language, $text)
@@ -3269,6 +3270,8 @@ Describe '1C Designer license refusal' {
     It 'does not repeat <case>' -TestCases @(
         @{ case = 'another native error'; log = 'Ошибка блокировки информационной базы для конфигурирования.'; released = $true },
         @{ case = 'a refusal mixed with other output'; log = "Не найдена лицензия.`r`nОшибка блокировки информационной базы для конфигурирования."; released = $true },
+        @{ case = 'a busy license after native output'; log = "Загрузка начата.`r`nНе обнаружено свободной лицензии!"; released = $true },
+        @{ case = 'a busy license with live processes'; log = 'Не обнаружено свободной лицензии!'; released = $false },
         @{ case = 'an unreleased refused invocation'; log = 'Не найдена лицензия. Не обнаружен ключ защиты программы или полученная программная лицензия!'; released = $false }
     ) {
         param($case, $log, $released)
