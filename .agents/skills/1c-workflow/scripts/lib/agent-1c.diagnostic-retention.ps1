@@ -183,14 +183,69 @@ function Complete-ItlDiagnosticArtifacts {
     }
 }
 
+function Get-ItlDiagnosticRuntimeCompletion {
+    # One measurement directory build/diagnostic-runtime/<32-hex>: its producer
+    # finished and confirmed owned-process cleanup in completion.json.
+    param([string]$ProjectRoot, [string]$Directory)
+    $parent = [IO.Path]::GetFullPath((Join-Path $ProjectRoot 'build/diagnostic-runtime')).TrimEnd('\', '/')
+    $Directory = [IO.Path]::GetFullPath($Directory).TrimEnd('\', '/')
+    if (-not [string]::Equals((Split-Path -Parent $Directory), $parent, [StringComparison]::OrdinalIgnoreCase) -or
+        (Split-Path -Leaf $Directory) -notmatch '^[a-f0-9]{32}$') { return $null }
+    $completion = Join-Path $Directory 'completion.json'
+    $temporary = Join-Path $Directory 'native-temp'
+    if (-not (Test-Path -LiteralPath $completion -PathType Leaf) -or -not (Test-Path -LiteralPath $temporary -PathType Container) -or
+        -not (Test-ItlArtifactPathWithoutReparse -Root $ProjectRoot -Path $completion) -or
+        -not (Test-ItlArtifactPathWithoutReparse -Root $ProjectRoot -Path $temporary -Recursive)) { return $null }
+    $file = Get-Item -LiteralPath $completion -Force
+    if ($file.Length -gt 1048576) { return $null }
+    $receipt = [IO.File]::ReadAllText($completion, [Text.Encoding]::UTF8) | ConvertFrom-Json -ErrorAction Stop
+    if ($receipt.kind -ne 'native-temp' -or $receipt.cleanupConfirmed -ne $true -or
+        $receipt.status -notin @('completed', 'succeeded', 'passed', 'failed', 'cancelled')) { return $null }
+    $newest = [datetime]::MinValue
+    foreach ($item in @(Get-ChildItem -LiteralPath $temporary -File -Recurse -Force -ErrorAction Stop)) {
+        if ($item.LastWriteTimeUtc -gt $newest) { $newest = $item.LastWriteTimeUtc }
+    }
+    $producer = if ([string]$receipt.producer) { [string]$receipt.producer } else { 'diagnostic-runtime' }
+    return [pscustomobject]@{ path = $completion; temporary = $temporary; producer = $producer; completedUtc = $file.LastWriteTimeUtc; newestWriteUtc = $newest }
+}
+
+function Get-ItlDiagnosticRuntimeFallbackPlan {
+    # Enrollment binds exact bytes, so a temp file rewritten after completion
+    # never matches its manifest. Once the completed measurement's temp tree saw
+    # no write for the diagnostic age, its 1C temp files go without that match.
+    # Directories without a terminal completion (interrupted runs) stay.
+    param([string]$ProjectRoot, [int]$MinimumAgeDays, [object]$ProtectedPaths, [object]$Seen)
+    $parent = Join-Path $ProjectRoot 'build/diagnostic-runtime'
+    if (-not (Test-Path -LiteralPath $parent -PathType Container) -or -not (Test-ItlArtifactPathWithoutReparse -Root $ProjectRoot -Path $parent)) { return }
+    $cutoff = [datetime]::UtcNow.AddDays(-$MinimumAgeDays)
+    foreach ($directory in @(Get-ChildItem -LiteralPath $parent -Directory -Force)) {
+        try {
+            $completion = Get-ItlDiagnosticRuntimeCompletion -ProjectRoot $ProjectRoot -Directory $directory.FullName
+            if ($null -eq $completion -or $completion.completedUtc -gt $cutoff -or $completion.newestWriteUtc -gt $cutoff) { continue }
+            foreach ($file in @(Get-ChildItem -LiteralPath $completion.temporary -File -Force)) {
+                if ($file.Name -notmatch '^v8_[a-fA-F0-9]+_[a-fA-F0-9]+\.tmp$') { continue }
+                $relative = $file.FullName.Substring($ProjectRoot.Length + 1)
+                $path = Resolve-ItlDiagnosticArtifactPath -ProjectRoot $ProjectRoot -RelativePath $relative -Kind 'native-temp'
+                if ((Test-ItlArtifactProtected -Path $path -ProtectedPaths $ProtectedPaths) -or -not $Seen.Add($path)) { continue }
+                [pscustomobject]@{ category = 'diagnostic'; group = $completion.producer; root = $ProjectRoot; path = $path; companion = ''; expectedSha256 = ''; modifiedAt = $file.LastWriteTimeUtc; sizeBytes = $file.Length; delete = $true; reason = 'completed-runtime-idle'; runtimeCompletion = $completion.path; diagnosticRecord = [pscustomobject]@{ path = $relative; length = $file.Length; modifiedUtc = $file.LastWriteTimeUtc.ToString('o') } }
+            }
+        } catch { Write-Warning "ITL diagnostic runtime retained: $($directory.FullName): $($_.Exception.Message)" }
+    }
+}
+
 function Get-ItlDiagnosticArtifactPlan {
     param([string]$ProjectRoot, [ValidateRange(0, 3650)][int]$MinimumAgeDays = 7, [object]$ProtectedPaths = @())
     $ProjectRoot = [IO.Path]::GetFullPath($ProjectRoot).TrimEnd('\', '/')
     $root = Join-Path $ProjectRoot (Get-ItlDiagnosticArtifactReceiptRoot)
-    if (-not (Test-Path -LiteralPath $root -PathType Container) -or -not (Test-ItlArtifactPathWithoutReparse -Root $ProjectRoot -Path $root)) { return @() }
-    $ProtectedPaths = New-ItlArtifactProtectionIndex -ProtectedPaths (@($ProtectedPaths) + @(Get-ItlDiagnosticRetainedPaths -ProjectRoot $ProjectRoot))
+    $hasReceipts = Test-Path -LiteralPath $root -PathType Container
+    if (-not $hasReceipts -and -not (Test-Path -LiteralPath (Join-Path $ProjectRoot 'build/diagnostic-runtime'))) { return @() }
+    # A linked receipt store keeps every diagnostic file.
+    if ((Test-Path -LiteralPath $root) -and (-not $hasReceipts -or -not (Test-ItlArtifactPathWithoutReparse -Root $ProjectRoot -Path $root))) { return @() }
+    $dependencies = if ($hasReceipts) { @(Get-ItlDiagnosticRetainedPaths -ProjectRoot $ProjectRoot) } else { @() }
+    $ProtectedPaths = New-ItlArtifactProtectionIndex -ProtectedPaths (@($ProtectedPaths) + $dependencies)
     $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
-    foreach ($file in @(Get-ChildItem -LiteralPath $root -File -Filter '*.json')) {
+    $manifests = if ($hasReceipts) { @(Get-ChildItem -LiteralPath $root -File -Filter '*.json') } else { @() }
+    foreach ($file in $manifests) {
         try {
             if ($file.BaseName -notmatch '^[a-f0-9]{32}$' -or $file.Length -gt 262144 -or
                 -not (Test-ItlArtifactPathWithoutReparse -Root $root -Path $file.FullName)) { continue }
@@ -217,6 +272,7 @@ function Get-ItlDiagnosticArtifactPlan {
             }
         } catch { Write-Warning "ITL diagnostic manifest retained: $($file.FullName): $($_.Exception.Message)" }
     }
+    Get-ItlDiagnosticRuntimeFallbackPlan -ProjectRoot $ProjectRoot -MinimumAgeDays $MinimumAgeDays -ProtectedPaths $ProtectedPaths -Seen $seen
 }
 
 function Get-ItlDiagnosticRetainedPaths {
@@ -243,11 +299,13 @@ function Remove-ItlDiagnosticArtifact {
     # Cache: one cleanup pass re-reads protection and re-hashes retained
     # originals once per manifest instead of once per listed file.
     param([Parameter(Mandatory)][object]$Entry, [hashtable]$Cache = $null)
+    if ($null -ne $Entry.PSObject.Properties['runtimeCompletion']) { Remove-ItlDiagnosticRuntimeTemp -Entry $Entry -Cache $Cache; return }
     if (-not (Test-ItlArtifactPathWithoutReparse -Root $Entry.root -Path $Entry.diagnosticManifest) -or
         (Get-FileHash -LiteralPath $Entry.diagnosticManifest -Algorithm SHA256).Hash -ine $Entry.diagnosticManifestSha256) { throw 'Diagnostic manifest changed.' }
     $manifest = [IO.File]::ReadAllText($Entry.diagnosticManifest, [Text.Encoding]::UTF8) | ConvertFrom-Json
     $record = @($manifest.files | Where-Object { $_.path -ceq $Entry.diagnosticRecord.path -and $_.sha256 -ieq $Entry.expectedSha256 })
-    if ($manifest.projectRoot -ine $Entry.root -or $record.Count -ne 1 -or $manifest.cleanupConfirmed -ne $true -or $manifest.status -ne 'completed') { throw 'Saved diagnostic preview is not bound to its manifest.' }
+    if ($manifest.projectRoot -ine $Entry.root -or $record.Count -ne 1 -or $manifest.cleanupConfirmed -ne $true -or $manifest.status -ne 'completed' -or
+        [string]$record[0].sha256 -notmatch '^[a-fA-F0-9]{64}$') { throw 'Saved diagnostic preview is not bound to its manifest.' }
     $path = Resolve-ItlDiagnosticArtifactPath -ProjectRoot $Entry.root -RelativePath $record[0].path -Kind $manifest.kind
     if ($manifest.kind -eq 'superseded-attempt') {
         $attempt = Get-ItlSupersededAttemptContext -ProjectRoot $Entry.root -Receipt $manifest
@@ -279,6 +337,30 @@ function Remove-ItlDiagnosticArtifact {
     if ($checked.error) { throw $checked.error }
     if (Test-ItlArtifactProtected -Path $path -ProtectedPaths $checked.retainedDependencies) { throw 'Diagnostic target is a retained dependency.' }
     if ($checked.originals.Contains($path)) { throw 'Diagnostic target is also retained.' }
+    Initialize-ItlDiagnosticFileDeletion
+    [ItlDiagnosticFileDeletion]::Delete($path, [long]$record[0].length, ([datetime]$record[0].modifiedUtc).ToUniversalTime().Ticks, [string]$record[0].sha256)
+}
+
+function Remove-ItlDiagnosticRuntimeTemp {
+    # Revalidates the completed measurement directory, then deletes the same
+    # exclusively opened handle when its size and timestamp match the preview.
+    param([Parameter(Mandatory)][object]$Entry, [hashtable]$Cache = $null)
+    $completion = Get-ItlDiagnosticRuntimeCompletion -ProjectRoot $Entry.root -Directory (Split-Path -Parent ([string]$Entry.runtimeCompletion))
+    if ($null -eq $completion -or $completion.path -ine [string]$Entry.runtimeCompletion) { throw 'Measurement completion is no longer terminal with confirmed cleanup.' }
+    $path = Resolve-ItlDiagnosticArtifactPath -ProjectRoot $Entry.root -RelativePath ([string]$Entry.diagnosticRecord.path) -Kind 'native-temp'
+    if ($path -ine $Entry.path -or -not [string]::Equals((Split-Path -Parent $path), $completion.temporary, [StringComparison]::OrdinalIgnoreCase)) { throw 'Diagnostic target differs from its measurement directory.' }
+    $key = "runtime|$($Entry.root)"
+    $dependencies = if ($null -ne $Cache) { $Cache[$key] } else { $null }
+    if ($null -eq $dependencies) {
+        $dependencies = New-ItlArtifactProtectionIndex -ProtectedPaths @(Get-ItlDiagnosticRetainedPaths -ProjectRoot $Entry.root)
+        if ($null -ne $Cache) { $Cache[$key] = $dependencies }
+    }
+    if (Test-ItlArtifactProtected -Path $path -ProtectedPaths $dependencies) { throw 'Diagnostic target is a retained dependency.' }
+    Initialize-ItlDiagnosticFileDeletion
+    [ItlDiagnosticFileDeletion]::Delete($path, [long]$Entry.diagnosticRecord.length, ([datetime]$Entry.diagnosticRecord.modifiedUtc).ToUniversalTime().Ticks, '')
+}
+
+function Initialize-ItlDiagnosticFileDeletion {
     if (-not ('ItlDiagnosticFileDeletion' -as [type])) {
         Add-Type -TypeDefinition @'
 using System;
@@ -304,8 +386,11 @@ public static class ItlDiagnosticFileDeletion {
    using(var stream=new FileStream(h,FileAccess.Read)) {
     long c,a,w;if(!GetFileTime(h,out c,out a,out w))throw new Win32Exception(Marshal.GetLastWin32Error());
     if(stream.Length!=length || DateTime.FromFileTimeUtc(w).Ticks!=modifiedTicks)throw new IOException("Diagnostic file changed after preview.");
-    string actual;using(var sha=SHA256.Create())actual=BitConverter.ToString(sha.ComputeHash(stream)).Replace("-","");
-    if(!string.Equals(actual,hash,StringComparison.OrdinalIgnoreCase))throw new IOException("Diagnostic file hash changed after preview.");
+    // An empty hash: a completed measurement's temp file with no enrolled bytes.
+    if(!string.IsNullOrEmpty(hash)) {
+     string actual;using(var sha=SHA256.Create())actual=BitConverter.ToString(sha.ComputeHash(stream)).Replace("-","");
+     if(!string.Equals(actual,hash,StringComparison.OrdinalIgnoreCase))throw new IOException("Diagnostic file hash changed after preview.");
+    }
     int remove=1;if(!SetFileInformationByHandle(h,4,ref remove,4))throw new Win32Exception(Marshal.GetLastWin32Error());
    }
   }
@@ -313,7 +398,6 @@ public static class ItlDiagnosticFileDeletion {
 }
 '@
     }
-    [ItlDiagnosticFileDeletion]::Delete($path, [long]$record[0].length, ([datetime]$record[0].modifiedUtc).ToUniversalTime().Ticks, [string]$record[0].sha256)
 }
 
 function Invoke-ItlDiagnosticArtifactCleanup {

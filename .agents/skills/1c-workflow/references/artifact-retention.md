@@ -15,7 +15,12 @@ with `-Action clean-artifacts -CleanupDiagnosticsOnly -DiagnosticCompletionPath
 <project-relative receipt>`. The helper enrolls only the named native temporary
 files, then applies the existing env age and protected-path policy. Unknown files
 in that directory remain. An interrupted run or failed process cleanup never
-enrolls its files. Retention failures go to `artifact-retention.json` as warnings
+enrolls its files. A later process can rewrite an enrolled file so that it no
+longer matches its recorded bytes. Once the receipt and every file in
+`native-temp` are older than the diagnostic age, its `v8_*.tmp` files therefore
+go without the hash. The completion must still be terminal with
+`cleanupConfirmed=true`; size and timestamp are rechecked on the same exclusive
+handle. Directories without such a completion stay. Retention failures go to `artifact-retention.json` as warnings
 and leave the measurement result unchanged. Portable workers without an installed
 project package retain their files. An older installed helper must be updated
 before it can accept the new completion argument.
@@ -127,7 +132,15 @@ Links, busy files and failures are left and retried by the next cleanup.
 Helper `build/event-log/export-*` folders use the same count and age; an ITL
 run whose record still says `running` after its deadline with its process gone
 is abandoned and ages like a completed run; a `.agent-1c/branch-dumps`
-transaction without writes for an hour was interrupted and goes.
+transaction without writes for an hour was interrupted and goes. Completed
+`.agent-1c/snapshots/workflow-update/itl-workflow-update-completed-*` capsules
+use the same count and age in every root: rollback and the already-updated
+proof read only the newest. All are kept while a pending
+`itl-workflow-update-rollback-*` transaction exists, while the main
+`.agent-1c/fork-staging` has an entry, or while a forked branch state is not
+`ready`, because the fork chain proof walks them back to its source commit.
+Repeating a long-completed fork then fails closed with
+`DEV_BRANCH_FORK_WORKFLOW_CHAIN_UNPROVEN`; no data is lost.
 
 A successful `reset-dev-branch` recreates the branch: it writes no archive and
 removes this worktree's previous-task runtime untouched since the reset started

@@ -369,6 +369,54 @@ Describe 'ITL artifact retention' {
         Test-Path -LiteralPath (Join-Path $runs 'ai-rules-migration-20261203-010101-001/payload/AGENTS.md') | Should -BeTrue
     }
 
+    It 'bounds completed workflow-update capsules and keeps them all for a pending update or an unfinished fork' {
+        $root = Join-Path $TestDrive 'Снапшоты обновлений с пробелом'
+        New-TestRetentionRepository -Path $root
+        $snapshots = Join-Path $root '.agent-1c/snapshots/workflow-update'
+        $ages = [ordered]@{ ('a' * 32) = 40; ('b' * 32) = 30; ('c' * 32) = 20; ('d' * 32) = 10; ('e' * 32) = 9 }
+        foreach ($id in $ages.Keys) {
+            $capsule = Join-Path $snapshots "itl-workflow-update-completed-$id"
+            New-TestAgedTree -Path (Join-Path $capsule 'item-0') -Days $ages[$id] -FileName 'AGENTS.md'
+            [IO.File]::WriteAllText((Join-Path $capsule 'transaction.json'), '{"phase":"post-copy-complete"}', [Text.UTF8Encoding]::new($false))
+            Set-TestTreeAge -Path $capsule -Days $ages[$id]
+        }
+        New-TestAgedTree -Path (Join-Path $snapshots ('itl-workflow-update-completed-' + ('f' * 32))) -Days 50
+        $script:forkStates = @()
+        Mock Get-DevBranchStateFiles { @($script:forkStates | ForEach-Object { Get-Item -LiteralPath $_ }) }
+        Mock Get-ConfigValue { param($Path, $Default) $Default }
+        Mock Get-ItlArtifactRetentionPolicy { [pscustomobject]@{ enabled = $true; resultKeepCount = 3; archiveKeepCount = 2; runKeepCount = 3; runtimeDays = 7; diagnosticDays = 7 } }
+        Mock Get-ItlArtifactProtectedPaths { return @() }
+        Mock Get-ItlDiagnosticRetainedPaths { return @() }
+        foreach ($name in @('Get-ItlResultArtifactCandidates', 'Get-ItlRunArtifactCandidates', 'Get-ItlAuxiliaryArchiveArtifactCandidates', 'Get-ItlArchiveArtifactCandidates')) { Mock $name { return @() } }
+        $capsules = { param($Plan) , @($Plan.entries | Where-Object category -eq 'workflow-update') }
+        $plan = Get-ItlArtifactCleanupPlan -ProjectRoot $root -MainRoot $root
+        $entries = & $capsules $plan
+        $entries.Count | Should -Be 5
+        @($entries | Where-Object delete | ForEach-Object { (Split-Path -Leaf $_.path).Substring(30) } | Sort-Object) | Should -Be @(('a' * 32), ('b' * 32))
+        $rollback = Join-Path $snapshots ('itl-workflow-update-rollback-' + ('9' * 32))
+        New-Item -ItemType Directory -Path $rollback | Out-Null
+        (& $capsules (Get-ItlArtifactCleanupPlan -ProjectRoot $root -MainRoot $root)).Count | Should -Be 0
+        Remove-Item -LiteralPath $rollback
+        $staging = Join-Path $root '.agent-1c/fork-staging/branch10'
+        New-Item -ItemType Directory -Path $staging -Force | Out-Null
+        (& $capsules (Get-ItlArtifactCleanupPlan -ProjectRoot $root -MainRoot $root)).Count | Should -Be 0
+        Remove-Item -LiteralPath $staging
+        $state = Join-Path $root '.agent-1c/dev-branches/branch10.json'
+        New-Item -ItemType Directory -Path (Split-Path -Parent $state) -Force | Out-Null
+        $script:forkStates = @($state)
+        foreach ($case in @(@{ text = '{"forkId":"f1","initializationStatus":"fork-initializing"}'; count = 0 }, @{ text = '{"forkId":"f1","initializationStatus":"launcher-registered"}'; count = 0 },
+            @{ text = '{ unreadable'; count = 0 }, @{ text = '{"forkId":"f1","initializationStatus":"ready"}'; count = 5 }, @{ text = '{"initializationStatus":"initializing"}'; count = 5 })) {
+            [IO.File]::WriteAllText($state, $case.text, [Text.UTF8Encoding]::new($false))
+            (& $capsules (Get-ItlArtifactCleanupPlan -ProjectRoot $root -MainRoot $root)).Count | Should -Be $case.count -Because $case.text
+        }
+        $script:capsulePlan = $plan
+        Mock Get-ItlArtifactCleanupPlan { $script:capsulePlan }
+        Invoke-ItlArtifactCleanup | Out-Null
+        Test-Path -LiteralPath (Join-Path $snapshots ('itl-workflow-update-completed-' + ('a' * 32))) | Should -BeFalse
+        Test-Path -LiteralPath (Join-Path $snapshots ('itl-workflow-update-completed-' + ('c' * 32) + '/item-0/AGENTS.md')) | Should -BeTrue
+        Test-Path -LiteralPath (Join-Path $snapshots ('itl-workflow-update-completed-' + ('f' * 32))) | Should -BeTrue
+    }
+
     It 'treats only a running record with a passed deadline and a dead process as abandoned' {
         $exited = Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile', '-Command', 'exit 0' -WindowStyle Hidden -PassThru
         $exited.WaitForExit()

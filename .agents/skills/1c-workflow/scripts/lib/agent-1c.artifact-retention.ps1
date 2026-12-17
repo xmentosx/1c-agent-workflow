@@ -543,6 +543,42 @@ function Get-ItlWorkflowIncidentArchiveCandidates {
     }
 }
 
+function Test-ItlDevBranchForkUnfinished {
+    # Until a fork is ready its chain proof walks completed workflow updates back
+    # to the source commit; staging or an unready forked state keeps them all.
+    param([string]$MainRoot)
+    $staging = Join-Path $MainRoot '.agent-1c/fork-staging'
+    if ((Test-Path -LiteralPath $staging -PathType Container) -and @(Get-ChildItem -LiteralPath $staging -Force -ErrorAction Stop).Count -gt 0) { return $true }
+    foreach ($file in @(Get-DevBranchStateFiles)) {
+        try { $state = Read-Utf8Text -Path $file.FullName | ConvertFrom-Json -ErrorAction Stop } catch { return $true }
+        if ([string](Get-StateValue -State $state -Name 'forkId' -Default '') -and (Get-DevBranchInitializationStatus -State $state) -ne 'ready') { return $true }
+    }
+    return $false
+}
+
+function Get-ItlWorkflowUpdateSnapshotCandidates {
+    # Rollback and the already-updated proof read only the capsule ending at
+    # HEAD, the newest one; older capsules serve only an unfinished fork chain.
+    param([string]$ProjectRoot, [string]$MainRoot)
+    $root = Join-Path $ProjectRoot '.agent-1c/snapshots/workflow-update'
+    if (-not (Test-Path -LiteralPath $root -PathType Container) -or
+        -not (Test-ItlArtifactPathWithoutReparse -Root $ProjectRoot -Path $root)) { return @() }
+    $folders = @(Get-ChildItem -LiteralPath $root -Directory -Force -ErrorAction Stop)
+    $completed = @($folders | Where-Object { $_.Name -match '^itl-workflow-update-completed-[a-f0-9]{32}$' })
+    if ($completed.Count -eq 0) { return @() }
+    # A pending transaction owns this directory until it finishes or is reconciled.
+    if (@($folders | Where-Object { $_.Name -like 'itl-workflow-update-rollback-*' }).Count -gt 0) { return @() }
+    try { if (Test-ItlDevBranchForkUnfinished -MainRoot $MainRoot) { return @() } } catch { return @() }
+    $items = @()
+    foreach ($folder in $completed) {
+        if (-not (Test-Path -LiteralPath (Join-Path $folder.FullName 'transaction.json') -PathType Leaf)) { continue }
+        try { $measure = Measure-ItlArtifactTree -Path $folder.FullName } catch { continue }
+        if ($measure.linked) { continue }
+        $items += New-ItlArtifactRetentionCandidate -Category 'workflow-update' -Root $root -Path $folder.FullName -Group 'workflow-update' -ModifiedAt $measure.newestUtc -SizeBytes $measure.bytes
+    }
+    return @($items)
+}
+
 function Get-ItlArtifactCleanupPlan {
     param([string]$ProjectRoot = $script:ProjectRoot, [string]$MainRoot = (Get-MainWorktreePath))
     $policy = Get-ItlArtifactRetentionPolicy
@@ -554,6 +590,7 @@ function Get-ItlArtifactCleanupPlan {
     $candidates += @(Get-ItlWorkflowIncidentArchiveCandidates -ProjectRoot $ProjectRoot)
     $candidates += @(Get-ItlAgentTaskArtifactCandidates -ProjectRoot $ProjectRoot)
     $candidates += @(Get-ItlBranchDumpArtifactCandidates -ProjectRoot $ProjectRoot)
+    $candidates += @(Get-ItlWorkflowUpdateSnapshotCandidates -ProjectRoot $ProjectRoot -MainRoot $MainRoot)
     if ([string]::Equals([IO.Path]::GetFullPath($ProjectRoot), [IO.Path]::GetFullPath($MainRoot), [StringComparison]::OrdinalIgnoreCase)) {
         $candidates += @(Get-ItlArchiveArtifactCandidates -MainRoot $MainRoot)
     }
@@ -563,7 +600,7 @@ function Get-ItlArtifactCleanupPlan {
     try { $retainedDependencies = New-ItlArtifactProtectionIndex -ProtectedPaths @(Get-ItlDiagnosticRetainedPaths -ProjectRoot $ProjectRoot) } catch { $retainedDependencies = $null }
     $protectedIndex = New-ItlArtifactProtectionIndex -ProtectedPaths $protected
     $now = (Get-Date).ToUniversalTime()
-    $ageLimited = @('itl-run', 'vanessa', 'yaxunit', 'event-log', 'agent-task', 'branch-dump')
+    $ageLimited = @('itl-run', 'vanessa', 'yaxunit', 'event-log', 'agent-task', 'branch-dump', 'workflow-update')
     $entries = @()
     foreach ($group in @($candidates | Group-Object { "$($_.category)|$($_.group)" })) {
         $ordered = @($group.Group | Sort-Object modifiedAt, path -Descending)

@@ -420,6 +420,52 @@ Describe 'Producer-owned diagnostic retention' {
         (Invoke-ItlDiagnosticArtifactCleanup -ProjectRoot $f.root).removedBytes | Should -Be 0
     }
 
+    It 'releases rewritten temp files of an idle completed measurement and keeps interrupted, unconfirmed and active runs' {
+        $root = Join-Path $TestDrive 'Замер с пробелами и кириллицей'
+        New-Item -ItemType Directory -Force -Path (Join-Path $root '.agent-1c') | Out-Null
+        $old = [datetime]::UtcNow.AddDays(-8)
+        $runs = @{}
+        foreach ($case in @(@{ name = 'done'; id = 'a' * 32 }, @{ name = 'interrupted'; id = 'b' * 32 }, @{ name = 'active'; id = 'c' * 32 }, @{ name = 'unconfirmed'; id = 'd' * 32 })) {
+            $relative = "build/diagnostic-runtime/$($case.id)"
+            New-Item -ItemType Directory -Force -Path (Join-Path $root "$relative/native-temp") | Out-Null
+            $file = "$relative/native-temp/v8_AA_1.tmp"
+            [IO.File]::WriteAllText((Join-Path $root $file), 'enrolled bytes', [Text.UTF8Encoding]::new($false))
+            $runs[$case.name] = [pscustomobject]@{ relative = $relative; file = $file; path = (Join-Path $root $file); completion = "$relative/completion.json" }
+            if ($case.name -ne 'interrupted') {
+                $confirmed = $case.name -ne 'unconfirmed'
+                $receipt = @{ status = 'completed'; cleanupConfirmed = $confirmed; producer = 'itl-performance'; kind = 'native-temp'; disposablePaths = @($file); retainedPaths = @() }
+                [IO.File]::WriteAllText((Join-Path $root "$relative/completion.json"), ($receipt | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
+            }
+        }
+        $manifest = @(Complete-ItlDiagnosticArtifacts -ProjectRoot $root -CompletionPath $runs.done.completion)[0]
+        Set-DiagnosticFixtureAge ([pscustomobject]@{ manifest = $manifest }) 8
+        # A later process rewrote the enrolled file, so its recorded bytes never match again.
+        [IO.File]::WriteAllText($runs.done.path, 'rewritten by a later process', [Text.UTF8Encoding]::new($false))
+        [IO.File]::WriteAllText((Join-Path $root "$($runs.done.relative)/native-temp/unknown.txt"), 'unclassified')
+        [IO.File]::WriteAllText((Join-Path $root "$($runs.active.relative)/native-temp/v8_AB_2.tmp"), 'still written')
+        foreach ($run in $runs.Values) {
+            foreach ($item in @(Get-ChildItem -LiteralPath (Join-Path $root $run.relative) -File -Recurse)) {
+                if ($item.FullName -notlike '*v8_AB_2.tmp') { $item.LastWriteTimeUtc = $old }
+            }
+        }
+        $plan = @(Get-ItlDiagnosticArtifactPlan -ProjectRoot $root)
+        $plan.Count | Should -Be 1
+        $plan[0].path | Should -Be $runs.done.path
+        $plan[0].reason | Should -Be 'completed-runtime-idle'
+        $reader = [IO.File]::Open($runs.done.path, 'Open', 'Read', 'Read')
+        try { (Invoke-ItlDiagnosticArtifactCleanup -ProjectRoot $root).failed.Count | Should -Be 1 } finally { $reader.Dispose() }
+        [IO.File]::WriteAllText($runs.done.path, 'rewritten again', [Text.UTF8Encoding]::new($false))
+        { Remove-ItlDiagnosticArtifact -Entry $plan[0] } | Should -Throw '*changed after preview*'
+        (Get-Item -LiteralPath $runs.done.path).LastWriteTimeUtc = $old
+        $done = Invoke-ItlDiagnosticArtifactCleanup -ProjectRoot $root
+        $done.failed.Count | Should -Be 0
+        $done.removedBytes | Should -Be 'rewritten again'.Length
+        (Test-Path -LiteralPath $runs.done.path) | Should -BeFalse
+        foreach ($kept in @("$($runs.done.relative)/native-temp/unknown.txt", $runs.done.completion, $runs.interrupted.file, $runs.active.file, $runs.unconfirmed.file)) {
+            (Test-Path -LiteralPath (Join-Path $root $kept)) | Should -BeTrue -Because $kept
+        }
+    }
+
     It 'retains a file opened by another reader and can continue after that reader completes' {
         $f = New-DiagnosticFixture 'Занят'
         $reader = [IO.File]::Open($f.path, 'Open', 'Read', 'Read')
