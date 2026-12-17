@@ -325,13 +325,48 @@ Describe 'ITL artifact retention' {
         @($agent | ForEach-Object { Split-Path -Leaf $_.path }) | Should -Not -Contain 'tracked'
         @($agent | ForEach-Object { Split-Path -Leaf $_.path }) | Should -Not -Contain 'vanessa'
         @($agent | ForEach-Object { Split-Path -Leaf $_.path }) | Should -Not -Contain 'helper run'
-        @($agent | ForEach-Object { Split-Path -Leaf $_.path }) | Should -Not -Contain 'ai-rules-migration-1'
+        $migration = @($agent | Where-Object { (Split-Path -Leaf $_.path) -eq 'ai-rules-migration-1' })
+        $migration.Count | Should -Be 1
+        $migration[0].group | Should -Be 'ai-rules-migration'
+        $migration[0].delete | Should -BeFalse
         @($agent | Where-Object { $_.group -eq 'test-results' -and -not $_.delete }).Count | Should -Be 2
         ($agent | Where-Object { (Split-Path -Leaf $_.path) -eq 'задача со ссылкой' }).reason | Should -Be 'referenced'
         ($agent | Where-Object { (Split-Path -Leaf $_.path) -eq 'старая b' }).sizeBytes | Should -BeGreaterThan 0
         Mock Get-ItlDiagnosticRetainedPaths { throw 'unreadable receipt store' }
         $plan = Get-ItlArtifactCleanupPlan -ProjectRoot $root -MainRoot $root
         @($plan.entries | Where-Object { $_.category -eq 'agent-task' -and $_.delete }).Count | Should -Be 0
+    }
+
+    It 'bounds ai-rules migration snapshots in their own group without letting task folders displace them' {
+        $root = Join-Path $TestDrive 'Миграции правил с пробелом'
+        New-TestRetentionRepository -Path $root
+        $runs = Join-Path $root '.agent-1c/runs'
+        $ages = [ordered]@{
+            'ai-rules-migration-20261201-010101-001' = 40; 'ai-rules-migration-20261202-010101-001' = 30
+            'ai-rules-migration-20261203-010101-001' = 20; 'ai-rules-migration-20261204-010101-001' = 10
+            'ai-rules-migration-20261205-010101-001' = 9
+        }
+        foreach ($name in $ages.Keys) { New-TestAgedTree -Path (Join-Path $runs "$name/payload") -Days $ages[$name] -FileName 'AGENTS.md'; Set-TestTreeAge -Path (Join-Path $runs $name) -Days $ages[$name] }
+        New-TestAgedTree -Path (Join-Path $runs 'ai-rules-migration-recovery-20261101-010101-001') -Days 45 -FileName 'recovery-report.json'
+        foreach ($name in @('compact 1', 'compact 2', 'compact 3')) { New-TestAgedTree -Path (Join-Path $runs $name) -Days 1 }
+        New-TestAgedTree -Path (Join-Path $runs 'auto-update') -Days 60
+        Mock Get-ConfigValue { param($Path, $Default) $Default }
+        Mock Get-ItlArtifactRetentionPolicy { [pscustomobject]@{ enabled = $true; resultKeepCount = 3; archiveKeepCount = 2; runKeepCount = 3; runtimeDays = 7; diagnosticDays = 7 } }
+        Mock Get-ItlArtifactProtectedPaths { return @() }
+        Mock Get-ItlDiagnosticRetainedPaths { return @() }
+        foreach ($name in @('Get-ItlResultArtifactCandidates', 'Get-ItlRunArtifactCandidates', 'Get-ItlAuxiliaryArchiveArtifactCandidates', 'Get-ItlArchiveArtifactCandidates')) { Mock $name { return @() } }
+        $plan = Get-ItlArtifactCleanupPlan -ProjectRoot $root -MainRoot $root
+        $agent = @($plan.entries | Where-Object category -eq 'agent-task')
+        @($agent | Where-Object delete | ForEach-Object { Split-Path -Leaf $_.path } | Sort-Object) | Should -Be @('ai-rules-migration-20261201-010101-001', 'ai-rules-migration-20261202-010101-001')
+        @($agent | Where-Object { $_.group -eq 'ai-rules-migration' -and -not $_.delete }).Count | Should -Be 3
+        ($agent | Where-Object { (Split-Path -Leaf $_.path) -like 'ai-rules-migration-recovery-*' }).group | Should -Be 'ai-rules-migration-recovery'
+        ($agent | Where-Object { (Split-Path -Leaf $_.path) -like 'ai-rules-migration-recovery-*' }).delete | Should -BeFalse
+        @($agent | ForEach-Object { Split-Path -Leaf $_.path }) | Should -Not -Contain 'auto-update'
+        $script:migrationPlan = $plan
+        Mock Get-ItlArtifactCleanupPlan { $script:migrationPlan }
+        Invoke-ItlArtifactCleanup | Out-Null
+        Test-Path -LiteralPath (Join-Path $runs 'ai-rules-migration-20261201-010101-001') | Should -BeFalse
+        Test-Path -LiteralPath (Join-Path $runs 'ai-rules-migration-20261203-010101-001/payload/AGENTS.md') | Should -BeTrue
     }
 
     It 'treats only a running record with a passed deadline and a dead process as abandoned' {

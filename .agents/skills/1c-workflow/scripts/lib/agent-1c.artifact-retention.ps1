@@ -305,11 +305,15 @@ function Get-ItlAgentTaskArtifactCandidates {
             if ($spec.exclude -contains $folder.Name) { continue }
             # Helper runs carry status.json and keep their own policy.
             if ($spec.group -eq 'runs' -and ((Test-Path -LiteralPath (Join-Path $folder.FullName 'status.json') -PathType Leaf) -or
-                $folder.Name -match '^(auto-update|ai-rules-migration-)')) { continue }
+                $folder.Name -eq 'auto-update')) { continue }
             if ($spec.group -eq 'build' -and (Test-ItlArtifactPathTracked -ProjectRoot $ProjectRoot -Path $folder.FullName)) { continue }
+            # A migration snapshot serves rollback only inside its own operation;
+            # its own group keeps the newest ones from being displaced by task folders.
+            $group = [string]$spec.group
+            if ($group -eq 'runs' -and $folder.Name -match '^(ai-rules-migration(-recovery)?)-') { $group = $matches[1] }
             try { $measure = Measure-ItlArtifactTree -Path $folder.FullName } catch { continue }
             if ($measure.linked) { continue }
-            $items += New-ItlArtifactRetentionCandidate -Category 'agent-task' -Root $root -Path $folder.FullName -Group ([string]$spec.group) -ModifiedAt $measure.newestUtc -SizeBytes $measure.bytes
+            $items += New-ItlArtifactRetentionCandidate -Category 'agent-task' -Root $root -Path $folder.FullName -Group $group -ModifiedAt $measure.newestUtc -SizeBytes $measure.bytes
         }
     }
     return @($items)

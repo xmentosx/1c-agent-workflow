@@ -114,8 +114,10 @@ the same owner treats every direct child of `build/agent-artifacts/`,
 `release-e2e`), `build/` (except helper-owned `result`, `test-results`,
 `agent-artifacts`, `event-log`, `data-mcp-tools-loader`, `tooling-probe`,
 `diagnostic-runtime` and folders with Git-tracked files), `.agent-1c/runs/`
-without a helper `status.json` (except `auto-update` and `ai-rules-migration-*`)
-and `.agent-1c/tmp/` (except `tooling-probe`) as one task folder. Per group it
+without a helper `status.json` (except `auto-update`) and `.agent-1c/tmp/`
+(except `tooling-probe`) as one task folder. `ai-rules-migration-*` and
+`ai-rules-migration-recovery-*` runs form their own groups: a migration snapshot
+serves rollback only inside its own operation. Per group it
 keeps the `ITL_RUN_ARTIFACT_KEEP_COUNT` (3) folders with the newest write
 anywhere inside; any other folder goes whole, including DT, ETL or recovery
 files, once nothing inside changed for `ITL_RUNTIME_ARTIFACT_RETENTION_DAYS` (7).
