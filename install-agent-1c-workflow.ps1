@@ -292,6 +292,12 @@ function Assert-SourcePackage {
         ".agents\skills\itl-remote-runner\SKILL.md",
         ".agents\skills\itl-remote-agent\SKILL.md",
         ".agents\skills\itl-performance\SKILL.md",
+        ".agents\skills\itl-document-change\SKILL.md",
+        ".agents\skills\itl-document-change\references\document-contract.md",
+        ".agents\skills\itl-document-change\agents\openai.yaml",
+        ".agents\skills\itl-publish-change-to-mantis\SKILL.md",
+        ".agents\skills\itl-publish-change-to-mantis\references\mantis-publication.md",
+        ".agents\skills\itl-publish-change-to-mantis\agents\openai.yaml",
         "templates\project.json",
         "templates\dependency-lock.json",
         "templates\USER-RULES.append.md"
@@ -535,6 +541,8 @@ $managedDirectoryPaths = @(
     ".agents\skills\itl-remote-runner",
     ".agents\skills\itl-remote-agent",
     ".agents\skills\itl-performance",
+    ".agents\skills\itl-document-change",
+    ".agents\skills\itl-publish-change-to-mantis",
     "docs\itl-workflow",
     "templates"
 )

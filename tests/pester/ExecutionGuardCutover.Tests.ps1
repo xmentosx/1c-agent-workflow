@@ -150,7 +150,7 @@
         foreach ($relative in @(
             '.agents/skills/1c-workflow', '.agents/skills/1c-workflow-fast', '.agents/skills/product-docs',
             '.agents/skills/itl-roctup-1c-data', '.agents/skills/itl-vanessa-ui-mcp', '.agents/skills/itl-remote-runner',
-            '.agents/skills/itl-remote-agent', '.agents/skills/itl-performance', 'docs/itl-workflow', 'templates'
+            '.agents/skills/itl-remote-agent', '.agents/skills/itl-performance', '.agents/skills/itl-document-change', '.agents/skills/itl-publish-change-to-mantis', 'docs/itl-workflow', 'templates'
         )) {
             $directory = Join-Path $repo $relative
             New-Item -ItemType Directory -Path $directory -Force | Out-Null
@@ -210,7 +210,7 @@
         $managedDirectories = @(
             '.agents/skills/1c-workflow', '.agents/skills/1c-workflow-fast', '.agents/skills/product-docs',
             '.agents/skills/itl-roctup-1c-data', '.agents/skills/itl-vanessa-ui-mcp', '.agents/skills/itl-remote-runner',
-            '.agents/skills/itl-remote-agent', '.agents/skills/itl-performance', 'docs/itl-workflow', 'templates'
+            '.agents/skills/itl-remote-agent', '.agents/skills/itl-performance', '.agents/skills/itl-document-change', '.agents/skills/itl-publish-change-to-mantis', 'docs/itl-workflow', 'templates'
         )
         foreach ($relative in $managedDirectories) {
             $directory = Join-Path $package $relative

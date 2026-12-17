@@ -34,6 +34,8 @@ This package supports Codex, Kilo Code, Claude Code, Cursor, OpenCode, Kimi Code
 - Remote worker skill: `.agents/skills/itl-remote-runner`.
 - Remote agent skill: `.agents/skills/itl-remote-agent`.
 - Local and remote measurement skill: `.agents/skills/itl-performance`.
+- Change documentation skill: `.agents/skills/itl-document-change`.
+- Mantis publication skill: `.agents/skills/itl-publish-change-to-mantis`.
 - Common project guidance: upstream `AGENTS.md` from `ai_rules_1c` plus detailed ITL overlay notes in `USER-RULES.md`.
 - ITL command source templates: `.agents/skills/1c-workflow/kilo-command-templates`; adapters render them for each installed client's native command, skill, or prompt path. Codex receives ignored context-specific `.agents/skills/itl*/SKILL.md` wrappers from the same templates.
 - Client discovery paths and capabilities are registered in the helper for twelve clients: Codex, Kilo, Claude Code, Cursor, OpenCode, Kimi, Qwen, Command Code, Cline, Pi, ZCode, and MiMo Code. Kimi/Cline routines are skills, Pi routines are prompts, Qwen uses shared `.qwen/settings.json`, Command Code uses root `.mcp.json`, and Pi pins its MCP extension project-locally. ZCode and MiMo Code use project-local client config while preserving user-owned settings.
@@ -94,7 +96,7 @@ Create `<source>` with a fresh clone, for example:
 git clone --branch <workflow-ref> --single-branch https://github.com/xmentosx/1c-agent-workflow.git <new-empty-temp-path>
 ```
 
-The bootstrap command copies `.agents/skills/1c-workflow*`, `.agents/skills/product-docs`, `.agents/skills/itl-user-guides`, `.agents/skills/itl-roctup-1c-data`, `.agents/skills/itl-vanessa-ui-mcp`, `.agents/skills/itl-remote-runner`, `.agents/skills/itl-remote-agent`, `.agents/skills/itl-performance`, `templates/`, the root docs/guides, and `install-agent-1c-workflow.ps1`. It does not copy `.dev.env`, `.agent-1c/dev-branches/`, `.agent-1c/mcp/`, `.codex/config.toml`, `.kilo/kilo.json*`, or generated `.kilo/commands/`.
+The bootstrap command copies `.agents/skills/1c-workflow*`, `.agents/skills/product-docs`, `.agents/skills/itl-user-guides`, `.agents/skills/itl-roctup-1c-data`, `.agents/skills/itl-vanessa-ui-mcp`, `.agents/skills/itl-remote-runner`, `.agents/skills/itl-remote-agent`, `.agents/skills/itl-performance`, `.agents/skills/itl-document-change`, `.agents/skills/itl-publish-change-to-mantis`, `templates/`, the root docs/guides, and `install-agent-1c-workflow.ps1`. It does not copy `.dev.env`, `.agent-1c/dev-branches/`, `.agent-1c/mcp/`, `.codex/config.toml`, `.kilo/kilo.json*`, or generated `.kilo/commands/`.
 
 The bootstrap script then runs this monitored initialization command from the target project:
 
