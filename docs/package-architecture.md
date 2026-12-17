@@ -266,6 +266,19 @@ running Compose sibling needs them, then of unmounted anonymous volumes and, aft
 the same window, unreferenced named `itl-*` volumes and untagged or `itl/*` images
 that are not build bases of in-use images.
 
+On 2026-12-17 the user approved two widenings of the existing `clean-artifacts`
+owner after installed PM5 worktrees grew by about 0.9 GB of update capsules and
+2.2 GB of measurement TEMP each. Completed `workflow-update` capsules follow the
+run count and idle age; rollback and the already-updated proof need only the
+newest. A pending transaction, fork staging or an unready forked state keeps them
+all. A later repeat of a long-completed fork fails closed with
+`DEV_BRANCH_FORK_WORKFLOW_CHAIN_UNPROVEN` and loses no data. A completed
+measurement whose `native-temp` saw no write for the diagnostic age releases its
+`v8_*.tmp` files by size and timestamp on the exclusive handle, without the
+enrolled hash that rewritten files had defeated. Interrupted runs stay. No
+state, lock or migration is added; reverting the change restores the previous
+retention.
+
 On 2026-11-06 the user approved a durable machine-local
 [ai_rules_1c source cache](ai-rules-fork-upgrades.md#local-source-cache-integrity):
 one bare mirror per repository plus immutable exact-commit checkouts under the
