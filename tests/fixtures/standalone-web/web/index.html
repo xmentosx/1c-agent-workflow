@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>План проекта · Внедрение портала</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <main inert>
+      <header class="row">
+        <div>
+          <div class="tag">План проекта · Декабрь 2026</div>
+          <h1>Внедрение портала</h1>
+        </div>
+        <div class="actions">
+          <button id="reset">Сбросить пример</button
+          ><button id="save" class="primary" disabled>Сохранить</button>
+        </div>
+      </header>
+      <section class="panel">
+        <div class="toolbar row">
+          <div class="tools">
+            <b>7–20 декабря 2026</b
+            ><button id="all" class="active">Все задачи</button
+            ><button id="late">Только просроченные</button>
+          </div>
+          <div class="legend">
+            <span
+              ><span class="dot" style="background: #19816b"></span>Готово</span
+            ><span
+              ><span class="dot" style="background: #3674b5"></span>В
+              работе</span
+            ><span
+              ><span class="dot" style="background: #c64c39"></span
+              >Просрочено</span
+            >
+          </div>
+        </div>
+        <div class="scroll"><div id="chart" class="chart"></div></div>
+        <div class="row edit">
+          <div>
+            <b id="chosen"></b>
+            <div id="msg" role="status" aria-live="polite"></div>
+          </div>
+          <form id="form" class="actions">
+            <label
+              >Начало
+              <input
+                id="start"
+                type="date"
+                min="2026-12-07"
+                max="2026-12-20"
+                required /></label
+            ><label
+              >Дней
+              <input
+                type="number"
+                id="duration"
+                min="1"
+                max="14"
+                required /></label
+            ><button type="submit" class="primary">Применить</button
+            ><button type="button" id="undo">Отменить правки</button>
+          </form>
+        </div>
+      </section>
+      <div class="row hint">
+        <div class="tip">
+          Перетащите полосу для переноса задачи или её правый край для изменения
+          длительности. Клавиши ← и → перемещают задачу, с Shift меняют
+          длительность.
+        </div>
+        <div>Синяя линия — 14 декабря · Данные примера</div>
+      </div>
+    </main>
+    <p id="loading" role="alert">Загрузка плана…</p>
+    <script src="/app.js"></script>
+  </body>
+</html>
