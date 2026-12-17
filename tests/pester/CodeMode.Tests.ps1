@@ -507,6 +507,17 @@ Candidate.
         $intent.name='itl-ref-prof-code-999999999999'
         (Register-ItlCodeModeReference $plan $intent).enabled | Should -BeFalse
     }
+    It 'retains a disabled reference through disappearance and a changed binding' {
+        $oldIntent=@{name='itl-ref-prof-code-123456789012';sourceId='index';configId='corp';role='code';hostId='main';serverId='code';namespace='first'}
+        $oldPlan=@{before=@();history=@();rows=@();legacy=@();disabled=@($oldIntent.name);enable=''}
+        $old=Register-ItlCodeModeReference $oldPlan $oldIntent
+        $newIntent=@{name='itl-ref-prof-code-999999999999';sourceId='index';configId='corp';role='code';hostId='secondary';serverId='code';namespace='first'}
+        $plan=@{before=@();history=@($old);rows=@();legacy=@();disabled=@();enable=''}
+        (Register-ItlCodeModeReference $plan $newIntent).enabled | Should -BeFalse
+        $plan.enable=$newIntent.name
+        (Register-ItlCodeModeReference $plan $newIntent).enabled | Should -BeTrue
+        @($plan.history | Where-Object identity -eq (Get-ItlProductProjectEndpointBindingHash $newIntent)).Count | Should -Be 0
+    }
     It 'never treats a local override as a grant to the default remote source' {
         Mock Install-ItlCodeModeArtifact {throw 'no preparation'}
         { Get-ItlCodeModeClientPlans -EndpointSet @{roleOverrides=@{code=@{provenance='local-selection'}}} } | Should -Throw '*ITL_CODE_MODE_LOCAL_OVERRIDE*'

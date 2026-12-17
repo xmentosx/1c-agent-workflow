@@ -102,6 +102,19 @@
         @(Get-ObservationFileState $root) | Should -Be $before
     }
 
+    It 'maps Cursor private disabled server identities back to project MCP names' {
+        $root = New-ObservationFixture 'Cursor private state' @('cursor') @('cursor')
+        Write-ObservationText $root '.cursor/mcp.json' '{"mcpServers":{"itl":{"command":"fixture"}}}'
+        & {
+            . $HelperPath -ProjectRoot $root -Action help -AgentTarget cursor *> $null
+            Mock Get-ItlCursorPrivateDisabledMcpServers { @('project-0-Cursor private state-itl') }
+            $observation = Get-ItlClientMcpEnablementObservation -Client cursor
+            $observation.privateStateKnown | Should -BeTrue
+            @($observation.privateDisabledServerIds) | Should -Contain 'project-0-Cursor private state-itl'
+            @($observation.disabledServerIds) | Should -Contain 'itl'
+        }
+    }
+
     It 'preserves the existing <Client> configured Product Docs and UI key observations' -TestCases @(
         @{ Client = 'codex'; Path = '.codex/config.toml'; Text = "[mcp_servers.`"BookStack-product-docs-mcp`"]`nurl = `"http://fixture/docs`"`n[mcp_servers.agent-browser]`ncommand = `"fixture`"`n[mcp_servers.agent-browser.env]`nFIXTURE = `"значение с пробелом`"`n" },
         @{ Client = 'cursor'; Path = '.cursor/mcp.json'; Text = '{"mcpServers":{"BookStack-product-docs-mcp":{"url":"http://fixture/docs"},"agent-browser":{"command":"fixture"}}}' }

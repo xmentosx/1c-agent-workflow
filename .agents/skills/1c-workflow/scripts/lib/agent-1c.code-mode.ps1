@@ -527,11 +527,27 @@ function Get-ItlCodeModeClientPlans {
                 $params.Environments=$links
             }
         }
-        $refs=@{before=(Get-ItlCatalogField $prior 'references' @());disabled=$disabled;enable=$enable;rows=@();legacy=@($observed.managedServerIds)}
+        $referenceHistoryValue=Get-ItlCatalogField $prior 'referenceHistory' @()
+        $referenceHistory=@()
+        foreach ($item in @($referenceHistoryValue)) {
+            if ($item -is [Array]) { $referenceHistory+=@($item) } else { $referenceHistory+=$item }
+        }
+        $referencesValue=Get-ItlCatalogField $prior 'references' @()
+        $previousReferences=@()
+        foreach ($item in @($referencesValue)) {
+            if ($item -is [Array]) { $previousReferences+=@($item) } else { $previousReferences+=$item }
+        }
+        $refs=@{before=$previousReferences;history=$referenceHistory;disabled=$disabled;enable=$enable;rows=@();legacy=@($observed.managedServerIds)}
         $selection=Get-ItlCodeModeProjectSelection @params -ReferencePlan $refs
         foreach ($ref in $refs.rows) {
             if (!$ref.provider) { $ref.enabled=$false }
         }
+        $currentReferenceNames=@($refs.rows | ForEach-Object { [string]$_.name })
+        foreach ($oldReference in @($refs.before | Where-Object { $_.enabled -eq $false -and $_.name -notin $currentReferenceNames })) {
+            $duplicate=@($refs.history | Where-Object { $_.identity -ceq $oldReference.identity })
+            if (!$duplicate.Count) { $refs.history+=@($oldReference) }
+        }
+        $refs.history=@($refs.history | Sort-Object identity,name -Unique)
         if ($enable -and !@($refs.rows|Where-Object { $_.name -ceq $enable -and $_.enabled }).Count) {
             throw 'CATALOG_REFERENCE_UNKNOWN: the selected binding changed or is disabled. Refresh the client and list current references.'
         }
@@ -542,6 +558,7 @@ function Get-ItlCodeModeClientPlans {
         $request=New-ItlCodeModeClientRequest $artifact $selection $client
         $request.codeMode['disabled']=$disabled
         $request.codeMode['references']=@($refs.rows | Sort-Object name)
+        $request.codeMode['referenceHistory']=@($refs.history | Sort-Object identity,name)
         New-ItlCodeModeTransition $request $previous $selection -DisabledKeys $disabled
     }
 }
@@ -730,20 +747,38 @@ function Register-ItlCodeModeReference {
     param([object]$Plan,[object]$Intent)
     $name=[string]$Intent.name
     $prefix=$name -replace '[a-f0-9]{12}$',''
-    $old=@($Plan.before | Where-Object {
-        $_.sourceId -ceq $Intent.sourceId -or ($_.role -ceq $Intent.role -and $_.configId -ceq $Intent.configId) -or
-        $_.name.StartsWith($prefix,[StringComparison]::Ordinal)
-    })
     $identity=Get-ItlProductProjectEndpointBindingHash $Intent
+    $historyValue=Get-ItlCatalogField $Plan 'history' @()
+    $history=@()
+    foreach ($item in @($historyValue)) {
+        if ($item -is [Array]) { $history+=@($item) } else { $history+=$item }
+    }
+    $allBefore=@()
+    $allBefore+=@($Plan.before)
+    $allBefore+=@($history)
+    $sameIdentity=@($allBefore | Where-Object { (Get-ItlCatalogField $_ 'identity' '') -ceq $identity })
+    $related=@($allBefore | Where-Object {
+        (Get-ItlCatalogField $_ 'sourceId' '') -ceq $Intent.sourceId -or
+        ((Get-ItlCatalogField $_ 'role' '') -ceq $Intent.role -and (Get-ItlCatalogField $_ 'configId' '') -ceq $Intent.configId) -or
+        ([string](Get-ItlCatalogField $_ 'name' '')).StartsWith($prefix,[StringComparison]::Ordinal)
+    })
+    # Prefer the exact binding when a historical row for an older host is
+    # retained. A changed host must remain disabled until the current name is
+    # explicitly enabled.
+    $old=@()
+    if ($sameIdentity.Count) { $old=@($sameIdentity) } else { $old=@($related) }
     $enabled=$name -cnotin $Plan.disabled
     $suffix=$name.Substring($prefix.Length)
     if (@($Plan.disabled | Where-Object { $_ -clike "itl-ref-*-$($Intent.role)-$suffix" }).Count) { $enabled=$false }
     if ($old.Count) {
-        $enabled=$enabled -and $old.Count -eq 1 -and $old[0].identity -ceq $identity -and $old[0].enabled
+        $enabled=$enabled -and $old.Count -eq 1 -and (Get-ItlCatalogField $old[0] 'identity' '') -ceq $identity -and [bool](Get-ItlCatalogField $old[0] 'enabled' $false)
     } elseif (@($Plan.legacy | Where-Object { $_ -cne $name -and $_.StartsWith($prefix,[StringComparison]::Ordinal) }).Count) {
         $enabled=$false
     }
-    if ($Plan.enable -ceq $name) { $enabled=$true }
+    if ($Plan.enable -ceq $name) {
+        $enabled=$true
+        $Plan.history=@($history | Where-Object { (Get-ItlCatalogField $_ 'identity' '') -cne $identity })
+    }
     $row=[ordered]@{name=$name;sourceId=$Intent.sourceId;role=$Intent.role;configId=$Intent.configId;identity=$identity;enabled=[bool]$enabled;provider=''}
     $Plan.rows+=@($row)
     return $row

@@ -178,7 +178,7 @@ Actions:
 - `vibecoding1c-mcp-update`: update registry/distribution/keys/images.
 - `vibecoding1c-mcp-status`: inspect configured/skipped/stale/missing-configId servers.
 - `vibecoding1c-mcp-start`, `vibecoding1c-mcp-stop`, `vibecoding1c-mcp-rotate-keys`, `vibecoding1c-mcp-ensure-model`, `vibecoding1c-mcp-write-client-config`: advanced helper actions for the active client.
-- `sync-client-mcp`: required `-Client`; writes vibecoding1c, on-demand facades, and UI MCP into that client's config without changing the active client, `ai_rules_1c`, or skills. After Cursor `.cursor/mcp.json`, reload the window, enable ITL servers in `+ -> MCP Servers`, and open a new Agent chat. Do not treat an already open chat as connected, and do not dot-source internal writers as a public scenario.
+- `sync-client-mcp`: required `-Client`; writes vibecoding1c, on-demand facades, and UI MCP into that client's config without changing the active client, `ai_rules_1c`, or skills. For Cursor, ITL reads the project private disabled-server state when the installed Cursor runtime exposes it, and otherwise reports the state as unavailable. After Cursor `.cursor/mcp.json`, reload the window, enable ITL servers in `+ -> MCP Servers`, and open a new Agent chat. Do not treat an already open chat as connected, and do not dot-source internal writers as a public scenario.
 
 Rules:
 
