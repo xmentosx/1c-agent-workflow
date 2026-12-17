@@ -34,6 +34,8 @@ function Get-ManagedPackageInventory {
         ".agents\skills\itl-remote-runner",
         ".agents\skills\itl-remote-agent",
         ".agents\skills\itl-performance",
+        ".agents\skills\itl-document-change",
+        ".agents\skills\itl-publish-change-to-mantis",
         "docs\itl-workflow",
         "templates"
     )

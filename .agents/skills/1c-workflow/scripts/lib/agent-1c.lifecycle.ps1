@@ -7457,6 +7457,8 @@ function Assert-WorkflowPackageSourceRoot {
         ".agents\skills\itl-remote-runner\SKILL.md",
         ".agents\skills\itl-remote-agent\SKILL.md",
         ".agents\skills\itl-performance\SKILL.md",
+        ".agents\skills\itl-document-change\SKILL.md",
+        ".agents\skills\itl-publish-change-to-mantis\SKILL.md",
         "templates\USER-RULES.append.md"
     )) {
         $path = Join-Path $SourceRoot $relativePath
@@ -7962,6 +7964,8 @@ function Get-WorkflowPackageCopyDirectoryPaths {
         ".agents\skills\itl-remote-runner",
         ".agents\skills\itl-remote-agent",
         ".agents\skills\itl-performance",
+        ".agents\skills\itl-document-change",
+        ".agents\skills\itl-publish-change-to-mantis",
         "docs\itl-workflow",
         "templates"
     )

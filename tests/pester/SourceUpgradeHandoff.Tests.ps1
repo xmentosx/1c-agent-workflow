@@ -1396,6 +1396,12 @@ if ($Action -ne 'update-workflow') { throw 'unexpected action' }
             '.agents/skills/itl-remote-runner/SKILL.md',
             '.agents/skills/itl-remote-agent/SKILL.md',
             '.agents/skills/itl-performance/SKILL.md',
+            '.agents/skills/itl-document-change/SKILL.md',
+            '.agents/skills/itl-document-change/agents/openai.yaml',
+            '.agents/skills/itl-document-change/references/document-contract.md',
+            '.agents/skills/itl-publish-change-to-mantis/SKILL.md',
+            '.agents/skills/itl-publish-change-to-mantis/agents/openai.yaml',
+            '.agents/skills/itl-publish-change-to-mantis/references/mantis-publication.md',
             'templates/USER-RULES.append.md'
         )
         foreach ($relative in $required) {

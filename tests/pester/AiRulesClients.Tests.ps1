@@ -465,6 +465,8 @@
             "itl-remote-runner",
             "itl-remote-agent",
             "itl-performance",
+            "itl-document-change",
+            "itl-publish-change-to-mantis",
             "itl",
             "itl-litemode",
             "itl-status",

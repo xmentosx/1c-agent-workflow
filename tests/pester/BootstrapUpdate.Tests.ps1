@@ -1702,7 +1702,7 @@ local after
                     '.agents/skills/1c-workflow-fast/SKILL.md', '.agents/skills/product-docs/SKILL.md',
                     '.agents/skills/itl-roctup-1c-data/SKILL.md', '.agents/skills/itl-vanessa-ui-mcp/SKILL.md',
                     '.agents/skills/itl-remote-runner/SKILL.md', '.agents/skills/itl-remote-agent/SKILL.md',
-                    '.agents/skills/itl-performance/SKILL.md', 'docs/itl-workflow/README.md',
+                    '.agents/skills/itl-performance/SKILL.md', '.agents/skills/itl-document-change/SKILL.md', '.agents/skills/itl-publish-change-to-mantis/SKILL.md', 'docs/itl-workflow/README.md',
                     'templates/USER-RULES.append.md', 'tracked-marker.txt'
                 )) {
                     $path = Join-Path $source $relative

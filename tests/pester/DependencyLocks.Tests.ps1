@@ -27,7 +27,9 @@
             ".agents\skills\itl-vanessa-ui-mcp",
             ".agents\skills\itl-remote-runner",
             ".agents\skills\itl-remote-agent",
-            ".agents\skills\itl-performance"
+            ".agents\skills\itl-performance",
+            ".agents\skills\itl-document-change",
+            ".agents\skills\itl-publish-change-to-mantis"
         )) {
             $installerText | Should -Match ([regex]::Escape($skillPath))
             $lifecycleText | Should -Match ([regex]::Escape($skillPath))
