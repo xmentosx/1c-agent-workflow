@@ -14,7 +14,19 @@ SDK и не запускает сборку:
 из SDK lock. unavailable ограничивает только выбранный native-маршрут.
 Автоматической установки или обхода проверки нет.
 
+Если локального ZIP нет, его можно явно получить из закреплённого asset lock:
+
+    pwsh -NoProfile -File .\scripts\native-toolchain-profile.ps1 -Profile windows-native-x64 -SdkLock .\tests\fixtures\native-toolchain\sdk.lock.json -AcquireSdk -SdkCache "$env:LOCALAPPDATA\ITL\native-sdk" -AllowInsecureHttp
+
+`-AcquireSdk` остаётся явным opt-in. Для HTTPS используется общий immutable
+download owner, а для внутреннего GitLab с HTTP требуется отдельный
+`-AllowInsecureHttp`. Архив сначала загружается во временный файл, затем
+проверяется SHA-256 и атомарно помещается в кэш. При отсутствии сети профиль
+возвращает `unavailable`, а локальный `-SdkZip` по-прежнему работает.
+
 После ready workflow передаёт управление проектной команде сборки. Для PM5
 это engine/build.ps1 -SdkZip <проверенный архив>. SDK ZIP не нужно коммитить
-в Git. Его размещают в локальном или приватном artifact-хранилище и передают
-профилю через переменную или явный путь.
+в основной workflow-репозиторий. В текущем lock он опубликован в приватном
+GitLab-проекте `workflow-artifacts-native` как release
+`native-sdk-8.3.27.2342`, с SHA-256
+`7beffc244191d0535cb8fb4ffe926499600d43a84e183002df6daba4e1d00850`.
