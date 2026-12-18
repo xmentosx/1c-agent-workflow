@@ -12386,13 +12386,24 @@ function Invoke-WorkflowDevelopmentBranchChild {
         commit = [string]$request.source.commit; source = [string]$request.source.source; rolloutScope = $request.source.rolloutScope }
     Set-WorkflowPackageCacheUse -Root ([string]$source.root)
     Set-RunStage -Stage 'workflow-update.branch' -Detail "Updating development worktree '$($request.branch)' with workflow candidate $($source.commit)."
-    $outcome = @(Invoke-WithRunStatusHeartbeat {
-        Invoke-WorkflowUpdateRunSharedInputs {
-            $imported = Import-WorkflowUpdateRunSharedInputs -Path ([string]$request.runInputsPath) -SourceCommit ([string]$source.commit)
-            Write-Host "Shared update inputs reused from the master pass: $imported."
-            Invoke-WorkflowDevelopmentBranchItemUpdate -BranchRoot ([string]$script:ProjectRoot) -Source $source -MasterClients @($request.masterClients | Where-Object { $_ })
-        }
-    }) | Select-Object -Last 1
+    $previousWorkflowSource = [Environment]::GetEnvironmentVariable('ITL_WORKFLOW_SOURCE_PATH', 'Process')
+    $hadWorkflowSource = Test-Path Env:ITL_WORKFLOW_SOURCE_PATH
+    try {
+        # The request is authoritative for the candidate source. Set the
+        # process override again inside the branch owner because the compact
+        # launcher may re-exec and otherwise restore a branch-local value.
+        $env:ITL_WORKFLOW_SOURCE_PATH = [string]$source.root
+        $outcome = @(Invoke-WithRunStatusHeartbeat {
+            Invoke-WorkflowUpdateRunSharedInputs {
+                $imported = Import-WorkflowUpdateRunSharedInputs -Path ([string]$request.runInputsPath) -SourceCommit ([string]$source.commit)
+                Write-Host "Shared update inputs reused from the master pass: $imported."
+                Invoke-WorkflowDevelopmentBranchItemUpdate -BranchRoot ([string]$script:ProjectRoot) -Source $source -MasterClients @($request.masterClients | Where-Object { $_ })
+            }
+        }) | Select-Object -Last 1
+    } finally {
+        if ($hadWorkflowSource) { $env:ITL_WORKFLOW_SOURCE_PATH = $previousWorkflowSource }
+        else { Remove-Item Env:ITL_WORKFLOW_SOURCE_PATH -ErrorAction SilentlyContinue }
+    }
     $payload = [ordered]@{ schemaVersion = 1; branch = [string]$request.branch; status = [string]$outcome.status; reason = [string]$outcome.reason
         commit = [string]$outcome.commit; clients = @($outcome.clients)
         claudeMemoryTransition = [bool](Get-ConfigValueFromObject $outcome 'claudeMemoryTransition' $false) }
