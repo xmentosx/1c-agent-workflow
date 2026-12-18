@@ -12219,6 +12219,13 @@ function Start-WorkflowDevelopmentBranchChild {
     # paths are copied by the candidate's owner instead of being omitted by an
     # older branch helper.
     $runnerRoot = [string]$Source.root
+    $sourceOverride = [string](Get-EnvValue -Name 'ITL_WORKFLOW_SOURCE_PATH' -Default '')
+    if ($sourceOverride -and (Test-Path -LiteralPath (Join-Path $sourceOverride '.agents\skills\itl-document-change\SKILL.md') -PathType Leaf)) {
+        # A master update launched from an exact candidate carries the source
+        # in the process environment. Prefer that complete package checkout
+        # when a stale source object still points at the installed project.
+        $runnerRoot = Resolve-Agent1cFullPath -Path $sourceOverride
+    }
     $candidateRunner = if ($runnerRoot) {
         Join-Path $runnerRoot '.agents\skills\1c-workflow\scripts\run-itl-command.ps1'
     } else { '' }
@@ -12237,7 +12244,7 @@ function Start-WorkflowDevelopmentBranchChild {
     if (Test-Path -LiteralPath $resultPath -PathType Leaf) { Remove-Item -LiteralPath $resultPath -Force }
     $request = [ordered]@{
         schemaVersion = 1; mainRoot = [string]$script:ProjectRoot; branchRoot = [string]$Item.root; branch = [string]$Item.branch
-        source = [ordered]@{ root = [string]$Source.root; repo = [string]$Source.repo; ref = [string]$Source.ref; commit = [string]$Source.commit
+        source = [ordered]@{ root = $runnerRoot; repo = [string]$Source.repo; ref = [string]$Source.ref; commit = [string]$Source.commit
             source = [string]$Source.source; rolloutScope = (Get-ConfigValueFromObject $Source 'rolloutScope' $null) }
         masterClients = @($MasterClients); runInputsPath = $RunInputsPath; resultPath = $resultPath
     }
