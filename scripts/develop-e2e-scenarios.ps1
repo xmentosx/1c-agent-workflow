@@ -190,14 +190,14 @@ function Test-DevelopColdCutoverConsumers {
         # execution-guard cutover. Bootstrap itself remains an exact input.
         # The user-guides revision only validates and copies packaged skill files.
         # gpt6/off only extend AgentModel validation. Forwarding to init still follows cutover.
-        'install-agent-1c-workflow.ps1'=@('1917f4163747d6c1c55e6b9bf69184c3d9d7553a27cde549ce758ad440fbce17','bd2b47285dffd7193c644abcb87af4ef46c401d7e1a192e33d53cc530d25729c','2574694ccdf4761e47e4a2fdff59076632b92ca7dddfc9fe29f69ea7b6502677','277ebed032bbef313786a9563c5135ab10bf6dfd22cbdb9a71eafebb6c620e09')
+        'install-agent-1c-workflow.ps1'=@('1917f4163747d6c1c55e6b9bf69184c3d9d7553a27cde549ce758ad440fbce17','bd2b47285dffd7193c644abcb87af4ef46c401d7e1a192e33d53cc530d25729c','2574694ccdf4761e47e4a2fdff59076632b92ca7dddfc9fe29f69ea7b6502677','277ebed032bbef313786a9563c5135ab10bf6dfd22cbdb9a71eafebb6c620e09','5536e5174032b0973102e5a1fb10c93d1e8a5eac5f9733da1f3f0bdc60598a4e')
         # The reviewed technical catalog writes an empty local Git fixture
         # before bootstrap; it reads no retained on-demand runtime records.
         # Parameter discovery only reads the bootstrap declaration; it still
         # starts without retained runtime and keeps the exact helper paired.
         # Forwarding the pinned relay source build like the facade build reads
         # only the dependency lock; no retained on-demand runtime record.
-        'scripts/invoke-develop-e2e.ps1'=@('ab50bc1388d98b40b4a9dd602d969635889cdb5bb762e3a7dd27e2e5ff11a77d','10c7ead27281f26f760c2ec0ad408b9e6152ed39c2492d4ad9102d36a99eebb9','00b1dfc5ea577a96c912453c42f9acb06ba7de5e32a95010d9501c3331c1c62e','b125e5b0cc18070f26f232193c0a26fe2331926a62edc4b048e196cc8dc7e3bc','f212c4b4f3fa9e9764212a3301985984db36a9c4fbc4d9451c4daa13a60d0bda','8023cdeca4c5ab761e7bd1968b5c92fa7931e85c18ba85c7d8801773bb99c391')
+        'scripts/invoke-develop-e2e.ps1'=@('ab50bc1388d98b40b4a9dd602d969635889cdb5bb762e3a7dd27e2e5ff11a77d','10c7ead27281f26f760c2ec0ad408b9e6152ed39c2492d4ad9102d36a99eebb9','00b1dfc5ea577a96c912453c42f9acb06ba7de5e32a95010d9501c3331c1c62e','b125e5b0cc18070f26f232193c0a26fe2331926a62edc4b048e196cc8dc7e3bc','f212c4b4f3fa9e9764212a3301985984db36a9c4fbc4d9451c4daa13a60d0bda','8023cdeca4c5ab761e7bd1968b5c92fa7931e85c18ba85c7d8801773bb99c391','42b6716fc60f647277a2ab1d54f055d923ad53fd058dcb77e82c5084ec5c48b2')
     }
     try {
         foreach($path in $consumers.Keys) {
