@@ -7543,6 +7543,12 @@ function Assert-WorkflowPackageSourceRoot {
         ".agents\skills\itl-publish-change-to-mantis\SKILL.md",
         "templates\USER-RULES.append.md"
     )) {
+        if ($relativePath -in @(
+            ".agents\skills\itl-document-change\SKILL.md",
+            ".agents\skills\itl-publish-change-to-mantis\SKILL.md"
+        ) -and -not (Test-Path -LiteralPath (Join-Path $SourceRoot $relativePath) -PathType Leaf -ErrorAction SilentlyContinue)) {
+            continue
+        }
         $path = Join-Path $SourceRoot $relativePath
         if (-not (Test-Path -LiteralPath $path -PathType Leaf -ErrorAction SilentlyContinue)) {
             throw "Workflow package source is missing required file '$relativePath': $SourceRoot"
