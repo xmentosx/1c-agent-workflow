@@ -18,11 +18,14 @@
 ## vatest route
 
 - Server portproxy: 10.0.10.18:18762 -> 127.0.0.1:18761.
-- Firewall inbound rule allows TCP 18762 only from 10.111.111.82.
+- Firewall inbound rule allows TCP 18762 from any address on the corporate
+  network profile. The server is an internal corporate host by deployment
+  decision. The backend 18761 remains loopback-only.
 - Workstation relay: 127.0.0.1:18762 -> 10.0.10.18:18762.
 - Client file: `%LOCALAPPDATA%\ITL\edt-validation.json`.
-- Client root: `C:\Users\xment\.codex\worktrees\vap\uso`.
-- Client mode: enabled advisory `/itl-check -Fast` only. Full `/itl-check`, native `/CheckModules`, separate `/CheckConfig` and tests remain mandatory.
+- Client roots may be added per developer worktree. Client mode is advisory
+  `/itl-check -Fast` only. Full `/itl-check`, native `/CheckModules`, separate
+  `/CheckConfig` and tests remain mandatory.
 - Bearer token is stored only in the client file and `C:\ITL-EDT-Pilot\auth\key`. Never put it in Git, registry or chat.
 
 ## Registry
@@ -37,7 +40,13 @@ Published in the common registry as a separate server entry, not Code/Graph:
 - Family: `edt-validation`, provider `remote`, scope `project`.
 - Registry contains no token, password or local path.
 
-The registry URL is an internal HTTP route. Access is restricted by the server firewall to 10.111.111.82. Publishing it does not make the endpoint public or TLS-protected.
+The registry URL is an internal HTTP route. Access is limited by the corporate
+network boundary and the MCP bearer token. Publishing it does not make the
+endpoint public or TLS-protected.
+
+Each user needs a local relay or direct route to `testserv02:18762`, a local
+`edt-validation.json` with the user's worktree root, and a token issued by the
+operator. Tokens are never put in the registry.
 
 ## Recovery
 
