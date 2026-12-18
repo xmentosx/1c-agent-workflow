@@ -1,73 +1,51 @@
-# Общий EDT-сервис testserv02
+# Shared EDT operational handoff, 18 December 2026
 
-## Текущее состояние
+## Deployment
 
-Сервисный пакет исправлен в коммите `01e2f819` и прошёл реальную квалификацию на
-`testserv02` в Jenkins №51. Квалификация включала 9 synthetic-запросов,
-4 параллельных клиента, две сессии CLI и восстановление после остановки CLI.
+- Host: testserv02.itland.local, Jenkins node testserv02_s1.
+- Install root: C:\ITL-EDT-Pilot.
+- EDT 2026.1.0+324, Python 3.13, Java 17.
+- Service package commit: 01e2f819. service.zip SHA-256: EED94BAA938ACF53DF62C8C0EE2964A0C053A7547A0E1C6815C766C2A1EFC6C0.
+- Service process runs as NT AUTHORITY\\SYSTEM and listens only on 127.0.0.1:18761.
+- Jenkins build 51 passed 9 offline tests, 9 synthetic requests, four concurrent clients, two CLI sessions and restart recovery.
 
-Установка находится в `C:\ITL-EDT-Pilot`. Платформа EDT 2026.1.0+324, Python
-3.13 и Java входят в локальный комплект. Исправленный `service.zip` имеет SHA-256
-`EED94BAA938ACF53DF62C8C0EE2964A0C053A7547A0E1C6815C766C2A1EFC6C0`.
+## Autostart and watchdog
 
-Сервис слушает `127.0.0.1:18761`. Рабочий процесс запускается под
-`NT AUTHORITY\SYSTEM`. Анонимный HTTP-запрос получает `403`. Продуктовый код
-на сервер не устанавливался.
+- ITL-EDT-Pilot is enabled with `At system start up`, SYSTEM principal, guard.py, restart count 3 and one-minute restart interval.
+- ITL-EDT-Pilot-Watchdog is enabled as SYSTEM with a five-minute schedule. It checks only loopback and starts the main task if the listener is absent. It writes a bounded status log.
+- Jenkins build 80 confirmed both tasks and a listener. Do not treat the current process alone as proof after reboot. Verify the task trigger and listener.
 
-## Маршрут vatest
+## vatest route
 
-На `testserv02` настроен portproxy `10.0.10.18:18762` в
-`127.0.0.1:18761`. Firewall разрешает TCP 18762 только с адреса рабочего
-компьютера `10.111.111.82`.
+- Server portproxy: 10.0.10.18:18762 -> 127.0.0.1:18761.
+- Firewall inbound rule allows TCP 18762 only from 10.111.111.82.
+- Workstation relay: 127.0.0.1:18762 -> 10.0.10.18:18762.
+- Client file: `%LOCALAPPDATA%\ITL\edt-validation.json`.
+- Client root: `C:\Users\xment\.codex\worktrees\vap\uso`.
+- Client mode: enabled advisory `/itl-check -Fast` only. Full `/itl-check`, native `/CheckModules`, separate `/CheckConfig` and tests remain mandatory.
+- Bearer token is stored only in the client file and `C:\ITL-EDT-Pilot\auth\key`. Never put it in Git, registry or chat.
 
-На рабочем компьютере работает пользовательский TCP relay
-`127.0.0.1:18762` в `10.0.10.18:18762`. Конфигурация клиента хранится вне Git
-в `%LOCALAPPDATA%\ITL\edt-validation.json` и ограничена корнем
-`C:\Users\xment\.codex\worktrees\vap\uso`. В ней включён только advisory
-режим для `/itl-check -Fast`. Bearer-токен хранится только в этом файле и в
-`C:\ITL-EDT-Pilot\auth\key`.
+## Registry
 
-Не открывать `18761` в LAN. Не направлять клиент на обычный HTTP по произвольному
-адресу. При смене токена перезапустить EDT-задачу и локальный relay.
+Published in the common registry as a separate server entry, not Code/Graph:
 
-## Автозапуск и watchdog
+- Registry commit: `98312dd70f5d1a1aa06af43a7b1f49564d54e602`.
+- Host: `testserv02`.
+- Server id: `edt-validation`.
+- Config id: `vatest`.
+- URL: `http://testserv02.itland.local:18762/mcp`.
+- Family: `edt-validation`, provider `remote`, scope `project`.
+- Registry contains no token, password or local path.
 
-Задача `ITL-EDT-Pilot` теперь создана под SYSTEM с триггером `At system start up`,
-параметрами `guard.py`, `RestartCount=3` и интервалом повтора 1 минута.
-Сборка Jenkins №80 подтвердила `Enabled`, `Running`, SYSTEM и listener.
+The registry URL is an internal HTTP route. Access is restricted by the server firewall to 10.111.111.82. Publishing it does not make the endpoint public or TLS-protected.
 
-Задача `ITL-EDT-Pilot-Watchdog` создана под SYSTEM с интервалом 5 минут.
-Она проверяет только `127.0.0.1:18761` и запускает основную задачу при отсутствии
-listener. Она не меняет firewall, токены, клиентскую конфигурацию или private.
-Лог watchdog находится в `C:\ITL-EDT-Pilot\status\watchdog.log`.
+## Recovery
 
-## MCP-реестр
+1. Check ITL-EDT-Pilot and ITL-EDT-Pilot-Watchdog task state and triggers.
+2. Check listener 127.0.0.1:18761 and owner SYSTEM.
+3. Check the workstation relay and client token SHA match the server key.
+4. Run MCP initialize through the local relay.
+5. Run `/itl-check -Fast` on isolated vatest.
+6. Run the unfiltered final `/itl-check` before acceptance.
 
-EDT-сервис пока не опубликован в общем `MCP-vibecoding1c-registry`. Это отдельный
-локальный advisory endpoint, а не Code/Graph source. Для публикации нужна отдельная
-безопасная запись без токена, пароля и локальных путей. Публикуемые поля должны
-содержать только назначение `edt-validation`, hostname `testserv02`, внешний
-защищённый URL/route, scope `vatest` и состояние квалификации. Текущий маршрут
-использует внутренний portproxy и поэтому не должен публиковаться как глобальный
-доступный endpoint до утверждения формата и TLS-границы.
-
-## Проверки и восстановление
-
-Для проверки сервера использовать Jenkins `ITL-EDT-Pilot-Readiness` на узле
-`testserv02_s1`. Штатная команда задания должна оставаться только read-only
-`FREE_BYTES`. Временные диагностические команды после выполнения удалять из
-конфигурации задания.
-
-Проверки сервиса выполняются в таком порядке:
-
-1. проверить задачу `ITL-EDT-Pilot` и её trigger/principal;
-2. проверить listener `127.0.0.1:18761` и владельца процесса;
-3. проверить `403` без bearer-токена;
-4. проверить MCP `initialize` через локальный relay;
-5. выполнить `/itl-check -Fast` на изолированной ветке `vatest`;
-6. для итогового результата выполнить обычный `/itl-check` с нативными
-   `/CheckModules` и отдельным `/CheckConfig`.
-
-Если `guard.py` отказывается запускаться, сначала очистить только подтверждённые
-временные поколения `pilot-*` в `C:\ITL-EDT-Pilot\private` после проверки, что
-нет EDT-процессов и listener. Не удалять весь `private` вслепую.
+If guard.py reports non-empty private state, stop first and check for EDT processes and listeners. Remove only known abandoned `pilot-*` generations. Do not remove the whole private root blindly.
