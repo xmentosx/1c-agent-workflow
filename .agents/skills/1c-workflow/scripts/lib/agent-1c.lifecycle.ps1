@@ -12226,6 +12226,19 @@ function Start-WorkflowDevelopmentBranchChild {
         # when a stale source object still points at the installed project.
         $runnerRoot = Resolve-Agent1cFullPath -Path $sourceOverride
     }
+    # Finally prefer the checkout that loaded this lifecycle helper. This is
+    # the candidate root even when a stale request and environment came from
+    # the installed project. Walk to the nearest Git root and accept it only
+    # when the complete package is present.
+    $helperRoot = Resolve-Agent1cFullPath -Path $script:Agent1cScriptRoot
+    while ($helperRoot -and -not (Test-Path -LiteralPath (Join-Path $helperRoot '.git') -ErrorAction SilentlyContinue)) {
+        $parent = Split-Path -Parent $helperRoot
+        if (-not $parent -or $parent -ceq $helperRoot) { $helperRoot = ''; break }
+        $helperRoot = $parent
+    }
+    if ($helperRoot -and (Test-Path -LiteralPath (Join-Path $helperRoot '.agents\skills\itl-document-change\SKILL.md') -PathType Leaf)) {
+        $runnerRoot = $helperRoot
+    }
     $candidateRunner = if ($runnerRoot) {
         Join-Path $runnerRoot '.agents\skills\1c-workflow\scripts\run-itl-command.ps1'
     } else { '' }
