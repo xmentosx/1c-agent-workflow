@@ -12213,7 +12213,21 @@ function Start-WorkflowDevelopmentBranchChild {
         [AllowEmptyCollection()][string[]]$MasterClients = @(), [Parameter(Mandatory = $true)][string]$OutputRoot,
         [Parameter(Mandatory = $true)][string]$RunInputsPath)
 
-    $runner = Join-Path $script:Agent1cScriptRoot 'run-itl-command.ps1'
+    # A registered development worktree may still contain the previous
+    # workflow helper. Execute the branch continuation through the exact clean
+    # source checkout that owns this candidate, so newly added managed package
+    # paths are copied by the candidate's owner instead of being omitted by an
+    # older branch helper.
+    $runnerRoot = [string]$Source.root
+    $candidateRunner = if ($runnerRoot) {
+        Join-Path $runnerRoot '.agents\skills\1c-workflow\scripts\run-itl-command.ps1'
+    } else { '' }
+    # Unit fixtures may provide only the lifecycle owner and intentionally omit
+    # the package runner. Keep their in-process contract while production
+    # rollouts use the exact candidate helper whenever it is present.
+    $runner = if ($candidateRunner -and (Test-Path -LiteralPath $candidateRunner -PathType Leaf)) {
+        $candidateRunner
+    } else { Join-Path $script:Agent1cScriptRoot 'run-itl-command.ps1' }
     if (-not (Test-Path -LiteralPath $runner -PathType Leaf)) { throw "WORKFLOW_BRANCH_RUNNER_MISSING: $runner" }
     $safe = ConvertTo-SafeName ([string]$Item.branch)
     $requestPath = Join-Path $OutputRoot "$safe.request.json"
