@@ -16,6 +16,7 @@ import uvicorn
 from engine import Engine, Session
 from projection import sha
 from server import application
+from canary_contract import assert_expected_result
 
 
 def example(template, args, suffix):
@@ -78,8 +79,7 @@ async def main(cli, template, parent, rounds):
                 r = reply["structuredContent"]
                 assert r["requestId"] == rid and r["digest"] == sha(package) and not r["nativeVerified"]
                 assert r["coverage"] == {"edt": True, "syntaxcheck": False}, r["status"]
-                found = any("Недостаточ" in d["message"] for d in r["findings"])
-                assert found == bool(count) and (count or r["count"] == 0)
+                assert_expected_result(r, bool(count))
                 timings.append(time.monotonic() - start)
                 print("client", number, "batch", batch, "seconds", round(timings[-1], 3), flush=True)
 
