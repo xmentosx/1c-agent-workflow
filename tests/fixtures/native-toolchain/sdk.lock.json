@@ -1,0 +1,10 @@
+{
+  "directory": "include",
+  "files": {
+    "AddInDefBase.h": "710449c3a485bdf9324b2c0e221c7f18b8a5825e509cd502f01d90908ca39374",
+    "ComponentBase.h": "c032b330030702ae769dadf8bb7c4173ac7f236aa9aebd61762f5899a6a8af30",
+    "IMemoryManager.h": "2ed48e41939287a0b2d79886995ad0f466d45185d365f5c97407cdb9a4161f19",
+    "com.h": "ef8c8fdf79964d79ea9c87f732fbbf0ec9d26baccf54011a7b42fe7affa001bc",
+    "types.h": "809fa514e57c68bdd73e13de8a8d5a92c71718778f68893884eb73f6ea33638"
+  }
+}

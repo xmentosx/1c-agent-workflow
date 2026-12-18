@@ -26,6 +26,7 @@
     "tests/pester/PesterRuntimeProof.Tests.ps1": ["powershell-core"],
     "tests/pester/SourceDeliveryPlan.Tests.ps1": ["powershell-core"],
     "tests/pester/SourceProofJson.Tests.ps1": ["powershell-core"],
+    "tests/pester/NativeToolchainProfile.Tests.ps1": ["powershell-core"],
     "tests/pester/WorkflowFeedback.Tests.ps1": ["git-local","windows"],
     "tests/pester/SourceUpgradeHandoff.Tests.ps1": ["powershell-core"],
     "tests/pester/VerificationSelection.Tests.ps1": ["powershell-core"],
@@ -2575,6 +2576,15 @@
       "primaryTest": "tests/pester/LocalQualityGate.Tests.ps1",
       "paths": ["tests/pester/TestSupport.ps1", "tests/fixtures/*", "scripts/test.ps1"],
       "tests": ["tests/pester/LocalQualityGate.Tests.ps1"]
+    },
+    {
+      "id": "native-toolchain-profile",
+      "owner": "optional Windows native toolchain capability probe",
+      "gate": "targeted",
+      "budgetSeconds": 120,
+      "primaryTest": "tests/pester/NativeToolchainProfile.Tests.ps1",
+      "paths": ["scripts/native-toolchain-profile.ps1", "tests/fixtures/native-toolchain/*", "tests/pester/NativeToolchainProfile.Tests.ps1"],
+      "tests": ["tests/pester/NativeToolchainProfile.Tests.ps1"]
     }
   ],
   "semanticTargeting": {
