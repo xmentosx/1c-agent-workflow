@@ -26,6 +26,7 @@
     "tests/pester/PesterRuntimeProof.Tests.ps1": ["powershell-core"],
     "tests/pester/SourceDeliveryPlan.Tests.ps1": ["powershell-core"],
     "tests/pester/SourceProofJson.Tests.ps1": ["powershell-core"],
+    "tests/pester/NativeToolchainProfile.Tests.ps1": ["powershell-core"],
     "tests/pester/WorkflowFeedback.Tests.ps1": ["git-local","windows"],
     "tests/pester/SourceUpgradeHandoff.Tests.ps1": ["powershell-core"],
     "tests/pester/VerificationSelection.Tests.ps1": ["powershell-core"],
