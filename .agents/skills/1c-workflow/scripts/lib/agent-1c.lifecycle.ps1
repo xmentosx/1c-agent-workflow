@@ -12254,13 +12254,25 @@ function Start-WorkflowDevelopmentBranchChild {
         $value = Get-Variable -Name $name -ValueOnly -ErrorAction SilentlyContinue
         if ($null -ne $value -and [bool]$value) { $arguments += "-$name" }
     }
-    $process = Start-Process -FilePath 'powershell' `
-        -ArgumentList (Join-NativeCommandLineArguments -Arguments $arguments) `
-        -WorkingDirectory ([string]$Item.root) `
-        -WindowStyle Hidden `
-        -RedirectStandardOutput $stdout `
-        -RedirectStandardError $stderr `
-        -PassThru
+    $previousWorkflowSource = [Environment]::GetEnvironmentVariable('ITL_WORKFLOW_SOURCE_PATH', 'Process')
+    $hadWorkflowSource = Test-Path Env:ITL_WORKFLOW_SOURCE_PATH
+    try {
+        # The branch child must resolve the package from this exact candidate.
+        # Its working directory is the installed branch, so relying on an
+        # inherited or branch-local source override can select the project
+        # itself and make new managed files appear missing.
+        $env:ITL_WORKFLOW_SOURCE_PATH = $runnerRoot
+        $process = Start-Process -FilePath 'powershell' `
+            -ArgumentList (Join-NativeCommandLineArguments -Arguments $arguments) `
+            -WorkingDirectory ([string]$Item.root) `
+            -WindowStyle Hidden `
+            -RedirectStandardOutput $stdout `
+            -RedirectStandardError $stderr `
+            -PassThru
+    } finally {
+        if ($hadWorkflowSource) { $env:ITL_WORKFLOW_SOURCE_PATH = $previousWorkflowSource }
+        else { Remove-Item Env:ITL_WORKFLOW_SOURCE_PATH -ErrorAction SilentlyContinue }
+    }
     return [pscustomobject]@{ item = $Item; process = $process; stdout = $stdout; stderr = $stderr; resultPath = $resultPath; startedAt = Get-Date; index = -1 }
 }
 
