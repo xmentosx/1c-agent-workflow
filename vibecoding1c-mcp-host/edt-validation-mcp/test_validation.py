@@ -11,6 +11,7 @@ from unittest.mock import patch
 from engine import Engine
 from projection import delta, diagnostics, matches, parse, project_xml, sha
 from review import review, syntax_findings
+from canary_contract import assert_expected_result, CANARY_PATH
 
 PATH = "CommonModules/Пример/Ext/Module.bsl"
 CODE = "Функция Пример() Экспорт\nВозврат 1;\nКонецФункции\n"
@@ -26,6 +27,21 @@ def finding(tool="edt", line=2):
 
 
 class ModelTests(unittest.TestCase):
+    def test_canary_result_contract_ignores_diagnostic_wording(self):
+        path = CANARY_PATH
+        assert_expected_result(
+            {"count": 1, "findings": [{"path": path, "message": "different EDT wording"}]},
+            True,
+        )
+        assert_expected_result({"count": 0, "findings": []}, False)
+        with self.assertRaises(AssertionError):
+            assert_expected_result({"count": 1, "findings": []}, False)
+        with self.assertRaises(AssertionError):
+            assert_expected_result(
+                {"count": 1, "findings": [{"path": "CommonModules/Other/Ext/Module.bsl"}]},
+                True,
+            )
+
     def test_exact_address(self):
         for kind, location in (("DataProcessors", "Обработка"), ("Catalogs", "Справочник")):
             path = kind + "/Пример/Forms/Форма/Ext/Form/Module.bsl"
