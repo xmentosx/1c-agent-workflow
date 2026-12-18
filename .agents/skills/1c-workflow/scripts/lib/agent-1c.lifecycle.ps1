@@ -7764,6 +7764,17 @@ function Get-WorkflowUpdateManagedPathSpecs {
         $clientPaths = @(Get-WorkflowUpdateClientSurfacePaths)
         $rulesEntries = @(Get-AiRules1cManifestFileEntries)
     }
+    $commitOptionalSkills = @()
+    if ($AtCommit) {
+        foreach ($optionalSkill in @(
+            ".agents/skills/itl-document-change",
+            ".agents/skills/itl-publish-change-to-mantis"
+        )) {
+            if (Get-GitBlobTextAtCommit -Commit $AtCommit -RepoPath ($optionalSkill + "/SKILL.md")) {
+                $commitOptionalSkills += $optionalSkill
+            }
+        }
+    }
     $paths = [System.Collections.Generic.List[string]]::new()
     foreach ($path in @(Get-WorkflowPackageCopyDirectoryPaths) + @(
         "tests/features/Libraries/ITL",
@@ -7778,7 +7789,7 @@ function Get-WorkflowUpdateManagedPathSpecs {
         "USER-RULES.md",
         "LLM-RULES.md",
         "memory.md"
-    ) + @($AiRulesPathsBefore) + @($ClientSurfacePathsBefore) + @($clientPaths) + @(Get-WorkflowUpdateTrackedInstalledClientConfigPaths)) {
+    ) + @($commitOptionalSkills) + @($AiRulesPathsBefore) + @($ClientSurfacePathsBefore) + @($clientPaths) + @(Get-WorkflowUpdateTrackedInstalledClientConfigPaths)) {
         if ([string]::IsNullOrWhiteSpace([string]$path)) { continue }
         $normalized = ConvertTo-WorkflowUpdateRepoPath -Path ([string]$path)
         if (-not $paths.Contains($normalized)) { $paths.Add($normalized) }
@@ -8055,6 +8066,14 @@ function Get-WorkflowPackageCopyDirectoryPaths {
     # Older releases lack this skill. Keep it in the write set for current packages.
     if (-not $SourceRoot -or (Test-Path -LiteralPath (Join-Path $SourceRoot $guides) -PathType Container)) {
         $paths += $guides
+    }
+    foreach ($optionalSkill in @(
+        ".agents\skills\itl-document-change",
+        ".agents\skills\itl-publish-change-to-mantis"
+    )) {
+        if ($SourceRoot -and (Test-Path -LiteralPath (Join-Path $SourceRoot $optionalSkill) -PathType Container)) {
+            $paths += $optionalSkill
+        }
     }
     return $paths
 }

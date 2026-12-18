@@ -89,6 +89,17 @@ exit 0
         $text | Should -Match 'rename or merge fields'
     }
 
+    It "includes optional documentation skills in the managed workflow update set" {
+        $sourceRoot = Join-Path $TestDrive "workflow-source"
+        New-Item -ItemType Directory -Force (Join-Path $sourceRoot ".agents\skills\itl-document-change"), (Join-Path $sourceRoot ".agents\skills\itl-publish-change-to-mantis") | Out-Null
+        $paths = & {
+            . $HelperPath -ProjectRoot $TestDrive -Action help *> $null
+            Get-WorkflowPackageCopyDirectoryPaths -SourceRoot $sourceRoot
+        }
+        @($paths) | Should -Contain ".agents\skills\itl-document-change"
+        @($paths) | Should -Contain ".agents\skills\itl-publish-change-to-mantis"
+    }
+
     It "enforces the initial project root budget and recommends W only inside the user profile" {
         $result = & {
             . $HelperPath -ProjectRoot $RepoRoot -Action help *> $null
