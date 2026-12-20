@@ -247,23 +247,26 @@ function Get-ItlEdtObservation {
 
 function Invoke-ItlEdtPreflight {
     param([object]$State,[object]$ChangeSet,[string]$InfoBasePath,[string]$InfoBaseKind)
+    $script:ItlEdtPreflightPassed = $false
     try {
         $settings=Get-ItlEdtSettings
         if (-not $settings -or $InfoBaseKind -cne 'file' -or $InfoBasePath -cne $State.devBranchInfoBasePath -or
-            -not (Test-ItlPreviewTarget $State)) { return }
+            -not (Test-ItlPreviewTarget $State)) { return $false }
         $request=New-ItlEdtRequest $ChangeSet
-        if (-not $request) { return }
+        if (-not $request) { return $false }
         Set-RunStage -Stage 'config-load.edt' -Detail 'Checking changed BSL with the configured EDT service.'
         $reply=Invoke-WithRunStatusHeartbeat -Body { Invoke-ItlEdtMcp $settings $request }
         $observation=Get-ItlEdtObservation $request $reply
     } catch {
         $script:ItlEdtObservation='Ранняя проверка BSL недоступна или входные данные изменились. Продолжена штатная проверка.'
         Write-Warning $script:ItlEdtObservation -WarningAction Continue
-        return
+        return $false
     }
     $script:ItlEdtObservation=$observation.detail
+    $script:ItlEdtPreflightPassed = $true
     Write-Host $observation.detail
     if ($observation.stop) {
         throw ("ITL_EDT_SYNTAX: исправьте новую синтаксическую ошибку и повторите /itl-check -Fast. Для штатной проверки платформой выполните /itl-check без -Fast. " + $observation.detail)
     }
+    return $true
 }

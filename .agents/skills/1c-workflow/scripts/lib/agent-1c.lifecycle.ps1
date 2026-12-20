@@ -2399,7 +2399,7 @@ function Invoke-DesignerGate6CheckLadder {
                 continue
             }
             $analysis = @{structureOnly=0}
-            if ((Test-ItlIntermediateCheck) -and ($step.args -join '|') -ceq ((@('/CheckModules') + @(Get-PlatformCheckRuntimeModes)) -join '|') -and
+            if ($script:ItlEdtPreflightPassed -and (Test-ItlIntermediateCheck) -and ($step.args -join '|') -ceq ((@('/CheckModules') + @(Get-PlatformCheckRuntimeModes)) -join '|') -and
                 (Test-ItlPreviewLoad -Analysis $analysis -State $CompilationState -EditableLoad $EditableLoad -InfoBasePath $InfoBasePath -InfoBaseKind $InfoBaseKind)) {
                 Write-Host "CheckModules: deferred for this intermediate load. BSL modules checked for structure only: $($analysis.structureOnly). Run /itl-check without -Fast to qualify the applied source."
                 return [pscustomobject]@{
@@ -4936,7 +4936,7 @@ function Load-ConfigFromFiles {
     }
 
     if ($ContentKind -eq 'configuration' -and $Mode -ne 'Full' -and (Test-ItlIntermediateCheck)) {
-        Invoke-ItlEdtPreflight -State $State -ChangeSet $changeSet -InfoBasePath $InfoBasePath -InfoBaseKind $InfoBaseKind
+        [void](Invoke-ItlEdtPreflight -State $State -ChangeSet $changeSet -InfoBasePath $InfoBasePath -InfoBaseKind $InfoBaseKind)
     }
 
     # All loads keep the checked-apply path. Only proven equivalent inputs
@@ -23974,6 +23974,7 @@ function Write-DevBranchMemoryUsageNote {
 function Invoke-DevBranchCheck {
     $script:ItlIntermediateReport = ''
     $script:ItlEdtObservation = ''
+    $script:ItlEdtPreflightPassed = $false
     $trigger = $(if ($VerificationTrigger) { $VerificationTrigger } else { "command" })
     $explicit = $(if ($ExplicitVerificationComponent) { @($ExplicitVerificationComponent) } else { @() })
     $dumpInfoSnapshot = $null
