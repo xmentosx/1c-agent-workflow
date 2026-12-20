@@ -799,6 +799,11 @@ function Invoke-SourceGate {
     if (-not (Test-Path -LiteralPath $gate -PathType Leaf)) { throw "Source gate was not found: $gate" }
     $arguments = @("-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $gate, "-Mode", $Mode)
     if ($TargetBaseRef) { $arguments += @("-BaseRef", $TargetBaseRef) }
+    $workerOverride = 0
+    $workerOverrideText = [Environment]::GetEnvironmentVariable('ITL_DELIVERY_PESTER_WORKERS', 'Process')
+    if ($workerOverrideText -and [int]::TryParse($workerOverrideText, [ref]$workerOverride) -and $workerOverride -ge 1 -and $workerOverride -le 8) {
+        $arguments += @('-PesterWorkers', [string]$workerOverride)
+    } else { $workerOverride = 0 }
     $contracts = @($CoverageContract | Where-Object { $_ })
     if ($contracts.Count -gt 0) { $arguments += @("-CoverageContract", ($contracts -join ",")) }
     if ($AiRulesSource) { $arguments += @("-AiRulesSource", ([System.IO.Path]::GetFullPath($AiRulesSource))) }
@@ -1034,8 +1039,8 @@ function Get-DeliveryFailureClass {
     if ($value -match '(?i)passed alone \(nondeterministic') { return "nondeterministic" }
     if ($value -match '(?i)QUALITY_OWNER_MISSING|quality contract|test contract|assertion contract') { return "test-contract" }
     if ($value -match '(?i)parameter|argument|ValidateSet|requires an explicit|is valid only|invocation') { return "invocation" }
-    if ($value -match '(?i)timeout|timed out|no.progress|port.+(?:busy|occupied)|environment|unavailable|access.+denied|remaining (?:mode|operation) budget|waiting for host [a-z/]+ memory') { return "environment" }
-    if ($value -match '(?i)DELIVERY_PLAN|supervisor|queue|checkpoint|operation.+lock|publication stage') { return "supervisor" }
+    if ($value -match '(?i)ITL_ENTERPRISE_AUTO_UPDATE_PROOF_MISSING|timeout|timed out|no.progress|port.+(?:busy|occupied)|environment|unavailable|access.+denied|remaining (?:mode|operation) budget|waiting for host [a-z/]+ memory') { return "environment" }
+    if ($value -match '(?i)SOURCE_E2E_WORKFLOW_PACKAGE_INCOMPLETE|SOURCE_E2E_UPDATE_FAILED|DELIVERY_PLAN|supervisor|queue|checkpoint|operation.+lock|publication stage') { return "supervisor" }
     return "product"
 }
 

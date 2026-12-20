@@ -14,6 +14,9 @@ It "classifies failures without widening the selected route" {
         (Get-DeliveryFailureClass -Message "Targeted source gate failed with exit code 1.`npester-selection-shards stopped after remaining mode budget 3593 seconds.") | Should -Be 'environment'
         (Get-DeliveryFailureClass -Message 'Pester admission waiting for host physical/commit memory; pending=12') | Should -Be 'environment'
         (Get-DeliveryFailureClass -Message 'DELIVERY_PLAN identity mismatch') | Should -Be 'supervisor'
+        (Get-DeliveryFailureClass -Message 'SOURCE_E2E_UPDATE_FAILED: legacy continuation refused') | Should -Be 'supervisor'
+        (Get-DeliveryFailureClass -Message 'SOURCE_E2E_WORKFLOW_PACKAGE_INCOMPLETE: managed path missing') | Should -Be 'supervisor'
+        (Get-DeliveryFailureClass -Message 'ITL_ENTERPRISE_AUTO_UPDATE_PROOF_MISSING: result file was not created') | Should -Be 'environment'
         (Get-DeliveryFailureClass -Message 'behavior assertion failed') | Should -Be 'product'
     }
 

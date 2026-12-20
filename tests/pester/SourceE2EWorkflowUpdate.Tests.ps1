@@ -58,6 +58,20 @@ if($env:ITL_TEST_UPDATE_CONTINUATION_FAIL -eq 'true'){exit 7}
 }
 
 Describe 'Bounded source-owner workflow update continuation' {
+    It 'rejects an incomplete real candidate package before starting the installed updater' {
+        $candidate = Join-Path $TestDrive 'неполный кандидат Кириллица'
+        $manifestPath = Join-Path $candidate '.agents/skills/1c-workflow/scripts/lib/agent-1c.package-content.ps1'
+        [void][IO.Directory]::CreateDirectory((Split-Path -Parent $manifestPath))
+        Copy-Item -LiteralPath (Join-Path $repoRoot '.agents/skills/1c-workflow/scripts/lib/agent-1c.package-content.ps1') -Destination $manifestPath
+        $script:installedCalls = 0
+        {
+            Invoke-SourceE2EWorkflowUpdate -Root (Join-Path $TestDrive 'seed') -CandidateRoot $candidate -AgentTarget codex -TimeoutSeconds 60 `
+                -InstalledOperation { $script:installedCalls++; [pscustomobject]@{ exitCode = 0 } } `
+                -SourceOperation { throw 'source owner must not start' }
+        } | Should -Throw '*SOURCE_E2E_WORKFLOW_PACKAGE_INCOMPLETE*'
+        $script:installedCalls | Should -Be 0
+    }
+
     It 'restores the identical technical catalog payload for a bound copy without changing its binding' {
         $seed=New-UpdateBoundaryFixture 'catalog dependency seed'
         $copy=Join-Path $TestDrive 'Восстановленная копия с пробелом'

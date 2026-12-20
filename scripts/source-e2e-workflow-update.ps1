@@ -93,9 +93,36 @@ function Test-SourceE2ELegacyUpdateEvidence {
     } catch { return $false }
 }
 
+function Assert-SourceE2EWorkflowPackageContract {
+    param([Parameter(Mandatory = $true)][string]$CandidateRoot)
+
+    $manifestPath = Join-Path $CandidateRoot '.agents\skills\1c-workflow\scripts\lib\agent-1c.package-content.ps1'
+    # Synthetic unit fixtures may model only the updater boundary. Real source
+    # candidates always carry the package-content manifest and are checked before
+    # any installed-project mutation starts.
+    if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf -ErrorAction SilentlyContinue)) { return }
+    . $manifestPath
+    $manifest = Get-WorkflowPackageManagedPathManifest
+    $missing = [Collections.Generic.List[string]]::new()
+    foreach ($directory in @($manifest.directories)) {
+        if ((Test-WorkflowPackageManifestOptionalPath -Path $directory -Manifest $manifest) -and
+            -not (Test-Path -LiteralPath (Join-Path $CandidateRoot $directory) -PathType Container -ErrorAction SilentlyContinue)) { continue }
+        if (-not (Test-Path -LiteralPath (Join-Path $CandidateRoot $directory) -PathType Container -ErrorAction SilentlyContinue)) { $missing.Add($directory) }
+    }
+    foreach ($file in @($manifest.files) + @($manifest.requiredFiles)) {
+        if ((Test-WorkflowPackageManifestOptionalPath -Path $file -Manifest $manifest) -and
+            -not (Test-Path -LiteralPath (Join-Path $CandidateRoot $file) -PathType Leaf -ErrorAction SilentlyContinue)) { continue }
+        if (-not (Test-Path -LiteralPath (Join-Path $CandidateRoot $file) -PathType Leaf -ErrorAction SilentlyContinue)) { $missing.Add($file) }
+    }
+    if ($missing.Count -gt 0) {
+        throw "SOURCE_E2E_WORKFLOW_PACKAGE_INCOMPLETE: candidate '$CandidateRoot' is missing managed package paths: $(@($missing | Select-Object -First 12) -join ', '). Repair the candidate package inventory before retrying the original publication."
+    }
+}
+
 function Invoke-SourceE2EWorkflowUpdate {
     param([string]$Root, [string]$CandidateRoot, [string]$AgentTarget, [int]$TimeoutSeconds,
         [scriptblock]$InstalledOperation, [scriptblock]$SourceOperation)
+    Assert-SourceE2EWorkflowPackageContract -CandidateRoot $CandidateRoot
     $started = [datetime]::UtcNow
     $watch = [Diagnostics.Stopwatch]::StartNew()
     try {

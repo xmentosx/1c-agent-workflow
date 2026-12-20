@@ -15,6 +15,7 @@
     }
     It "install contract stays consistent across installer update-workflow and docs" {
         $installerText = Get-Content -Encoding UTF8 -Raw $InstallerPath
+        $manifestText = Get-Content -Encoding UTF8 -Raw (Join-Path $RepoRoot ".agents\skills\1c-workflow\scripts\lib\agent-1c.package-content.ps1")
         $lifecycleText = Get-Content -Encoding UTF8 -Raw (Join-Path $RepoRoot ".agents\skills\1c-workflow\scripts\lib\agent-1c.lifecycle.ps1")
         $installDocText = Get-Content -Encoding UTF8 -Raw (Join-Path $RepoRoot "AGENT-INSTALL.md")
         $initSetupText = Get-Content -Encoding UTF8 -Raw (Join-Path $RepoRoot ".agents\skills\1c-workflow\references\init-setup.md")
@@ -31,15 +32,16 @@
             ".agents\skills\itl-document-change",
             ".agents\skills\itl-publish-change-to-mantis"
         )) {
-            $installerText | Should -Match ([regex]::Escape($skillPath))
-            $lifecycleText | Should -Match ([regex]::Escape($skillPath))
+            $manifestText | Should -Match ([regex]::Escape($skillPath))
+            $manifestText | Should -Match ([regex]::Escape($skillPath))
+            $lifecycleText | Should -Match 'Get-WorkflowPackageManagedPathManifest' 
             (Test-Path -LiteralPath (Join-Path $RepoRoot ($skillPath + "\SKILL.md")) -PathType Leaf) | Should -Be $true
 
             $docsSkillPath = $skillPath -replace '\\', '/'
             $installDocText | Should -Match ([regex]::Escape($docsSkillPath))
             $initSetupText | Should -Match ([regex]::Escape($docsSkillPath))
         }
-        $installerText | Should -Match ([regex]::Escape('"templates\dependency-lock.json"'))
+        $manifestText | Should -Match ([regex]::Escape('templates\dependency-lock.json'))
         $lifecycleText | Should -Match ([regex]::Escape('Join-Path $packageRoot "templates\dependency-lock.json"'))
     }
 
