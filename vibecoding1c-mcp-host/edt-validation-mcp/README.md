@@ -4,7 +4,7 @@ This is an opt-in pilot for one trusted group on a private host. Developers do n
 
 ## Before deployment
 
-Confirm the applicable 1C:EDT terms for shared use, access to the code, client authentication, retention settings and TLS routing. The source change does not install a service, expose a LAN port or enable any projects. Run under a dedicated unprivileged account. Restrict its private root and logs to that account, outside repositories, shared directories and synchronized storage. Provide a separate instance for each trust boundary. Anyone with a valid token can submit code to the same process. Projects separate results and do not provide OS isolation.
+Confirm the applicable 1C:EDT terms for shared use, access to the code, retention settings and network routing. The source change does not install a service, expose a LAN port or enable any projects. Run under a dedicated isolated service account or an explicitly approved local service identity. Restrict its private root and logs to that account, outside repositories, shared directories and synchronized storage. Corporate network and firewall boundaries control access. Projects separate results and do not provide OS isolation.
 
 Use an operator-provided Python 3.13 environment. Install `requirements.txt` there and use 1C:EDT 2026.1.0+324 with Russian diagnostics and platform support for 8.3.27. The trusted template is the repository's `tests/fixtures/gate-stand/cf` directory. Copy it alongside the server when running outside this checkout. Only its configuration root, language, role and a common module descriptor are used. No connection to a product repository is required.
 
@@ -22,7 +22,7 @@ python -B -X utf8 qualify.py --cli $cli --template $template --private-root $pri
 
 Qualification uses synthetic inputs with two credentials and four simultaneous clients on a random loopback port. It checks matching responses for conflicting signatures, bounded project reuse, recovery after the owned CLI exits and workspace cleanup. It requires the real SDK, CLI and template. Offline tests need only Python. Do not start a canary against a developer workspace.
 
-Supply `ITL_EDT_KEYS` through the service account's secret manager as a comma-separated set of distinct random bearer tokens (at least 32 URL-safe characters each). Use one per authorized caller and revoke by rotating and restarting. The server removes the variable before starting EDT. No tokens belong in project files.
+No bearer token is used in the internal corporate deployment. Access is controlled by the corporate network and firewall. Do not put credentials in project files or the registry.
 
 ```powershell
 python -B -X utf8 server.py --cli $cli --template $template --private-root $private --port 18761 --syntax-url http://127.0.0.1:22002/mcp
@@ -34,14 +34,13 @@ Only loopback is bound. For approved LAN operation use a TLS-terminating reverse
 
 ## Client selection
 
-The workflow helper reads `%LOCALAPPDATA%\ITL\edt-validation.json` only for an eligible intermediate check. Create it outside Git with access restricted to that Windows user. Use exact absolute worktree paths without a trailing separator. The token must match an operator-provisioned key. The following example is disabled.
+The workflow helper reads `%LOCALAPPDATA%\ITL\edt-validation.json` only for an eligible intermediate check. Create it outside Git with access restricted to that Windows user. Use exact absolute worktree paths without a trailing separator. The following example is disabled.
 
 ```json
 {
   "enabled": false,
   "roots": ["D:\\Git\\Проект 1С - разработка"],
   "url": "https://validation.example.invalid/mcp",
-  "token": "replace-with-private-per-user-token"
 }
 ```
 

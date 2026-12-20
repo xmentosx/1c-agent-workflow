@@ -1,8 +1,6 @@
 """Loopback-only MCP. The reverse proxy and its trust boundary are operator-owned."""
 import argparse
 import asyncio
-import hashlib
-import hmac
 import logging
 import os
 from pathlib import Path
@@ -16,9 +14,7 @@ from projection import MAX_BYTES, require, sha
 from review import review
 
 
-def application(engine, tokens, syntax_url=None):
-    require(tokens and all(len(t) >= 32 and t.isascii() and not any(c.isspace() for c in t) for t in tokens))
-    allowed = [hashlib.sha256(b"Bearer " + t.encode("ascii")).digest() for t in tokens]
+def application(engine, syntax_url=None):
     mcp = FastMCP("ITL validation", host="127.0.0.1", json_response=True,
                   stateless_http=True, log_level="ERROR")
 
@@ -37,12 +33,9 @@ def application(engine, tokens, syntax_url=None):
     async def gate(scope, receive, send):
         if scope["type"] == "http":
             headers = dict(scope["headers"])
-            token = hashlib.sha256(headers.get(b"authorization", b"")).digest()
             length = headers.get(b"content-length", b"")
             status = None
-            if not any(hmac.compare_digest(token, known) for known in allowed):
-                status = 403
-            elif scope["method"] != "POST":
+            if scope["method"] != "POST":
                 status = 405
             elif not length.isdigit() or len(length) > 9 or int(length) > 2 * MAX_BYTES:
                 status = 413
@@ -50,7 +43,7 @@ def application(engine, tokens, syntax_url=None):
                 await send(dict(type="http.response.start", status=status, headers=[]))
                 await send(dict(type="http.response.body", body=b""))
                 return
-            scope["itl_principal"] = token.hex()
+            scope["itl_principal"] = "corporate-network"
         await app(scope, receive, send)
 
     return gate
@@ -66,7 +59,6 @@ def main():
     parser.add_argument("--projects", type=int, default=12)
     parser.add_argument("--lifetime", type=int, default=300)
     args = parser.parse_args()
-    tokens = os.environ.pop("ITL_EDT_KEYS", "").split(",")
     require(args.cli.is_file() and args.private_root.is_dir() and
             (args.template / "Configuration.xml").is_file())
     # No key or module data in CLI arguments, child environment or access logs.
@@ -74,7 +66,7 @@ def main():
     engine = Engine(lambda: Session(args.cli.resolve(), args.template.resolve(), args.private_root.resolve()),
                     projects=args.projects, lifetime=args.lifetime)
     try:
-        app = application(engine, tokens, args.syntax_url)
+        app = application(engine, args.syntax_url)
         uvicorn.run(app, host="127.0.0.1", port=args.port, access_log=False,
                     log_level="error", proxy_headers=False, limit_concurrency=20)
     finally:

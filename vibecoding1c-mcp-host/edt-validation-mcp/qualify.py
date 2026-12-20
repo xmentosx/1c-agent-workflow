@@ -2,7 +2,6 @@
 import argparse
 import asyncio
 import json
-import secrets
 import socket
 import statistics
 import tempfile
@@ -34,7 +33,6 @@ def example(template, args, suffix):
 
 
 async def main(cli, template, parent, rounds):
-    keys = [secrets.token_urlsafe(34) for _ in range(2)]
     sessions = []
 
     def factory():
@@ -46,14 +44,13 @@ async def main(cli, template, parent, rounds):
     sock = socket.socket()
     sock.bind(("127.0.0.1", 0))
     url = f"http://127.0.0.1:{sock.getsockname()[1]}/mcp"
-    config = uvicorn.Config(application(engine, keys), log_level="error", access_log=False)
+    config = uvicorn.Config(application(engine), log_level="error", access_log=False)
     server = uvicorn.Server(config)
     service = asyncio.create_task(server.serve(sockets=[sock]))
     timings = []
 
     async def client(number, batches):
-        headers = {"Authorization": "Bearer " + keys[number % 2],
-                   "Accept": "application/json, text/event-stream"}
+        headers = {"Accept": "application/json, text/event-stream"}
         async with httpx.AsyncClient(trust_env=False, headers=headers, timeout=108) as http:
             async def rpc(method, params, i):
                 data = dict(jsonrpc="2.0", method=method, params=params)
@@ -90,7 +87,7 @@ async def main(cli, template, parent, rounds):
                 raise RuntimeError("Server startup failed")
             await asyncio.sleep(.05)
         async with httpx.AsyncClient(trust_env=False) as http:
-            assert (await http.post(url, json={})).status_code == 403
+            assert (await http.post(url, json={})).status_code == 400
         await asyncio.gather(*(client(i, range(rounds)) for i in range(4)))
         # Simulate an owned CLI exit between requests. A previously cached check
         # must establish a new session before it can return any observation.
