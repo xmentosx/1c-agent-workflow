@@ -174,6 +174,10 @@ Describe 'Checked load continuation with development and production cadence' {
         $script:Fast=$true
         function Get-PlatformPath { (Get-Process -Id $PID).Path }
         function Test-ItlPreviewTarget { $true }
+        function Get-ItlEdtSettings { [pscustomobject]@{enabled=$true} }
+        function New-ItlEdtRequest { [pscustomobject]@{payload='{}';digest='test-digest';id='test-request'} }
+        function Invoke-ItlEdtMcp { [pscustomobject]@{status='observed';coverage=[pscustomobject]@{edt=$true;syntaxcheck=$false};incompleteContext=$false;count=0;findings=@()} }
+        function Get-ItlEdtObservation { [pscustomobject]@{stop=$false;detail='EDT test observation'} }
         $old=Read-DevBranchStateFile $f.statePath
         $oldSource="Функция Значение() Экспорт`r`n    Возврат 1;`r`nКонецФункции"
         Write-ContinuationSource $f.root $f.module $oldSource
