@@ -164,6 +164,27 @@ try {
         "Status" {
             $history = Get-DeliveryRunHistory -Limit $(if ($StatusDetail -eq "Summary") { 3 } else { 20 }) -IncludeDetails:($StatusDetail -eq "Full")
             $attempt = Read-DevelopPublicationAttempt
+            $attemptStatus = $null
+            if ($attempt) {
+                $attemptFailures = @($attempt.failures)
+                $attemptTrace = if ($attempt.PSObject.Properties['publicationTrace']) { $attempt.publicationTrace } else { $null }
+                $traceStartedAt = if ($attemptTrace -and $attemptTrace.PSObject.Properties['startedAt']) { [string]$attemptTrace.startedAt } else { '' }
+                $traceElapsedSeconds = $null
+                if ($traceStartedAt) {
+                    try { $traceElapsedSeconds = [int64]([DateTime]::UtcNow - (ConvertTo-DeliveryUtcDateTime -Value $traceStartedAt)).TotalSeconds } catch { $traceElapsedSeconds = $null }
+                }
+                $retryCount = 1 + [int](($attemptFailures | ForEach-Object { if ($_.PSObject.Properties['count']) { [int]$_.count } else { 1 } } | Measure-Object -Sum).Sum)
+                $lastFailure = $attemptFailures | Sort-Object { [string]$_.lastFailedAt } -Descending | Select-Object -First 1
+                $attemptStatus = [pscustomobject]@{
+                    phase=$attempt.phase; planId=$(if ($attempt.PSObject.Properties.Name -contains 'planId') { [string]$attempt.planId } else { '' })
+                    candidate=$attempt.candidate; tree=$attempt.tree; startedAt=$attempt.startedAt; requireRelease=[bool]$attempt.requireRelease
+                    releaseCapabilities=$(if ($attempt.PSObject.Properties.Name -contains 'releaseCapabilities') { @($attempt.releaseCapabilities) } else { @() })
+                    fullReleaseRequested=$(if ($attempt.PSObject.Properties.Name -contains 'fullReleaseRequested') { [bool]$attempt.fullReleaseRequested } else { $false })
+                    traceStartedAt=$traceStartedAt; traceElapsedSeconds=$traceElapsedSeconds; retryCount=$retryCount
+                    lastFailure=$(if ($lastFailure) { [pscustomobject]@{ stage=[string]$lastFailure.stage; failureClass=[string]$lastFailure.failureClass; count=[int]$lastFailure.count; lastFailedAt=[string]$lastFailure.lastFailedAt } } else { $null })
+                    failures=$attemptFailures
+                }
+            }
             $statusReaderDirty = [bool](Invoke-DeliveryGit -Arguments @("status", "--porcelain", "--untracked-files=all")).stdout
             [pscustomobject]@{
                 status = "ok"
@@ -178,7 +199,7 @@ try {
                 sourceCandidate = (Get-SourceCandidateStatus)
                 activeOperation = (Get-DeliveryOperationStatus)
                 gateSlots = (Get-SourceGateSlotStatus)
-                publicationAttempt = $(if ($attempt) { [pscustomobject]@{ phase=$attempt.phase; planId=$(if ($attempt.PSObject.Properties.Name -contains 'planId') { [string]$attempt.planId } else { '' }); candidate=$attempt.candidate; tree=$attempt.tree; startedAt=$attempt.startedAt; requireRelease=[bool]$attempt.requireRelease; releaseCapabilities=$(if ($attempt.PSObject.Properties.Name -contains 'releaseCapabilities') { @($attempt.releaseCapabilities) } else { @() }); fullReleaseRequested=$(if ($attempt.PSObject.Properties.Name -contains 'fullReleaseRequested') { [bool]$attempt.fullReleaseRequested } else { $false }); failures=$(if ($attempt.PSObject.Properties.Name -contains 'failures') { $attempt.failures } else { @() }) } } else { $null })
+                publicationAttempt = $attemptStatus
                 cleanupDebt = (Get-DeliveryResourceLedgerSummary)
                 disposition = (Get-DeliveryDispositionReport)
                 recoveryArchives = $(if ($StatusDetail -eq 'Full') { Get-DeliveryRecoveryInventory -IncludeEntries } else { $null })

@@ -100,6 +100,26 @@ exit 0
         @($paths) | Should -Contain ".agents\skills\itl-publish-change-to-mantis"
     }
 
+    It "uses one managed path manifest for bootstrap and workflow update" {
+        $result = & {
+            . (Join-Path $RepoRoot '.agents/skills/1c-workflow/scripts/lib/agent-1c.package-content.ps1')
+            . $HelperPath -ProjectRoot $TestDrive -Action help *> $null
+            $manifest = Get-WorkflowPackageManagedPathManifest
+            [pscustomobject]@{
+                manifestDirectories = @($manifest.directories)
+                updateDirectories = @(Get-WorkflowPackageCopyDirectoryPaths)
+                manifestFiles = @($manifest.files)
+                updateFiles = @(Get-WorkflowPackageCopyFilePaths)
+                installerUsesManifest = ((Get-Content -LiteralPath $InstallerPath -Raw -Encoding UTF8) -match 'Get-WorkflowPackageManagedPathManifest')
+            }
+        }
+        $result.updateDirectories | Should -Be $result.manifestDirectories
+        $result.updateFiles | Should -Be $result.manifestFiles
+        $result.installerUsesManifest | Should -BeTrue
+        $result.manifestDirectories | Should -Contain '.agents\skills\itl-document-change'
+        $result.manifestDirectories | Should -Contain '.agents\skills\itl-publish-change-to-mantis'
+    }
+
     It "enforces the initial project root budget and recommends W only inside the user profile" {
         $result = & {
             . $HelperPath -ProjectRoot $RepoRoot -Action help *> $null

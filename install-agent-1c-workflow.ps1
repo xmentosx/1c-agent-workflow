@@ -277,34 +277,24 @@ function Resolve-BootstrapWorkflowPackageProvenance {
 function Assert-SourcePackage {
     param([string]$Root)
 
-    foreach ($relativePath in @(
-        "install-agent-1c-workflow.ps1",
-        "AGENT-INSTALL.md",
-        ".agents\skills\1c-workflow\scripts\run-agent-1c-window.ps1",
-        ".agents\skills\1c-workflow\scripts\execution-guard-cutover.ps1",
-        ".agents\skills\1c-workflow\chatgpt\mcp_bridge.py",
-        ".agents\skills\1c-workflow-fast\SKILL.md",
-        ".agents\skills\product-docs\SKILL.md",
-        ".agents\skills\itl-user-guides\SKILL.md",
-        ".agents\skills\itl-user-guides\scripts\find-user-guide.ps1",
-        ".agents\skills\itl-roctup-1c-data\SKILL.md",
-        ".agents\skills\itl-vanessa-ui-mcp\SKILL.md",
-        ".agents\skills\itl-remote-runner\SKILL.md",
-        ".agents\skills\itl-remote-agent\SKILL.md",
-        ".agents\skills\itl-performance\SKILL.md",
-        ".agents\skills\itl-document-change\SKILL.md",
-        ".agents\skills\itl-document-change\references\document-contract.md",
-        ".agents\skills\itl-document-change\agents\openai.yaml",
-        ".agents\skills\itl-publish-change-to-mantis\SKILL.md",
-        ".agents\skills\itl-publish-change-to-mantis\references\mantis-publication.md",
-        ".agents\skills\itl-publish-change-to-mantis\agents\openai.yaml",
-        "templates\project.json",
-        "templates\dependency-lock.json",
-        "templates\USER-RULES.append.md"
-    )) {
-        $path = Join-Path $Root $relativePath
-        if (-not (Test-Path -LiteralPath $path -ErrorAction SilentlyContinue)) {
-            throw "ITL workflow package source is missing required file '$relativePath': $Root"
+    $manifestPath = Join-Path $Root '.agents\skills\1c-workflow\scripts\lib\agent-1c.package-content.ps1'
+    if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
+        throw "ITL workflow package source is missing its managed-path manifest: $manifestPath"
+    }
+    . $manifestPath
+    $manifest = Get-WorkflowPackageManagedPathManifest
+    foreach ($relativeDirectory in @($manifest.directories)) {
+        if ((Test-WorkflowPackageManifestOptionalPath -Path $relativeDirectory -Manifest $manifest) -and
+            -not (Test-Path -LiteralPath (Join-Path $Root $relativeDirectory) -PathType Container -ErrorAction SilentlyContinue)) { continue }
+        if (-not (Test-Path -LiteralPath (Join-Path $Root $relativeDirectory) -PathType Container -ErrorAction SilentlyContinue)) {
+            throw "ITL workflow package source is missing managed directory '$relativeDirectory': $Root"
+        }
+    }
+    foreach ($relativePath in @($manifest.files) + @($manifest.requiredFiles)) {
+        if ((Test-WorkflowPackageManifestOptionalPath -Path $relativePath -Manifest $manifest) -and
+            -not (Test-Path -LiteralPath (Join-Path $Root $relativePath) -PathType Leaf -ErrorAction SilentlyContinue)) { continue }
+        if (-not (Test-Path -LiteralPath (Join-Path $Root $relativePath) -PathType Leaf -ErrorAction SilentlyContinue)) {
+            throw "ITL workflow package source is missing required managed file '$relativePath': $Root"
         }
     }
 }
@@ -531,25 +521,13 @@ Write-Host "Installing ITL workflow package."
 Write-Host "Source: $sourceRootFull"
 Write-Host "Project: $projectRootFull"
 
-$managedDirectoryPaths = @(
-    ".agents\skills\1c-workflow",
-    ".agents\skills\1c-workflow-fast",
-    ".agents\skills\product-docs",
-    ".agents\skills\itl-user-guides",
-    ".agents\skills\itl-roctup-1c-data",
-    ".agents\skills\itl-vanessa-ui-mcp",
-    ".agents\skills\itl-remote-runner",
-    ".agents\skills\itl-remote-agent",
-    ".agents\skills\itl-performance",
-    ".agents\skills\itl-document-change",
-    ".agents\skills\itl-publish-change-to-mantis",
-    "docs\itl-workflow",
-    "templates"
-)
-$managedFilePaths = @(
-    "install-agent-1c-workflow.ps1",
-    "AGENT-INSTALL.md"
-)
+$workflowManifest = Get-WorkflowPackageManagedPathManifest
+$managedDirectoryPaths = @($workflowManifest.directories | Where-Object {
+    $path = [string]$_
+    -not (Test-WorkflowPackageManifestOptionalPath -Path $path -Manifest $workflowManifest) -or
+    (Test-Path -LiteralPath (Join-Path $sourceRootFull $path) -PathType Container -ErrorAction SilentlyContinue)
+})
+$managedFilePaths = @($workflowManifest.files)
 $rollbackSnapshot = $null
 $preserveRollbackSnapshot = $false
 if (-not $NoInit -and $InitMode -eq "wizard") {

@@ -8054,41 +8054,22 @@ function Commit-WorkflowUpdate {
 function Get-WorkflowPackageCopyDirectoryPaths {
     param([string]$SourceRoot = '')
 
-    $paths = @(
-        ".agents\skills\1c-workflow",
-        ".agents\skills\1c-workflow-fast",
-        ".agents\skills\product-docs",
-        ".agents\skills\itl-roctup-1c-data",
-        ".agents\skills\itl-vanessa-ui-mcp",
-        ".agents\skills\itl-remote-runner",
-        ".agents\skills\itl-remote-agent",
-        ".agents\skills\itl-performance",
-        ".agents\skills\itl-document-change",
-        ".agents\skills\itl-publish-change-to-mantis",
-        "docs\itl-workflow",
-        "templates"
-    )
-    $guides = ".agents\skills\itl-user-guides"
-    # Older releases lack this skill. Keep it in the write set for current packages.
-    if (-not $SourceRoot -or (Test-Path -LiteralPath (Join-Path $SourceRoot $guides) -PathType Container)) {
-        $paths += $guides
+    if (-not (Get-Command Get-WorkflowPackageManagedPathManifest -CommandType Function -ErrorAction SilentlyContinue)) {
+        . (Join-Path $PSScriptRoot 'agent-1c.package-content.ps1')
     }
-    foreach ($optionalSkill in @(
-        ".agents\skills\itl-document-change",
-        ".agents\skills\itl-publish-change-to-mantis"
-    )) {
-        if ($SourceRoot -and (Test-Path -LiteralPath (Join-Path $SourceRoot $optionalSkill) -PathType Container)) {
-            $paths += $optionalSkill
-        }
-    }
-    return $paths
+    $manifest = Get-WorkflowPackageManagedPathManifest
+    return @($manifest.directories | Where-Object {
+        $path = [string]$_
+        -not $SourceRoot -or -not (Test-WorkflowPackageManifestOptionalPath -Path $path -Manifest $manifest) -or
+        (Test-Path -LiteralPath (Join-Path $SourceRoot $path) -PathType Container -ErrorAction SilentlyContinue)
+    })
 }
 
 function Get-WorkflowPackageCopyFilePaths {
-    return @(
-        "install-agent-1c-workflow.ps1",
-        "AGENT-INSTALL.md"
-    )
+    if (-not (Get-Command Get-WorkflowPackageManagedPathManifest -CommandType Function -ErrorAction SilentlyContinue)) {
+        . (Join-Path $PSScriptRoot 'agent-1c.package-content.ps1')
+    }
+    return @(Get-WorkflowPackageManagedPathManifest).files
 }
 
 function New-WorkflowUpdateCopyStagingRoot {
