@@ -10,7 +10,7 @@ function Get-ItlEdtSettings {
     $url = [Uri]$config.url
     if (-not $url.IsAbsoluteUri -or $url.UserInfo -or $url.Query -or $url.Fragment -or
         ($url.Scheme -ne 'https' -and ($url.Scheme -ne 'http' -or $url.Host -ne '127.0.0.1')) -or
-        $config.token -cnotmatch '^[A-Za-z0-9._~-]{32,256}$') { throw 'EDT settings invalid' }
+        $config.PSObject.Properties.Name -contains 'token') { throw 'EDT token is not supported in no-auth mode' }
     if ([Diagnostics.FileVersionInfo]::GetVersionInfo((Get-PlatformPath)).FileVersion -notmatch '^8\.3\.27\.') {
         throw 'EDT target version unavailable'
     }
@@ -175,7 +175,6 @@ function Invoke-ItlEdtMcp {
     $client.MaxResponseContentBufferSize=1MB
     $cancel=[Threading.CancellationTokenSource]::new(90000)
     try {
-        $client.DefaultRequestHeaders.Authorization=[Net.Http.Headers.AuthenticationHeaderValue]::new('Bearer',$Settings.token)
         $client.DefaultRequestHeaders.Accept.ParseAdd('application/json, text/event-stream')
         $commands=@(
             @{id=1;method='initialize';params=@{protocolVersion='2025-06-18';capabilities=@{};clientInfo=@{name='itl';version='1'}}}
