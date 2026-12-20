@@ -47,7 +47,8 @@ param(
     [switch]$RetryBlockedStage,
     [switch]$RequireRelease,
     [string[]]$DeferEntry = @(),
-    [string]$DeferReason = ""
+    [string]$DeferReason = "",
+    [ValidateRange(0,8)][int]$PesterWorkers = 0
 )
 
 Set-StrictMode -Version Latest

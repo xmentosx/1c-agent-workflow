@@ -3797,6 +3797,39 @@ function Test-AutoUpdateSecurityDenial {
     return $false
 }
 
+function Write-DevBranchEnterpriseAutoUpdateFailureReceipt {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][string]$RunId,
+        [Parameter(Mandatory = $true)][string]$ResultPath,
+        [string]$LogPath = '',
+        [string]$NativeError = '',
+        [string]$RecoveryAction = 'update-dev-branch-base'
+    )
+
+    $diagnostic = [string]$NativeError
+    foreach ($secret in @([string](Get-EnvValue -Name 'IB_PASSWORD' -Default ''), [string](Get-EnvValue -Name 'IB_USER' -Default ''))) {
+        if ($secret) { $diagnostic = $diagnostic.Replace($secret, '[redacted]') }
+    }
+    $receipt = [ordered]@{
+        schemaVersion = 1
+        kind = 'itl-enterprise-auto-update-failure'
+        status = 'unknown'
+        runId = $RunId
+        resultPath = $ResultPath
+        logPath = $LogPath
+        nativeError = $diagnostic
+        automaticRetryPerformed = $false
+        recoveryAction = 'inspect-auto-update-result'
+        continuation = $RecoveryAction
+        recordedAt = [DateTime]::UtcNow.ToString('o')
+    }
+    try {
+        Write-Utf8TextAtomic -Path $Path -Value (($receipt | ConvertTo-Json -Depth 8) + [Environment]::NewLine)
+    } catch { }
+    return $Path
+}
+
 function Invoke-DevBranchEnterpriseAutoUpdate {
     param(
         [object]$State,
@@ -3877,8 +3910,16 @@ function Invoke-DevBranchEnterpriseAutoUpdate {
             throw "application title outcome does not match the requested title"
         }
     } catch {
+        $failureReceiptPath = Join-Path $proofRoot "$runId.failure.json"
+        [void](Write-DevBranchEnterpriseAutoUpdateFailureReceipt `
+            -Path $failureReceiptPath `
+            -RunId $runId `
+            -ResultPath $resultPath `
+            -LogPath ([string]$script:LastLogPath) `
+            -NativeError $(if ($nativeError) { $nativeError } else { $_.Exception.Message }) `
+            -RecoveryAction $RecoveryAction)
         $nativeDetail = if ($nativeError) { " nativeError='$nativeError'" } else { "" }
-        throw "ITL_ENTERPRISE_AUTO_UPDATE_PROOF_MISSING: $($_.Exception.Message); result='$resultPath' log='$script:LastLogPath'.$nativeDetail requiredAction=inspect-auto-update-result."
+        throw "ITL_ENTERPRISE_AUTO_UPDATE_PROOF_MISSING: $($_.Exception.Message); result='$resultPath' log='$script:LastLogPath' failureReceipt='$failureReceiptPath'.$nativeDetail requiredAction=inspect-auto-update-result continuation='$RecoveryAction'."
     }
     if ($proof.status -ne "passed") {
         $detail = [string](Get-StateValue -State $proof -Name "errorMessage" -Default "")
