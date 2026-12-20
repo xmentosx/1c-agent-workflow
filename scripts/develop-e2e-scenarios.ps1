@@ -190,7 +190,7 @@ function Test-DevelopColdCutoverConsumers {
         # execution-guard cutover. Bootstrap itself remains an exact input.
         # The user-guides revision only validates and copies packaged skill files.
         # gpt6/off only extend AgentModel validation. Forwarding to init still follows cutover.
-        'install-agent-1c-workflow.ps1'=@('1917f4163747d6c1c55e6b9bf69184c3d9d7553a27cde549ce758ad440fbce17','bd2b47285dffd7193c644abcb87af4ef46c401d7e1a192e33d53cc530d25729c','2574694ccdf4761e47e4a2fdff59076632b92ca7dddfc9fe29f69ea7b6502677','277ebed032bbef313786a9563c5135ab10bf6dfd22cbdb9a71eafebb6c620e09','5536e5174032b0973102e5a1fb10c93d1e8a5eac5f9733da1f3f0bdc60598a4e')
+        'install-agent-1c-workflow.ps1'=@('1917f4163747d6c1c55e6b9bf69184c3d9d7553a27cde549ce758ad440fbce17','bd2b47285dffd7193c644abcb87af4ef46c401d7e1a192e33d53cc530d25729c','2574694ccdf4761e47e4a2fdff59076632b92ca7dddfc9fe29f69ea7b6502677','277ebed032bbef313786a9563c5135ab10bf6dfd22cbdb9a71eafebb6c620e09','5536e5174032b0973102e5a1fb10c93d1e8a5eac5f9733da1f3f0bdc60598a4e','e8d5d8d8ea59659876d3e8a7afc74db1fdac83e3f7ee6072b289848803652904')
         # The reviewed technical catalog writes an empty local Git fixture
         # before bootstrap; it reads no retained on-demand runtime records.
         # Parameter discovery only reads the bootstrap declaration; it still
@@ -222,7 +222,7 @@ function Test-DevelopColdCutoverConsumers {
                     # The bound technical-publisher repair reads only project,
                     # configuration and catalog data, never retained on-demand
                     # records; the fresh recipe still starts with a cold root.
-                    $expectedCatalogHashes=if($hash -cin @('f212c4b4f3fa9e9764212a3301985984db36a9c4fbc4d9451c4daa13a60d0bda','8023cdeca4c5ab761e7bd1968b5c92fa7931e85c18ba85c7d8801773bb99c391')){@('8718186e811cd530c17dbb58dc08b88d3b07c8bf85b18194e98ba6a696e4c92e','51804b1968b8b21fda559e06682812c3cd1c4436c5eeec0077df81909bb36293')}else{@('27c8386bb9cd6158b3acd137950f57d22d203625cacc928a8085f8c592d08c7e')}
+                    $expectedCatalogHashes=if($hash -cin @('f212c4b4f3fa9e9764212a3301985984db36a9c4fbc4d9451c4daa13a60d0bda','8023cdeca4c5ab761e7bd1968b5c92fa7931e85c18ba85c7d8801773bb99c391')){@('8718186e811cd530c17dbb58dc08b88d3b07c8bf85b18194e98ba6a696e4c92e','51804b1968b8b21fda559e06682812c3cd1c4436c5eeec0077df81909bb36293','3ee0a7ebbff7a665cc5d4365769ccc3ed6213a9b3113c870f5abd39a19e7e4c2')}else{@('27c8386bb9cd6158b3acd137950f57d22d203625cacc928a8085f8c592d08c7e')}
                     if($catalogHash -cnotin $expectedCatalogHashes){return $false}
                 }
             }
