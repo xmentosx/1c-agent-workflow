@@ -800,10 +800,14 @@ function Invoke-SourceGate {
     $arguments = @("-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", $gate, "-Mode", $Mode)
     if ($TargetBaseRef) { $arguments += @("-BaseRef", $TargetBaseRef) }
     $workerOverride = 0
-    $workerOverrideText = [Environment]::GetEnvironmentVariable('ITL_DELIVERY_PESTER_WORKERS', 'Process')
-    if ($workerOverrideText -and [int]::TryParse($workerOverrideText, [ref]$workerOverride) -and $workerOverride -ge 1 -and $workerOverride -le 8) {
-        $arguments += @('-PesterWorkers', [string]$workerOverride)
-    } else { $workerOverride = 0 }
+    $workerParameter = Get-Variable -Name PesterWorkers -Scope Script -ValueOnly -ErrorAction SilentlyContinue
+    if ($workerParameter -and [int]$workerParameter -ge 1 -and [int]$workerParameter -le 8) {
+        $workerOverride = [int]$workerParameter
+    } else {
+        $workerOverrideText = [Environment]::GetEnvironmentVariable('ITL_DELIVERY_PESTER_WORKERS', 'Process')
+        if ($workerOverrideText -and [int]::TryParse($workerOverrideText, [ref]$workerOverride) -and $workerOverride -ge 1 -and $workerOverride -le 8) { } else { $workerOverride = 0 }
+    }
+    if ($workerOverride -gt 0) { $arguments += @('-PesterWorkers', [string]$workerOverride) }
     $contracts = @($CoverageContract | Where-Object { $_ })
     if ($contracts.Count -gt 0) { $arguments += @("-CoverageContract", ($contracts -join ",")) }
     if ($AiRulesSource) { $arguments += @("-AiRulesSource", ([System.IO.Path]::GetFullPath($AiRulesSource))) }
