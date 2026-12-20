@@ -5,7 +5,7 @@
 - Host: testserv02.itland.local, Jenkins node testserv02_s1.
 - Install root: C:\ITL-EDT-Pilot.
 - EDT 2026.1.0+324, Python 3.13, Java 17.
-- Service package commit: 01e2f819. service.zip SHA-256: EED94BAA938ACF53DF62C8C0EE2964A0C053A7547A0E1C6815C766C2A1EFC6C0.
+- Service package source commit: b2e5761f. Authentication is disabled by design. The current service package is deployed from the no-auth source tree.
 - Service process runs as NT AUTHORITY\\SYSTEM and listens only on 127.0.0.1:18761.
 - Jenkins build 51 passed 9 offline tests, 9 synthetic requests, four concurrent clients, two CLI sessions and restart recovery.
 
@@ -17,7 +17,8 @@
 
 ## vatest route
 
-- Server portproxy: 10.0.10.18:18762 -> 127.0.0.1:18761.
+- The backend listens only on 127.0.0.1:18761.
+- `ITL-EDT-Pilot-Proxy` runs as SYSTEM and listens on 0.0.0.0:18762. It forwards HTTP to the loopback backend and rewrites the Host header, avoiding MCP's 421 Host validation response for the corporate DNS name.
 - Firewall inbound rule allows TCP 18762 from any address on the corporate
   network profile. The server is an internal corporate host by deployment
   decision. The backend 18761 remains loopback-only.
@@ -26,7 +27,7 @@
 - Client roots may be added per developer worktree. Client mode is advisory
   `/itl-check -Fast` only. Full `/itl-check`, native `/CheckModules`, separate
   `/CheckConfig` and tests remain mandatory.
-- Bearer token is stored only in the client file and `C:\ITL-EDT-Pilot\auth\key`. Never put it in Git, registry or chat.
+- No bearer token is used. There is no token field in the client file and no authentication key is required.
 
 ## Registry
 
@@ -41,18 +42,16 @@ Published in the common registry as a separate server entry, not Code/Graph:
 - Registry contains no token, password or local path.
 
 The registry URL is an internal HTTP route. Access is limited by the corporate
-network boundary and the MCP bearer token. Publishing it does not make the
-endpoint public or TLS-protected.
+network boundary. Publishing it does not make the endpoint public or TLS-protected.
 
-Each user needs a local relay or direct route to `testserv02:18762`, a local
-`edt-validation.json` with the user's worktree root, and a token issued by the
-operator. Tokens are never put in the registry.
+Each user needs a local relay or direct route to `testserv02:18762` and a local
+`edt-validation.json` with the user's worktree root.
 
 ## Recovery
 
 1. Check ITL-EDT-Pilot and ITL-EDT-Pilot-Watchdog task state and triggers.
 2. Check listener 127.0.0.1:18761 and owner SYSTEM.
-3. Check the workstation relay and client token SHA match the server key.
+3. Check the workstation relay and client configuration.
 4. Run MCP initialize through the local relay.
 5. Run `/itl-check -Fast` on isolated vatest.
 6. Run the unfiltered final `/itl-check` before acceptance.
