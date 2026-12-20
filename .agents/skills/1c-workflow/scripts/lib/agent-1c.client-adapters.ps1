@@ -1,4 +1,4 @@
-﻿function Get-ItlClientAdapterRegistry {
+function Get-ItlClientAdapterRegistry {
     $registry = [ordered]@{
         codex = [ordered]@{
             id = "codex"
@@ -82,11 +82,10 @@
             mcpRemoteFormat = "http"
             trackedMcpConfig = $true
             mcpEnablementObservation = "private-client-state"
-<<<<<<< HEAD
-            mcpEnablementUserInstruction = "Откройте в текущем проекте Cursor меню + → MCP Servers и включите штатные серверы ITL. ITL пытается прочитать отключённые серверы из private workspace state Cursor. Если состояние недоступно, Cursor не предоставляет workflow доступ к состоянию этих переключателей, проверьте их вручную. Дополнительные itl-ref-* включайте по необходимости. После включения откройте новый Agent-чат."
+
 =======
-            mcpEnablementUserInstruction = "Откройте в текущем проекте Cursor меню + → MCP Servers и включите штатные серверы ITL. ITL пытается прочитать отключённые серверы из private workspace state Cursor. Если это состояние недоступно, проверьте переключатели вручную. Дополнительные itl-ref-* включайте по необходимости. После включения откройте новый Agent-чат."
->>>>>>> 164ba346 (Preserve MCP disablement across Cursor and reference changes)
+            mcpEnablementUserInstruction = "Откройте в текущем проекте Cursor меню + → MCP Servers и включите штатные серверы ITL. ITL пытается прочитать отключённые серверы из private workspace state Cursor. Если состояние недоступно, Cursor не предоставляет workflow доступ к состоянию этих переключателей, проверьте их вручную. Дополнительные itl-ref-* включайте по необходимости. После включения откройте новый Agent-чат."
+>>>>>>> 2f0d02e9 (Observe Cursor private MCP switches)
             reload = "Reload the Cursor window."
             reloadUserReport = "Перезагрузите окно Cursor."
         }
@@ -831,13 +830,10 @@ function Get-ItlClientMcpEnablementObservation {
             foreach ($raw in @($private)) {
                 $privateDisabledServerIds += [string]$raw
                 foreach ($configured in $configuredServerIds) {
-<<<<<<< HEAD
-                    if ([string]$raw -ceq [string]$configured -or [string]$raw.EndsWith('-'+[string]$configured,[StringComparison]::Ordinal)) { $privateDisabledServerIds += [string]$configured }
+
 =======
-                    if ([string]$raw -ceq [string]$configured -or [string]$raw.EndsWith('-'+[string]$configured,[StringComparison]::Ordinal)) {
-                        $privateDisabledServerIds += [string]$configured
-                    }
->>>>>>> 164ba346 (Preserve MCP disablement across Cursor and reference changes)
+                    if ([string]$raw -ceq [string]$configured -or [string]$raw.EndsWith('-'+[string]$configured,[StringComparison]::Ordinal)) { $privateDisabledServerIds += [string]$configured }
+>>>>>>> 2f0d02e9 (Observe Cursor private MCP switches)
                 }
             }
         }
@@ -882,13 +878,9 @@ function Get-ItlClientMcpEnablementObservation {
 
 function Get-ItlCursorPrivateDisabledMcpServers {
     param([string]$ProjectRoot)
-<<<<<<< HEAD
-=======
 
-    # Cursor keeps project MCP switches outside .cursor/mcp.json. Read only
-    # the one workspace key that contains disabled server identities. The
-    # optional probe must fail closed and never make the client sync fail.
->>>>>>> 164ba346 (Preserve MCP disablement across Cursor and reference changes)
+=======
+>>>>>>> 2f0d02e9 (Observe Cursor private MCP switches)
     $storage=Join-Path $env:APPDATA 'Cursor/User/workspaceStorage'
     if (!(Test-Path -LiteralPath $storage -PathType Container) -or !(Test-Path -LiteralPath $ProjectRoot -PathType Container)) { return $null }
     try { $fullRoot=[IO.Path]::GetFullPath($ProjectRoot) } catch { return $null }
@@ -900,12 +892,10 @@ function Get-ItlCursorPrivateDisabledMcpServers {
             $record=Read-Utf8Text -Path $workspace | ConvertFrom-Json -ErrorAction Stop
             $folder=[string]$record.folder
             if (!$folder) { continue }
-<<<<<<< HEAD
-            $candidate=([Uri]([Uri]::UnescapeDataString($folder))).LocalPath
+
 =======
-            $candidate=[Uri]::UnescapeDataString($folder)
-            if ($candidate -match '^file://') { $candidate=([Uri]$candidate).LocalPath }
->>>>>>> 164ba346 (Preserve MCP disablement across Cursor and reference changes)
+            $candidate=([Uri]([Uri]::UnescapeDataString($folder))).LocalPath
+>>>>>>> 2f0d02e9 (Observe Cursor private MCP switches)
             if ([IO.Path]::GetFullPath($candidate) -ieq $fullRoot) {
                 $candidateDb=Join-Path $dir.FullName 'state.vscdb'
                 if (Test-Path -LiteralPath $candidateDb -PathType Leaf) { $db=$candidateDb }
@@ -915,18 +905,11 @@ function Get-ItlCursorPrivateDisabledMcpServers {
     }
     if (!$db) { return $null }
     $cursorExe=$null
-<<<<<<< HEAD
+
+=======
     foreach ($process in @(Get-Process -Name Cursor -ErrorAction SilentlyContinue)) { try { if ($process.Path) { $cursorExe=$process.Path; break } } catch {} }
     if (!$cursorExe) { $candidate=Join-Path $env:LOCALAPPDATA 'Programs/cursor/Cursor.exe'; if (Test-Path -LiteralPath $candidate -PathType Leaf) { $cursorExe=$candidate } }
-=======
-    foreach ($process in @(Get-Process -Name Cursor -ErrorAction SilentlyContinue)) {
-        try { if ($process.Path) { $cursorExe=$process.Path; break } } catch {}
-    }
-    if (!$cursorExe) {
-        $candidate=Join-Path $env:LOCALAPPDATA 'Programs/cursor/Cursor.exe'
-        if (Test-Path -LiteralPath $candidate -PathType Leaf) { $cursorExe=$candidate }
-    }
->>>>>>> 164ba346 (Preserve MCP disablement across Cursor and reference changes)
+>>>>>>> 2f0d02e9 (Observe Cursor private MCP switches)
     if (!$cursorExe) { return $null }
     $cursorRoot=Split-Path -Parent $cursorExe
     $node=Join-Path $cursorRoot 'resources/app/resources/helpers/node.exe'
@@ -948,17 +931,12 @@ const db = new sqlite3.Database(process.argv[3], sqlite3.OPEN_READONLY, (error) 
         [IO.File]::WriteAllText($tempScript,$source,[Text.UTF8Encoding]::new($false))
         $result=Invoke-ItlNativeProcessCapture -FilePath $node -Arguments @($tempScript,$sqlite,$db) -TimeoutSeconds 5
         if ($result.exitCode -or !$result.stdout) { return $null }
-<<<<<<< HEAD
+
+=======
         $parsed=$result.stdout.Trim()|ConvertFrom-Json -ErrorAction Stop
         return @($parsed|ForEach-Object {[string]$_}|Where-Object {$_})
     } catch { return $null } finally { Remove-Item -LiteralPath $tempScript -Force -ErrorAction SilentlyContinue }
-=======
-        $value=$result.stdout.Trim()
-        $parsed=$value|ConvertFrom-Json -ErrorAction Stop
-        return @($parsed|ForEach-Object {[string]$_}|Where-Object {$_})
-    } catch { return $null }
-    finally { Remove-Item -LiteralPath $tempScript -Force -ErrorAction SilentlyContinue }
->>>>>>> 164ba346 (Preserve MCP disablement across Cursor and reference changes)
+>>>>>>> 2f0d02e9 (Observe Cursor private MCP switches)
 }
 
 function Write-ItlClientMcpEnablementStatusLines {
