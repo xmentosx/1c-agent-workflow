@@ -117,6 +117,19 @@
         @(Get-ObservationFileState $root) | Should -Be $before
     }
 
+    It 'maps Cursor private disabled server identities back to project MCP names' {
+        $root = New-ObservationFixture 'Cursor private state' @('cursor') @('cursor')
+        Write-ObservationText $root '.cursor/mcp.json' '{"mcpServers":{"itl":{"command":"fixture"}}}'
+        & {
+            . $HelperPath -ProjectRoot $root -Action help -AgentTarget cursor *> $null
+            Mock Get-ItlCursorPrivateDisabledMcpServers { @('project-0-Cursor private state-itl') }
+            $observation = Get-ItlClientMcpEnablementObservation -Client cursor
+            $observation.privateStateKnown | Should -BeTrue
+            @($observation.privateDisabledServerIds) | Should -Contain 'project-0-Cursor private state-itl'
+            @($observation.disabledServerIds) | Should -Contain 'itl'
+        }
+    }
+
     It 'does not turn a foreign layered endpoint into an attached executing client (<Case>)' -TestCases @(
         @{ Case = 'unattached'; Configured = @('cursor'); Installed = @('cursor'); Error = 'ITL_CLIENT_NOT_ATTACHED' },
         @{ Case = 'membership mismatch'; Configured = @('opencode'); Installed = @('cursor'); Error = 'Configured and installed ai_rules_1c clients disagree' }

@@ -82,7 +82,7 @@
             mcpRemoteFormat = "http"
             trackedMcpConfig = $true
             mcpEnablementObservation = "private-client-state"
-            mcpEnablementUserInstruction = "Откройте в текущем проекте Cursor меню + → MCP Servers и включите штатные серверы ITL. Дополнительные itl-ref-* включайте по необходимости. ITL проверяет .cursor/mcp.json, но Cursor не предоставляет workflow доступ к состоянию этих переключателей. После включения откройте новый Agent-чат."
+            mcpEnablementUserInstruction = "Откройте в текущем проекте Cursor меню + → MCP Servers и включите штатные серверы ITL. ITL пытается прочитать отключённые серверы из private workspace state Cursor. Если состояние недоступно, Cursor не предоставляет workflow доступ к состоянию этих переключателей, проверьте их вручную. Дополнительные itl-ref-* включайте по необходимости. После включения откройте новый Agent-чат."
             reload = "Reload the Cursor window."
             reloadUserReport = "Перезагрузите окно Cursor."
         }
@@ -808,6 +808,21 @@ function Get-ItlClientMcpEnablementObservation {
         ($entry.Contains('enabled') -and $entry.enabled -is [bool] -and -not $entry.enabled) -or
         ($entry.Contains('disabled') -and $entry.disabled -is [bool] -and $entry.disabled)
     })
+    $privateDisabledServerIds=@()
+    $privateStateKnown=$false
+    if ($Client -eq 'cursor') {
+        $private = Get-ItlCursorPrivateDisabledMcpServers -ProjectRoot $script:ProjectRoot
+        if ($null -ne $private) {
+            $privateStateKnown=$true
+            foreach ($raw in @($private)) {
+                $privateDisabledServerIds += [string]$raw
+                foreach ($configured in $configuredServerIds) {
+                    if ([string]$raw -ceq [string]$configured -or [string]$raw.EndsWith('-'+[string]$configured,[StringComparison]::Ordinal)) { $privateDisabledServerIds += [string]$configured }
+                }
+            }
+        }
+    }
+    $disabledServerIds=@($disabledServerIds+$privateDisabledServerIds|Where-Object {$_}|Sort-Object -Unique)
     $managedServerIds = @()
     $managedState = Read-ItlManagedMcpState
     if ($managedState.Contains("owners")) {
@@ -830,6 +845,8 @@ function Get-ItlClientMcpEnablementObservation {
         configPath = $(if ($Client -eq 'opencode') { @((Get-ItlOpenCodeMcpView).layers | Where-Object state -NE 'absent' | ForEach-Object { $_.relativePath }) -join ', ' } else { [string]$adapter.mcpPath })
         configuredServerIds = @($configuredServerIds)
         disabledServerIds = @($disabledServerIds)
+        privateDisabledServerIds = @($privateDisabledServerIds | Sort-Object -Unique)
+        privateStateKnown = $privateStateKnown
         connectionState = "not-observed"
         taskToolsState = "not-observable"
         configuredCount = @($configuredServerIds).Count
@@ -838,9 +855,60 @@ function Get-ItlClientMcpEnablementObservation {
         configuredManagedServerIds = @($configuredManagedServerIds)
         configuredManagedCount = @($configuredManagedServerIds).Count
         missingManagedServerIds = @($missingManagedServerIds)
-        enablementState = $(if ($observationMode -eq "private-client-state") { "not-observable" } else { "client-config" })
+        enablementState = $(if ($observationMode -eq "private-client-state") { if ($privateStateKnown) { "private-client-state" } else { "not-observable" } } else { "client-config" })
         instruction = [string](Get-StateValue -State $adapter -Name "mcpEnablementUserInstruction" -Default "")
     }
+}
+
+function Get-ItlCursorPrivateDisabledMcpServers {
+    param([string]$ProjectRoot)
+    $storage=Join-Path $env:APPDATA 'Cursor/User/workspaceStorage'
+    if (!(Test-Path -LiteralPath $storage -PathType Container) -or !(Test-Path -LiteralPath $ProjectRoot -PathType Container)) { return $null }
+    try { $fullRoot=[IO.Path]::GetFullPath($ProjectRoot) } catch { return $null }
+    $db=$null
+    foreach ($dir in @(Get-ChildItem -LiteralPath $storage -Directory -Force -ErrorAction SilentlyContinue)) {
+        $workspace=Join-Path $dir.FullName 'workspace.json'
+        if (!(Test-Path -LiteralPath $workspace -PathType Leaf)) { continue }
+        try {
+            $record=Read-Utf8Text -Path $workspace | ConvertFrom-Json -ErrorAction Stop
+            $folder=[string]$record.folder
+            if (!$folder) { continue }
+            $candidate=([Uri]([Uri]::UnescapeDataString($folder))).LocalPath
+            if ([IO.Path]::GetFullPath($candidate) -ieq $fullRoot) {
+                $candidateDb=Join-Path $dir.FullName 'state.vscdb'
+                if (Test-Path -LiteralPath $candidateDb -PathType Leaf) { $db=$candidateDb }
+                break
+            }
+        } catch { continue }
+    }
+    if (!$db) { return $null }
+    $cursorExe=$null
+    foreach ($process in @(Get-Process -Name Cursor -ErrorAction SilentlyContinue)) { try { if ($process.Path) { $cursorExe=$process.Path; break } } catch {} }
+    if (!$cursorExe) { $candidate=Join-Path $env:LOCALAPPDATA 'Programs/cursor/Cursor.exe'; if (Test-Path -LiteralPath $candidate -PathType Leaf) { $cursorExe=$candidate } }
+    if (!$cursorExe) { return $null }
+    $cursorRoot=Split-Path -Parent $cursorExe
+    $node=Join-Path $cursorRoot 'resources/app/resources/helpers/node.exe'
+    $sqlite=Join-Path $cursorRoot 'resources/app/node_modules/@vscode/sqlite3'
+    if (!(Test-Path -LiteralPath $node -PathType Leaf) -or !(Test-Path -LiteralPath $sqlite -PathType Container)) { return $null }
+    $tempScript=Join-Path ([IO.Path]::GetTempPath()) ('itl-cursor-state-'+[guid]::NewGuid().ToString('N')+'.js')
+    $source=@'
+const sqlite3 = require(process.argv[2]);
+const db = new sqlite3.Database(process.argv[3], sqlite3.OPEN_READONLY, (error) => {
+  if (error) { process.exit(2); }
+  db.get('select value from ItemTable where key = ?', ['cursor/disabledMcpServers'], (queryError, row) => {
+    if (queryError) { process.exit(3); }
+    process.stdout.write(row?.value ?? '[]');
+    db.close();
+  });
+});
+'@
+    try {
+        [IO.File]::WriteAllText($tempScript,$source,[Text.UTF8Encoding]::new($false))
+        $result=Invoke-ItlNativeProcessCapture -FilePath $node -Arguments @($tempScript,$sqlite,$db) -TimeoutSeconds 5
+        if ($result.exitCode -or !$result.stdout) { return $null }
+        $parsed=$result.stdout.Trim()|ConvertFrom-Json -ErrorAction Stop
+        return @($parsed|ForEach-Object {[string]$_}|Where-Object {$_})
+    } catch { return $null } finally { Remove-Item -LiteralPath $tempScript -Force -ErrorAction SilentlyContinue }
 }
 
 function Write-ItlClientMcpEnablementStatusLines {

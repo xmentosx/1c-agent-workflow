@@ -150,7 +150,7 @@
             $registry.pi.requiredPackage | Should -Be "npm:pi-mcp-extension@1.5.0"
             $registry.cursor.mcpEnablementObservation | Should -Be "private-client-state"
             $registry.cursor.mcpEnablementUserInstruction | Should -Match ([regex]::Escape("+ → MCP Servers"))
-            $registry.cursor.mcpEnablementUserInstruction | Should -Match "не предоставляет workflow доступ"
+            $registry.cursor.mcpEnablementUserInstruction | Should -Match "пытается прочитать"
             foreach ($client in @($registry.Keys)) {
                 [string]$registry[$client].reload | Should -Not -BeNullOrEmpty
                 if ($client -ne "opencode") {
