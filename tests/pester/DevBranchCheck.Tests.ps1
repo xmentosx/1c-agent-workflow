@@ -85,6 +85,14 @@ Describe 'Check lifecycle and cursor ownership' {
                 Should -Throw '*ITL_ENTERPRISE_AUTO_UPDATE_PROOF_MISSING*private-native-error*'
             $script:ItlCheckProfile.samples['enterprise.autoUpdate'].calls | Should -Be 1
             ($script:ItlCheckProfile | ConvertTo-Json -Depth 5) | Should -Not -Match 'private'
+            $receipt = @(Get-ChildItem -LiteralPath $TestDrive -Filter '*.failure.json' -File -Recurse)
+            $receipt.Count | Should -Be 1
+            $failure = Get-Content -LiteralPath $receipt[0].FullName -Raw -Encoding UTF8 | ConvertFrom-Json
+            $failure.status | Should -Be 'unknown'
+            $failure.automaticRetryPerformed | Should -BeFalse
+            $failure.recoveryAction | Should -Be 'inspect-auto-update-result'
+            $failure.continuation | Should -Be 'update-dev-branch-base'
+            $failure.nativeError | Should -Not -Match 'private-password|private-user'
         } finally {
             $env:ITL_CHECK_PROFILE = $priorProfile
             $script:ItlCheckProfile = $null
