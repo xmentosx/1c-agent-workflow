@@ -53,6 +53,19 @@ delegation. Roles share progress, history and handoff rules. In a managed
 installation, preserve per-client overrides and use the optional ITL route.
 Independent review requirements and validator gates still apply.
 
+## Next candidate — model routing profile, local r68
+
+The local correction `itl-main-4469d29f-r68` is at
+`1bbb1ec1a3b393febfdb962b538c35f5d3154e9e` over the same reviewed upstream
+`4469d29f430fe8cbf75079d2b64dbed0650e310a`. It keeps r67 intact and adds
+medium effort to routine workers, high effort to architecture and review roles,
+and a Codex/Omega default tier map used only when the client route and model
+catalog are confirmed. Explicit maps and other clients remain unchanged.
+
+The exact fork passed `tools/validate-rules.ps1` and Full with 193/193 tests.
+The candidate is locally qualified only. Develop publication, managed-project
+installation and live subscription-spend qualification remain separate steps.
+
 For future intakes recheck the catalog, profiles, role descriptions, metadata
 dispatch, economy mode and installed role restrictions. Preserving a model ID
 alone does not establish a fresh session or predictable subscription usage.
