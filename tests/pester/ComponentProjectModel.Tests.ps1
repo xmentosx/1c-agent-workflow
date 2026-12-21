@@ -1,0 +1,103 @@
+Describe 'ITL component project model' {
+    BeforeAll {
+        . (Join-Path $PSScriptRoot 'TestSupport.ps1')
+        $context = Initialize-WorkflowPesterContext
+        $HelperPath = $context.HelperPath
+
+        function New-ComponentProjectFixture {
+            param([hashtable]$Config)
+            $root = Join-Path ([IO.Path]::GetTempPath()) ('itl-component-model-' + [guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Force -Path (Join-Path $root '.agent-1c') | Out-Null
+            $json = $Config | ConvertTo-Json -Depth 20
+            [IO.File]::WriteAllText((Join-Path $root '.agent-1c/project.json'), $json + "`n", [Text.UTF8Encoding]::new($false))
+            return $root
+        }
+
+    }
+
+    AfterEach {
+        if ($Root -and (Test-Path -LiteralPath $Root)) {
+            Remove-Item -LiteralPath $Root -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        $Root = $null
+    }
+
+    It 'normalizes a legacy project to onec-main without changing project.json' {
+        $config = [ordered]@{
+            schemaVersion = 1
+            exportPath = 'src/cf'
+            extensionsPath = 'src/cfe'
+            testsPath = 'tests/features'
+            artifactsPath = 'build/result'
+            sourceUsesRepository = $true
+            sourceInfoBasePath = 'C:\bases\source'
+            repositoryPath = 'C:\repo'
+            aiRules = [ordered]@{ tools = @('codex') }
+        }
+        $Root = New-ComponentProjectFixture -Config $config
+        $configPath = Join-Path $Root '.agent-1c/project.json'
+        $before = [IO.File]::ReadAllBytes($configPath)
+        . $HelperPath -ProjectRoot $Root -Action help *> $null
+        Read-ProjectConfig
+
+        $components = @(Get-ItlProjectComponents)
+        $components.Count | Should -Be 1
+        $components[0].componentId | Should -Be 'onec-main'
+        $components[0].kind | Should -Be 'onec-configuration'
+        $components[0].sourceProvider | Should -Be 'onec-storage'
+        $components[0].paths | Should -Contain 'src/cf'
+        $components[0].paths | Should -Contain 'src/cfe'
+        [IO.File]::ReadAllBytes($configPath) | Should -Be $before
+    }
+
+    It 'resolves an explicit component by id and owned path' {
+        $config = [ordered]@{
+            schemaVersion = 1
+            components = @(
+                [ordered]@{ componentId = 'pm5-main'; kind = 'onec-configuration'; sourceProvider = 'git'; path = 'src/pm5'; repository = 'http://gitlab/pm5.git'; commit = 'a' * 40 },
+                [ordered]@{ componentId = 'planner-ui'; kind = 'web'; sourceProvider = 'git'; path = 'web/planner'; dependencies = @('pm5-main') }
+            )
+            aiRules = [ordered]@{ tools = @('codex') }
+        }
+        $Root = New-ComponentProjectFixture -Config $config
+        New-Item -ItemType Directory -Force -Path (Join-Path $Root 'src/pm5'), (Join-Path $Root 'web/planner') | Out-Null
+        . $HelperPath -ProjectRoot $Root -Action help *> $null
+        Read-ProjectConfig
+
+        $byId = Resolve-ItlProjectComponent -ComponentId 'planner-ui'
+        $byId.sourceProvider | Should -Be 'git'
+        $byPath = Resolve-ItlProjectComponent -Path (Join-Path $Root 'web/planner/app.js')
+        $byPath.componentId | Should -Be 'planner-ui'
+        $context = Get-ItlProjectComponentContext -ComponentId 'planner-ui'
+        @($context.dependencies).Count | Should -Be 1
+        $context.dependencies[0].componentId | Should -Be 'pm5-main'
+    }
+
+    It 'requires explicit selection for a multi-component project and rejects an unowned path' {
+        $config = [ordered]@{
+            schemaVersion = 1
+            components = @(
+                [ordered]@{ componentId = 'one'; kind = 'onec-configuration'; path = 'src/one' },
+                [ordered]@{ componentId = 'two'; kind = 'service'; path = 'services/two' }
+            )
+        }
+        $Root = New-ComponentProjectFixture -Config $config
+        . $HelperPath -ProjectRoot $Root -Action help *> $null
+        Read-ProjectConfig
+
+        { Resolve-ItlProjectComponent } | Should -Throw '*ITL_COMPONENT_SELECTION_REQUIRED*'
+        { Resolve-ItlProjectComponent -Path (Join-Path $Root 'outside/file.txt') } | Should -Throw '*ITL_COMPONENT_PATH_NOT_OWNED*'
+    }
+
+    It 'exposes the normalized inventory through the read-only list-components action' {
+        $Root = New-ComponentProjectFixture -Config ([ordered]@{
+            schemaVersion = 1
+            exportPath = 'src/cf'
+            sourceUsesRepository = $false
+        })
+        $probe = Invoke-Agent1cEntrypointProbe -ProbeId 'component-list' -HelperPath $HelperPath -ProjectRoot $Root -Action 'list-components'
+        $probe.exitCode | Should -Be 0
+        $probe.combinedText | Should -Match 'onec-main'
+        $probe.combinedText | Should -Match 'legacyNormalized'
+    }
+}

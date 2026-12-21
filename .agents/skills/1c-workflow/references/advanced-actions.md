@@ -76,6 +76,7 @@ Common internal actions:
 
 ```text
 init-project
+list-components
 validate
 validate-test-classification
 check-tools

@@ -2,13 +2,13 @@
 
 ## 1. Architecture and compatibility foundation
 
-- [ ] 1.1 Approve the package-architecture checkpoint for per-component state, locks, source ownership and aggregate result without introducing a second global coordinator. Verify the decision is recorded in `docs/package-architecture.md` or an accepted ADR.
+- [x] 1.1 Approve the package-architecture checkpoint for per-component state, locks, source ownership and aggregate result without introducing a second global coordinator. Verify the decision is recorded in `docs/package-architecture.md` or an accepted ADR. The active change design records the checkpoint and retains the existing lifecycle owner.
 - [ ] 1.2 Inventory current single-component assumptions in init, branch state, source sync, check, result, review scope, storage transfer, MCP selection and client templates. Verify the inventory names owner, input, output and legacy behavior for every affected route.
-- [ ] 1.3 Define the explicit component manifest schema and the legacy normalization to `onec-main`. Verify old `project.json` fixtures remain byte-compatible when no components are declared.
+- [x] 1.3 Define the explicit component manifest schema and the legacy normalization to `onec-main`. Verify old `project.json` fixtures remain byte-compatible when no components are declared.
 
 ## 2. Agent context and component routing
 
-- [ ] 2.1 Implement read-only component inventory and context reporting. Verify an unambiguous request resolves one component and its dependencies.
+- [x] 2.1 Implement read-only component inventory and context reporting. Verify an unambiguous request resolves one component and its dependencies.
 - [ ] 2.2 Add path, repository, infobase and MCP ownership guards. Verify a wrong component target fails before an external side effect.
 - [ ] 2.3 Add ambiguity handling and component selection to client-facing context. Verify a legacy one-component project does not show a new mandatory question.
 
@@ -44,4 +44,29 @@
 - [ ] 7.1 Run the compatibility matrix from `test-plan.md` on an unchanged simple 1C project. Verify init, branch creation, check, result, refresh and storage behavior remain unchanged.
 - [ ] 7.2 Run multi-1C, hybrid Git/storage and standalone pilots with remote GitLab/Jenkins/MCP unavailable where the route is local. Verify unrelated components continue and unavailable evidence is labeled.
 - [ ] 7.3 Update installed workflow guidance and client templates only after source tests and Targeted pass. Verify legacy update has no unrequested project migration.
+
+## Execution order
+
+The change is implemented in vertical slices. Each slice keeps the legacy
+single-1C route usable and is registered before the next slice starts.
+
+1. Foundation and read-only model. Complete 1.1-1.3 and 2.1-2.3 with a
+   component inventory, legacy normalization to `onec-main`, deterministic
+   component context and ownership failures. No lifecycle mutation is allowed
+   in this slice.
+2. Source delivery. Complete 3.1-3.5 by adding provider capabilities and Git
+   receipts while routing existing storage commands unchanged.
+3. Component lifecycle. Complete 4.1-4.4 with scoped refresh, checks, results
+   and independent 1C infobase state.
+4. Standalone and mixed projects. Complete 5.1-5.3 with local web/service
+   adapters and the mixed 1C, HTML/JS, Rust and service pilot.
+5. PM5 migration integration. Complete 6.1-6.3 only after the generic
+   lifecycle is stable.
+6. Acceptance and rollout. Complete 7.1-7.3, then publish the accumulated
+   develop queue. Master promotion remains a separate request.
+
+The first implementation slice is intentionally limited to the component
+manifest reader, legacy compatibility and read-only context reporting. It
+does not add mandatory initialization questions, change source delivery,
+start 1C, or require GitLab, Jenkins or remote MCP access.
 
