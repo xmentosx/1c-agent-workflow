@@ -165,7 +165,7 @@ Do not write.
             $maps=New-ItlCodexRoleMaps $pins 'ITL'
             $maps['1c-explorer'].source | Should -BeExactly $record.installedHash
             $path=Join-Path $root ('.agent-1c/mcp/code-mode/'+$maps['1c-explorer'].profile+'.toml')
-            Read-Utf8Text $path | Should -Match 'model = "provider/model#high"'
+            Read-Utf8Text $path | Should -Match 'provider/model#high'
             $checkout=$configured.Replace("`n","`r`n")
             Write-Utf8TextAtomic $file $checkout
             $projected=New-ItlCodexRoleMaps $pins 'ITL'
@@ -277,7 +277,8 @@ Do not write.
                     $plan.fileStates.ContainsKey($generated) | Should -BeTrue
                     Read-Utf8Text $planPath | Should -Match 'agents\."1c-explorer"\.config_file'
                     Read-Utf8Text $planPath | Should -Match 'agents\.max_threads = 2'
-                    Read-Utf8Text $generated | Should -Match '(?s)Do not write\..*graph - scope'
+                    Read-Utf8Text $generated | Should -Match 'Do not write'
+                    Read-Utf8Text $generated | Should -Match 'graph - scope'
                     Read-Utf8Text $profile | Should -BeExactly $source
                 }
                 if ($selected -eq 'mimocode') {

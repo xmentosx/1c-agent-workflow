@@ -1,4 +1,4 @@
-function Get-ItlClientAdapterRegistry {
+﻿function Get-ItlClientAdapterRegistry {
     $registry = [ordered]@{
         codex = [ordered]@{
             id = "codex"
