@@ -5,7 +5,7 @@
       "assetName": "itl-code-mode.exe",
       "sha256": "5449fae0a19cb9c5e6c6e0ed3d0b67f320eb42f9ef1d9613b4f1deb84532eb82",
       "catalogVersion": 1,
-      "rulesCommit": "d8ea2b004a1303ab56979f8bfa5b554308f82d86",
+      "rulesCommit": "642e728609df0706edec53195ce20d08347f25c4",
       "os": "windows",
       "arch": "amd64",
       "source": "local candidate",
@@ -28,11 +28,11 @@
     },
     "aiRules1c": {
       "repo": "https://github.com/xmentosx/itl_ai_rules_1c.git",
-      "ref": "upgrade/code-mode-14c47d34",
-      "commit": "d8ea2b004a1303ab56979f8bfa5b554308f82d86",
-      "upstreamCommit": "14c47d34b70e0140fd78e6b1345cd90eedfc2dc1",
+      "ref": "upgrade/code-mode-main-ade274e-v3",
+      "commit": "642e728609df0706edec53195ce20d08347f25c4",
+      "upstreamCommit": "ade274e6e1de12da32058dd266f1aaf19fe013f2",
       "compatibilityStatus": "pending",
       "compatibilityCheckedAt": ""
     }
   }
-}
+}\n
