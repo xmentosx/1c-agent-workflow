@@ -1311,6 +1311,41 @@ local after
         }
     }
 
+    It "stages a large managed path set through a NUL pathspec file" {
+        $tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("ИТЛ update large path list " + [guid]::NewGuid().ToString("N"))
+        $managedRoot = Join-Path $tempRoot ".agents\skills\1c-workflow\references"
+        $utf8 = [System.Text.UTF8Encoding]::new($false)
+        try {
+            New-Item -ItemType Directory -Force -Path $managedRoot | Out-Null
+            $paths = [System.Collections.Generic.List[string]]::new()
+            for ($index = 0; $index -lt 220; $index++) {
+                $relative = ".agents/skills/1c-workflow/references/managed-file-{0:D4}-with-a-long-name-for-pathspec-regression.txt" -f $index
+                [IO.File]::WriteAllText((Join-Path $tempRoot ($relative -replace '/', '\\')), "before $index", $utf8)
+                $paths.Add($relative)
+            }
+            & git -C $tempRoot init -b master *> $null
+            & git -C $tempRoot config user.email "test@example.com"
+            & git -C $tempRoot config user.name "Test User"
+            & git -C $tempRoot add -- .agents/skills/1c-workflow/references
+            & git -C $tempRoot commit --quiet -m init
+            foreach ($relative in $paths) {
+                [IO.File]::WriteAllText((Join-Path $tempRoot ($relative -replace '/', '\\')), "after $relative", $utf8)
+            }
+
+            $result = & {
+                . $HelperPath -ProjectRoot $tempRoot -Action help *> $null
+                Commit-WorkflowUpdate -Source ([pscustomobject]@{ ref = "master"; commit = "1234567890abcdef1234567890abcdef12345678"; source = "path" })
+            }
+
+            $result.created | Should -BeTrue
+            ((& git -C $tempRoot rev-list --count HEAD).Trim()) | Should -Be "2"
+            @(& git -C $tempRoot status --short) | Should -BeNullOrEmpty
+            ((& git -C $tempRoot show --format= --name-only HEAD) -join "`n") | Should -Match "managed-file-0219"
+        } finally {
+            if (Test-Path -LiteralPath $tempRoot) { Remove-Item -LiteralPath $tempRoot -Recurse -Force }
+        }
+    }
+
     It "commits an updated tracked client surface after its generated directory becomes ignored" {
         $tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("itl-update-ignored-tracked-" + [guid]::NewGuid().ToString("N"))
         try {

@@ -8050,14 +8050,20 @@ function Commit-WorkflowUpdate {
     return Invoke-WithRunStatusHeartbeat {
         Set-RunStage -Stage "workflow-update.commit" -Detail "Staging the managed workflow update in master."
         if ($unstagedManagedTracked.Count -gt 0) {
-            Invoke-Git (@("add", "--update", "--") + $unstagedManagedTracked)
+            $unstagedManagedTrackedLiterals = @($unstagedManagedTracked | ForEach-Object {
+                ":(literal)" + ([string]$_).Replace('\', '/')
+            })
+            Invoke-WorkflowGitLiteralPathMutation -Arguments @("add", "--update") -LiteralPaths $unstagedManagedTrackedLiterals
         }
         if ($managedUntracked.Count -gt 0) {
-            Invoke-Git (@("add", "--") + $managedUntracked)
+            $managedUntrackedLiterals = @($managedUntracked | ForEach-Object {
+                ":(literal)" + ([string]$_).Replace('\', '/')
+            })
+            Invoke-WorkflowGitLiteralPathMutation -Arguments @("add") -LiteralPaths $managedUntrackedLiterals
         }
         if ($runtimeTracked.Count -gt 0) {
             $runtimeLiterals = @($runtimeTracked | ForEach-Object { ':(literal)' + ([string]$_).Replace('\', '/') })
-            Invoke-Git (@('rm', '-r', '-f', '--cached', '--ignore-unmatch', '--') + $runtimeLiterals)
+            Invoke-WorkflowGitLiteralPathMutation -Arguments @('rm', '-r', '-f', '--cached', '--ignore-unmatch') -LiteralPaths $runtimeLiterals
         }
         $stagedChanges = @(Get-GitPathList -Arguments @("diff", "--cached", "--name-only", "-z"))
         $unexpectedStaged = @($stagedChanges | Where-Object { -not (Test-WorkflowUpdatePathAllowed -Path $_ -Matcher $commitMatcher) })

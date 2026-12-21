@@ -268,6 +268,20 @@
       "symptom": "After a refresh merged a large master delta, the Vanessa preflight of check-dev-branch selected scenarios for over two minutes at stage start without a heartbeat; the runner watchdog stopped the check before the load.",
       "fixedIn": "develop 0f4af59a (the preflight runs at stage vanessa.preflight under the run-status heartbeat)",
       "regression": "tests/pester/CompactRunnerWatchdog.Tests.ps1"
+    },
+    {
+      "incidentKey": "WORKFLOW_UPDATE_GIT_ARGUMENT_LIMIT@workflow-update-commit",
+      "generation": 1,
+      "affects": [
+        "develop"
+      ],
+      "codes": [
+        "The filename or extension is too long",
+        "WORKFLOW_UPDATE_POST_COPY_INCOMPLETE"
+      ],
+      "symptom": "A workflow update that changes many managed files completes post-copy and then fails while staging the managed paths because PowerShell passes the whole path list as one Git command line.",
+      "fixedIn": "develop (commit: stage managed workflow paths through NUL pathspec files)",
+      "regression": "tests/pester/BootstrapUpdate.Tests.ps1"
     }
   ]
 }
