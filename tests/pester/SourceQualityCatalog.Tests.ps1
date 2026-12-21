@@ -541,7 +541,7 @@ Describe 'Source quality catalog contracts' {
         $checkConsumer = 'tests/pester/DevBranchCheck.Tests.ps1'
         $gitTransportConsumer = 'tests/pester/RepositoryGitTransport.Tests.ps1'
         $classificationConsumer = 'tests/pester/ToolingReadiness.Tests.ps1'
-        $registrySetupConsumers = @('tests/pester/ProductProjectContext.Tests.ps1','tests/pester/ProductProjectSetup.Tests.ps1')
+        $registrySetupConsumers = @('tests/pester/CodeMode.Tests.ps1','tests/pester/ProductProjectContext.Tests.ps1','tests/pester/ProductProjectSetup.Tests.ps1')
         $callerInputConsumer = 'tests/pester/ProductProjectCallerInput.Tests.ps1'
         $registryConsumers = @($registrySetupConsumers + @($callerInputConsumer))
         $autonomyConsumer = 'tests/pester/LifecycleGitContinuation.Tests.ps1'
