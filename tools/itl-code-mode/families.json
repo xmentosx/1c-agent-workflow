@@ -1,0 +1,112 @@
+{
+  "code": {
+    "server": "1c-code-metadata-mcp",
+    "category": "code",
+    "policy": "TOOL_CODE",
+    "purpose": "Код, формы, метаданные и XML",
+    "route": "Для анализа после подходящего Graph. Проверять XML после правки."
+  },
+  "graph": {
+    "server": "1c-graph-metadata-mcp",
+    "category": "graph",
+    "policy": "TOOL_GRAPH",
+    "purpose": "Смысловой поиск BSL, связи и влияние",
+    "route": "Сначала Graph в каждом применимом компоненте, затем Code по необходимости."
+  },
+  "docs": {
+    "server": "1C-docs-mcp",
+    "category": "platform",
+    "policy": "TOOL_DOCS",
+    "purpose": "Платформа, стандарты, форматы",
+    "route": "Подтвердить API перед применением."
+  },
+  "ssl": {
+    "server": "1c-ssl-mcp",
+    "category": "ssl",
+    "policy": "TOOL_SSL",
+    "purpose": "БСП",
+    "route": "Проверять применимость до собственной реализации."
+  },
+  "templates": {
+    "server": "1c-templates-mcp",
+    "category": "templates",
+    "policy": "TOOL_TEMPLATES",
+    "purpose": "Шаблоны",
+    "route": "Использовать подходящий шаблон. Проектные знания остаются в области проекта."
+  },
+  "syntax": {
+    "server": "1c-syntax-checker-mcp",
+    "category": "syntax",
+    "policy": "TOOL_SYNTAX",
+    "purpose": "Синтаксис BSL",
+    "route": "Проверить сохранённые изменения по правилам глубины."
+  },
+  "codechecker": {
+    "server": "1c-code-check-mcp",
+    "category": "checker",
+    "policy": "TOOL_CHECKER",
+    "purpose": "Напарник, проверка логики и ИТС",
+    "route": "Соблюдать порядок проверок и бюджет повторов."
+  },
+  "data": {
+    "server": "1c-data-mcp",
+    "category": "data",
+    "policy": "TOOL_DATA",
+    "purpose": "Данные ИБ",
+    "route": "Уточнить окружение и права."
+  },
+  "roctup": {
+    "server": "itl-roctup-data",
+    "category": "data",
+    "policy": "TOOL_DATA",
+    "purpose": "Данные ИБ",
+    "route": "Уточнить окружение и права.",
+    "facade": true
+  },
+  "vanessa-ui": {
+    "server": "itl-vanessa-ui",
+    "category": "ui",
+    "purpose": "Интерфейс 1С",
+    "route": "Исследование в выбранной ИБ. Завершение через /itl-check.",
+    "facade": true
+  },
+  "bookstack": {
+    "server": "BookStack-product-docs-mcp",
+    "category": "docs",
+    "purpose": "Документация продукта",
+    "route": "Сверить продукт и версию."
+  },
+  "mantis": {
+    "server": "itl-mantis-ticket-mcp",
+    "category": "mantis",
+    "purpose": "Обращения и история",
+    "route": "Уточнить обращение и полномочия перед записью."
+  },
+  "sppr": {
+    "server": "sppr-knowledge",
+    "category": "sppr",
+    "purpose": "Требования и проектные решения",
+    "route": "Сверить область проекта и актуальность."
+  },
+  "cognee": {
+    "category": "memory",
+    "policy": "TOOL_COGNEE",
+    "purpose": "Память и постоянные правила",
+    "route": "При старте статус, до зависимой работы поиск по теме.",
+    "server": "itl-scoped-cognee"
+  },
+  "agent-browser": {
+    "server": "agent-browser",
+    "category": "browser",
+    "policy": "TOOL_AGENT_BROWSER",
+    "purpose": "Браузер текущего рабочего проекта",
+    "route": "Проверять доступ и активную сессию перед действием."
+  },
+  "windows-mcp": {
+    "server": "windows-mcp",
+    "category": "desktop",
+    "policy": "TOOL_WINDOWS_MCP",
+    "purpose": "Интерфейс рабочего стола",
+    "route": "Учитывать полномочия интерактивного сеанса."
+  }
+}

@@ -238,6 +238,9 @@ func (x *execution) dispatch(ctx context.Context, a action, o *Outcome) reply {
 		if ctx.Err() != nil {
 			return fail("cancelled", "check source status before continuing")
 		}
+		if result.ProviderCode == "ITL_HTTP_429" || result.ProviderCode == "ITL_HTTP_503" {
+			return fail("failed", result.ProviderCode+": source temporarily unavailable. Keep independent results, report this gap and retry only the missing read later. Do not probe other methods on this source now.")
+		}
 		return fail("failed", "verify source, live schema and response size")
 	}
 	o.Status = "returned"

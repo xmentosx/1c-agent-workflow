@@ -54,7 +54,7 @@
       "reason": "R65 intake, r66 correction: Use the audited upstream snapshot.",
       "upstreamSha256": "37bd7b004c97467143ae557d06e4fdf8b6cd9519922732f2bb8db82b34659006",
       "baselineSha256": "f938e9bd8ab208f178a1f2a8b3531789ff3889d4d5d626d7013be4a66b011cd5",
-      "resultSha256": "37bd7b004c97467143ae557d06e4fdf8b6cd9519922732f2bb8db82b34659006"
+      "resultSha256": "d65dd81e4d5505a485afa9fec5985e0a05107dff9b4bbcf7c6bdf5299ed1f7ea"
     },
     {
       "path": ".gitattributes",
