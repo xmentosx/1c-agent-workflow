@@ -131,6 +131,26 @@ Describe 'ITL component project model' {
         [IO.File]::ReadAllBytes($configPath) | Should -Be $before
     }
 
+    It 'routes storage commands only to onec-storage components' {
+        $Root = New-ComponentProjectFixture -Config ([ordered]@{
+            schemaVersion = 1
+            components = @(
+                [ordered]@{ componentId = 'storage-part'; kind = 'onec-configuration'; sourceProvider = 'onec-storage'; path = 'src/storage' },
+                [ordered]@{ componentId = 'git-part'; kind = 'service'; sourceProvider = 'git'; path = 'services/git'; repository = 'https://gitlab.example/git.git'; commit = 'a' * 40 },
+                [ordered]@{ componentId = 'local-part'; kind = 'web'; sourceProvider = 'local'; path = 'web/local' }
+            )
+        })
+        . $HelperPath -ProjectRoot $Root -Action help *> $null
+        Read-ProjectConfig
+
+        $storage = Get-ItlComponentDeliveryRoute -ComponentId 'storage-part'
+        $storage.route | Should -Be 'storage'
+        $storage.storageCommandsAllowed | Should -BeTrue
+        (Get-ItlComponentDeliveryRoute -ComponentId 'git-part').storageCommandsAllowed | Should -BeFalse
+        (Get-ItlComponentDeliveryRoute -ComponentId 'local-part').storageCommandsAllowed | Should -BeFalse
+        { Get-ItlComponentDeliveryRoute } | Should -Throw '*ITL_COMPONENT_SELECTION_REQUIRED*'
+    }
+
     It 'prepares a scoped delivery plan without entering a storage command' {
         $Root = New-ComponentProjectFixture -Config ([ordered]@{
             schemaVersion = 1

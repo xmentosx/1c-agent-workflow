@@ -152,6 +152,29 @@ function Get-ItlComponentSourceBinding {
     }
 }
 
+function Get-ItlComponentDeliveryRoute {
+    param(
+        [string]$ComponentId = '',
+        [string]$Path = ''
+    )
+
+    $component = Resolve-ItlProjectComponent -ComponentId $ComponentId -Path $Path
+    $binding = Get-ItlComponentSourceBinding -Component $component
+    [pscustomobject][ordered]@{
+        componentId = [string]$component.componentId
+        provider = [string]$binding.provider
+        route = $(switch ([string]$binding.provider) {
+            'onec-storage' { 'storage' }
+            'git' { 'git' }
+            'local' { 'local' }
+            default { 'unsupported' }
+        })
+        storageCommandsAllowed = ([string]$binding.provider -eq 'onec-storage')
+        gitCommandsAllowed = ([string]$binding.provider -eq 'git')
+        localCommandsAllowed = ([string]$binding.provider -eq 'local')
+    }
+}
+
 function Get-ItlComponentDeliveryPlan {
     param(
         [string]$ComponentId = '',
