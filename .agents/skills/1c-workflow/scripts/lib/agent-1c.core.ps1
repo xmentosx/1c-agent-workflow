@@ -3085,6 +3085,9 @@ function Get-ExtensionsPath {
 }
 
 function Checkout-Master {
+    # A Git source updates master itself: this pull would stop without a remote.
+    param([switch]$NoPull)
+
     $masterBranch = Get-MasterBranch
     Ensure-GitRepository
 
@@ -3104,7 +3107,7 @@ function Checkout-Master {
         Invoke-Git @("checkout", "-b", $masterBranch)
     }
 
-    if ((Test-GitHasRemote) -and (Test-GitHasUpstream)) {
+    if (-not $NoPull -and (Test-GitHasRemote) -and (Test-GitHasUpstream)) {
         Invoke-Git @("pull", "--ff-only")
     }
 }

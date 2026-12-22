@@ -89,6 +89,8 @@ check-components
 export-component-result
 component-build
 component-package
+component-restore
+component-provider-transition
 validate
 validate-test-classification
 check-tools

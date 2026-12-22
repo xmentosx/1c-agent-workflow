@@ -99,6 +99,7 @@ function ConvertTo-ItlProjectComponent {
         artifactsPath = [string](Get-ConfigValueFromObject -Object $Component -Path 'artifactsPath' -Default '')
         repository = [string](Get-ConfigValueFromObject -Object $Component -Path 'repository' -Default '')
         repositoryPath = [string](Get-ConfigValueFromObject -Object $Component -Path 'repositoryPath' -Default '')
+        remote = [string](Get-ConfigValueFromObject -Object $Component -Path 'remote' -Default '')
         ref = [string](Get-ConfigValueFromObject -Object $Component -Path 'ref' -Default '')
         commit = [string](Get-ConfigValueFromObject -Object $Component -Path 'commit' -Default '')
         infoBasePath = [string](Get-ConfigValueFromObject -Object $Component -Path 'infoBasePath' -Default '')
