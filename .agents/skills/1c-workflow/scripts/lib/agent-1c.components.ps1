@@ -244,6 +244,39 @@ function New-ItlComponentGitDeliveryReceipt {
     [pscustomobject]$receipt
 }
 
+function Get-ItlProjectComponentManifest {
+    param([switch]$RequirePinnedGit)
+
+    $entries = @()
+    foreach ($component in @(Get-ItlProjectComponents)) {
+        $binding = Get-ItlComponentSourceBinding -Component $component
+        $commit = [string]$component.commit
+        $identityStatus = 'not-required'
+        if ($binding.provider -eq 'git') {
+            $plan = Get-ItlComponentDeliveryPlan -ComponentId $component.componentId
+            if ($RequirePinnedGit -and (-not $component.commit -or $plan.status -ne 'ready' -or $plan.sourceIdentityStatus -ne 'exact')) {
+                throw "ITL_COMPONENT_MANIFEST_UNPINNED: Git component '$($component.componentId)' must have an exact local commit before result or release."
+            }
+            if ($plan.commit) { $commit = [string]$plan.commit }
+            $identityStatus = [string]$plan.sourceIdentityStatus
+        }
+        $entries += [pscustomobject][ordered]@{
+            componentId = [string]$component.componentId
+            kind = [string]$component.kind
+            provider = [string]$binding.provider
+            paths = @($component.paths)
+            commit = $commit
+            sourceIdentityStatus = $identityStatus
+            dependencies = @($component.dependencies)
+        }
+    }
+    [pscustomobject][ordered]@{
+        schemaVersion = 1
+        projectRoot = $script:ProjectRoot
+        components = @($entries)
+    }
+}
+
 function Get-ItlProjectComponents {
     $declared = Get-ConfigValue -Path 'components' -Default $null
     if ($null -ne $declared -and @($declared).Count -gt 0) {
