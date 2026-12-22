@@ -17,6 +17,32 @@ function Assert-ItlProductProjectBindingValue {
     foreach($key in @(Get-ItlCatalogKeys $binding)){if($key -cnotin @('schemaVersion','requiredCapability','projectId','productId','profileId')){throw "CATALOG_BINDING_INVALID: unsupported binding field '$key'; use a compatible helper before changing the tracked schema."}}
 }
 
+function Read-ItlLocalProductCatalog {
+    # The already downloaded registry copy; never touches the network.
+    param([string]$Revision='')
+    $root=Get-Vibecoding1cMcpRegistryRoot
+    if(-not (Test-Path -LiteralPath (Join-Path $root '.git'))){return $null}
+    try{return Read-ItlProductCatalogSnapshot -RepositoryRoot $root -Commit $(if($Revision){$Revision}else{'HEAD'})}catch{return $null}
+}
+function Resolve-ItlComponentProductRequest {
+    # Completes a requested component binding and checks it against the local copy.
+    param([string]$ComponentId,[object]$Binding)
+    $projectId=[string](Get-ItlCatalogField $Binding 'projectId' '')
+    $result=[ordered]@{schemaVersion=1;requiredCapability='product-project-registry-v1';projectId=$projectId;productId=[string](Get-ItlCatalogField $Binding 'productId' '')}
+    foreach($key in @(Get-ItlCatalogKeys $Binding)){$result[$key]=Get-ItlCatalogField $Binding $key}
+    $snapshot=Read-ItlLocalProductCatalog
+    if($snapshot){
+        $refresh='vibecoding1c-mcp-status -CatalogAction list refreshes the copy and shows the published projects'
+        $found=@($snapshot.catalog.projects|Where-Object {$_.projectId -ceq $projectId})
+        if($found.Count -ne 1){throw "ITL_COMPONENT_PRODUCT: component '$ComponentId' names registry project '$projectId', which is not published in the local registry copy; $refresh. Nothing was changed."}
+        if(-not $result.productId){$result.productId=[string]$found[0].productId}
+        if($result.productId -cne $found[0].productId){throw "ITL_COMPONENT_PRODUCT: registry project '$projectId' belongs to product '$($found[0].productId)', not '$($result.productId)' requested for component '$ComponentId'; $refresh. Nothing was changed."}
+        $profileId=[string](Get-ItlCatalogField $result 'profileId' '')
+        if($profileId -and @((Get-ItlCatalogField $snapshot.catalog 'profiles' @())|Where-Object {$_.profileId -ceq $profileId -and $_.productId -ceq $result.productId}).Count -ne 1){throw "ITL_COMPONENT_PRODUCT: profile '$profileId' is not published for product '$($result.productId)'; $refresh. Nothing was changed."}
+    }
+    Assert-ItlProductProjectBindingValue $result
+    return @{binding=[pscustomobject]$result;registry=$(if($snapshot){'verified'}else{'unavailable'})}
+}
 function Read-ItlProductProjectConfig {
     $path=[IO.Path]::GetFullPath($script:ConfigPath)
     $prefix=[IO.Path]::GetFullPath($script:ProjectRoot).TrimEnd('\')+'\'
@@ -93,6 +119,9 @@ function Get-ItlProductProjectStartupDisposition {
     if($RequestedAction -eq 'vibecoding1c-mcp-select'){return 'mcp-selection'}
     # These runtime owners intentionally do not acquire a new lifecycle guard.
     if($RequestedAction -in @('start-vanessa-profile','stop-vanessa-profile')){return 'inherited-runtime'}
+    # This action corrects the bindings a client sync reads, so it must work
+    # while they are wrong. It checks them against the local copy itself.
+    if($RequestedAction -eq 'component-set'){return 'diagnostic'}
     if(-not (Test-Agent1cActionRequiresLifecycleLock $RequestedAction)){return 'diagnostic'}
     return 'project-operation'
 }
@@ -763,7 +792,7 @@ function Get-ItlProductProjectNoOpInputs {
     }
     $dependencyPath = Join-Path $script:ProjectRoot '.agent-1c/dependency-lock.json'
     $paths += $dependencyPath
-    foreach($leaf in @('core','dependencies','client-adapters','client-opencode','jsonc','project-composition','code-mode','vibecoding1c-mcp','ondemand-mcp','product-catalog','product-project-runtime','product-project-context','product-source-evidence')){$paths+=Join-Path $PSScriptRoot "agent-1c.$leaf.ps1"}
+    foreach($leaf in @('core','dependencies','client-adapters','client-opencode','jsonc','components','project-composition','code-mode','vibecoding1c-mcp','ondemand-mcp','product-catalog','product-project-runtime','product-project-context','product-source-evidence')){$paths+=Join-Path $PSScriptRoot "agent-1c.$leaf.ps1"}
     foreach($schema in @('catalog','product-relations')){$paths+=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot "../../../../../templates/product-project-registry/schemas/$schema.schema.json"))}
     foreach($relative in @('../../assets/ondemand-mcp/compatibility.json','../../assets/ondemand-mcp/roctup.catalog.json','../../assets/ondemand-mcp/vanessa-ui.catalog.json')){$paths+=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot $relative))}
     Write-ItlWorkflowMcpStepMarker 'fingerprint-inputs'

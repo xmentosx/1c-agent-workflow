@@ -136,10 +136,42 @@ function Invoke-ItlProductProjectAssociation {
 }
 
 function Invoke-ItlProductProjectCommand {
-    param([ValidateSet('list','preview','select','create','sync','context')][string]$Mode,[string]$ProjectId='', [string]$ProfileId='', [string]$RecordPath='', [string]$Decision='', [bool]$AllowPrompt=$false,[switch]$AsJson)
+    param([ValidateSet('list','preview','select','create','sync','context')][string]$Mode,[string]$ProjectId='', [string]$ProfileId='', [string]$RecordPath='', [string]$Decision='', [bool]$AllowPrompt=$false,[switch]$AsJson,[string]$ComponentId='',[string]$ComponentPath='')
     if($Mode -eq 'context'){
         $applied=Read-ItlProductProjectRecord applied
-        if(Test-ItlLocalProject){
+        $context=if($applied){$applied.context}else{$null}
+        $revision=if($applied){$applied.catalogRevision}else{''}
+        $component=$null
+        if($ComponentId -or $ComponentPath){
+            $component=(Resolve-ItlProjectComponent -ComponentId $ComponentId -Path $(if($ComponentPath){Resolve-ProjectPath $ComponentPath}else{''})).componentId
+            $product=(Get-ItlProjectComponentProducts)[$component]
+        }
+        if($component -and $product.source -eq 'component'){
+            $binding=$product.binding
+            Assert-ItlProductProjectBindingValue $binding
+            $profileId=[string](Get-ItlCatalogField $binding 'profileId' '')
+            if(-not $context -or $context.projectId -cne $binding.projectId -or $context.productId -cne $binding.productId -or ($profileId -and $profileId -cne [string](Get-ItlCatalogField $context 'profileId' ''))){
+                # The registry copy at the applied revision keeps one project on one catalog.
+                $snapshot=Read-ItlLocalProductCatalog $revision
+                $context=if($snapshot){Resolve-ItlProductProjectRuntimeContext -Snapshot $snapshot -Binding $binding}else{$null}
+                $revision=if($snapshot){$snapshot.catalogRevision}else{''}
+            }
+        }
+        if($component -and $product.source -eq 'component' -and -not $context){
+            $report=[pscustomobject]@{
+                status='registry-unavailable'
+                sourceAuthority='target-configuration'
+                continuation='Use the component sources. Run sync-client-mcp when the registry is available. Do not use the sources, Mantis or SPPR of another component instead.'
+            }
+        }
+        elseif($component -and $product.source -eq 'local' -and (Get-ItlProductProjectBinding)){
+            $report=[pscustomobject]@{
+                status='local'
+                sourceAuthority='target-configuration'
+                continuation='This component has no registry product. Use its own sources and do not take the Mantis or SPPR project of another component. Bind it with component-set when a registry project exists.'
+            }
+        }
+        elseif((Test-ItlLocalProject) -and -not ($component -and $product.source -eq 'component')){
             $report=[pscustomobject]@{
                 status='local'
                 family=(Get-BaseConfigurationVersion)
@@ -147,8 +179,8 @@ function Invoke-ItlProductProjectCommand {
                 continuation='Use the target source and metadata. Optional Code/Graph references may differ. Use sync-client-mcp to discover published references, or catalog preview/select for a later explicit association.'
             }
         }
-        elseif(-not $applied){$report=[pscustomobject]@{status='unbound';continuation='Use catalog select/preview explicitly.'}}
-        elseif(-not (Test-ItlProductProjectAppliedBinding $applied (Get-ItlProductProjectBinding))){
+        elseif(-not $context){$report=[pscustomobject]@{status='unbound';continuation='Use catalog select/preview explicitly.'}}
+        elseif(-not ($component -and $product.source -eq 'component') -and -not (Test-ItlProductProjectAppliedBinding $applied (Get-ItlProductProjectBinding))){
             # Never offer the previous project's endpoints or write destinations as defaults.
             $report=[pscustomobject]@{
                 status='binding-mismatch'
@@ -157,15 +189,20 @@ function Invoke-ItlProductProjectCommand {
             }
         }
         else {
-            $context=$applied.context
             $sourceObservations=$null
             if($RecordPath){
                 . (Join-Path $PSScriptRoot 'agent-1c.product-source-evidence.ps1')
                 $sourceObservations=Read-ItlProductSourceObservations $context $RecordPath
             }
             $integrationDefaults=@{mantisSearch=(Get-ItlProductProjectIntegrationIntent $context mantis-search);mantisCreateRoutes=(Get-ItlCatalogField (Get-ItlCatalogField (Get-ItlCatalogField $context.links 'mantis') 'value') 'createRoutes' @{});sppr=(Get-ItlProductProjectIntegrationIntent $context sppr-exact)}
-            $report=[pscustomobject]@{projectDifferences=(Get-ItlCatalogField $context 'projectContext');sources=@(Get-ItlProductProjectSourceSummary $context);project=$context.projectName;projectId=$context.projectId;product=$context.productName;productId=$context.productId;catalogRevision=$applied.catalogRevision;publication=(Get-ItlCatalogField $context 'catalogPublication');roles=@($context.roles.Keys|ForEach-Object {@{role=$_;mode=$context.roles[$_].mode;resolution=$context.roles[$_].resolution;sourceId=(Get-ItlCatalogField $context.roles[$_].source 'sourceId');nativeReadiness='unverified'}});links=$context.links;integrationDefaults=$integrationDefaults;nativeRoleOverrides=(Get-ItlCatalogField $context 'nativeRoleOverrides' @{});clientOverrideCount=@(Get-ItlCatalogKeys (Get-ItlCatalogField $context 'nativeClientOverrides' @{})).Count;activeClientContext='unverified'}
+            $report=[pscustomobject]@{projectDifferences=(Get-ItlCatalogField $context 'projectContext');sources=@(Get-ItlProductProjectSourceSummary $context);project=$context.projectName;projectId=$context.projectId;product=$context.productName;productId=$context.productId;catalogRevision=$revision;publication=(Get-ItlCatalogField $context 'catalogPublication');roles=@($context.roles.Keys|ForEach-Object {@{role=$_;mode=$context.roles[$_].mode;resolution=$context.roles[$_].resolution;sourceId=(Get-ItlCatalogField $context.roles[$_].source 'sourceId');nativeReadiness='unverified'}});links=$context.links;integrationDefaults=$integrationDefaults;nativeRoleOverrides=(Get-ItlCatalogField $context 'nativeRoleOverrides' @{});clientOverrideCount=@(Get-ItlCatalogKeys (Get-ItlCatalogField $context 'nativeClientOverrides' @{})).Count;activeClientContext='unverified'}
             if($RecordPath){$report|Add-Member -NotePropertyName sourceObservations -NotePropertyValue $sourceObservations}
+        }
+        if($component){$report|Add-Member -NotePropertyName componentId -NotePropertyValue $component}
+        elseif(Test-ItlDeclaredComponents){
+            # The report above describes the project; each component can differ.
+            $products=Get-ItlProjectComponentProducts
+            $report|Add-Member -NotePropertyName components -NotePropertyValue @(foreach($id in $products.Keys){ConvertTo-ItlComponentProductSummary -ComponentId $id -Product $products[$id]})
         }
         # The public CLI must not let PowerShell collapse nested source details.
         # Internal consumers keep the same DTO; serialize only on explicit output.

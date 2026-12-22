@@ -297,6 +297,9 @@
             (Test-Agent1cActionRequiresLifecycleLock $action)|Should -BeFalse
             (Get-ItlProductProjectStartupDisposition $action)|Should -Be diagnostic
         }
+        # It repairs the bindings that a client sync reads, so it cannot wait for one.
+        (Get-ItlProductProjectStartupDisposition 'component-set')|Should -Be diagnostic
+        (Test-Agent1cActionRequiresLifecycleLock 'component-set')|Should -BeTrue
         foreach($action in @('begin-verification-change','complete-verification-change')){
             $actions|Should -Contain $action
             (Get-ItlProductProjectStartupDisposition $action)|Should -Be project-operation

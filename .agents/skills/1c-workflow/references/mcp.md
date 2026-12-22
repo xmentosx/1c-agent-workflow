@@ -244,6 +244,8 @@ Internal `Invoke-ItlProductProjectCommand context` callers keep the object resul
 At `binding-mismatch` the saved context belongs to a different selection.
 Continue from local sources. Do not infer sources or write destinations from
 the previous selection. Preview the intended project and profile before sync.
+In a project with `components` add `-ComponentId` or `-ComponentPath`: without
+them the report describes the project and lists the product of each component.
 For a matching selection the report shows the current project,
 its declared differences, and selected Code/Graph sources with explicit origin,
 usage, limitations and configuration/index information from registry. Preview

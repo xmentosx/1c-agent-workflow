@@ -290,7 +290,7 @@ function Get-ItlCodeModeProjectSelection {
         $useApplied=$AppliedContext -and $binding.projectId -ceq $AppliedContext.projectId -and
             $binding.productId -ceq $AppliedContext.productId -and
             (!$profileId -or $profileId -ceq (Get-ItlCatalogField $AppliedContext 'profileId'))
-        if ($AppliedContext -and !(Get-ItlCatalogField $Project 'components') -and !$useApplied) {
+        if ($AppliedContext -and $component.bindingSource -ceq 'project' -and !$useApplied) {
             throw 'ITL_COMPONENT_CONTEXT: refresh the tracked binding before using a different project or profile.'
         }
         if ($useApplied) {
@@ -515,12 +515,11 @@ function Get-ItlCodeModeClientPlans {
             $params.SharedEndpoints=@($EndpointSet.allEndpoints|Where-Object {$_.scope -eq 'global'})
             $localGrants=@(Get-ItlCodeModeDefaultLocal $previous $contracts)
             if (@($previous|Where-Object {$_.owner -eq 'ondemand-facade' -and $_.endpoints.Count}).Count) {
-                $composition=Get-ItlProjectComposition $Project $Auxiliary
-                $configs=@($composition.components|Where-Object {$_.kind -eq 'configuration'})
                 $links=@()
                 foreach ($id in @('primary')+@($Auxiliary | ForEach-Object {$_.name})) {
                     $root=if ($id -eq 'primary') { Get-ItlCatalogField $Project 'exportPath' 'src/cf' } else { ($Auxiliary|Where-Object {$_.name -ceq $id}).configurationPath }
-                    $candidates=@($configs | Where-Object {$_.root -ieq (Get-ItlProjectRelativeRoot $root)})
+                    $composition=Get-ItlProjectComposition $Project $Auxiliary -SourcePath $root
+                    $candidates=@($composition.components|Where-Object {$_.kind -eq 'configuration' -and $_.id -cin $composition.candidates})
                     if ($candidates.Count -ne 1) { continue }
                     $links+=@(@{id=$id;components=@($candidates[0].id)})
                 }

@@ -232,6 +232,37 @@
         $script:ItlMcpRegistryOperation=@{attempted=$true;snapshot=$snapshot.registry;error=$null;catalogAttempted=$true;catalogSnapshot=$snapshot;catalogError=$null}
         (Get-ItlProductProjectOperationContext)[$Changed] | Should -BeExactly $Value
     }
+    It 'reports Mantis and SPPR of the component being worked on' {
+        $snapshot.catalog.instances=@(@{instanceId='tracker';type='mantis';url='https://example.invalid/mantis'})
+        $snapshot.catalog.projects[1].links=@{mantis=@{instanceId='tracker';projectIds=@(5);searchProjectIds=@(5)}}
+        $snapshot.catalog.projects[0].links=@{mantis=@{instanceId='tracker';projectIds=@(4);searchProjectIds=@(4)}}
+        $fourth=@{schemaVersion=1;requiredCapability='product-project-registry-v1';projectId=$snapshot.catalog.projects[0].projectId;productId='pm4'}
+        $null=Invoke-ItlProductProjectAssociation (Select-ItlProductProjectCandidate five)
+        $config=Read-Utf8Text $script:ConfigPath | ConvertFrom-Json
+        $config | Add-Member components @(
+            @{componentId='main';kind='onec-configuration';path='src/cf'}
+            @{componentId='four';kind='onec-configuration';path='src/конфигурация четыре';productProject=$fourth}
+            @{componentId='alone';kind='onec-configuration';path='src/alone'})
+        Write-Utf8TextAtomic $script:ConfigPath ($config|ConvertTo-Json -Depth 20)
+        Read-ProjectConfig
+        $published=[pscustomobject]$snapshot
+        Mock Read-ItlProductProjectSnapshot {throw 'Context must not refresh registry'}
+        Mock Read-ItlLocalProductCatalog {$published}
+        $all=Invoke-ItlProductProjectCommand context
+        @($all.components|ForEach-Object {"$($_.componentId)=$($_.productId)"}) | Should -Be @('main=pm5','four=pm4','alone=')
+        (Invoke-ItlProductProjectCommand context -ComponentId main).integrationDefaults.mantisSearch.filters.project_ids | Should -Be @(5)
+        $report=Invoke-ItlProductProjectCommand context -ComponentPath 'src/конфигурация четыре/Модуль.bsl'
+        $report.componentId | Should -BeExactly four
+        $report.integrationDefaults.mantisSearch.filters.project_ids | Should -Be @(4)
+        $alone=Invoke-ItlProductProjectCommand context -ComponentId alone
+        $alone.status | Should -BeExactly local
+        $alone.PSObject.Properties.Name | Should -Not -Contain links
+        Mock Read-ItlLocalProductCatalog {$null}
+        $offline=Invoke-ItlProductProjectCommand context -ComponentId four
+        $offline.status | Should -BeExactly registry-unavailable
+        $offline.PSObject.Properties.Name | Should -Not -Contain links
+        (Invoke-ItlProductProjectCommand context -ComponentId main).projectId | Should -BeExactly five
+    }
     It 'exposes applied project and registry source differences without network or state writes' {
         $snapshot.registry.hosts=@(@{hostId='source';configurations=@(@{id='typical';configurationName='PM5 CORP';configurationVersion='5.0.3.59';indexedAt='2026-10-21T00:00:00Z';nightlyIndexStatus='succeeded'});servers=@(@{id='code';scope='project';configId='typical';family='vibecoding1c';url='http://source.invalid:22100/mcp'})})
         $snapshot.catalog.sources=@(@{sourceId='typical-code';role='code';endpoint=@{hostId='source';serverId='code';configId='typical'};origin=@{productId='pm5'}})

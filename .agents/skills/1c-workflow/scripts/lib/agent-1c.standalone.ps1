@@ -50,19 +50,6 @@ function Get-ItlStandaloneOneCMarkers {
     if (Test-Path -LiteralPath (Join-Path $script:ProjectRoot ((Get-ExportPath) + '/Configuration.xml')) -PathType Leaf) { "$(Get-ExportPath)/Configuration.xml" }
 }
 
-function Get-ItlStandaloneRequestedComponents {
-    param([string]$Path)
-
-    if (-not $Path) { return }
-    $full = Resolve-ProjectPath $Path
-    if (-not (Test-Path -LiteralPath $full -PathType Leaf)) { throw "ITL_STANDALONE_COMPONENTS_FILE: '$full' was not found. Pass -ProjectComponentsPath with an existing JSON file." }
-    try { $document = Read-Utf8Text -Path $full | ConvertFrom-Json -ErrorAction Stop }
-    catch { throw "ITL_STANDALONE_COMPONENTS_FILE: '$full' is not valid JSON: $($_.Exception.Message)" }
-    $components = @(Get-ConfigValueFromObject -Object $document -Path 'components' -Default @())
-    if ($components.Count -eq 0) { throw "ITL_STANDALONE_COMPONENTS_FILE: '$full' must be an object with a non-empty 'components' array. See references/standalone-projects.md." }
-    return $components
-}
-
 function Assert-ItlStandaloneGitRoot {
     if (-not (Get-Command git -CommandType Application -ErrorAction SilentlyContinue)) {
         throw 'ITL_STANDALONE_GIT_REQUIRED: git was not found on PATH. Install Git for the current user, open a new terminal and repeat the same command.'
@@ -91,7 +78,7 @@ function Initialize-ItlStandaloneProject {
     $components = @(Get-ConfigValue -Path 'components' -Default @())
     $changed = $kind -cne 'standalone'
     $knownIds = @($components | ForEach-Object { (ConvertTo-ItlProjectComponent -Component $_).componentId })
-    foreach ($requested in @(Get-ItlStandaloneRequestedComponents -Path $ProjectComponentsPath)) {
+    foreach ($requested in @(Read-ItlRequestedComponents -Path $ProjectComponentsPath)) {
         $id = (ConvertTo-ItlProjectComponent -Component $requested).componentId
         if ($id -cin $knownIds) {
             # project.json owns a component after the first initialization.

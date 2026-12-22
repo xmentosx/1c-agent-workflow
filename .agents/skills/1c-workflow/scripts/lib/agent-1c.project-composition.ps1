@@ -17,15 +17,16 @@ function Get-ItlProjectComposition {
         [string]$Selected = '',
         [string]$SourcePath = ''
     )
+    if (!(Test-Path -LiteralPath 'Function:\Resolve-ItlComponentProducts')) { . (Join-Path $PSScriptRoot 'agent-1c.components.ps1') }
     $declared = Get-ItlCatalogField $Project 'components'
+    $projectBinding = Get-ItlCatalogField $Project 'productProject'
     $items = @()
     if ($null -eq $declared) {
         # A local installation keeps its original mode when the product owner
         # adds or rolls back a binding. Only this implicit component follows it.
-        $binding = Get-ItlCatalogField $Project 'productProject'
-        $id = Get-ItlCatalogField $binding 'productId' 'primary'
+        $id = Get-ItlCatalogField $projectBinding 'productId' 'primary'
         $items += @{id=$id; kind='configuration'; root=(Get-ItlCatalogField $Project 'exportPath' 'src/cf')
-            productProject=$binding; baseProductId=(Get-ItlCatalogField $Project 'baseProductId' ''); catalogMode=$(if ($binding) {'registry'}else{Get-ItlCatalogField $Project 'catalogMode' 'local'}); version=(Get-ItlCatalogField $Project 'baseConfigurationVersion' '')}
+            catalogMode=$(if ($projectBinding) {'registry'}else{Get-ItlCatalogField $Project 'catalogMode' 'local'})}
         $extensions = @{}
         $path = Get-ItlCatalogField $Project 'extensionsPath' 'src/cfe'
         if ($path) { $extensions[(Get-ItlProjectRelativeRoot $path)] = @($id) }
@@ -34,7 +35,7 @@ function Get-ItlProjectComposition {
             $root = Get-ItlProjectRelativeRoot $contour.configurationPath
             $same = @($items | Where-Object { (Get-ItlProjectRelativeRoot $_.root) -eq $root })
             if ($same.Count) { $auxId = $same[0].id }
-            else { $items += @{id=$auxId; kind='configuration'; root=$root} }
+            else { $items += @{id=$auxId; kind='configuration'; root=$root; catalogMode='local'} }
             foreach ($extension in $contour.extensions) {
                 $root = Get-ItlProjectRelativeRoot $extension.path
                 if (!$extensions.ContainsKey($root)) { $extensions[$root] = @() }
@@ -43,40 +44,42 @@ function Get-ItlProjectComposition {
             }
         }
         foreach ($root in @($extensions.Keys | Sort-Object)) {
-            $items += @{id=('extension-' + (Get-ItlCatalogHash $root).Substring(0,12));kind='extension';root=$root;appliesTo=$extensions[$root]}
+            $items += @{id=('extension-' + (Get-ItlCatalogHash $root).Substring(0,12));kind='extension';root=$root;appliesTo=$extensions[$root];catalogMode='local'}
         }
     } else {
         if ($declared -isnot [array]) { throw 'ITL_COMPONENT_LIST: expected a project components array.' }
         $items = $declared
     }
+    $items = @($items | ForEach-Object { Get-ItlComponentDeclaration $_ })
+    $products = Resolve-ItlComponentProducts -Components $items -ProjectBinding $projectBinding -Auxiliary $Auxiliary `
+        -PrimaryPath (Get-ItlCatalogField $Project 'exportPath' 'src/cf') -ExtensionsPath (Get-ItlCatalogField $Project 'extensionsPath' 'src/cfe')
     $byId = [ordered]@{}
+    $roots = @{}
     foreach ($item in $items) {
-        $id = [string](Get-ItlCatalogField $item 'id')
-        $kind = [string](Get-ItlCatalogField $item 'kind')
-        if ($id -cnotmatch '^[a-z0-9][a-z0-9._-]{0,89}$' -or $byId.Contains($id) -or $kind -cnotmatch '^[a-z][a-z0-9-]*$') {
-            throw 'ITL_COMPONENT_ID: supply a unique stable component id and kind.'
-        }
-        $binding = Get-ItlCatalogField $item 'productProject'
-        $mode = [string](Get-ItlCatalogField $item 'catalogMode' $(if ($binding) {'registry'}else{'local'}))
-        if ($mode -cnotin @('local','registry') -or ($mode -ceq 'registry') -ne [bool]$binding) {
-            throw 'ITL_COMPONENT_CATALOG_MODE: local components have no productProject. Registry components require an explicit binding.'
-        }
+        # A target name has no slash.
+        $id = $item.componentId.Replace('/','.')
+        if ($byId.Contains($id)) { throw "ITL_COMPONENT_ID_DUPLICATE: component id '$id' is declared more than once. Ids differing only in case, '/' or '.' are the same name for MCP clients." }
+        $paths = @(Get-ItlComponentProjectPaths $item)
+        foreach ($path in $paths) { if ($path -ne '.') { $null = Get-ItlProjectRelativeRoot $path } }
+        if (!$paths.Count -and !$item.repositoryPath) { throw "ITL_COMPONENT_ROOT: component '$id' must use a project-relative source directory." }
+        $product = $products[$item.componentId]
+        $binding = $product.binding
         if ($binding) { Assert-ItlProductProjectBindingValue $binding }
-        $baseId = [string](Get-ItlCatalogField $item 'baseProductId' '')
+        $baseId = $item.baseProductId
+        $version = $item.version
+        if ($product.source -ceq 'project' -and $item.kind -ceq 'onec-configuration' -or (!$projectBinding -and $item.kind -ceq 'onec-configuration' -and
+            @($paths | Where-Object { Test-ItlRelativePathInside $_ (ConvertTo-ItlProjectRelativePath (Get-ItlCatalogField $Project 'exportPath' 'src/cf')) }).Count)) {
+            # The project settings describe its main configuration.
+            if (!$baseId) { $baseId = [string](Get-ItlCatalogField $Project 'baseProductId' '') }
+            if (!$version) { $version = [string](Get-ItlCatalogField $Project 'baseConfigurationVersion' '') }
+        }
         if ($binding) { $baseId=$binding.productId }
         if ($baseId -and $baseId -cnotmatch '^[a-z0-9][a-z0-9._-]{0,89}$') { throw 'ITL_COMPONENT_PRODUCT: choose a stable base product id.' }
-        $version = [string](Get-ItlCatalogField $item 'version' '')
         if ($version.Length -gt 100 -or $version -match '[\x00-\x1f]') { throw 'ITL_COMPONENT_VERSION: invalid version.' }
-        $byId[$id] = [ordered]@{id=$id; kind=$kind; root=(Get-ItlProjectRelativeRoot (Get-ItlCatalogField $item 'root'))
-            version=$version;baseProductId=$baseId;catalogMode=$mode;productProject=$binding;appliesTo=(Get-ItlCatalogField $item 'appliesTo' @())}
-    }
-    foreach ($item in $byId.Values) {
-        if ($item.kind -ceq 'extension' -and !$item.appliesTo.Count) { throw 'ITL_EXTENSION_TARGET: declare the applicable configurations.' }
-        foreach ($parent in $item.appliesTo) {
-            if ($item.kind -cne 'extension' -or !$byId.Contains($parent) -or $byId[$parent].kind -cne 'configuration' -or $byId[$parent].id -cne $parent) {
-                throw 'ITL_EXTENSION_TARGET: select an existing configuration.'
-            }
-        }
+        $roots[$id] = $paths
+        $byId[$id] = [ordered]@{id=$id; kind=($item.kind -replace '^onec-(configuration|extension)$','$1'); root=[string]($paths | Select-Object -First 1)
+            version=$version;baseProductId=$baseId;catalogMode=$(if ($binding) {'registry'}else{'local'});productProject=$binding;bindingSource=$product.source
+            appliesTo=@($product.appliesTo | ForEach-Object { $_.Replace('/','.') })}
     }
     $links = [ordered]@{}
     foreach ($envLink in $Environments) {
@@ -90,11 +93,17 @@ function Get-ItlProjectComposition {
     }
     $matches = @($byId.Values | Where-Object { $_.kind -cne 'extension' })
     if ($SourcePath) {
-        $source = (Get-ItlProjectRelativeRoot $SourcePath) + '/'
-        $matches = @($byId.Values | Where-Object { $source.StartsWith($_.root+'/',[StringComparison]::OrdinalIgnoreCase) } | Sort-Object { $_.root.Length } -Descending)
-        if ($matches.Count) { $matches = @($matches | Where-Object { $_.root.Length -eq $matches[0].root.Length }) }
+        $source = Get-ItlProjectRelativeRoot $SourcePath
+        $depth = @{}
+        foreach ($id in $byId.Keys) {
+            foreach ($root in @($roots[$id] | Where-Object { Test-ItlRelativePathInside $_ $source })) {
+                $depth[$id] = [Math]::Max([int]$depth[$id], $root.Length)
+            }
+        }
+        $deepest = ($depth.Values | Measure-Object -Maximum).Maximum
+        $matches = @($byId.Values | Where-Object { $depth.ContainsKey($_.id) -and $depth[$_.id] -eq $deepest })
     }
-    $choices = @(foreach ($match in $matches) { if ($match.kind -ceq 'extension') { $match.appliesTo } else { $match.id } })
+    $choices = @(foreach ($match in $matches) { if ($match.kind -ceq 'extension' -and $match.appliesTo.Count) { $match.appliesTo } else { $match.id } })
     $choices = @(Get-ItlCatalogSortedUnique $choices)
     if ($Selected -and $Selected -cnotin $choices) { throw 'ITL_COMPONENT_SCOPE: select a component applicable to this source.' }
     if (!$Selected -and $choices.Count -eq 1) { $Selected = $choices[0] }

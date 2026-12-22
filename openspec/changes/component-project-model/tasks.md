@@ -45,6 +45,13 @@
 - [x] 7.2 Run multi-1C, hybrid Git/storage and standalone pilots with remote GitLab/Jenkins/MCP unavailable where the route is local. Verify unrelated components continue and unavailable evidence is labeled.
 - [x] 7.3 Update installed workflow guidance and client templates only after source tests and Targeted pass. Verify legacy update has no unrequested project migration.
 
+## 8. Один формат и привязка к реестру
+
+- [x] 8.1 Read both declaration forms through one owner and build the MCP composition from it. Verify a project with the new form prepares its clients and a project without `components` keeps its export.
+- [x] 8.2 Resolve the registry product per component. Verify that a second configuration never receives the sources of the project product by omission.
+- [x] 8.3 Report Mantis, SPPR and sources for the selected component without network access. Verify an unavailable registry copy never falls back to another component.
+- [x] 8.4 Add `component-set` with preview and complete validation before the write. Verify rejected requests leave `project.json` unchanged.
+
 ## Execution order
 
 The change is implemented in vertical slices. Each slice keeps the legacy
