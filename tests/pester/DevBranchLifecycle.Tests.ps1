@@ -1,5 +1,8 @@
 ﻿Describe "1C workflow development branch lifecycle checks" {
-    BeforeAll { . (Join-Path $PSScriptRoot 'DevBranchLifecycleSupport.ps1') }
+    BeforeAll {
+        . (Join-Path $PSScriptRoot 'DevBranchLifecycleSupport.ps1')
+        . (Join-Path $PSScriptRoot 'ManagedPort.TestSupport.ps1')
+    }
 
     It "normalizes existing paths and not-yet-created children through the nearest existing ancestor" {
         $tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("itl-path-normalization-" + [guid]::NewGuid().ToString("N"))
@@ -5617,63 +5620,17 @@ try {
     It "allocates Vanessa verify test ports per development branch state" {
         $tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("itl-va-test-port-test-" + [guid]::NewGuid().ToString("N"))
         $oldRange = [Environment]::GetEnvironmentVariable("VANESSA_TEST_PORT_RANGE", "Process")
-        $oldRegistryHome = [Environment]::GetEnvironmentVariable("ITL_PORT_REGISTRY_HOME", "Process")
         $oldRegistryScope = [Environment]::GetEnvironmentVariable("ITL_PORT_REGISTRY_SCOPE", "Process")
-
-        function Test-PortPairFree {
-            param([int]$BasePort)
-
-            # The same two addresses the allocator probes.
-            foreach ($port in @($BasePort, ($BasePort + 1))) {
-                foreach ($address in @([System.Net.IPAddress]::Any, [System.Net.IPAddress]::Loopback)) {
-                    $probe = New-Object System.Net.Sockets.TcpListener($address, $port)
-                    try { $probe.Start() } catch [System.Net.Sockets.SocketException] { return $false } finally { $probe.Stop() }
-                }
-            }
-            return $true
-        }
-
-        # The allocator needs really free ports, so they cannot stay reserved for
-        # the scenario. Another process may take one at any moment: such an
-        # attempt proves nothing and is repeated on another pair with a new
-        # registry. Any other outcome goes to the assertions unchanged.
-        function Invoke-PortPairScenario {
-            param([scriptblock]$Scenario, [switch]$BasePortBusy)
-
-            for ($attempt = 1; $attempt -le 10; $attempt++) {
-                # Random start: parallel gates must not scan from the same port.
-                # 47000..47999 is below the dynamic range and the product defaults.
-                $basePort = 47000 + 10 * (Get-Random -Minimum 0 -Maximum 100)
-                if (-not (Test-PortPairFree -BasePort $basePort)) { continue }
-                [Environment]::SetEnvironmentVariable("VANESSA_TEST_PORT_RANGE", "$basePort..$($basePort + 1)", "Process")
-                [Environment]::SetEnvironmentVariable("ITL_PORT_REGISTRY_HOME", (Join-Path $tempRoot ("port-registry-" + [guid]::NewGuid().ToString("N"))), "Process")
-
-                $listener = $null
-                $ports = @()
-                $failure = $null
-                try {
-                    if ($BasePortBusy) {
-                        $listener = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, $basePort)
-                        try { $listener.Start() } catch [System.Net.Sockets.SocketException] { continue }
-                    }
-                    try { $ports = @(& $Scenario) } catch { $failure = $_ }
-                } finally {
-                    if ($null -ne $listener) { $listener.Stop() }
-                }
-
-                if (-not (Test-PortPairFree -BasePort $basePort)) { continue }
-                if ($null -ne $failure) { throw $failure }
-                return [pscustomobject]@{ basePort = $basePort; ports = $ports }
-            }
-            throw "Every Vanessa test port pair was taken by another process or left open by the scenario."
-        }
 
         try {
             New-Item -ItemType Directory -Force -Path (Join-Path $tempRoot ".agent-1c\dev-branches") | Out-Null
             & git -C $tempRoot init *> $null
             [Environment]::SetEnvironmentVariable("ITL_PORT_REGISTRY_SCOPE", $null, "Process")
 
-            $reserved = Invoke-PortPairScenario {
+            # Every scenario returns the offset of the allocated port from its base port.
+            $reserved = Invoke-WithFreeTestPorts -Count 2 -RegistryRoot $tempRoot -Scenario {
+                param($basePort)
+                [Environment]::SetEnvironmentVariable("VANESSA_TEST_PORT_RANGE", "$basePort..$($basePort + 1)", "Process")
                 $otherStatePath = Join-Path $tempRoot ".agent-1c\dev-branches\other-branch.json"
                 $otherState = @{
                     devBranchName = "Other Branch"
@@ -5691,29 +5648,39 @@ try {
                         devBranch = "itldev/current-branch"
                         vanessaTestPortLeaseToken = "current-branch-token"
                     }
-                    Resolve-VanessaTestPort -State $state
+                    (Resolve-VanessaTestPort -State $state) - $basePort
                     # The branch keeps its lease after the other branch is gone.
                     Remove-Item -LiteralPath $otherStatePath -Force
-                    Resolve-VanessaTestPort -State $state
+                    (Resolve-VanessaTestPort -State $state) - $basePort
                 } finally {
                     Remove-Item -LiteralPath $otherStatePath -Force -ErrorAction SilentlyContinue
                 }
             }
-            $reserved.ports | Should -Be @(($reserved.basePort + 1), ($reserved.basePort + 1))
+            $reserved | Should -Be @(1, 1)
 
-            $busy = Invoke-PortPairScenario -BasePortBusy {
-                . $HelperPath -ProjectRoot $tempRoot -Action help *> $null
-                $state = [pscustomobject]@{
-                    devBranchName = "Current Branch"
-                    safeDevBranchName = "current-branch"
-                    devBranch = "itldev/current-branch"
-                    vanessaTestPortLeaseToken = "current-branch-token"
+            $busy = Invoke-WithFreeTestPorts -Count 2 -RegistryRoot $tempRoot -Scenario {
+                param($basePort)
+                [Environment]::SetEnvironmentVariable("VANESSA_TEST_PORT_RANGE", "$basePort..$($basePort + 1)", "Process")
+                $listener = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, $basePort)
+                try {
+                    $listener.Start()
+                    . $HelperPath -ProjectRoot $tempRoot -Action help *> $null
+                    $state = [pscustomobject]@{
+                        devBranchName = "Current Branch"
+                        safeDevBranchName = "current-branch"
+                        devBranch = "itldev/current-branch"
+                        vanessaTestPortLeaseToken = "current-branch-token"
+                    }
+                    (Resolve-VanessaTestPort -State $state) - $basePort
+                } finally {
+                    $listener.Stop()
                 }
-                Resolve-VanessaTestPort -State $state
             }
-            $busy.ports | Should -Be ($busy.basePort + 1)
+            $busy | Should -Be 1
 
-            $foreign = Invoke-PortPairScenario {
+            $foreign = Invoke-WithFreeTestPorts -Count 2 -RegistryRoot $tempRoot -Scenario {
+                param($basePort)
+                [Environment]::SetEnvironmentVariable("VANESSA_TEST_PORT_RANGE", "$basePort..$($basePort + 1)", "Process")
                 . $HelperPath -ProjectRoot $tempRoot -Action help *> $null
 
                 function Get-OneCProcessInfo {
@@ -5733,11 +5700,13 @@ try {
                     worktreePath = $tempRoot
                     vanessaTestPortLeaseToken = "current-branch-token"
                 }
-                Resolve-VanessaTestPort -State $state
+                (Resolve-VanessaTestPort -State $state) - $basePort
             }
-            $foreign.ports | Should -Be ($foreign.basePort + 1)
+            $foreign | Should -Be 1
 
-            $saved = Invoke-PortPairScenario {
+            $saved = Invoke-WithFreeTestPorts -Count 2 -RegistryRoot $tempRoot -Scenario {
+                param($basePort)
+                [Environment]::SetEnvironmentVariable("VANESSA_TEST_PORT_RANGE", "$basePort..$($basePort + 1)", "Process")
                 . $HelperPath -ProjectRoot $tempRoot -Action help *> $null
                 $state = [pscustomobject]@{
                     devBranchName = "Saved Branch"
@@ -5746,12 +5715,11 @@ try {
                     vanessaTestPort = $basePort
                     vanessaTestPortLeaseToken = "saved-branch-token"
                 }
-                Resolve-VanessaTestPort -State $state
+                (Resolve-VanessaTestPort -State $state) - $basePort
             }
-            $saved.ports | Should -Be $saved.basePort
+            $saved | Should -Be 0
         } finally {
             [Environment]::SetEnvironmentVariable("VANESSA_TEST_PORT_RANGE", $oldRange, "Process")
-            [Environment]::SetEnvironmentVariable("ITL_PORT_REGISTRY_HOME", $oldRegistryHome, "Process")
             [Environment]::SetEnvironmentVariable("ITL_PORT_REGISTRY_SCOPE", $oldRegistryScope, "Process")
             if (Test-Path -LiteralPath $tempRoot -ErrorAction SilentlyContinue) {
                 Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue

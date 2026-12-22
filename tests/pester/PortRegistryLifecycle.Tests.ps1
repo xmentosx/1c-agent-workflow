@@ -1,30 +1,9 @@
 Describe "Branch managed port registry lifecycle" {
     BeforeAll {
         . (Join-Path $PSScriptRoot 'TestSupport.ps1')
+        . (Join-Path $PSScriptRoot 'ManagedPort.TestSupport.ps1')
         $context = Initialize-WorkflowPesterContext
         $HelperPath = $context.HelperPath
-
-        function Get-FreePortRange {
-            param([int]$Count = 1)
-
-            for ($candidate = 45000; $candidate -le (55000 - $Count); $candidate += ($Count + 3)) {
-                $listeners = @()
-                try {
-                    for ($offset = 0; $offset -lt $Count; $offset++) {
-                        $listener = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, ($candidate + $offset))
-                        $listener.Start()
-                        $listeners += $listener
-                    }
-                    return [pscustomobject]@{ start = $candidate; end = ($candidate + $Count - 1) }
-                } catch {
-                } finally {
-                    foreach ($listener in $listeners) {
-                        $listener.Stop()
-                    }
-                }
-            }
-            throw "No free consecutive TCP port range found for test."
-        }
     }
 
     It "does not reserve Vanessa TestClient ports from closed branch states" {
@@ -126,11 +105,8 @@ Describe "Branch managed port registry lifecycle" {
 
     It "migrates a schema-1 allocation on restart and rejects stale or missing lease tokens" {
         $tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("itl-port-lease-migration-" + [guid]::NewGuid().ToString("N"))
-        $oldRegistryHome = [Environment]::GetEnvironmentVariable("ITL_PORT_REGISTRY_HOME", "Process")
         try {
             New-Item -ItemType Directory -Force -Path (Join-Path $tempRoot ".agent-1c\dev-branches") | Out-Null
-            [Environment]::SetEnvironmentVariable("ITL_PORT_REGISTRY_HOME", (Join-Path $tempRoot "registry"), "Process")
-            $range = Get-FreePortRange
             $state = [ordered]@{
                 devBranchName = "Feature"
                 safeDevBranchName = "feature"
@@ -139,7 +115,8 @@ Describe "Branch managed port registry lifecycle" {
             }
             [System.IO.File]::WriteAllText((Join-Path $tempRoot ".agent-1c\dev-branches\feature.json"), (($state | ConvertTo-Json) + [Environment]::NewLine), [System.Text.UTF8Encoding]::new($false))
 
-            $result = & {
+            $result = Invoke-WithFreeTestPorts -Count 1 -RegistryRoot $tempRoot -Scenario {
+                param($basePort)
                 . $HelperPath -ProjectRoot $tempRoot -Action help *> $null
                 $runtimeState = [pscustomobject]@{
                     devBranchName = "Feature"
@@ -149,7 +126,7 @@ Describe "Branch managed port registry lifecycle" {
                     worktreePath = $tempRoot
                 }
                 $key = Get-ItlBranchManagedPortKey -Family "vanessa-mcp" -State $runtimeState
-                $legacyPort = Resolve-ItlManagedPort -Family "vanessa-mcp" -Key $key -Start $range.start -End $range.end -State $runtimeState
+                $legacyPort = Resolve-ItlManagedPort -Family "vanessa-mcp" -Key $key -Start $basePort -End $basePort -State $runtimeState
                 $legacy = ConvertTo-Agent1cHashtable -Object (Read-ItlPortRegistry)
                 $legacy["schemaVersion"] = 1
                 $legacyAllocation = ConvertTo-Agent1cHashtable -Object @($legacy["allocations"])[0]
@@ -159,8 +136,8 @@ Describe "Branch managed port registry lifecycle" {
                 Write-Utf8Text -Path (Get-ItlPortRegistryPath) -Value (($legacy | ConvertTo-Json -Depth 12) + [Environment]::NewLine)
 
                 $token = New-ItlManagedPortLeaseToken
-                $first = Resolve-ItlManagedPortLease -Family "vanessa-mcp" -Key $key -Start $range.start -End $range.end -State $runtimeState -LeaseToken $token
-                $second = Resolve-ItlManagedPortLease -Family "vanessa-mcp" -Key $key -Start $range.start -End $range.end -State $runtimeState -LeaseToken $token
+                $first = Resolve-ItlManagedPortLease -Family "vanessa-mcp" -Key $key -Start $basePort -End $basePort -State $runtimeState -LeaseToken $token
+                $second = Resolve-ItlManagedPortLease -Family "vanessa-mcp" -Key $key -Start $basePort -End $basePort -State $runtimeState -LeaseToken $token
                 Release-ItlManagedPortAllocation -Family "vanessa-mcp" -Key $key
                 Release-ItlManagedPortAllocation -Family "vanessa-mcp" -Key $key -LeaseToken (New-ItlManagedPortLeaseToken)
                 $afterOldRelease = Read-ItlPortRegistry
@@ -188,26 +165,22 @@ Describe "Branch managed port registry lifecycle" {
             $result.migratedToken | Should -Be $result.expectedToken
             $result.afterOwnerReleaseCount | Should -Be 0
         } finally {
-            [Environment]::SetEnvironmentVariable("ITL_PORT_REGISTRY_HOME", $oldRegistryHome, "Process")
             Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
         }
     }
 
     It "reclaims a crashed allocation only after state owner port and grace checks all pass" {
         $tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("itl-port-stale-reclaim-" + [guid]::NewGuid().ToString("N"))
-        $oldRegistryHome = [Environment]::GetEnvironmentVariable("ITL_PORT_REGISTRY_HOME", "Process")
-        $listener = $null
         try {
             New-Item -ItemType Directory -Force -Path (Join-Path $tempRoot ".agent-1c\dev-branches") | Out-Null
-            [Environment]::SetEnvironmentVariable("ITL_PORT_REGISTRY_HOME", (Join-Path $tempRoot "registry"), "Process")
-            $range = Get-FreePortRange
 
-            $result = & {
+            $result = Invoke-WithFreeTestPorts -Count 1 -RegistryRoot $tempRoot -Scenario {
+                param($basePort)
                 . $HelperPath -ProjectRoot $tempRoot -Action help *> $null
                 $allocation = [ordered]@{
                     family = "vanessa-testclient"
                     key = "crashed"
-                    port = $range.start
+                    port = $basePort
                     status = "allocated"
                     projectRoot = $tempRoot
                     worktreePath = $tempRoot
@@ -232,11 +205,13 @@ Describe "Branch managed port registry lifecycle" {
                 $owned["ownerProcessStartedAt"] = Get-ItlProcessStartedAt -ProcessId $PID
                 $withOwner = Test-ItlPortAllocationSafelyStale -Allocation $owned
 
-                $script:staleListener = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, $range.start)
-                $script:staleListener.Start()
-                $withOpenPort = Test-ItlPortAllocationSafelyStale -Allocation $allocation
-                $script:staleListener.Stop()
-                $script:staleListener = $null
+                $listener = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, $basePort)
+                try {
+                    $listener.Start()
+                    $withOpenPort = Test-ItlPortAllocationSafelyStale -Allocation $allocation
+                } finally {
+                    $listener.Stop()
+                }
 
                 $allChecksPass = Test-ItlPortAllocationSafelyStale -Allocation $allocation
                 Write-ItlPortRegistry -Registry ([ordered]@{ schemaVersion = 2; allocations = @($allocation); updatedAt = "" })
@@ -247,7 +222,7 @@ Describe "Branch managed port registry lifecycle" {
                     stateProjectRoot = $tempRoot
                     worktreePath = $tempRoot
                 }
-                $replacement = Resolve-ItlManagedPortLease -Family "vanessa-testclient" -Key "replacement" -Start $range.start -End $range.end -ExplicitPort $range.start -State $replacementState -LeaseToken "replacement-token"
+                $replacement = Resolve-ItlManagedPortLease -Family "vanessa-testclient" -Key "replacement" -Start $basePort -End $basePort -ExplicitPort $basePort -State $replacementState -LeaseToken "replacement-token"
                 $registry = Read-ItlPortRegistry
                 [pscustomobject]@{
                     beforeGrace = $beforeGrace
@@ -255,7 +230,7 @@ Describe "Branch managed port registry lifecycle" {
                     withOwner = $withOwner
                     withOpenPort = $withOpenPort
                     allChecksPass = $allChecksPass
-                    replacementPort = $replacement.port
+                    replacementOffset = $replacement.port - $basePort
                     allocationCount = @($registry.allocations).Count
                     remainingToken = [string]@($registry.allocations)[0].leaseToken
                 }
@@ -266,12 +241,10 @@ Describe "Branch managed port registry lifecycle" {
             $result.withOwner | Should -BeFalse
             $result.withOpenPort | Should -BeFalse
             $result.allChecksPass | Should -BeTrue
-            $result.replacementPort | Should -Be $range.start
+            $result.replacementOffset | Should -Be 0
             $result.allocationCount | Should -Be 1
             $result.remainingToken | Should -Be "replacement-token"
         } finally {
-            if ($null -ne $listener) { $listener.Stop() }
-            [Environment]::SetEnvironmentVariable("ITL_PORT_REGISTRY_HOME", $oldRegistryHome, "Process")
             Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
         }
     }
@@ -282,14 +255,13 @@ Describe "Branch managed port registry lifecycle" {
         try {
             New-Item -ItemType Directory -Force -Path $tempRoot | Out-Null
             [Environment]::SetEnvironmentVariable("ITL_PORT_REGISTRY_HOME", (Join-Path $tempRoot "registry"), "Process")
-            $range = Get-FreePortRange
 
             $result = & {
                 . $HelperPath -ProjectRoot $tempRoot -Action help *> $null
                 $allocation = [ordered]@{
                     family = "vanessa-mcp"
                     key = "same-branch"
-                    port = $range.start
+                    port = 48151 # Release never probes the port.
                     status = "allocated"
                     projectRoot = $tempRoot
                     worktreePath = $tempRoot
@@ -346,44 +318,45 @@ Describe "Branch managed port registry lifecycle" {
 
     It "serializes concurrent allocations through the shared registry lock" {
         $tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("itl-port-concurrency-" + [guid]::NewGuid().ToString("N"))
-        $oldRegistryHome = [Environment]::GetEnvironmentVariable("ITL_PORT_REGISTRY_HOME", "Process")
-        $jobs = @()
         try {
             New-Item -ItemType Directory -Force -Path $tempRoot | Out-Null
-            $registryHome = Join-Path $tempRoot "registry"
-            [Environment]::SetEnvironmentVariable("ITL_PORT_REGISTRY_HOME", $registryHome, "Process")
-            $range = Get-FreePortRange -Count 4
-
-            for ($index = 0; $index -lt 4; $index++) {
-                $jobs += Start-Job -ScriptBlock {
-                    param($ChildHelperPath, $ChildRoot, $RegistryHome, $Start, $End, $Index)
-                    [Environment]::SetEnvironmentVariable("ITL_PORT_REGISTRY_HOME", $RegistryHome, "Process")
-                    . $ChildHelperPath -ProjectRoot $ChildRoot -Action help *> $null
-                    $state = [pscustomobject]@{
-                        devBranchName = "Concurrent $Index"
-                        safeDevBranchName = "concurrent-$Index"
-                        devBranch = "itldev/concurrent-$Index"
-                        stateProjectRoot = $ChildRoot
-                        worktreePath = $ChildRoot
+            Invoke-WithFreeTestPorts -Count 4 -RegistryRoot $tempRoot -Scenario {
+                param($basePort)
+                $registryHome = [Environment]::GetEnvironmentVariable("ITL_PORT_REGISTRY_HOME", "Process")
+                $jobs = @()
+                try {
+                    for ($index = 0; $index -lt 4; $index++) {
+                        $jobs += Start-Job -ScriptBlock {
+                            param($ChildHelperPath, $ChildRoot, $RegistryHome, $Start, $End, $Index)
+                            [Environment]::SetEnvironmentVariable("ITL_PORT_REGISTRY_HOME", $RegistryHome, "Process")
+                            . $ChildHelperPath -ProjectRoot $ChildRoot -Action help *> $null
+                            $state = [pscustomobject]@{
+                                devBranchName = "Concurrent $Index"
+                                safeDevBranchName = "concurrent-$Index"
+                                devBranch = "itldev/concurrent-$Index"
+                                stateProjectRoot = $ChildRoot
+                                worktreePath = $ChildRoot
+                            }
+                            (Resolve-ItlManagedPortLease -Family "vanessa-mcp" -Key "concurrent-$Index" -Start $Start -End $End -State $state -LeaseToken "token-$Index").port
+                        } -ArgumentList $HelperPath, $tempRoot, $registryHome, $basePort, ($basePort + 3), $index
                     }
-                    (Resolve-ItlManagedPortLease -Family "vanessa-mcp" -Key "concurrent-$Index" -Start $Start -End $End -State $state -LeaseToken "token-$Index").port
-                } -ArgumentList $HelperPath, $tempRoot, $registryHome, $range.start, $range.end, $index
+
+                    $jobs | Wait-Job -Timeout 60 | Out-Null
+                    @($jobs | Where-Object State -ne "Completed").Count | Should -Be 0
+                    $ports = @($jobs | Receive-Job)
+                    $ports.Count | Should -Be 4
+                    @($ports | Sort-Object -Unique).Count | Should -Be 4
+
+                    $registry = Get-Content -LiteralPath (Join-Path $registryHome "ports.json") -Encoding UTF8 -Raw | ConvertFrom-Json
+                    $registry.schemaVersion | Should -Be 2
+                    @($registry.allocations).Count | Should -Be 4
+                } finally {
+                    if ($jobs.Count -gt 0) {
+                        $jobs | Remove-Job -Force -ErrorAction SilentlyContinue
+                    }
+                }
             }
-
-            $jobs | Wait-Job -Timeout 60 | Out-Null
-            @($jobs | Where-Object State -ne "Completed").Count | Should -Be 0
-            $ports = @($jobs | Receive-Job)
-            $ports.Count | Should -Be 4
-            @($ports | Sort-Object -Unique).Count | Should -Be 4
-
-            $registry = Get-Content -LiteralPath (Join-Path $registryHome "ports.json") -Encoding UTF8 -Raw | ConvertFrom-Json
-            $registry.schemaVersion | Should -Be 2
-            @($registry.allocations).Count | Should -Be 4
         } finally {
-            if ($jobs.Count -gt 0) {
-                $jobs | Remove-Job -Force -ErrorAction SilentlyContinue
-            }
-            [Environment]::SetEnvironmentVariable("ITL_PORT_REGISTRY_HOME", $oldRegistryHome, "Process")
             Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
         }
     }

@@ -21,6 +21,7 @@
 
     BeforeAll {
         . (Join-Path $PSScriptRoot 'TestSupport.ps1')
+        . (Join-Path $PSScriptRoot 'ManagedPort.TestSupport.ps1')
         $context = Initialize-WorkflowPesterContext
         $RepoRoot = $context.RepoRoot
         $HelperPath = $context.HelperPath
@@ -2759,59 +2760,39 @@ enabled = true
     It "allocates on-demand Vanessa MCP ports per client instance" {
         $tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("vibecoding1c-mcp-port-test-" + [guid]::NewGuid().ToString("N"))
         $oldRange = [Environment]::GetEnvironmentVariable("VANESSA_MCP_PORT_RANGE", "Process")
-        $oldRegistryHome = [Environment]::GetEnvironmentVariable("ITL_PORT_REGISTRY_HOME", "Process")
         $oldRegistryScope = [Environment]::GetEnvironmentVariable("ITL_PORT_REGISTRY_SCOPE", "Process")
 
         try {
             New-Item -ItemType Directory -Force -Path (Join-Path $tempRoot ".agent-1c") | Out-Null
             & git -C $tempRoot init *> $null
-            [Environment]::SetEnvironmentVariable("ITL_PORT_REGISTRY_HOME", (Join-Path $tempRoot "port-registry"), "Process")
             [Environment]::SetEnvironmentVariable("ITL_PORT_REGISTRY_SCOPE", $null, "Process")
 
-            $basePort = 0
-            for ($candidate = 41000; $candidate -lt 55000; $candidate += 10) {
-                $probe1 = $null
-                $probe2 = $null
-                try {
-                    $address = [System.Net.IPAddress]::Parse("127.0.0.1")
-                    $probe1 = New-Object System.Net.Sockets.TcpListener($address, $candidate)
-                    $probe2 = New-Object System.Net.Sockets.TcpListener($address, ($candidate + 1))
-                    $probe1.Start()
-                    $probe2.Start()
-                    $basePort = $candidate
-                    break
-                } catch {
-                } finally {
-                    if ($null -ne $probe1) { $probe1.Stop() }
-                    if ($null -ne $probe2) { $probe2.Stop() }
+            Invoke-WithFreeTestPorts -Count 2 -RegistryRoot $tempRoot -Scenario {
+                param($basePort)
+                [Environment]::SetEnvironmentVariable("VANESSA_MCP_PORT_RANGE", "$basePort..$($basePort + 1)", "Process")
+                $ports = & {
+                    . $HelperPath -ProjectRoot $tempRoot -Action help *> $null
+                    $state = [pscustomobject]@{
+                        devBranchName = "Current Branch"
+                        safeDevBranchName = "current-branch"
+                        devBranch = "itldev/current-branch"
+                        stateProjectRoot = $tempRoot
+                        worktreePath = $tempRoot
+                    }
+                    $family = Get-ItlOnDemandPortFamily -Family "vanessa-ui"
+                    $range = Get-VanessaMcpPortRange
+                    $firstKey = Get-ItlOnDemandPortKey -Family "vanessa-ui" -State $state -InstanceId ("a" * 32)
+                    $secondKey = Get-ItlOnDemandPortKey -Family "vanessa-ui" -State $state -InstanceId ("b" * 32)
+                    [pscustomobject]@{
+                        first = Resolve-ItlManagedPort -Family $family -Key $firstKey -Start $range.start -End $range.end -State $state -Subject "Vanessa on-demand MCP port"
+                        second = Resolve-ItlManagedPort -Family $family -Key $secondKey -Start $range.start -End $range.end -State $state -Subject "Vanessa on-demand MCP port"
+                    }
                 }
+                $ports.first | Should -Be $basePort
+                $ports.second | Should -Be ($basePort + 1)
             }
-            $basePort | Should -BeGreaterThan 0
-
-            [Environment]::SetEnvironmentVariable("VANESSA_MCP_PORT_RANGE", "$basePort..$($basePort + 1)", "Process")
-            $ports = & {
-                . $HelperPath -ProjectRoot $tempRoot -Action help *> $null
-                $state = [pscustomobject]@{
-                    devBranchName = "Current Branch"
-                    safeDevBranchName = "current-branch"
-                    devBranch = "itldev/current-branch"
-                    stateProjectRoot = $tempRoot
-                    worktreePath = $tempRoot
-                }
-                $family = Get-ItlOnDemandPortFamily -Family "vanessa-ui"
-                $range = Get-VanessaMcpPortRange
-                $firstKey = Get-ItlOnDemandPortKey -Family "vanessa-ui" -State $state -InstanceId ("a" * 32)
-                $secondKey = Get-ItlOnDemandPortKey -Family "vanessa-ui" -State $state -InstanceId ("b" * 32)
-                [pscustomobject]@{
-                    first = Resolve-ItlManagedPort -Family $family -Key $firstKey -Start $range.start -End $range.end -State $state -Subject "Vanessa on-demand MCP port"
-                    second = Resolve-ItlManagedPort -Family $family -Key $secondKey -Start $range.start -End $range.end -State $state -Subject "Vanessa on-demand MCP port"
-                }
-            }
-            $ports.first | Should -Be $basePort
-            $ports.second | Should -Be ($basePort + 1)
         } finally {
             [Environment]::SetEnvironmentVariable("VANESSA_MCP_PORT_RANGE", $oldRange, "Process")
-            [Environment]::SetEnvironmentVariable("ITL_PORT_REGISTRY_HOME", $oldRegistryHome, "Process")
             [Environment]::SetEnvironmentVariable("ITL_PORT_REGISTRY_SCOPE", $oldRegistryScope, "Process")
             if (Test-Path -LiteralPath $tempRoot -ErrorAction SilentlyContinue) {
                 Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
@@ -2821,7 +2802,6 @@ enabled = true
 
     It "allocates helper-managed ports through one shared registry across projects" {
         $tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("itl-shared-port-registry-test-" + [guid]::NewGuid().ToString("N"))
-        $oldRegistryHome = [Environment]::GetEnvironmentVariable("ITL_PORT_REGISTRY_HOME", "Process")
         $oldRegistryScope = [Environment]::GetEnvironmentVariable("ITL_PORT_REGISTRY_SCOPE", "Process")
         $oldVanessaTestRange = [Environment]::GetEnvironmentVariable("VANESSA_TEST_PORT_RANGE", "Process")
         $oldRoctupRange = [Environment]::GetEnvironmentVariable("ROCTUP_MCP_PORT_RANGE", "Process")
@@ -2833,78 +2813,55 @@ enabled = true
             & git -C $projectA init *> $null
             & git -C $projectB init *> $null
 
-            $basePort = 0
-            for ($candidate = 43000; $candidate -lt 55000; $candidate += 20) {
-                $probes = @()
-                try {
-                    $ok = $true
-                    $address = [System.Net.IPAddress]::Parse("127.0.0.1")
-                    for ($offset = 0; $offset -lt 8; $offset++) {
-                        $probe = New-Object System.Net.Sockets.TcpListener($address, ($candidate + $offset))
-                        $probe.Start()
-                        $probes += $probe
-                    }
-                    if ($ok) {
-                        $basePort = $candidate
-                        break
-                    }
-                } catch {
-                } finally {
-                    foreach ($probe in $probes) {
-                        $probe.Stop()
-                    }
+            Invoke-WithFreeTestPorts -Count 8 -RegistryRoot $tempRoot -Scenario {
+                param($basePort)
+                [Environment]::SetEnvironmentVariable("ITL_PORT_REGISTRY_SCOPE", $null, "Process")
+                [Environment]::SetEnvironmentVariable("VANESSA_TEST_PORT_RANGE", "$basePort..$($basePort + 1)", "Process")
+                [Environment]::SetEnvironmentVariable("ROCTUP_MCP_PORT_RANGE", "$($basePort + 4)..$($basePort + 5)", "Process")
+
+                $vanessaTestA = & {
+                    . $HelperPath -ProjectRoot $projectA -Action help *> $null
+                    $state = [pscustomobject]@{ devBranchName = "Feature"; safeDevBranchName = "feature"; devBranch = "itldev/feature"; stateProjectRoot = $projectA; worktreePath = $projectA }
+                    Resolve-VanessaTestPort -State $state
                 }
-            }
-            $basePort | Should -BeGreaterThan 0
-
-            [Environment]::SetEnvironmentVariable("ITL_PORT_REGISTRY_HOME", (Join-Path $tempRoot "port-registry"), "Process")
-            [Environment]::SetEnvironmentVariable("ITL_PORT_REGISTRY_SCOPE", $null, "Process")
-            [Environment]::SetEnvironmentVariable("VANESSA_TEST_PORT_RANGE", "$basePort..$($basePort + 1)", "Process")
-            [Environment]::SetEnvironmentVariable("ROCTUP_MCP_PORT_RANGE", "$($basePort + 4)..$($basePort + 5)", "Process")
-
-            $vanessaTestA = & {
-                . $HelperPath -ProjectRoot $projectA -Action help *> $null
-                $state = [pscustomobject]@{ devBranchName = "Feature"; safeDevBranchName = "feature"; devBranch = "itldev/feature"; stateProjectRoot = $projectA; worktreePath = $projectA }
-                Resolve-VanessaTestPort -State $state
-            }
-            $vanessaTestB = & {
-                . $HelperPath -ProjectRoot $projectB -Action help *> $null
-                $state = [pscustomobject]@{ devBranchName = "Feature"; safeDevBranchName = "feature"; devBranch = "itldev/feature"; stateProjectRoot = $projectB; worktreePath = $projectB }
-                Resolve-VanessaTestPort -State $state
-            }
-            $vanessaTestA | Should -Not -Be $vanessaTestB
-
-            $roctupA = & {
-                . $HelperPath -ProjectRoot $projectA -Action help *> $null
-                $state = [pscustomobject]@{ devBranchName = "Feature"; safeDevBranchName = "feature"; devBranch = "itldev/feature"; stateProjectRoot = $projectA; worktreePath = $projectA }
-                Resolve-RoctupMcpPort -State $state
-            }
-            $roctupB = & {
-                . $HelperPath -ProjectRoot $projectB -Action help *> $null
-                $state = [pscustomobject]@{ devBranchName = "Feature"; safeDevBranchName = "feature"; devBranch = "itldev/feature"; stateProjectRoot = $projectB; worktreePath = $projectB }
-                Resolve-RoctupMcpPort -State $state
-            }
-            $roctupA | Should -Not -Be $roctupB
-
-            $vibecodingA = & {
-                . $HelperPath -ProjectRoot $projectA -Action help *> $null
-                function Get-Vibecoding1cMcpPortRange {
-                    param([string]$Scope)
-                    return [pscustomobject]@{ start = ($basePort + 6); end = ($basePort + 7) }
+                $vanessaTestB = & {
+                    . $HelperPath -ProjectRoot $projectB -Action help *> $null
+                    $state = [pscustomobject]@{ devBranchName = "Feature"; safeDevBranchName = "feature"; devBranch = "itldev/feature"; stateProjectRoot = $projectB; worktreePath = $projectB }
+                    Resolve-VanessaTestPort -State $state
                 }
-                Resolve-Vibecoding1cMcpPort -Scope "project" -Key "project:itl-project-a-code" -ServerId "code" -ContainerName "itl-project-a-code"
-            }
-            $vibecodingB = & {
-                . $HelperPath -ProjectRoot $projectB -Action help *> $null
-                function Get-Vibecoding1cMcpPortRange {
-                    param([string]$Scope)
-                    return [pscustomobject]@{ start = ($basePort + 6); end = ($basePort + 7) }
+                $vanessaTestA | Should -Not -Be $vanessaTestB
+
+                $roctupA = & {
+                    . $HelperPath -ProjectRoot $projectA -Action help *> $null
+                    $state = [pscustomobject]@{ devBranchName = "Feature"; safeDevBranchName = "feature"; devBranch = "itldev/feature"; stateProjectRoot = $projectA; worktreePath = $projectA }
+                    Resolve-RoctupMcpPort -State $state
                 }
-                Resolve-Vibecoding1cMcpPort -Scope "project" -Key "project:itl-project-b-code" -ServerId "code" -ContainerName "itl-project-b-code"
+                $roctupB = & {
+                    . $HelperPath -ProjectRoot $projectB -Action help *> $null
+                    $state = [pscustomobject]@{ devBranchName = "Feature"; safeDevBranchName = "feature"; devBranch = "itldev/feature"; stateProjectRoot = $projectB; worktreePath = $projectB }
+                    Resolve-RoctupMcpPort -State $state
+                }
+                $roctupA | Should -Not -Be $roctupB
+
+                $vibecodingA = & {
+                    . $HelperPath -ProjectRoot $projectA -Action help *> $null
+                    function Get-Vibecoding1cMcpPortRange {
+                        param([string]$Scope)
+                        return [pscustomobject]@{ start = ($basePort + 6); end = ($basePort + 7) }
+                    }
+                    Resolve-Vibecoding1cMcpPort -Scope "project" -Key "project:itl-project-a-code" -ServerId "code" -ContainerName "itl-project-a-code"
+                }
+                $vibecodingB = & {
+                    . $HelperPath -ProjectRoot $projectB -Action help *> $null
+                    function Get-Vibecoding1cMcpPortRange {
+                        param([string]$Scope)
+                        return [pscustomobject]@{ start = ($basePort + 6); end = ($basePort + 7) }
+                    }
+                    Resolve-Vibecoding1cMcpPort -Scope "project" -Key "project:itl-project-b-code" -ServerId "code" -ContainerName "itl-project-b-code"
+                }
+                $vibecodingA | Should -Not -Be $vibecodingB
             }
-            $vibecodingA | Should -Not -Be $vibecodingB
         } finally {
-            [Environment]::SetEnvironmentVariable("ITL_PORT_REGISTRY_HOME", $oldRegistryHome, "Process")
             [Environment]::SetEnvironmentVariable("ITL_PORT_REGISTRY_SCOPE", $oldRegistryScope, "Process")
             [Environment]::SetEnvironmentVariable("VANESSA_TEST_PORT_RANGE", $oldVanessaTestRange, "Process")
             [Environment]::SetEnvironmentVariable("ROCTUP_MCP_PORT_RANGE", $oldRoctupRange, "Process")
@@ -2916,68 +2873,46 @@ enabled = true
 
     It "rejects explicit managed port conflicts and reuses released allocations" {
         $tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("itl-managed-port-explicit-test-" + [guid]::NewGuid().ToString("N"))
-        $oldRegistryHome = [Environment]::GetEnvironmentVariable("ITL_PORT_REGISTRY_HOME", "Process")
         $oldRegistryScope = [Environment]::GetEnvironmentVariable("ITL_PORT_REGISTRY_SCOPE", "Process")
-        $listener = $null
 
         try {
             New-Item -ItemType Directory -Force -Path $tempRoot | Out-Null
-            [Environment]::SetEnvironmentVariable("ITL_PORT_REGISTRY_HOME", (Join-Path $tempRoot "port-registry"), "Process")
             [Environment]::SetEnvironmentVariable("ITL_PORT_REGISTRY_SCOPE", $null, "Process")
 
-            $basePort = 0
-            for ($candidate = 44000; $candidate -lt 55000; $candidate += 10) {
-                $probe1 = $null
-                $probe2 = $null
+            Invoke-WithFreeTestPorts -Count 2 -RegistryRoot $tempRoot -Scenario {
+                param($basePort)
+                & {
+                    . $HelperPath -ProjectRoot $tempRoot -Action help *> $null
+                    Resolve-ItlManagedPort -Family "test-family" -Key "one" -Start $basePort -End ($basePort + 1) -ExplicitPort $basePort -Subject "test port"
+                } | Should -Be $basePort
+
+                {
+                    & {
+                        . $HelperPath -ProjectRoot $tempRoot -Action help *> $null
+                        Resolve-ItlManagedPort -Family "test-family" -Key "two" -Start $basePort -End ($basePort + 1) -ExplicitPort $basePort -Subject "test port"
+                    }
+                } | Should -Throw "*already reserved*"
+
+                $listener = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Parse("127.0.0.1"), ($basePort + 1))
                 try {
-                    $address = [System.Net.IPAddress]::Parse("127.0.0.1")
-                    $probe1 = New-Object System.Net.Sockets.TcpListener($address, $candidate)
-                    $probe2 = New-Object System.Net.Sockets.TcpListener($address, ($candidate + 1))
-                    $probe1.Start()
-                    $probe2.Start()
-                    $basePort = $candidate
-                    break
-                } catch {
+                    $listener.Start()
+                    {
+                        & {
+                            . $HelperPath -ProjectRoot $tempRoot -Action help *> $null
+                            Resolve-ItlManagedPort -Family "test-family" -Key "two" -Start $basePort -End ($basePort + 1) -ExplicitPort ($basePort + 1) -Subject "test port"
+                        }
+                    } | Should -Throw "*occupied*"
                 } finally {
-                    if ($null -ne $probe1) { $probe1.Stop() }
-                    if ($null -ne $probe2) { $probe2.Stop() }
+                    $listener.Stop()
                 }
-            }
-            $basePort | Should -BeGreaterThan 0
 
-            & {
-                . $HelperPath -ProjectRoot $tempRoot -Action help *> $null
-                Resolve-ItlManagedPort -Family "test-family" -Key "one" -Start $basePort -End ($basePort + 1) -ExplicitPort $basePort -Subject "test port"
-            } | Should -Be $basePort
-
-            {
                 & {
                     . $HelperPath -ProjectRoot $tempRoot -Action help *> $null
+                    Release-ItlManagedPortAllocation -Family "test-family" -Key "one"
                     Resolve-ItlManagedPort -Family "test-family" -Key "two" -Start $basePort -End ($basePort + 1) -ExplicitPort $basePort -Subject "test port"
-                }
-            } | Should -Throw "*already reserved*"
-
-            $listener = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Parse("127.0.0.1"), ($basePort + 1))
-            $listener.Start()
-            {
-                & {
-                    . $HelperPath -ProjectRoot $tempRoot -Action help *> $null
-                    Resolve-ItlManagedPort -Family "test-family" -Key "two" -Start $basePort -End ($basePort + 1) -ExplicitPort ($basePort + 1) -Subject "test port"
-                }
-            } | Should -Throw "*occupied*"
-            $listener.Stop()
-            $listener = $null
-
-            & {
-                . $HelperPath -ProjectRoot $tempRoot -Action help *> $null
-                Release-ItlManagedPortAllocation -Family "test-family" -Key "one"
-                Resolve-ItlManagedPort -Family "test-family" -Key "two" -Start $basePort -End ($basePort + 1) -ExplicitPort $basePort -Subject "test port"
-            } | Should -Be $basePort
-        } finally {
-            if ($null -ne $listener) {
-                $listener.Stop()
+                } | Should -Be $basePort
             }
-            [Environment]::SetEnvironmentVariable("ITL_PORT_REGISTRY_HOME", $oldRegistryHome, "Process")
+        } finally {
             [Environment]::SetEnvironmentVariable("ITL_PORT_REGISTRY_SCOPE", $oldRegistryScope, "Process")
             if (Test-Path -LiteralPath $tempRoot -ErrorAction SilentlyContinue) {
                 Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue

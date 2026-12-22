@@ -2601,6 +2601,15 @@
       "tests": ["tests/pester/LocalQualityGate.Tests.ps1"]
     },
     {
+      "id": "managed-port-test-fixtures",
+      "owner": "free TCP ports for managed port tests",
+      "gate": "targeted",
+      "budgetSeconds": 900,
+      "primaryTest": "tests/pester/PortRegistryLifecycle.Tests.ps1",
+      "paths": ["tests/pester/ManagedPort.TestSupport.ps1"],
+      "tests": ["tests/pester/PortRegistryLifecycle.Tests.ps1", "tests/pester/RoctupPortLifecycle.Tests.ps1", "tests/pester/McpConfig.Tests.ps1", "tests/pester/DevBranchLifecycle.Tests.ps1"]
+    },
+    {
       "id": "native-toolchain-profile",
       "owner": "optional Windows native toolchain capability probe",
       "gate": "targeted",
