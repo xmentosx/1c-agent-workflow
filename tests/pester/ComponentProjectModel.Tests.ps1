@@ -639,4 +639,97 @@
         $probe.combinedText | Should -Match 'onec-main'
         $probe.combinedText | Should -Match 'legacyNormalized'
     }
+
+    Context 'component-set' {
+        BeforeAll {
+            function Set-ComponentRequest {
+                param([string]$Json, [switch]$Preview)
+                [IO.File]::WriteAllText((Join-Path $Root 'запрос компонентов.json'), $Json, [Text.UTF8Encoding]::new($false))
+                return Set-ItlProjectComponentDeclarations -Path 'запрос компонентов.json' -Preview:$Preview
+            }
+        }
+
+        It 'keeps the existing configuration when the first component is added' {
+            $Root = New-ComponentProjectFixture -Config ([ordered]@{ schemaVersion = 1; exportPath = 'src/cf'; extensionsPath = 'src/cfe'; sourceUsesRepository = $true; custom = 'Значение' })
+            foreach ($folder in @('src/cf', 'src/cfe/Общее', 'src/cfe/Обмен')) { New-Item -ItemType Directory -Force -Path (Join-Path $Root $folder) | Out-Null }
+            $configPath = Join-Path $Root '.agent-1c/project.json'
+            . $HelperPath -ProjectRoot $Root -Action help *> $null
+            Read-ProjectConfig
+            . Import-ItlProductProject
+            Mock Read-ItlLocalProductCatalog { $null }
+            $before = [IO.File]::ReadAllBytes($configPath)
+            $json = '{ "components": [ { "componentId": "exchange", "kind": "onec-extension", "path": "src/cfe/Обмен" }, { "componentId": "api", "kind": "service", "path": "службы/api", "test": [ { "command": "python" } ] } ] }'
+
+            $preview = Set-ComponentRequest -Json $json -Preview
+            $preview.changed | Should -BeTrue
+            $preview.written | Should -BeFalse
+            @($preview.preparation | ForEach-Object { "$($_.componentId):$($_.code)" }) | Should -Be @('exchange:infobase-missing', 'api:sources-missing')
+            [IO.File]::ReadAllBytes($configPath) | Should -Be $before
+            @(Get-ItlProjectComponents)[0].legacy | Should -BeTrue
+
+            (Set-ComponentRequest -Json $json).written | Should -BeTrue
+            $components = @(Get-ItlProjectComponents)
+            $components.componentId | Should -Be @('onec-main', 'exchange', 'api')
+            $components[0].paths | Should -Be @('src/cf', 'src/cfe/Общее')
+            $components[0].sourceProvider | Should -Be 'onec-storage'
+            Get-SourceUsesRepository | Should -BeTrue
+            ([IO.File]::ReadAllText($configPath) | ConvertFrom-Json).custom | Should -Be 'Значение'
+
+            $saved = [IO.File]::ReadAllBytes($configPath)
+            (Set-ComponentRequest -Json $json).changed | Should -BeFalse
+            [IO.File]::ReadAllBytes($configPath) | Should -Be $saved
+        }
+
+        It 'changes only the named fields and removes a field given as null' {
+            $Root = New-ComponentProjectFixture -Config ([ordered]@{ schemaVersion = 1; components = @(
+                [ordered]@{ id = 'main'; kind = 'configuration'; root = 'src/cf' }
+                [ordered]@{ componentId = 'page'; kind = 'web'; path = 'web'; displayName = 'Страница'; version = '1' }) })
+            . $HelperPath -ProjectRoot $Root -Action help *> $null
+            Read-ProjectConfig
+            . Import-ItlProductProject
+            Mock Read-ItlLocalProductCatalog { [pscustomobject]@{ catalog = @{ projects = @(@{ projectId = 'five'; productId = 'pm5' }) } } }
+            $result = Set-ComponentRequest -Json '{ "components": [ { "componentId": "page", "path": "страницы", "version": null, "catalogMode": "local" }, { "componentId": "main", "productProject": { "projectId": "five" } } ] }'
+            $result.registryCheck | Should -Be 'verified'
+            @($result.products | ForEach-Object { "$($_.componentId)=$($_.productId)" }) | Should -Be @('main=pm5', 'page=')
+            $page = Resolve-ItlProjectComponent -ComponentId 'page'
+            $page.paths | Should -Be @('страницы')
+            $page.displayName | Should -Be 'Страница'
+            $page.version | Should -BeNullOrEmpty
+            { Set-ComponentRequest -Json '{ "components": [ { "componentId": "main", "productProject": { "projectId": "five", "productId": "pm4" } } ] }' } | Should -Throw '*ITL_COMPONENT_PRODUCT*pm5*'
+        }
+
+        It 'rejects <Case> before writing' -ForEach @(
+            @{ Case = 'overlapping sources'; Json = '{ "components": [ { "componentId": "part", "kind": "web", "path": "web/part" } ] }'; Expected = 'ITL_COMPONENT_AMBIGUOUS' }
+            @{ Case = 'an unknown field'; Json = '{ "components": [ { "componentId": "page", "password": "x" } ] }'; Expected = 'ITL_COMPONENT_FIELD_UNKNOWN' }
+            @{ Case = 'a missing dependency'; Json = '{ "components": [ { "componentId": "page", "dependencies": ["нет"] } ] }'; Expected = 'ITL_COMPONENT_NOT_FOUND' }
+            @{ Case = 'a dependency cycle'; Json = '{ "components": [ { "componentId": "page", "dependencies": ["main"] }, { "componentId": "main", "dependencies": ["page"] } ] }'; Expected = 'ITL_COMPONENT_DEPENDENCY_CYCLE' }
+            @{ Case = 'a direct provider change'; Json = '{ "components": [ { "componentId": "page", "sourceProvider": "git" } ] }'; Expected = 'ITL_COMPONENT_FIELD_OWNED*component-provider-transition' }
+            @{ Case = 'a path outside the project'; Json = '{ "components": [ { "componentId": "out", "kind": "web", "path": "../web" } ] }'; Expected = 'ITL_COMPONENT_ROOT' }
+            @{ Case = 'an unpublished registry project'; Json = '{ "components": [ { "componentId": "page", "productProject": { "projectId": "none" } } ] }'; Expected = 'ITL_COMPONENT_PRODUCT*CatalogAction list' }
+        ) {
+            $Root = New-ComponentProjectFixture -Config ([ordered]@{ schemaVersion = 1; components = @(
+                [ordered]@{ componentId = 'main'; kind = 'onec-configuration'; path = 'src/cf' }
+                [ordered]@{ componentId = 'page'; kind = 'web'; path = 'web' }) })
+            $configPath = Join-Path $Root '.agent-1c/project.json'
+            $before = [IO.File]::ReadAllBytes($configPath)
+            . $HelperPath -ProjectRoot $Root -Action help *> $null
+            Read-ProjectConfig
+            . Import-ItlProductProject
+            Mock Read-ItlLocalProductCatalog { [pscustomobject]@{ catalog = @{ projects = @() } } }
+            { Set-ComponentRequest -Json $Json } | Should -Throw "*$Expected*"
+            [IO.File]::ReadAllBytes($configPath) | Should -Be $before
+            @(Get-ItlProjectComponents).Count | Should -Be 2
+        }
+
+        It 'works through the public action with a path that has spaces and Cyrillic letters' {
+            $Root = New-ComponentProjectFixture -Config ([ordered]@{ schemaVersion = 1; exportPath = 'src/cf'; productProject = [ordered]@{ schemaVersion = 1; requiredCapability = 'product-project-registry-v1'; projectId = 'five'; productId = 'pm5' } })
+            $request = Join-Path $Root 'новый компонент.json'
+            [IO.File]::WriteAllText($request, '{ "components": [ { "componentId": "page", "kind": "web", "path": "веб страница" } ] }', [Text.UTF8Encoding]::new($false))
+            $probe = Invoke-Agent1cEntrypointProbe -ProbeId 'component-set' -HelperPath $HelperPath -ProjectRoot $Root -Action 'component-set' -Arguments @{ ProjectComponentsPath = $request }
+            $probe.exitCode | Should -Be 0 -Because $probe.combinedText
+            $saved = [IO.File]::ReadAllText((Join-Path $Root '.agent-1c/project.json')) | ConvertFrom-Json
+            $saved.components.componentId | Should -Be @('onec-main', 'page')
+            $saved.components[1].path | Should -Be 'веб страница'
+        }
+    }
 }

@@ -11,7 +11,8 @@
         }
     }
 
-    $root = [string](Get-ConfigValueFromObject -Object $Component -Path 'path' -Default '')
+    # 'root' is the name used before 'path'.
+    $root = [string](Get-ConfigValueFromObject -Object $Component -Path 'path' -Default (Get-ConfigValueFromObject -Object $Component -Path 'root' -Default ''))
     if ($root -and $root -notin $paths) { $paths = @($root) + $paths }
     return @($paths | Select-Object -Unique)
 }
@@ -66,39 +67,181 @@ function New-ItlLegacyComponent {
     }
 }
 
-function ConvertTo-ItlProjectComponent {
+function Get-ItlComponentDeclaration {
+    # The only reader of the declared identity, sources and product of a component.
+    # The project composition exported to MCP clients is built from it as well.
     param([AllowNull()][object]$Component)
 
-    $componentId = [string](Get-ConfigValueFromObject -Object $Component -Path 'componentId' -Default '')
-    if (-not $componentId) { $componentId = [string](Get-ConfigValueFromObject -Object $Component -Path 'id' -Default '') }
-    if (-not $componentId -or $componentId -notmatch '^[A-Za-z0-9][A-Za-z0-9._/-]*$') {
-        throw "ITL_COMPONENT_ID_INVALID: componentId must contain letters, digits, '.', '_' , '/' or '-'."
+    $componentId = [string](Get-ConfigValueFromObject -Object $Component -Path 'componentId' -Default (Get-ConfigValueFromObject -Object $Component -Path 'id' -Default ''))
+    if ($componentId -notmatch '^[A-Za-z0-9][A-Za-z0-9._/-]{0,89}$') {
+        throw "ITL_COMPONENT_ID_INVALID: '$componentId' is not a component id. Use up to 90 Latin letters, digits, '.', '_', '/' or '-', starting with a letter or digit."
     }
-
     $paths = @(Get-ItlComponentPathValues -Component $Component)
     if ($paths.Count -eq 0) {
         throw "ITL_COMPONENT_PATHS_REQUIRED: component '$componentId' must declare path or paths."
     }
-
     $kind = [string](Get-ConfigValueFromObject -Object $Component -Path 'kind' -Default 'service')
-    $dependencies = @()
-    foreach ($dependency in @(Get-ConfigValueFromObject -Object $Component -Path 'dependencies' -Default @())) {
-        if ($null -ne $dependency -and -not [string]::IsNullOrWhiteSpace([string]$dependency)) {
-            $dependencies += [string]$dependency
-        }
+    if ($kind -cnotmatch '^[a-z][a-z0-9-]*$') {
+        throw "ITL_COMPONENT_KIND_INVALID: component '$componentId' has kind '$kind'. Use lowercase Latin letters, digits and '-', for example onec-configuration, web or service."
     }
+    # Names used before the onec- prefix.
+    if ($kind -in @('configuration', 'extension')) { $kind = "onec-$kind" }
+
+    $productProject = Get-ConfigValueFromObject -Object $Component -Path 'productProject' -Default $null
+    $catalogMode = [string](Get-ConfigValueFromObject -Object $Component -Path 'catalogMode' -Default '')
+    if ($catalogMode -cnotin @('', 'local', 'registry') -or ($catalogMode -ceq 'local' -and $null -ne $productProject)) {
+        throw "ITL_COMPONENT_CATALOG_MODE: component '$componentId' has catalogMode '$catalogMode'. Use local without productProject, or registry."
+    }
+    $names = @{}
+    foreach ($field in @('dependencies', 'appliesTo')) {
+        $names[$field] = @(@(Get-ConfigValueFromObject -Object $Component -Path $field -Default @()) | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) } | ForEach-Object { [string]$_ } | Select-Object -Unique)
+    }
+    return [pscustomobject][ordered]@{
+        componentId = $componentId
+        kind = $kind
+        paths = @($paths)
+        repositoryPath = [string](Get-ConfigValueFromObject -Object $Component -Path 'repositoryPath' -Default '')
+        contour = [string](Get-ConfigValueFromObject -Object $Component -Path 'contour' -Default '')
+        dependencies = @($names['dependencies'])
+        appliesTo = @($names['appliesTo'])
+        productProject = $productProject
+        catalogMode = $catalogMode
+        baseProductId = [string](Get-ConfigValueFromObject -Object $Component -Path 'baseProductId' -Default '')
+        version = [string](Get-ConfigValueFromObject -Object $Component -Path 'version' -Default '')
+    }
+}
+
+function ConvertTo-ItlProjectRelativePath {
+    # '.' is the project itself; the result is empty for a path outside of it.
+    param([string]$Path)
+
+    $parts = [Collections.Generic.List[string]]::new()
+    if ([IO.Path]::IsPathRooted($Path)) { return '' }
+    foreach ($part in $Path.Replace('\', '/').Split('/')) {
+        if (-not $part -or $part -eq '.') { continue }
+        if ($part -ne '..') { $parts.Add($part); continue }
+        if ($parts.Count -eq 0) { return '' }
+        $parts.RemoveAt($parts.Count - 1)
+    }
+    if ($parts.Count -eq 0) { return '.' }
+    return ($parts -join '/')
+}
+
+function Test-ItlRelativePathInside {
+    param([string]$Root, [string]$Path)
+    if (-not $Root -or -not $Path) { return $false }
+    return ($Root -eq '.' -or ($Path + '/').StartsWith($Root + '/', [StringComparison]::OrdinalIgnoreCase))
+}
+
+function Get-ItlComponentProjectPaths {
+    # Paths of a component inside the project. Those of an external repository
+    # are relative to it unless they already lie in its folder.
+    param([Parameter(Mandatory)][object]$Component)
+
+    $repository = $(if ($Component.repositoryPath) { ConvertTo-ItlProjectRelativePath $Component.repositoryPath } else { '.' })
+    $result = @()
+    foreach ($path in @($Component.paths)) {
+        $relative = ConvertTo-ItlProjectRelativePath $path
+        if (-not (Test-ItlRelativePathInside -Root $repository -Path $relative)) {
+            $relative = $(if ($repository) { ConvertTo-ItlProjectRelativePath "$repository/$path" } else { '' })
+        }
+        if ($relative) { $result += $relative }
+    }
+    return @($result | Select-Object -Unique)
+}
+
+function Resolve-ItlComponentProducts {
+    # Decides which registry product every component belongs to. The project
+    # binding describes the main configuration: another configuration gets it
+    # only when asked, so sources of two products are never mixed by omission.
+    param(
+        [AllowEmptyCollection()][object[]]$Components = @(),
+        [AllowNull()][object]$ProjectBinding = $null,
+        [string]$PrimaryPath = 'src/cf',
+        [string]$ExtensionsPath = 'src/cfe',
+        [object[]]$Auxiliary = @()
+    )
+
+    $owned = @{}
+    foreach ($component in $Components) { $owned[$component.componentId] = @(Get-ItlComponentProjectPaths -Component $component) }
+    $owns = {
+        param($Id, $Path)
+        $relative = ConvertTo-ItlProjectRelativePath $Path
+        return (@($owned[$Id] | Where-Object { Test-ItlRelativePathInside -Root $_ -Path $relative }).Count -gt 0)
+    }
+    $configurations = @($Components | Where-Object { $_.kind -ceq 'onec-configuration' })
+    $primary = @($configurations | Where-Object { & $owns $_.componentId $PrimaryPath })
+    if ($primary.Count -eq 0 -and $configurations.Count -eq 1) { $primary = $configurations }
+
+    $targets = @{}
+    foreach ($extension in @($Components | Where-Object { $_.kind -ceq 'onec-extension' })) {
+        $id = $extension.componentId
+        $wanted = @($extension.appliesTo)
+        foreach ($target in $wanted) {
+            if (@($configurations | Where-Object { $_.componentId -ceq $target }).Count -ne 1) {
+                throw "ITL_EXTENSION_TARGET: extension '$id' applies to '$target', which is not a declared configuration. Correct appliesTo."
+            }
+        }
+        if ($wanted.Count -eq 0) { $wanted = @($configurations | Where-Object { $_.componentId -cin $extension.dependencies } | ForEach-Object { $_.componentId }) }
+        if ($wanted.Count -eq 0 -and $extension.contour -cne '@branch') {
+            foreach ($contour in $Auxiliary) {
+                $loads = $(if ($extension.contour) { $contour.name -ceq $extension.contour } else { @($contour.extensions | Where-Object { & $owns $id $_.path }).Count -gt 0 })
+                if ($loads) { $wanted += @($configurations | Where-Object { & $owns $_.componentId $contour.configurationPath } | ForEach-Object { $_.componentId }) }
+            }
+        }
+        if ($wanted.Count -eq 0 -and $primary.Count -eq 1 -and ($configurations.Count -eq 1 -or $extension.contour -ceq '@branch' -or
+            @($owned[$id] | Where-Object { Test-ItlRelativePathInside -Root (ConvertTo-ItlProjectRelativePath $ExtensionsPath) -Path $_ }).Count)) {
+            $wanted = @($primary[0].componentId)
+        }
+        if ($wanted.Count -eq 0 -and $configurations.Count -gt 0) {
+            throw "ITL_EXTENSION_TARGET: several configurations are declared and extension '$id' does not name its own. List it in appliesTo."
+        }
+        $targets[$id] = @($wanted | Select-Object -Unique)
+    }
+
+    $result = [ordered]@{}
+    foreach ($component in @(@($Components | Where-Object { $_.kind -cne 'onec-extension' }) + @($Components | Where-Object { $_.kind -ceq 'onec-extension' }))) {
+        $id = $component.componentId
+        $product = [pscustomobject]@{ binding = $component.productProject; source = 'component'; appliesTo = @($targets[$id] | Where-Object { $_ }) }
+        if ($null -eq $product.binding) {
+            $product.source = 'project'
+            $product.binding = $ProjectBinding
+            if ($component.catalogMode -ceq 'local') { $product.source = 'local' }
+            elseif ($component.catalogMode -ceq 'registry') {
+                if ($null -eq $ProjectBinding) { throw "ITL_COMPONENT_CATALOG_MODE: component '$id' uses the registry, but neither it nor the project has productProject. Bind one of them or set catalogMode to local." }
+            } elseif ($component.kind -ceq 'onec-configuration') {
+                if ($id -cnotin @($primary | ForEach-Object { $_.componentId })) { $product.source = 'local' }
+            } elseif ($product.appliesTo.Count) {
+                $parents = @($product.appliesTo | ForEach-Object { $result[$_] })
+                $identities = @($parents | ForEach-Object { if ($_.binding) { "$($_.binding.projectId)`n$($_.binding.productId)" } else { '' } } | Select-Object -Unique)
+                $product.source = $(if ($identities.Count -eq 1) { $parents[0].source } else { 'local' })
+                $product.binding = $parents[0].binding
+            }
+            if ($product.source -ceq 'local') { $product.binding = $null }
+        }
+        $result[$id] = $product
+    }
+    return $result
+}
+
+function ConvertTo-ItlProjectComponent {
+    param([AllowNull()][object]$Component)
+
+    $declaration = Get-ItlComponentDeclaration -Component $Component
+    $componentId = $declaration.componentId
+    $paths = @($declaration.paths)
 
     return [pscustomobject][ordered]@{
         componentId = $componentId
         displayName = [string](Get-ConfigValueFromObject -Object $Component -Path 'displayName' -Default $componentId)
-        kind = $kind
+        kind = $declaration.kind
         sourceProvider = Get-ItlComponentSourceProvider -Component $Component
-        paths = @($paths | Select-Object -Unique)
+        paths = @($paths)
         path = $paths[0]
         testsPath = [string](Get-ConfigValueFromObject -Object $Component -Path 'testsPath' -Default '')
         artifactsPath = [string](Get-ConfigValueFromObject -Object $Component -Path 'artifactsPath' -Default '')
         repository = [string](Get-ConfigValueFromObject -Object $Component -Path 'repository' -Default '')
-        repositoryPath = [string](Get-ConfigValueFromObject -Object $Component -Path 'repositoryPath' -Default '')
+        repositoryPath = $declaration.repositoryPath
         remote = [string](Get-ConfigValueFromObject -Object $Component -Path 'remote' -Default '')
         ref = [string](Get-ConfigValueFromObject -Object $Component -Path 'ref' -Default '')
         commit = [string](Get-ConfigValueFromObject -Object $Component -Path 'commit' -Default '')
@@ -108,8 +251,13 @@ function ConvertTo-ItlProjectComponent {
         sourceInfoBaseName = [string](Get-ConfigValueFromObject -Object $Component -Path 'sourceInfoBaseName' -Default '')
         transferScope = [string](Get-ConfigValueFromObject -Object $Component -Path 'transferScope' -Default '')
         mcpServerId = [string](Get-ConfigValueFromObject -Object $Component -Path 'mcpServerId' -Default '')
-        dependencies = @($dependencies | Select-Object -Unique)
-        contour = [string](Get-ConfigValueFromObject -Object $Component -Path 'contour' -Default '')
+        dependencies = @($declaration.dependencies)
+        contour = $declaration.contour
+        appliesTo = @($declaration.appliesTo)
+        productProject = $declaration.productProject
+        catalogMode = $declaration.catalogMode
+        baseProductId = $declaration.baseProductId
+        version = $declaration.version
         build = @(ConvertTo-ItlComponentCommands -Component $Component -ComponentId $componentId -Step build -DefaultWorkingDirectory $paths[0])
         test = @(ConvertTo-ItlComponentCommands -Component $Component -ComponentId $componentId -Step test -DefaultWorkingDirectory $paths[0])
         package = @(ConvertTo-ItlComponentCommands -Component $Component -ComponentId $componentId -Step package -DefaultWorkingDirectory $paths[0])
@@ -700,6 +848,266 @@ function Get-ItlComponentDeliveryReport {
     }
 }
 
+function Get-ItlProjectComponentProducts {
+    # Registry product of every component of this project, by component id.
+    $components = @(Get-ItlProjectComponents)
+    $binding = Get-ConfigValue -Path 'productProject' -Default $null
+    if (-not (Test-ItlDeclaredComponents)) {
+        return [ordered]@{ ([string]$components[0].componentId) = [pscustomobject]@{ binding = $binding; source = 'project'; appliesTo = @() } }
+    }
+    return (Resolve-ItlComponentProducts -Components $components -ProjectBinding $binding -PrimaryPath (Get-ExportPath) `
+        -ExtensionsPath ([string](Get-ConfigValue -Path 'extensionsPath' -Default 'src/cfe')) -Auxiliary @(Get-AuxiliaryContourDefinitions))
+}
+
+function ConvertTo-ItlComponentProductSummary {
+    param([Parameter(Mandatory)][string]$ComponentId, [Parameter(Mandatory)][object]$Product)
+    return [pscustomobject][ordered]@{
+        componentId = $ComponentId
+        source = $(if ($Product.binding) { [string]$Product.source } else { 'local' })
+        projectId = [string](Get-ConfigValueFromObject -Object $Product.binding -Path 'projectId' -Default '')
+        productId = [string](Get-ConfigValueFromObject -Object $Product.binding -Path 'productId' -Default '')
+        profileId = [string](Get-ConfigValueFromObject -Object $Product.binding -Path 'profileId' -Default '')
+        appliesTo = @($Product.appliesTo)
+    }
+}
+
+function Read-ItlRequestedComponents {
+    param([string]$Path)
+
+    if (-not $Path) { return }
+    $full = Resolve-ProjectPath $Path
+    if (-not (Test-Path -LiteralPath $full -PathType Leaf)) { throw "ITL_COMPONENTS_FILE: '$full' was not found. Pass -ProjectComponentsPath with an existing JSON file." }
+    try { $document = Read-Utf8Text -Path $full | ConvertFrom-Json -ErrorAction Stop }
+    catch { throw "ITL_COMPONENTS_FILE: '$full' is not valid JSON: $($_.Exception.Message)" }
+    $components = @(Get-ConfigValueFromObject -Object $document -Path 'components' -Default @())
+    if ($components.Count -eq 0) { throw "ITL_COMPONENTS_FILE: '$full' must be an object with a non-empty 'components' array. See references/project-components.md." }
+    return $components
+}
+
+function Merge-ItlComponentRequest {
+    # A requested field replaces the declared one, null removes it. Nothing
+    # else of the declaration changes.
+    param([AllowNull()][object]$Current, [Parameter(Mandatory)][object]$Requested)
+
+    $known = @('componentId', 'id', 'displayName', 'kind', 'sourceProvider', 'path', 'paths', 'root', 'testsPath', 'artifactsPath', 'repository', 'repositoryPath',
+        'remote', 'ref', 'commit', 'infoBasePath', 'sourceInfoBasePath', 'sourceServerName', 'sourceInfoBaseName', 'transferScope', 'mcpServerId', 'dependencies',
+        'contour', 'build', 'test', 'package', 'artifacts', 'appliesTo', 'productProject', 'catalogMode', 'baseProductId', 'version')
+    $id = [string](Get-ConfigValueFromObject -Object $Requested -Path 'componentId' -Default (Get-ConfigValueFromObject -Object $Requested -Path 'id' -Default ''))
+    $fields = @($Requested.PSObject.Properties)
+    $unknown = @($fields | Where-Object { $_.Name -cnotin $known } | ForEach-Object { $_.Name })
+    if ($unknown.Count) {
+        throw "ITL_COMPONENT_FIELD_UNKNOWN: component '$id' has unsupported fields: $($unknown -join ', '). Supported: $($known -join ', '). Nothing was changed."
+    }
+    if ($null -ne $Current) {
+        $owned = @{ sourceProvider = "component-provider-transition -ComponentId $id -ComponentSourceProvider <provider>"; commit = "component-pin -ComponentId $id" }
+        foreach ($field in $owned.Keys) {
+            if ($field -cin $fields.Name -and [string]$Requested.$field -cne [string](Get-ConfigValueFromObject -Object $Current -Path $field -Default '')) {
+                throw "ITL_COMPONENT_FIELD_OWNED: '$field' of the declared component '$id' is changed only by $($owned[$field]), which checks the sources first. Remove it from the request; nothing was changed."
+            }
+        }
+    }
+
+    $replaced = @('componentId', 'id') + $fields.Name
+    if (@($fields.Name | Where-Object { $_ -cin @('path', 'paths', 'root') }).Count) { $replaced += @('path', 'paths', 'root') }
+    if ($null -ne $Requested.PSObject.Properties['productProject'] -and $null -ne $Requested.productProject) { $replaced += 'catalogMode' }
+    if ([string](Get-ConfigValueFromObject -Object $Requested -Path 'catalogMode' -Default '') -ceq 'local') { $replaced += 'productProject' }
+    $result = [ordered]@{ componentId = $id }
+    foreach ($field in $(if ($null -ne $Current) { @($Current.PSObject.Properties) })) {
+        if ($field.Name -cnotin $replaced) { $result[$field.Name] = $field.Value }
+        # Keep the original order of a replaced field.
+        elseif ($field.Name -cin $fields.Name -and $field.Name -cnotin @('componentId', 'id') -and $null -ne $Requested.($field.Name)) { $result[$field.Name] = $Requested.($field.Name) }
+    }
+    foreach ($field in $fields) {
+        if ($field.Name -cin @('componentId', 'id')) { continue }
+        if ($null -ne $field.Value) { $result[$field.Name] = $field.Value }
+    }
+    return [pscustomobject]$result
+}
+
+function New-ItlMainComponentDeclaration {
+    # Declaring any component ends the implicit one, so the configuration the
+    # project already has is written down with its current storage setting.
+    param([AllowEmptyCollection()][object[]]$Requested = @())
+
+    $exportPath = ConvertTo-ItlProjectRelativePath (Get-ExportPath)
+    $claimed = @($Requested | ForEach-Object { Get-ItlComponentProjectPaths -Component (Get-ItlComponentDeclaration -Component $_) })
+    if (@($claimed | Where-Object { Test-ItlRelativePathInside -Root $_ -Path $exportPath }).Count) { return }
+    $extensions = ConvertTo-ItlProjectRelativePath ([string](Get-ConfigValue -Path 'extensionsPath' -Default 'src/cfe'))
+    $paths = @($exportPath)
+    if (@($claimed | Where-Object { Test-ItlRelativePathInside -Root $extensions -Path $_ }).Count -eq 0) {
+        $paths += $extensions
+    } else {
+        $folder = Join-Path $script:ProjectRoot $extensions
+        foreach ($item in $(if (Test-Path -LiteralPath $folder -PathType Container) { @(Get-ChildItem -LiteralPath $folder -Directory | Sort-Object Name) })) {
+            $path = "$extensions/$($item.Name)"
+            if (@($claimed | Where-Object { (Test-ItlRelativePathInside -Root $_ -Path $path) -or (Test-ItlRelativePathInside -Root $path -Path $_) }).Count -eq 0) { $paths += $path }
+        }
+    }
+    return [pscustomobject][ordered]@{
+        componentId = 'onec-main'
+        kind = 'onec-configuration'
+        sourceProvider = $(if (Get-SourceUsesRepository) { 'onec-storage' } else { 'local' })
+        paths = @($paths)
+    }
+}
+
+function Get-ItlComponentPreparation {
+    # What is still missing before the component can be loaded or checked.
+    param([Parameter(Mandatory)][object]$Component)
+
+    $id = [string]$Component.componentId
+    $missing = @(Get-ItlComponentProjectPaths -Component $Component | Where-Object { -not (Test-Path -LiteralPath (Join-Path $script:ProjectRoot $_)) })
+    if ($missing.Count) {
+        $step = $(if ($Component.repositoryPath) { "restore the repository with component-restore -ComponentId $id" } else { 'add the sources' })
+        [pscustomobject][ordered]@{ componentId = $id; code = 'sources-missing'; nextAction = "No files yet in $($missing -join ', '): $step." }
+    }
+    if ($Component.kind -like 'onec-*') {
+        $known = @(Get-AuxiliaryContourDefinitions | Where-Object {
+            if ($Component.contour) { $_.name -ceq $Component.contour } else {
+                (Test-ItlComponentOwnsPath -Component $Component -ProjectPath $_.configurationPath) -or
+                @($_.extensions | Where-Object { Test-ItlComponentOwnsPath -Component $Component -ProjectPath $_.path }).Count -gt 0
+            }
+        })
+        $branch = $Component.contour -ceq '@branch' -or (-not $Component.contour -and (Test-ItlComponentOwnsPath -Component $Component -ProjectPath (Get-ExportPath)))
+        if (-not $branch -and $known.Count -eq 0) {
+            [pscustomobject][ordered]@{ componentId = $id; code = 'infobase-missing'; nextAction = "Configure its infobase with configure-auxiliary-contour for '$($Component.path)'." }
+        }
+    } elseif ($Component.contour -and $Component.contour -cne '@branch' -and @(Get-AuxiliaryContourDefinitions | Where-Object { $_.name -ceq $Component.contour }).Count -eq 0) {
+        [pscustomobject][ordered]@{ componentId = $id; code = 'infobase-missing'; nextAction = "Create contour '$($Component.contour)' with configure-auxiliary-contour." }
+    } elseif (-not $Component.contour -and -not (Test-ItlComponentHasBuildRoute -Component $Component)) {
+        [pscustomobject][ordered]@{ componentId = $id; code = 'check-missing'; nextAction = 'Declare build or test commands, otherwise its result stays unverified.' }
+    }
+}
+
+function Assert-ItlComponentSet {
+    # Everything the later owners would reject, checked before the file is written.
+    $components = @(Get-ItlProjectComponents)
+    $owners = [Collections.Generic.List[object]]::new()
+    foreach ($component in $components) {
+        foreach ($dependency in $component.dependencies) {
+            if (@($components | Where-Object { $_.componentId -ceq $dependency }).Count -ne 1) {
+                throw "ITL_COMPONENT_NOT_FOUND: component '$($component.componentId)' depends on '$dependency', which is not declared. Correct dependencies or add that component in the same request."
+            }
+        }
+        $paths = @(Get-ItlComponentProjectPaths -Component $component)
+        if ($paths.Count -eq 0 -and -not $component.repositoryPath) {
+            throw "ITL_COMPONENT_ROOT: component '$($component.componentId)' has no path inside the project. Use a project-relative path, or repositoryPath for an external repository."
+        }
+        foreach ($path in $paths) {
+            foreach ($other in $owners) {
+                if ($other.id -cne $component.componentId -and ((Test-ItlRelativePathInside -Root $other.path -Path $path) -or (Test-ItlRelativePathInside -Root $path -Path $other.path))) {
+                    throw "ITL_COMPONENT_AMBIGUOUS: '$path' of component '$($component.componentId)' overlaps '$($other.path)' of component '$($other.id)'. A file has one owner; give them separate paths."
+                }
+            }
+            $owners.Add([pscustomobject]@{ id = $component.componentId; path = $path })
+        }
+    }
+    $left = @($components)
+    while ($left.Count) {
+        $names = @($left | ForEach-Object { $_.componentId })
+        $next = @($left | Where-Object { @($_.dependencies | Where-Object { $_ -cin $names }).Count })
+        if ($next.Count -eq $left.Count) { throw "ITL_COMPONENT_DEPENDENCY_CYCLE: these components depend on each other: $($names -join ', '). Remove one of the dependencies." }
+        $left = $next
+    }
+    # The same composition the MCP clients receive.
+    . Import-ItlProductProject
+    if (-not (Test-Path -LiteralPath 'Function:\Get-ItlProjectComposition')) { . (Join-Path $PSScriptRoot 'agent-1c.project-composition.ps1') }
+    Get-ItlProjectComposition -Project $script:Config -Auxiliary @(Get-AuxiliaryContourDefinitions) | Out-Null
+    return $components
+}
+
+function Set-ItlProjectComponentDeclarations {
+    param([string]$Path, [switch]$Preview)
+
+    if (-not $Path) {
+        throw 'ITL_COMPONENT_SET_INPUT: pass -ProjectComponentsPath with a JSON file such as { "components": [ { "componentId": "api", "kind": "service", "path": "services/api" } ] }. Listed fields are added or replaced, null removes a field.'
+    }
+    if (-not (Test-Path -LiteralPath $script:ConfigPath -PathType Leaf)) {
+        throw "ITL_COMPONENT_SET_UNINITIALIZED: '$($script:ConfigPath)' does not exist. Initialize the project first with install-agent-1c-workflow.ps1."
+    }
+    $requested = @(Read-ItlRequestedComponents -Path $Path)
+    . Import-ItlProductProject
+    $registry = 'not-used'
+    foreach ($item in $requested) {
+        $binding = Get-ConfigValueFromObject -Object $item -Path 'productProject' -Default $null
+        if ($null -eq $binding) { continue }
+        $resolved = Resolve-ItlComponentProductRequest -ComponentId ([string](Get-ConfigValueFromObject -Object $item -Path 'componentId' -Default '')) -Binding $binding
+        $item.productProject = $resolved.binding
+        if ($registry -cne 'unavailable') { $registry = $resolved.registry }
+    }
+
+    $bytes = [IO.File]::ReadAllBytes($script:ConfigPath)
+    $hasBom = $bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF
+    $text = Read-Utf8Text -Path $script:ConfigPath
+    $entries = [Collections.Generic.List[object]]::new()
+    $names = @{}
+    $changes = @()
+    foreach ($entry in @(Get-ConfigValueFromObject -Object ($text | ConvertFrom-Json) -Path 'components' -Default @())) {
+        $names[(Get-ItlComponentDeclaration -Component $entry).componentId] = $entries.Count
+        $entries.Add($entry)
+    }
+    $added = @{}
+    $merged = @(foreach ($item in $requested) {
+        $id = [string](Get-ConfigValueFromObject -Object $item -Path 'componentId' -Default (Get-ConfigValueFromObject -Object $item -Path 'id' -Default ''))
+        if ($added.ContainsKey($id)) { throw "ITL_COMPONENT_ID_DUPLICATE: the request lists component '$id' twice. Nothing was changed." }
+        $added[$id] = $true
+        Merge-ItlComponentRequest -Current $(if ($names.ContainsKey($id)) { $entries[$names[$id]] }) -Requested $item
+    })
+    if ($entries.Count -eq 0 -and [string](Get-ConfigValue -Path 'projectKind' -Default '') -ine 'standalone') {
+        foreach ($main in @(New-ItlMainComponentDeclaration -Requested $merged)) {
+            if ($added.ContainsKey($main.componentId)) { throw "ITL_COMPONENT_ID_DUPLICATE: '$($main.componentId)' names the existing configuration of this project. Choose another id for the new component." }
+            $entries.Add($main)
+            $changes += [pscustomobject][ordered]@{ componentId = $main.componentId; change = 'declared-existing' }
+        }
+    }
+    foreach ($item in $merged) {
+        $change = 'added'
+        if ($names.ContainsKey($item.componentId)) {
+            $index = $names[$item.componentId]
+            $change = $(if (($entries[$index] | ConvertTo-Json -Depth 64 -Compress) -ceq ($item | ConvertTo-Json -Depth 64 -Compress)) { 'unchanged' } else { 'changed' })
+            $entries[$index] = $item
+        } else { $entries.Add($item) }
+        $changes += [pscustomobject][ordered]@{ componentId = $item.componentId; change = $change }
+    }
+    $changed = @($changes | Where-Object { $_.change -cne 'unchanged' }).Count -gt 0
+    if ($changed) {
+        Initialize-ItlJsoncRuntime
+        $text = [Itl.Jsonc.Editor]::Set($text, [string[]]@('components'), (ConvertTo-Json -InputObject $entries.ToArray() -Depth 64))
+    }
+
+    # Read the result exactly as its owners will read it after the change.
+    $previousConfig = $script:Config
+    try {
+        $script:Config = $text | ConvertFrom-Json
+        $components = @(Assert-ItlComponentSet)
+        $products = Get-ItlProjectComponentProducts
+        $result = [ordered]@{
+            schemaVersion = 1
+            kind = 'itl-component-set'
+            changes = @($changes)
+            changed = $changed
+            written = $false
+            registryCheck = $registry
+            products = @(foreach ($id in $products.Keys) { ConvertTo-ItlComponentProductSummary -ComponentId $id -Product $products[$id] })
+            preparation = @(foreach ($component in @($components | Where-Object { $_.componentId -cin @($changes.componentId) })) { Get-ItlComponentPreparation -Component $component })
+            configPath = [string]$script:ConfigPath
+            nextAction = 'Nothing to change.'
+        }
+    } finally {
+        $script:Config = $previousConfig
+    }
+    if (-not $changed) { return [pscustomobject]$result }
+    if ($Preview) {
+        $result.nextAction = 'The request is valid. Repeat it without -ComponentPreview to save it.'
+        return [pscustomobject]$result
+    }
+    Write-Utf8TextAtomic -Path $script:ConfigPath -Value $(if ($hasBom) { [string][char]0xFEFF + $text } else { $text })
+    Read-ProjectConfig
+    $result.written = $true
+    $result.nextAction = 'Finish the steps in preparation, run sync-client-mcp, then review and commit .agent-1c/project.json.'
+    return [pscustomobject]$result
+}
+
 function Set-ItlComponentCommitPin {
     param(
         [string]$ComponentId = '',
@@ -997,12 +1405,17 @@ function Show-ItlProjectComponents {
     )
 
     if ($ComponentId -or $Path -or $Repository -or $InfoBasePath -or $McpServerId) {
-        Get-ItlProjectComponentContext -ComponentId $ComponentId -Path $Path -Repository $Repository -InfoBasePath $InfoBasePath -McpServerId $McpServerId | ConvertTo-Json -Depth 12
+        $context = Get-ItlProjectComponentContext -ComponentId $ComponentId -Path $Path -Repository $Repository -InfoBasePath $InfoBasePath -McpServerId $McpServerId
+        $id = [string]$context.component.componentId
+        $context | Add-Member -NotePropertyName 'product' -NotePropertyValue (ConvertTo-ItlComponentProductSummary -ComponentId $id -Product (Get-ItlProjectComponentProducts)[$id])
+        $context | ConvertTo-Json -Depth 12
         return
     }
+    $products = Get-ItlProjectComponentProducts
     [pscustomobject][ordered]@{
         projectRoot = $script:ProjectRoot
         legacyNormalized = (@(Get-ItlProjectComponents | Where-Object { $_.legacy }).Count -gt 0)
         components = @(Get-ItlProjectComponents)
+        products = @(foreach ($id in $products.Keys) { ConvertTo-ItlComponentProductSummary -ComponentId $id -Product $products[$id] })
     } | ConvertTo-Json -Depth 12
 }

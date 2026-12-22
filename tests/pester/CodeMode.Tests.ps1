@@ -1,4 +1,4 @@
-BeforeAll {
+﻿BeforeAll {
     $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
     $lib = Join-Path $repo '.agents/skills/1c-workflow/scripts/lib'
     foreach ($leaf in 'runtime-values','core','vanessa','vibecoding1c-mcp','product-catalog','product-project-context','product-source-evidence','project-composition','code-mode') {
@@ -36,6 +36,66 @@ Describe 'Project composition and owner projection' {
         (Get-ItlProjectComposition $p).components[0].catalogMode | Should -BeExactly local
         { Get-ItlProjectComposition @{components=@(@{id='prof';kind='configuration';root='src/cf';catalogMode='local';productProject=$binding})} } | Should -Throw '*ITL_COMPONENT_CATALOG_MODE*'
         { Get-ItlProjectComposition @{catalogMode='local';productProject=@{productId='corp'}} } | Should -Throw '*CATALOG_BINDING_CAPABILITY*'
+    }
+    It 'reads both declaration forms as one component and exports the same kinds' {
+        $old=Get-ItlProjectComposition @{components=@(@{id='main';kind='configuration';root='src/cf'},@{id='ext';kind='extension';root='src/cfe/A';appliesTo=@('main')})}
+        $new=Get-ItlProjectComposition @{components=@(@{componentId='main';kind='onec-configuration';path='src/cf'},@{componentId='ext';kind='onec-extension';path='src/cfe/A'})}
+        ($new|ConvertTo-Json -Depth 9) | Should -BeExactly ($old|ConvertTo-Json -Depth 9)
+        $parts=Get-ItlProjectComposition @{components=@(@{componentId='web/Portal';kind='web';paths=@('web','общая папка/страницы')},@{componentId='api';kind='service';repositoryPath='../api';path='app'},@{componentId='root';kind='service';path='.'})} -SourcePath 'общая папка/страницы/план.html'
+        $parts.selected | Should -BeExactly 'web.Portal'
+        $parts.components[1].root | Should -BeNullOrEmpty
+        { Get-ItlProjectComposition @{components=@(@{componentId='a/b';kind='web';path='a'},@{componentId='A.b';kind='web';path='b'})} } | Should -Throw '*ITL_COMPONENT_ID_DUPLICATE*'
+    }
+    It 'gives the project product to its main configuration and never to another one by omission' {
+        $pm=@{schemaVersion=1;requiredCapability='product-project-registry-v1';productId='pm5';projectId='pm5-dev'}
+        $uso=@{schemaVersion=1;requiredCapability='product-project-registry-v1';productId='uso';projectId='uso-dev'}
+        $second=@{componentId='uso';kind='onec-configuration';path='src/configs/uso'}
+        $project=@{productProject=$pm;exportPath='src/cf';components=@(
+            @{componentId='main';kind='onec-configuration';path='src/cf'},$second,
+            @{componentId='page';kind='web';path='web'},
+            @{componentId='own-ext';kind='onec-extension';path='src/cfe/Own'},
+            @{componentId='uso-ext';kind='onec-extension';path='src/ext/uso'},
+            @{componentId='shared-ext';kind='onec-extension';path='src/ext/shared';appliesTo=@('main','uso')})}
+        $contour=@{name='uso';configurationPath='src/configs/uso';extensions=@(@{name='УСО';path='src/ext/uso'})}
+        $find={param($out,$id) @($out.components|Where-Object {$_.id -ceq $id})[0]}
+        $out=Get-ItlProjectComposition $project @($contour)
+        foreach ($id in 'main','page','own-ext') { (& $find $out $id).productProject.projectId | Should -BeExactly pm5-dev -Because $id }
+        foreach ($id in 'uso','uso-ext','shared-ext') { (& $find $out $id).catalogMode | Should -BeExactly local -Because $id }
+        { Get-ItlProjectComposition $project } | Should -Throw '*ITL_EXTENSION_TARGET*uso-ext*appliesTo*'
+        $second['productProject']=$uso
+        $out=Get-ItlProjectComposition $project @($contour)
+        foreach ($id in 'uso','uso-ext') { (& $find $out $id).productProject.projectId | Should -BeExactly uso-dev -Because $id }
+        (& $find $out 'main').productProject.projectId | Should -BeExactly pm5-dev
+        $second.Remove('productProject'); $second['catalogMode']='registry'
+        (& $find (Get-ItlProjectComposition $project @($contour)) 'uso').productProject.projectId | Should -BeExactly pm5-dev
+        $project.Remove('productProject')
+        { Get-ItlProjectComposition $project @($contour) } | Should -Throw '*ITL_COMPONENT_CATALOG_MODE*uso*'
+    }
+    It 'connects every bound component to its own index and leaves an unbound one without any' {
+        $sources=@();$servers=@();$products=@();$projects=@();$configurations=@()
+        foreach ($name in 'pm5','uso') {
+            $sources+=@{sourceId="$name-code";role='code';endpoint=@{hostId='main';serverId='code';configId=$name};binding=@{mode='dedicated'};origin=@{productId=$name}}
+            $servers+=@{id='code';family='vibecoding1c';configId=$name;scope='project';url="https://example.invalid/$name"}
+            $products+=@{productId=$name;name=$name;roles=@{code=@{mode='own';sourceId="$name-code"}}}
+            $projects+=@{projectId="$name-dev";name=$name;productId=$name}
+            $configurations+=@{id=$name}
+        }
+        $snap=@{catalogRevision=('b'*40);inputGitObjectIds=@{};catalog=@{schemaVersion=1;profiles=@();products=$products;projects=$projects;sources=$sources;instances=@()};relations=@{schemaVersion=1;relations=@();knowledgeAreas=@{}}
+            registry=@{schemaVersion=2;hosts=@(@{hostId='main';configurations=$configurations;servers=$servers})}}
+        $bind={param($name) @{schemaVersion=1;requiredCapability='product-project-registry-v1';productId=$name;projectId="$name-dev"}}
+        $applied=Resolve-ItlProductProjectRuntimeContext -Snapshot $snap -Binding (& $bind pm5)
+        $second=@{componentId='uso';kind='onec-configuration';path='src/configs/uso'}
+        $project=@{productProject=(& $bind pm5);components=@(@{componentId='main';kind='onec-configuration';path='src/cf'},$second,@{componentId='page';kind='web';path='web'})}
+        $contracts=@{code=@{server='code';policy='TOOL_CODE';read=@('search');write=@()}}
+        $own={param($out) @($out.sources|Where-Object {$_.target -clike 'component/*'}|ForEach-Object {"$($_.target)=$($_.configId)"})}
+        $out=Get-ItlCodeModeProjectSelection -Project $project -Snapshot $snap -AppliedContext $applied -OwnerSelection @{} -AutomaticContracts $contracts
+        & $own $out | Should -Be @('component/main=pm5')
+        $second['productProject']=(& $bind uso)
+        $out=Get-ItlCodeModeProjectSelection -Project $project -Snapshot $snap -AppliedContext $applied -OwnerSelection @{} -AutomaticContracts $contracts
+        & $own $out | Should -Be @('component/main=pm5','component/uso=uso')
+        $out.guide.components.page.product | Should -BeExactly pm5
+        $applied.projectId='other'
+        { Get-ItlCodeModeProjectSelection -Project $project -Snapshot $snap -AppliedContext $applied -OwnerSelection @{} -AutomaticContracts $contracts } | Should -Throw '*ITL_COMPONENT_CONTEXT*'
     }
     It 'projects a dedicated index only with the approved host and catalog revision' {
         $binding=@{schemaVersion=1;requiredCapability='product-project-registry-v1';productId='corp';projectId='dev'}

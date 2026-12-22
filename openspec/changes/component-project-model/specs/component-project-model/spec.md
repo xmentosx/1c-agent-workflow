@@ -54,3 +54,18 @@ The primary component model MUST support one project task branch and worktree co
 - **WHEN** task changes a 1C component and a service component
 - **THEN** one project branch records both changes and the final evidence lists each component result plus the integration result
 
+### Requirement: Registry product per component
+
+Каждый компонент MUST иметь ровно один ответ о продукте реестра: собственная привязка, привязка проекта или локальный режим. Источники, Mantis и СППР другого компонента MUST NOT подставляться вместо отсутствующих.
+
+#### Scenario: Second configuration without a binding
+- **WHEN** проект привязан к продукту, а вторая конфигурация не имеет привязки
+- **THEN** она остаётся локальной и не получает индексы, Mantis и СППР проекта
+
+### Requirement: Validated component changes
+
+Действие изменения состава MUST проверить весь будущий состав до записи и поддерживать просмотр без записи.
+
+#### Scenario: Invalid request
+- **WHEN** запрос содержит пересекающиеся пути, неизвестное поле, отсутствующую зависимость или неопубликованный проект реестра
+- **THEN** `project.json` не меняется, а ошибка называет компонент и исправление

@@ -1,15 +1,15 @@
 # Состояние component-project-model
 
-Дата: 2026-12-22. Все задачи `tasks.md` реализованы. Публикация накопленной очереди в `develop` выполняется отдельно и только по явной просьбе пользователя.
+Дата: 2026-12-23. Все задачи `tasks.md` реализованы. Публикация накопленной очереди в `develop` выполняется отдельно и только по явной просьбе пользователя.
 
 ## Где что находится
 
 - Ветка и worktree: `codex/component-model-implementation`, `C:\Users\xment\.codex\worktrees\component-model-implementation\1c-agent-workflow`. Состояние очереди показывает `scripts/source-delivery.ps1 -Action Status`.
-- Решения: `design.md`, разделы 1–9. Инструкция для установленных проектов: `references/project-components.md` в навыке `1c-workflow`. Для пользователя: `docs/itl-workflow/PROJECT-COMPONENTS.ru.md`.
+- Решения: `design.md`, разделы 1–10. Инструкция для установленных проектов: `references/project-components.md` в навыке `1c-workflow`. Для пользователя: `docs/itl-workflow/PROJECT-COMPONENTS.ru.md`.
 
 | Модуль | Ответственность | Тесты |
 |---|---|---|
-| `agent-1c.components.ps1` | состав, владение, commits, доставка, идентичность входов | `ComponentProjectModel` |
+| `agent-1c.components.ps1` | состав, владение, продукт реестра, `component-set`, commits, доставка, идентичность входов | `ComponentProjectModel`, `CodeMode` |
 | `agent-1c.component-lifecycle.ps1` | выбор, маршруты, загрузка, проверка, project manifest | `ComponentLifecycle`, `ComponentPilots` |
 | `agent-1c.component-build.ps1`, `agent-1c.standalone.ps1` | локальные команды и проект без 1С | `ComponentBuild`, `StandaloneProject` |
 | `agent-1c.component-source.ps1` | master из Git, восстановление компонентов, смена источника | `ComponentGitSource` |
@@ -35,4 +35,5 @@
 
 - Обновление базы контура вызывает модули БСП. Конфигурация без них загружается, но не проходит шаг обновления в режиме предприятия. Так было и до этой работы.
 - Для Git-конфигурации готовый data seed используется повторно и сам не обновляется.
+- Общая память агента выбирается по проекту, а не по компоненту.
 - В проекте без 1С не устанавливаются клиентские команды `/itl*` и правила `ai_rules_1c`.

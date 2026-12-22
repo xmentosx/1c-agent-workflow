@@ -168,7 +168,7 @@
     }
 
     It 'explains <Case> and works after the correction' -ForEach @(
-        @{ Case = 'a missing component list'; Json = '{ "components": [] }'; Expected = 'ITL_STANDALONE_COMPONENTS_FILE' }
+        @{ Case = 'a missing component list'; Json = '{ "components": [] }'; Expected = 'ITL_COMPONENTS_FILE' }
         @{ Case = 'a 1C component'; Json = '{ "components": [ { "componentId": "main", "kind": "onec-configuration", "sourceProvider": "git", "path": "src/cf" } ] }'; Expected = 'ITL_STANDALONE_ONEC_COMPONENT' }
         @{ Case = 'an invalid command'; Json = '{ "components": [ { "componentId": "web", "kind": "web", "sourceProvider": "git", "path": "web", "test": "npm test" } ] }'; Expected = 'ITL_COMPONENT_COMMAND_INVALID' }
         @{ Case = 'an unknown dependency'; Json = '{ "components": [ { "componentId": "web", "kind": "web", "sourceProvider": "git", "path": "web", "dependencies": ["нет"] } ] }'; Expected = 'ITL_COMPONENT' }

@@ -4,7 +4,7 @@ Use this when `.agent-1c/project.json` contains `components`, or the user asks t
 
 ## Pick the component first
 
-Run `component-context -ComponentPath <file>` before editing when ownership is unclear. An ambiguous answer is a question for the user, not a guess. Change only the chosen component; a dependency listed in `affectedBy` is a prompt to judge the impact, not a reason to rebuild everything.
+Run `list-components -ComponentPath <file>` before editing when ownership is unclear. An ambiguous answer is a question for the user, not a guess. Change only the chosen component; a dependency listed in `affectedBy` is a prompt to judge the impact, not a reason to rebuild everything.
 
 `component-status` shows what changed since master, how each part is checked and which evidence is current. It starts nothing.
 
@@ -25,6 +25,22 @@ Run `component-context -ComponentPath <file>` before editing when ownership is u
 - `src/cf` belongs to the branch infobase. Every other 1C configuration needs its own infobase: configure it as an [auxiliary contour](auxiliary-contours.md). `contour` is needed only when several contours load the same path; `@branch` names the branch infobase. An extension can share the base of its configuration, two configurations cannot.
 - Commands, artifacts and projects without 1C: [standalone projects](standalone-projects.md). Boundaries between HTML, Native API, services and 1C: [mixed components](mixed-components.md).
 - `integration` marks a check that runs whenever one of its dependencies changes.
+
+Add or change components with `component-set`, not by editing the file: it checks paths, dependencies, contours and registry projects before it writes.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\.agents\skills\1c-workflow\scripts\agent-1c.ps1 -Action component-set -ProjectComponentsPath <file.json> -ComponentPreview
+```
+
+The file has the form shown above and lists only what changes. A listed field replaces the declared one, `null` removes it, other components stay as they are. Show the preview to the user, then repeat without `-ComponentPreview`. The first request in an ordinary project also declares its existing configuration as `onec-main`. `preparation` in the answer names what is still missing, such as an infobase.
+
+## Registry product, MCP, Mantis and SPPR
+
+- The project `productProject` belongs to the main configuration (`src/cf`), its extensions and the parts without 1C. Another configuration starts without a product, so sources of two products never mix.
+- Bind that configuration with `"productProject": { "projectId": "<id>" }`. Use `"catalogMode": "registry"` when it belongs to the project's product, `"local"` to detach any component. Published ids: `vibecoding1c-mcp-status -CatalogAction list`.
+- An extension follows its configuration. Name it in `appliesTo` when the paths do not show it.
+- Before using Mantis or SPPR run `vibecoding1c-mcp-status -CatalogAction context -ComponentId <id>`. At `local` or `registry-unavailable` do not borrow the project of another component.
+- MCP targets are named `component/<id>`, with `.` instead of `/`. Run `sync-client-mcp` after a change.
 
 ## Load, check, hand over
 

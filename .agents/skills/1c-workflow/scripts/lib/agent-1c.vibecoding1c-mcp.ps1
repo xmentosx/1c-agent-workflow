@@ -4286,6 +4286,8 @@ function Write-Vibecoding1cMcpClientConfig {
             ($saved -and (Get-ItlCatalogField $saved 'references' @()).Count) -or
                 @(Get-ItlManagedMcpOwnerKeys -Client $_ -Owner vibecoding1c|Where-Object { $_ -like 'itl-ref-*' }).Count
         }).Count
+        # A component can be registered while the project itself stays local.
+        $hasReferences=$hasReferences -or @(Get-ItlProjectComponents|Where-Object { -not $_.legacy -and $_.productProject }).Count
         if ($hasReferences) {
             $view=$null
             try { $view=Read-ItlProductProjectSnapshot }
