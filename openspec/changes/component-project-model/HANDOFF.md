@@ -58,7 +58,7 @@ Candidate может отличаться от текущего head ветки,
 ### Источники и delivery
 
 - Добавлены provider bindings для `git`, `onec-storage` и `local`.
-- Для Git-компоненты добавлена read-only подготовка delivery, проверка scoped checkout, точного commit и receipt в игнорируемом `.agent-1c/component-delivery/`.
+- Для Git-компоненты добавлена read-only подготовка delivery, проверка scoped checkout, точного commit и receipt в игнорируемом `.agent-1c/runtime/component-delivery/`.
 - Добавлен component manifest reader, который проверяет pinned Git commit. Объявленный commit при недоступном remote получает `pinned-unverified`, отсутствие commit блокируется.
 - Добавлен `Get-ItlComponentDeliveryRoute`.
 - Repository transfer для explicit component project теперь пропускает storage-команды только для provider `onec-storage`. Git и local останавливаются до внешнего transfer. Для multi-component без `-ComponentId` требуется явный выбор.
@@ -87,7 +87,6 @@ Candidate может отличаться от текущего head ветки,
 
 Это важно не считать завершённым:
 
-- `project.json` ещё не получает полный управляемый manifest обновлений внешних component commits.
 - Нет полного раздельного delivery отчёта для смешанного Git/storage проекта.
 - Push и MR для Git-компоненты не реализованы. Подготовка локального receipt не публикует commit.
 - `itl-result` пока расширен частично. Нет отдельных per-component result-файлов и полноценного project manifest для всех маршрутов. Интеграция сейчас проходит через `Export-DevBranchResult`.
@@ -102,7 +101,7 @@ Candidate может отличаться от текущего head ветки,
 
 Порядок брать из `openspec/changes/component-project-model/tasks.md` и не менять без отдельного архитектурного решения.
 
-1. **3.3** — project manifest с точными external commits.
+1. **3.3** — выполнено: `component-pin` и строгая проверка pins в manifest.
 2. **3.4** — provider-specific delivery reports и сохранение storage review/lock маршрутов.
 3. **3.5** — явный push/MR continuation с авторизацией и recovery без дублей.
 4. **4.1** — per-component source, tests, artifacts и runtime state для нескольких 1С-компонент.

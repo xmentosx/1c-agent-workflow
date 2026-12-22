@@ -24315,6 +24315,10 @@ function Export-DevBranchResult {
     Assert-DevelopmentBranchWorktreeContext -State $state -Operation "export-dev-branch-result"
     Assert-DevBranchExtensionInitialized -State $state -Operation "export-dev-branch-result"
     Assert-SingleManagedExtensionArtifact -State $state
+    # Reject an unusable component pin before the long 1C export. The manifest
+    # is read again after it, because component repositories can move meanwhile.
+    $hasDeclaredComponents = (@(Get-ConfigValue -Path 'components' -Default @()).Count -gt 0)
+    if ($hasDeclaredComponents) { Get-ItlProjectComponentManifest -RequirePinnedGit | Out-Null }
     Repair-OneCSourceLineEndings | Out-Null
     Sync-DevBranchContextToDotEnv -State $state
     $initialVerification = Get-VerificationState -State $state
@@ -24396,11 +24400,7 @@ function Export-DevBranchResult {
     $worktreeClean = -not (Test-GitHasChanges)
     $verificationScopeCommitted = (@(Get-VerificationWorkingTreeChangePaths -PathSpec (Get-VerificationFingerprintScopePaths)).Count -eq 0)
     $platformPreparation = Confirm-DevBranchProductionPreparation -State $state -ExportPath $loadExportPath -ContentKind $kind
-    $componentManifest = $null
-    $declaredComponents = Get-ConfigValue -Path 'components' -Default $null
-    if ($null -ne $declaredComponents -and @($declaredComponents).Count -gt 0) {
-        $componentManifest = Get-ItlProjectComponentManifest -RequirePinnedGit
-    }
+    $componentManifest = $(if ($hasDeclaredComponents) { Get-ItlProjectComponentManifest -RequirePinnedGit } else { $null })
     $manifestPath = New-ResultManifest `
         -PlatformPreparation $platformPreparation `
         -State $state `
