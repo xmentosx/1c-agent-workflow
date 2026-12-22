@@ -61,6 +61,7 @@ function New-ItlLegacyComponent {
         sourceInfoBaseName = [string](Get-ConfigValue -Path 'sourceInfoBaseName' -Default '')
         mcpServerId = [string](Get-ConfigValue -Path 'mcpServerId' -Default '')
         dependencies = @()
+        contour = ''
         legacy = $true
     }
 }
@@ -107,6 +108,7 @@ function ConvertTo-ItlProjectComponent {
         transferScope = [string](Get-ConfigValueFromObject -Object $Component -Path 'transferScope' -Default '')
         mcpServerId = [string](Get-ConfigValueFromObject -Object $Component -Path 'mcpServerId' -Default '')
         dependencies = @($dependencies | Select-Object -Unique)
+        contour = [string](Get-ConfigValueFromObject -Object $Component -Path 'contour' -Default '')
         legacy = $false
     }
 }

@@ -849,7 +849,12 @@ function Test-Agent1cActionRequiresLifecycleLock {
         "status-vanessa-profile",
         "list-components",
         "component-delivery-plan",
-        "component-delivery-report"
+        "component-delivery-report",
+        "component-status",
+        # These run every component as a helper process that takes the lock itself.
+        "check-components",
+        "component-update",
+        "export-component-result"
     )
     # These actions are nested under the call-scoped execution guard owned by
     # the facade. They must not acquire a lifecycle lock while the call runs.

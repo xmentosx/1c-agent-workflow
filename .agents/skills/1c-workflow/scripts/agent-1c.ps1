@@ -1,6 +1,6 @@
 ﻿[CmdletBinding(PositionalBinding = $false)]
 param(
-    [ValidateSet("help", "doctor", "validate", "validate-test-classification", "check-tools", "list-platforms", "detect-web-publication", "detect-apache", "configure-web-publication", "publish-dev-branch", "install-vanessa-automation", "install-yaxunit", "repair-dev-branch-tooling", "install-agent-browser", "install-windows-mcp", "provision-openspec-cli", "openspec-context", "openspec-new-change", "openspec-archive-change", "install-ui-tools", "ui-tools-status", "window-helper-status", "window-helper-stop", "window-helper-restart", "window-show", "window-hide", "begin-verification-repair", "extend-verification-repair", "begin-one-off-proof", "complete-one-off-proof", "begin-verification-change", "complete-verification-change", "attest-verification-suites", "acknowledge-event-log-errors", "vibecoding1c-mcp-setup", "vibecoding1c-mcp-update", "vibecoding1c-mcp-status", "vibecoding1c-mcp-start", "vibecoding1c-mcp-stop", "vibecoding1c-mcp-select", "vibecoding1c-mcp-refresh-registry", "vibecoding1c-mcp-rotate-keys", "vibecoding1c-mcp-ensure-model", "vibecoding1c-mcp-write-client-config", "sync-client-mcp", "context-benchmark", "update-workflow", "update-workflow-branch", "update-ai-rules", "itl-litemode", "itl-repository-mode", "itl-switch-client", "update1cbase", "loadfrom1cbase", "getconfigfiles", "deploy-and-test", "cleanup-interrupted-vanessa-run", "stop-dev-branch-test-clients", "start-vanessa-profile", "status-vanessa-profile", "stop-vanessa-profile", "init-project", "list-components", "component-delivery-plan", "component-delivery-prepare", "component-delivery-report", "component-pin", "component-publish", "sync-master", "get-dev-workspace-plan", "get-dev-workspace-close-plan", "set-dev-workspace-deregistration", "adopt-dev-worktree", "initialize-dev-branch-runtime", "new-dev-branch", "new-extension-dev-branch", "fork-dev-branch", "sync-dev-branches", "configure-dev-branch-unsafe-action-protection", "init-dev-branch-extension", "set-dev-branch-extension", "dump-dev-branch-extension", "activate-dev-branch-context", "update-dev-branch-base", "check-dev-branch", "verify-dev-branch", "status", "clean-artifacts", "delete-dev-branch", "configure-auxiliary-contour", "status-auxiliary-contours", "update-auxiliary-contour", "dump-auxiliary-contour", "check-auxiliary-contour", "export-auxiliary-contour-result", "reset-auxiliary-contour", "remove-auxiliary-contour", "refresh-dev-branch", "refresh-dev-branch-lite", "refresh-all-dev-branches", "reset-dev-branch", "lock-config-repository-objects", "export-dev-branch-result", "get-review-scope", "close-dev-branch", "switch-master", "switch-dev-branch", "list-dev-branches", "release-e2e-snapshot", "release-e2e-restore", "release-e2e-prepare-ondemand", "release-e2e-config-roundtrip", "release-e2e-config-repository-lock-roundtrip", "release-e2e-extension-smoke", "repository-transfer")]
+    [ValidateSet("help", "doctor", "validate", "validate-test-classification", "check-tools", "list-platforms", "detect-web-publication", "detect-apache", "configure-web-publication", "publish-dev-branch", "install-vanessa-automation", "install-yaxunit", "repair-dev-branch-tooling", "install-agent-browser", "install-windows-mcp", "provision-openspec-cli", "openspec-context", "openspec-new-change", "openspec-archive-change", "install-ui-tools", "ui-tools-status", "window-helper-status", "window-helper-stop", "window-helper-restart", "window-show", "window-hide", "begin-verification-repair", "extend-verification-repair", "begin-one-off-proof", "complete-one-off-proof", "begin-verification-change", "complete-verification-change", "attest-verification-suites", "acknowledge-event-log-errors", "vibecoding1c-mcp-setup", "vibecoding1c-mcp-update", "vibecoding1c-mcp-status", "vibecoding1c-mcp-start", "vibecoding1c-mcp-stop", "vibecoding1c-mcp-select", "vibecoding1c-mcp-refresh-registry", "vibecoding1c-mcp-rotate-keys", "vibecoding1c-mcp-ensure-model", "vibecoding1c-mcp-write-client-config", "sync-client-mcp", "context-benchmark", "update-workflow", "update-workflow-branch", "update-ai-rules", "itl-litemode", "itl-repository-mode", "itl-switch-client", "update1cbase", "loadfrom1cbase", "getconfigfiles", "deploy-and-test", "cleanup-interrupted-vanessa-run", "stop-dev-branch-test-clients", "start-vanessa-profile", "status-vanessa-profile", "stop-vanessa-profile", "init-project", "list-components", "component-delivery-plan", "component-delivery-prepare", "component-delivery-report", "component-pin", "component-publish", "component-status", "component-update", "check-components", "export-component-result", "sync-master", "get-dev-workspace-plan", "get-dev-workspace-close-plan", "set-dev-workspace-deregistration", "adopt-dev-worktree", "initialize-dev-branch-runtime", "new-dev-branch", "new-extension-dev-branch", "fork-dev-branch", "sync-dev-branches", "configure-dev-branch-unsafe-action-protection", "init-dev-branch-extension", "set-dev-branch-extension", "dump-dev-branch-extension", "activate-dev-branch-context", "update-dev-branch-base", "check-dev-branch", "verify-dev-branch", "status", "clean-artifacts", "delete-dev-branch", "configure-auxiliary-contour", "status-auxiliary-contours", "update-auxiliary-contour", "dump-auxiliary-contour", "check-auxiliary-contour", "export-auxiliary-contour-result", "reset-auxiliary-contour", "remove-auxiliary-contour", "refresh-dev-branch", "refresh-dev-branch-lite", "refresh-all-dev-branches", "reset-dev-branch", "lock-config-repository-objects", "export-dev-branch-result", "get-review-scope", "close-dev-branch", "switch-master", "switch-dev-branch", "list-dev-branches", "release-e2e-snapshot", "release-e2e-restore", "release-e2e-prepare-ondemand", "release-e2e-config-roundtrip", "release-e2e-config-repository-lock-roundtrip", "release-e2e-extension-smoke", "repository-transfer")]
     [string]$Action = "help",
 
     [string]$ProjectRoot = (Get-Location).Path,
@@ -47,6 +47,8 @@ param(
     [string]$ComponentRemoteBranch = "",
     [string]$ComponentMergeRequestTarget = "",
     [switch]$ConfirmComponentPush,
+    # Set by the component orchestrator for the helper that serves one route.
+    [switch]$ComponentRouteOnly,
     [switch]$DisableProjectTestsSafeMode,
     [switch]$CleanupDryRun,
     [switch]$AllWindowHelperGroups,
@@ -217,7 +219,7 @@ if ($Fast -and ($Action -ne 'check-dev-branch' -or $ResultPurpose -ne 'developme
     $VerificationTrigger -notin @('','command') -or $ConfigLoadMode -ne 'Auto' -or $InternalOnDemandOperation)) {
     throw 'ITL_FAST_SCOPE_INVALID: use -Fast only with check-dev-branch in ordinary development. Repeat the requested action without -Fast.'
 }
-if ($ResultPurpose -eq 'production' -and $Action -notin @('export-dev-branch-result', 'close-dev-branch', 'export-auxiliary-contour-result', 'check-dev-branch', 'verify-dev-branch')) {
+if ($ResultPurpose -eq 'production' -and $Action -notin @('export-dev-branch-result', 'close-dev-branch', 'export-auxiliary-contour-result', 'check-dev-branch', 'verify-dev-branch', 'check-components', 'export-component-result')) {
     throw 'RESULT_PURPOSE_ACTION_INVALID: production preparation requires an explicit result export, close or branch check; it never authorizes production deployment.'
 }
 if ($DependencySelectionFile -and -not [IO.Path]::IsPathRooted($DependencySelectionFile)) {
@@ -553,6 +555,7 @@ $script:Agent1cModuleFiles = @(
     "agent-1c.auxiliary.ps1",
     "agent-1c.auxiliary-retirement.ps1",
     "agent-1c.components.ps1",
+    "agent-1c.component-lifecycle.ps1",
     "agent-1c.artifact-retention.ps1",
     "agent-1c.branch-deletion.ps1",
     "agent-1c.review-scope.ps1",
@@ -585,6 +588,7 @@ Set-OneCRunWindowMode -Mode $WindowMode
 if ($DropdownPrompt) { $env:ITL_RUN_DROPDOWN_PROMPT = $DropdownPrompt }
 
 $script:InitDatabaseSettingsReady = $false
+$script:ItlComponentOrchestration = $false
 $script:CatalogRegistryOperationOwned=$false
 $script:PreparedCatalogCandidate=$null
 try {
@@ -622,11 +626,15 @@ try {
     if ($requestedLifecycleAction -eq 'sync-dev-branches') {
         $script:BranchSourceSyncFrozenScope = Get-BranchSourceSyncScope -State (Read-DevBranchState -Name $DevBranchName)
     }
-    Enter-Agent1cLifecycleOperation `
-        -RequestedAction $requestedLifecycleAction `
-        -RequestedOperationId $OperationId `
-        -RequestedOwnerPid $OperationOwnerPid `
-        -Continuation:$OperationContinuation
+    if (-not $InternalOnDemandOperation) { $script:ItlComponentOrchestration = Test-ItlComponentOrchestration -RequestedAction $Action }
+    # The orchestrator holds no lock: each component helper takes its own.
+    if (-not $script:ItlComponentOrchestration) {
+        Enter-Agent1cLifecycleOperation `
+            -RequestedAction $requestedLifecycleAction `
+            -RequestedOperationId $OperationId `
+            -RequestedOwnerPid $OperationOwnerPid `
+            -Continuation:$OperationContinuation
+    }
     $lifecycleEnvAfter = if (Test-Path -LiteralPath $lifecycleEnvPath) { Read-Utf8Text -Path $lifecycleEnvPath } else { $null }
     if ($lifecycleEnvBefore -cne $lifecycleEnvAfter) {
         throw "LIFECYCLE_INPUT_CHANGED .dev.env changed during lock acquisition. Repeat the same helper to resolve the current target."
@@ -685,6 +693,12 @@ try {
         Invoke-ItlMemorySetup -Mode $MemoryAction -SettingsPath $MemorySettingsPath -PolicyPath $MemoryPolicyPath -Client $(if($Client){$Client}else{Get-ItlActiveClient}) -Checkpoint $checkpoint | ConvertTo-Json -Depth 20 -Compress
     } elseif ($CatalogAction -like 'reference-*') {
         Invoke-ItlCodexReferenceMcpSwitch -Mode $CatalogAction -Name $McpServerId
+    } elseif ($script:ItlComponentOrchestration) {
+        $(switch ($Action) {
+            { $_ -in @('check-dev-branch', 'check-components') } { Invoke-ItlComponentChecks -ComponentId $ComponentId }
+            { $_ -in @('export-dev-branch-result', 'export-component-result') } { Export-ItlComponentResults -ComponentId $ComponentId }
+            'component-update' { Update-ItlComponents -ComponentId $ComponentId }
+        }) | ConvertTo-Json -Depth 12
     } else { switch ($Action) {
         "help" { Show-Help }
         "doctor" { Show-ItlDoctor }
@@ -781,6 +795,7 @@ try {
         "component-delivery-plan" { Get-ItlComponentDeliveryPlan -ComponentId $ComponentId -Path $ComponentPath | ConvertTo-Json -Depth 12 }
         "component-delivery-report" { Get-ItlComponentDeliveryReport -ComponentId $ComponentId -Path $ComponentPath | ConvertTo-Json -Depth 12 }
         "component-pin" { Set-ItlComponentCommitPin -ComponentId $ComponentId -Path $ComponentPath | ConvertTo-Json -Depth 12 }
+        "component-status" { Get-ItlComponentStatusReport -ComponentId $ComponentId | ConvertTo-Json -Depth 12 }
         "component-publish" { Publish-ItlComponentGitCommit -ComponentId $ComponentId -Path $ComponentPath -Remote $ComponentRemote -RemoteBranch $ComponentRemoteBranch -MergeRequestTarget $ComponentMergeRequestTarget -Confirmed:$ConfirmComponentPush | ConvertTo-Json -Depth 12 }
         "component-delivery-prepare" { New-ItlComponentGitDeliveryReceipt -ComponentId $ComponentId -Path $ComponentPath | ConvertTo-Json -Depth 12 }
         "install-agent-browser" { Install-ItlAgentBrowser; Sync-ItlUiToolsMcp; Show-ItlUiToolsStatus }
@@ -808,8 +823,8 @@ try {
         "dump-dev-branch-extension" { Dump-DevBranchExtension }
         "activate-dev-branch-context" { Activate-DevBranchContext }
         "update-dev-branch-base" { Update-DevBranchBase }
-        "refresh-dev-branch" { Refresh-DevBranch }
-        "refresh-dev-branch-lite" { Refresh-DevBranchLite }
+        "refresh-dev-branch" { Refresh-DevBranch; Write-ItlStaleComponentNotice }
+        "refresh-dev-branch-lite" { Refresh-DevBranchLite; Write-ItlStaleComponentNotice }
         "refresh-all-dev-branches" { Refresh-AllDevBranches }
         "reset-dev-branch" { Reset-DevBranch }
         "lock-config-repository-objects" { Lock-ConfigRepositoryObjects }
@@ -827,7 +842,7 @@ try {
         "release-e2e-config-repository-lock-roundtrip" { Invoke-ReleaseE2EConfigRepositoryLockRoundtrip }
         "release-e2e-extension-smoke" { Invoke-ReleaseE2EExtensionSmoke }
     } }
-    if ($Action -in @('export-dev-branch-result', 'close-dev-branch', 'export-auxiliary-contour-result', 'reset-dev-branch', 'reset-auxiliary-contour', 'check-dev-branch', 'verify-dev-branch', 'check-auxiliary-contour', 'refresh-dev-branch', 'refresh-dev-branch-lite', 'sync-master')) {
+    if (-not $script:ItlComponentOrchestration -and $Action -in @('export-dev-branch-result', 'close-dev-branch', 'export-auxiliary-contour-result', 'reset-dev-branch', 'reset-auxiliary-contour', 'check-dev-branch', 'verify-dev-branch', 'check-auxiliary-contour', 'refresh-dev-branch', 'refresh-dev-branch-lite', 'sync-master')) {
         try { Invoke-ItlArtifactCleanup -Automatic | Out-Null } catch { Write-Warning "ITL artifact cleanup skipped: $($_.Exception.Message)" }
     }
     Complete-Agent1cLifecycleOperation -Status "succeeded" -ExitCode 0

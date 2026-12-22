@@ -22,8 +22,8 @@
 
 ## 4. Component-aware lifecycle
 
-- [ ] 4.1 Add per-component source paths, tests, artifacts and runtime state while retaining the primary legacy fields. Verify one project branch can contain two independent 1C components with separate infobases.
-- [ ] 4.2 Make refresh and load select only the affected 1C components. Verify a service-only change does not start 1C and a cross-component change runs the declared integration route.
+- [x] 4.1 Add per-component source paths, tests, artifacts and runtime state while retaining the primary legacy fields. Verify one project branch can contain two independent 1C components with separate infobases.
+- [x] 4.2 Make refresh and load select only the affected 1C components. Verify a service-only change does not start 1C and a cross-component change runs the declared integration route.
 - [ ] 4.3 Extend `itl-check` selection and evidence to component scope. Verify unchanged components are not silently claimed as checked and aggregate status preserves partial results.
 - [ ] 4.4 Extend `itl-result` to per-component manifests plus a project manifest. Verify legacy projects still receive the existing CF/CFE report and paths.
 
