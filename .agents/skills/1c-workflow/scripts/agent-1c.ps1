@@ -40,6 +40,9 @@ param(
     [string]$DevBranchName,
     [string]$ComponentId = "",
     [string]$ComponentPath = "",
+    [string]$ComponentRepository = "",
+    [string]$ComponentInfoBasePath = "",
+    [string]$ComponentMcpServerId = "",
     [switch]$DisableProjectTestsSafeMode,
     [switch]$CleanupDryRun,
     [switch]$AllWindowHelperGroups,
@@ -770,7 +773,7 @@ try {
         "check-dev-branch" { Check-DevBranch }
         "verify-dev-branch" { Verify-DevBranch }
         "init-project" { Initialize-Project; Install-ItlUiTools -BestEffort; Sync-ItlClientSurface; Sync-ItlClientUserEnvironment -Client (Get-ItlActiveClient) }
-        "list-components" { Show-ItlProjectComponents -ComponentId $ComponentId -Path $ComponentPath }
+        "list-components" { Show-ItlProjectComponents -ComponentId $ComponentId -Path $ComponentPath -Repository $ComponentRepository -InfoBasePath $ComponentInfoBasePath -McpServerId $ComponentMcpServerId }
         "install-agent-browser" { Install-ItlAgentBrowser; Sync-ItlUiToolsMcp; Show-ItlUiToolsStatus }
         "install-windows-mcp" { Install-ItlWindowsMcp; Sync-ItlUiToolsMcp; Show-ItlUiToolsStatus }
         "install-ui-tools" { Install-ItlUiTools; Sync-ItlUiToolsMcp; Show-ItlUiToolsStatus }

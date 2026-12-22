@@ -54,9 +54,12 @@ function New-ItlLegacyComponent {
         testsPath = [string](Get-ConfigValue -Path 'testsPath' -Default 'tests/features')
         artifactsPath = [string](Get-ConfigValue -Path 'artifactsPath' -Default 'build/result')
         repositoryPath = [string](Get-ConfigValue -Path 'repositoryPath' -Default '')
+        repository = [string](Get-ConfigValue -Path 'repositoryPath' -Default '')
         sourceInfoBasePath = [string](Get-ConfigValue -Path 'sourceInfoBasePath' -Default '')
+        infoBasePath = [string](Get-ConfigValue -Path 'sourceInfoBasePath' -Default '')
         sourceServerName = [string](Get-ConfigValue -Path 'sourceServerName' -Default '')
         sourceInfoBaseName = [string](Get-ConfigValue -Path 'sourceInfoBaseName' -Default '')
+        mcpServerId = [string](Get-ConfigValue -Path 'mcpServerId' -Default '')
         dependencies = @()
         legacy = $true
     }
@@ -97,6 +100,7 @@ function ConvertTo-ItlProjectComponent {
         ref = [string](Get-ConfigValueFromObject -Object $Component -Path 'ref' -Default '')
         commit = [string](Get-ConfigValueFromObject -Object $Component -Path 'commit' -Default '')
         infoBasePath = [string](Get-ConfigValueFromObject -Object $Component -Path 'infoBasePath' -Default '')
+        mcpServerId = [string](Get-ConfigValueFromObject -Object $Component -Path 'mcpServerId' -Default '')
         dependencies = @($dependencies | Select-Object -Unique)
         legacy = $false
     }
@@ -137,6 +141,9 @@ function Resolve-ItlProjectComponent {
     param(
         [string]$ComponentId = '',
         [string]$Path = '',
+        [string]$Repository = '',
+        [string]$InfoBasePath = '',
+        [string]$McpServerId = '',
         [switch]$AllowSingleDefault
     )
 
@@ -169,6 +176,21 @@ function Resolve-ItlProjectComponent {
         throw "ITL_COMPONENT_PATH_NOT_OWNED: path '$Path' is not owned by a declared project component."
     }
 
+    if ($Repository -or $InfoBasePath -or $McpServerId) {
+        $matches = @($components | Where-Object {
+            $repositoryMatches = (-not $Repository) -or [string]::Equals(([string]$_.repository).TrimEnd('/', '\'), $Repository.TrimEnd('/', '\'), [StringComparison]::OrdinalIgnoreCase)
+            $infoBaseMatches = (-not $InfoBasePath) -or [string]::Equals(([string]$_.infoBasePath).TrimEnd('/', '\'), $InfoBasePath.TrimEnd('/', '\'), [StringComparison]::OrdinalIgnoreCase)
+            $mcpMatches = (-not $McpServerId) -or [string]::Equals([string]$_.mcpServerId, $McpServerId, [StringComparison]::OrdinalIgnoreCase)
+            $repositoryMatches -and $infoBaseMatches -and $mcpMatches
+        })
+        if ($matches.Count -eq 1) { return $matches[0] }
+        if ($matches.Count -gt 1) {
+            $ids = ($matches | ForEach-Object { $_.componentId }) -join ', '
+            throw "ITL_COMPONENT_AMBIGUOUS: ownership target matches multiple components: $ids. Specify -ComponentId."
+        }
+        throw "ITL_COMPONENT_OWNERSHIP_NOT_FOUND: no component owns the requested repository, infobase or MCP target."
+    }
+
     if ($components.Count -eq 1 -or $AllowSingleDefault) { return $components[0] }
     $ids = ($components | ForEach-Object { $_.componentId }) -join ', '
     throw "ITL_COMPONENT_SELECTION_REQUIRED: specify a component. Available components: $ids."
@@ -177,10 +199,13 @@ function Resolve-ItlProjectComponent {
 function Get-ItlProjectComponentContext {
     param(
         [string]$ComponentId = '',
-        [string]$Path = ''
+        [string]$Path = '',
+        [string]$Repository = '',
+        [string]$InfoBasePath = '',
+        [string]$McpServerId = ''
     )
 
-    $component = Resolve-ItlProjectComponent -ComponentId $ComponentId -Path $Path
+    $component = Resolve-ItlProjectComponent -ComponentId $ComponentId -Path $Path -Repository $Repository -InfoBasePath $InfoBasePath -McpServerId $McpServerId
     $dependencies = @($component.dependencies)
     $resolvedDependencies = @()
     foreach ($dependencyId in $dependencies) {
@@ -194,14 +219,43 @@ function Get-ItlProjectComponentContext {
     }
 }
 
+function Assert-ItlComponentOwnership {
+    param(
+        [string]$ComponentId = '',
+        [string]$Path = '',
+        [string]$Repository = '',
+        [string]$InfoBasePath = '',
+        [string]$McpServerId = ''
+    )
+
+    $component = Resolve-ItlProjectComponent -ComponentId $ComponentId -Path $Path
+    $mismatches = @()
+    if ($Repository -and -not [string]::Equals(([string]$component.repository).TrimEnd('/', '\'), $Repository.TrimEnd('/', '\'), [StringComparison]::OrdinalIgnoreCase)) {
+        $mismatches += "repository '$Repository'"
+    }
+    if ($InfoBasePath -and -not [string]::Equals(([string]$component.infoBasePath).TrimEnd('/', '\'), $InfoBasePath.TrimEnd('/', '\'), [StringComparison]::OrdinalIgnoreCase)) {
+        $mismatches += "infobase '$InfoBasePath'"
+    }
+    if ($McpServerId -and -not [string]::Equals([string]$component.mcpServerId, $McpServerId, [StringComparison]::OrdinalIgnoreCase)) {
+        $mismatches += "MCP '$McpServerId'"
+    }
+    if ($mismatches.Count -gt 0) {
+        throw "ITL_COMPONENT_OWNERSHIP_MISMATCH: component '$($component.componentId)' does not own $($mismatches -join ', ')."
+    }
+    return $component
+}
+
 function Show-ItlProjectComponents {
     param(
         [string]$ComponentId = '',
-        [string]$Path = ''
+        [string]$Path = '',
+        [string]$Repository = '',
+        [string]$InfoBasePath = '',
+        [string]$McpServerId = ''
     )
 
-    if ($ComponentId -or $Path) {
-        Get-ItlProjectComponentContext -ComponentId $ComponentId -Path $Path | ConvertTo-Json -Depth 12
+    if ($ComponentId -or $Path -or $Repository -or $InfoBasePath -or $McpServerId) {
+        Get-ItlProjectComponentContext -ComponentId $ComponentId -Path $Path -Repository $Repository -InfoBasePath $InfoBasePath -McpServerId $McpServerId | ConvertTo-Json -Depth 12
         return
     }
     [pscustomobject][ordered]@{

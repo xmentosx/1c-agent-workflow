@@ -89,6 +89,25 @@ Describe 'ITL component project model' {
         { Resolve-ItlProjectComponent -Path (Join-Path $Root 'outside/file.txt') } | Should -Throw '*ITL_COMPONENT_PATH_NOT_OWNED*'
     }
 
+    It 'resolves and guards repository, infobase and MCP ownership before a mutation' {
+        $config = [ordered]@{
+            schemaVersion = 1
+            components = @(
+                [ordered]@{ componentId = 'one'; kind = 'onec-configuration'; path = 'src/one'; repository = 'http://gitlab/one.git'; infoBasePath = 'C:\bases\one'; mcpServerId = 'pm5-one' },
+                [ordered]@{ componentId = 'two'; kind = 'service'; path = 'services/two'; repository = 'http://gitlab/two.git'; mcpServerId = 'service-two' }
+            )
+        }
+        $Root = New-ComponentProjectFixture -Config $config
+        . $HelperPath -ProjectRoot $Root -Action help *> $null
+        Read-ProjectConfig
+
+        $resolved = Resolve-ItlProjectComponent -Repository 'http://gitlab/one.git'
+        $resolved.componentId | Should -Be 'one'
+        (Assert-ItlComponentOwnership -ComponentId 'one' -Repository 'http://gitlab/one.git' -InfoBasePath 'C:\bases\one' -McpServerId 'pm5-one').componentId | Should -Be 'one'
+        { Assert-ItlComponentOwnership -ComponentId 'one' -Repository 'http://gitlab/two.git' } | Should -Throw '*ITL_COMPONENT_OWNERSHIP_MISMATCH*'
+        { Resolve-ItlProjectComponent -Repository 'http://gitlab/unknown.git' } | Should -Throw '*ITL_COMPONENT_OWNERSHIP_NOT_FOUND*'
+    }
+
     It 'exposes the normalized inventory through the read-only list-components action' {
         $Root = New-ComponentProjectFixture -Config ([ordered]@{
             schemaVersion = 1

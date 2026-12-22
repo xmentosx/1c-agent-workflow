@@ -9,8 +9,8 @@
 ## 2. Agent context and component routing
 
 - [x] 2.1 Implement read-only component inventory and context reporting. Verify an unambiguous request resolves one component and its dependencies.
-- [ ] 2.2 Add path, repository, infobase and MCP ownership guards. Verify a wrong component target fails before an external side effect.
-- [ ] 2.3 Add ambiguity handling and component selection to client-facing context. Verify a legacy one-component project does not show a new mandatory question.
+- [x] 2.2 Add path, repository, infobase and MCP ownership guards. Verify a wrong component target fails before an external side effect.
+- [x] 2.3 Add ambiguity handling and component selection to client-facing context. Verify a legacy one-component project does not show a new mandatory question.
 
 ## 3. Source providers and Git delivery
 

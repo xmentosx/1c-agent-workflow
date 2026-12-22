@@ -2746,6 +2746,9 @@
     "parameterOwners": {
       "ComponentId": "component-model",
       "ComponentPath": "component-model",
+      "ComponentRepository": "component-model",
+      "ComponentInfoBasePath": "component-model",
+      "ComponentMcpServerId": "component-model",
       "RepairSessionId": "repair-session",
       "VerificationRepairKind": "repair-session",
       "VerificationRepairMaxAttempts": "repair-session",
