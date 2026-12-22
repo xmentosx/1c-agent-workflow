@@ -131,6 +131,37 @@ Describe 'ITL component project model' {
         [IO.File]::ReadAllBytes($configPath) | Should -Be $before
     }
 
+    It 'prepares a scoped delivery plan without entering a storage command' {
+        $Root = New-ComponentProjectFixture -Config ([ordered]@{
+            schemaVersion = 1
+            components = @(
+                [ordered]@{ componentId = 'git-part'; kind = 'service'; sourceProvider = 'git'; path = 'services/git'; repository = 'http://gitlab/git.git' },
+                [ordered]@{ componentId = 'storage-part'; kind = 'onec-configuration'; sourceProvider = 'onec-storage'; path = 'src/storage'; repositoryPath = 'C:\repo'; sourceInfoBasePath = 'C:\bases\source' },
+                [ordered]@{ componentId = 'local-part'; kind = 'web'; sourceProvider = 'local'; path = 'web/local' }
+            )
+        })
+        . $HelperPath -ProjectRoot $Root -Action help *> $null
+        Read-ProjectConfig
+
+        $gitPlan = Get-ItlComponentDeliveryPlan -ComponentId 'git-part'
+        $gitPlan.status | Should -Be 'unavailable'
+        $gitPlan.sourceIdentityStatus | Should -Be 'repository-not-local'
+        $gitPlan.storageTransferAllowed | Should -BeFalse
+        (Get-ItlComponentDeliveryPlan -ComponentId 'local-part').sourceIdentityStatus | Should -Be 'local-unpinned'
+        (Get-ItlComponentDeliveryPlan -ComponentId 'storage-part').sourceIdentityStatus | Should -Be 'storage-context'
+    }
+
+    It 'exposes the delivery plan as a read-only CLI action' {
+        $Root = New-ComponentProjectFixture -Config ([ordered]@{
+            schemaVersion = 1
+            exportPath = 'src/cf'
+            sourceUsesRepository = $false
+        })
+        $probe = Invoke-Agent1cEntrypointProbe -ProbeId 'component-delivery-plan' -HelperPath $HelperPath -ProjectRoot $Root -Action 'component-delivery-plan'
+        $probe.exitCode | Should -Be 0
+        $probe.combinedText | Should -Match 'local-unpinned'
+    }
+
     It 'exposes the normalized inventory through the read-only list-components action' {
         $Root = New-ComponentProjectFixture -Config ([ordered]@{
             schemaVersion = 1

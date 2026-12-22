@@ -120,6 +120,7 @@ function Get-ItlComponentSourceBinding {
             return [pscustomobject][ordered]@{
                 provider = 'git'
                 repository = [string]$Component.repository
+                repositoryPath = [string]$Component.repositoryPath
                 path = [string]$Component.path
                 ref = [string]$Component.ref
                 commit = [string]$Component.commit
@@ -149,6 +150,56 @@ function Get-ItlComponentSourceBinding {
         }
         default { throw "ITL_COMPONENT_SOURCE_PROVIDER_INVALID: cannot build a binding for '$provider'." }
     }
+}
+
+function Get-ItlComponentDeliveryPlan {
+    param(
+        [string]$ComponentId = '',
+        [string]$Path = ''
+    )
+
+    $context = Get-ItlProjectComponentContext -ComponentId $ComponentId -Path $Path
+    $component = $context.component
+    $binding = Get-ItlComponentSourceBinding -Component $component
+    $plan = [ordered]@{
+        schemaVersion = 1
+        componentId = [string]$component.componentId
+        provider = [string]$binding.provider
+        sourcePath = [string]$component.path
+        storageTransferAllowed = [bool]$binding.storageTransferAllowed
+        status = 'ready'
+        sourceIdentityStatus = 'not-required'
+        commit = ''
+        repositoryPath = ''
+    }
+
+    if ($binding.provider -eq 'git') {
+        $repositoryPath = [string]$binding.repositoryPath
+        if (-not $repositoryPath -and (Test-Path -LiteralPath $binding.repository -PathType Container)) {
+            $repositoryPath = [string]$binding.repository
+        }
+        if (-not $repositoryPath) {
+            $repositoryPath = [string]$script:ProjectRoot
+        }
+        $plan.repositoryPath = $repositoryPath
+        if (-not (Test-Path -LiteralPath (Join-Path $repositoryPath '.git'))) {
+            $plan.status = 'unavailable'
+            $plan.sourceIdentityStatus = 'repository-not-local'
+        } else {
+            $head = ([string](Get-GitOutputAt -Root $repositoryPath -Arguments @('rev-parse', 'HEAD'))).Trim()
+            $plan.commit = $head
+            $plan.sourceIdentityStatus = 'exact'
+            if ($binding.commit -and $binding.commit -ine $head) {
+                throw "ITL_COMPONENT_GIT_COMMIT_MISMATCH: component '$($component.componentId)' records '$($binding.commit)' but repository HEAD is '$head'."
+            }
+        }
+    } elseif ($binding.provider -eq 'onec-storage') {
+        $plan.sourceIdentityStatus = 'storage-context'
+    } elseif ($binding.provider -eq 'local') {
+        $plan.sourceIdentityStatus = 'local-unpinned'
+    }
+
+    [pscustomobject]$plan
 }
 
 function Get-ItlProjectComponents {

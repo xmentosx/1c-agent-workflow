@@ -2700,6 +2700,7 @@
       "verify-dev-branch": "verification",
       "init-project": "bootstrap",
       "list-components": "component-model",
+      "component-delivery-plan": "component-model",
       "install-agent-browser": "ui",
       "install-windows-mcp": "ui",
       "install-ui-tools": "ui",
