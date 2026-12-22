@@ -18,7 +18,7 @@
 - [x] 3.2 Implement Git component delivery preparation with per-repository scope, component checks, commit receipt and exact source identity. Verify no storage command is called for a Git component.
 - [x] 3.3 Implement project manifest updates for external component commits. Verify a project branch records exact candidate commits and rejects a moving ref at result or release time. `component-pin` records the commit; result export checks pins before and after the 1C export. Task 6.3 must call the same manifest check from the release route.
 - [x] 3.4 Preserve and route existing storage lock, review and auto commit commands by provider. Verify a mixed project produces separate Git and storage delivery reports. `component-delivery-report` derives each report from its owner; storage commands serve only the component that owns `src/cf` until task 4.1 adds separate contours.
-- [ ] 3.5 Add explicit push and MR continuation with user authorization. Verify local preparation works without network and an interrupted push does not duplicate the component commit.
+- [x] 3.5 Add explicit push and MR continuation with user authorization. Verify local preparation works without network and an interrupted push does not duplicate the component commit. `component-publish` previews without a network, pushes the prepared commit only with `-ConfirmComponentPush` and proves delivery by the remote ref.
 
 ## 4. Component-aware lifecycle
 

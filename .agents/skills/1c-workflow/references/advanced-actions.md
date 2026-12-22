@@ -81,6 +81,7 @@ component-delivery-plan
 component-delivery-prepare
 component-delivery-report
 component-pin
+component-publish
 validate
 validate-test-classification
 check-tools
