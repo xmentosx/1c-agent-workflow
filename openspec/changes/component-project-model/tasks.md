@@ -18,32 +18,32 @@
 - [x] 3.2 Implement Git component delivery preparation with per-repository scope, component checks, commit receipt and exact source identity. Verify no storage command is called for a Git component.
 - [x] 3.3 Implement project manifest updates for external component commits. Verify a project branch records exact candidate commits and rejects a moving ref at result or release time. `component-pin` records the commit; result export checks pins before and after the 1C export. Task 6.3 must call the same manifest check from the release route.
 - [x] 3.4 Preserve and route existing storage lock, review and auto commit commands by provider. Verify a mixed project produces separate Git and storage delivery reports. `component-delivery-report` derives each report from its owner; storage commands serve only the component that owns `src/cf` until task 4.1 adds separate contours.
-- [ ] 3.5 Add explicit push and MR continuation with user authorization. Verify local preparation works without network and an interrupted push does not duplicate the component commit.
+- [x] 3.5 Add explicit push and MR continuation with user authorization. Verify local preparation works without network and an interrupted push does not duplicate the component commit. `component-publish` previews without a network, pushes the prepared commit only with `-ConfirmComponentPush` and proves delivery by the remote ref.
 
 ## 4. Component-aware lifecycle
 
-- [ ] 4.1 Add per-component source paths, tests, artifacts and runtime state while retaining the primary legacy fields. Verify one project branch can contain two independent 1C components with separate infobases.
-- [ ] 4.2 Make refresh and load select only the affected 1C components. Verify a service-only change does not start 1C and a cross-component change runs the declared integration route.
-- [ ] 4.3 Extend `itl-check` selection and evidence to component scope. Verify unchanged components are not silently claimed as checked and aggregate status preserves partial results.
-- [ ] 4.4 Extend `itl-result` to per-component manifests plus a project manifest. Verify legacy projects still receive the existing CF/CFE report and paths.
+- [x] 4.1 Add per-component source paths, tests, artifacts and runtime state while retaining the primary legacy fields. Verify one project branch can contain two independent 1C components with separate infobases.
+- [x] 4.2 Make refresh and load select only the affected 1C components. Verify a service-only change does not start 1C and a cross-component change runs the declared integration route.
+- [x] 4.3 Extend `itl-check` selection and evidence to component scope. Verify unchanged components are not silently claimed as checked and aggregate status preserves partial results.
+- [x] 4.4 Extend `itl-result` to per-component manifests plus a project manifest. Verify legacy projects still receive the existing CF/CFE report and paths.
 
 ## 5. Standalone and mixed projects
 
-- [ ] 5.1 Add explicit standalone initialization without source infobase or platform questions. Verify a web-only and Python-only project can initialize offline with local tooling.
-- [ ] 5.2 Add standalone build, test, package and result adapters. Verify no 1C process is launched for a service-only route.
-- [ ] 5.3 Connect existing HTML/JS, native toolchain and external-service guidance to component adapters. Verify one mixed pilot covers 1C HTML, Rust native and one external service.
+- [x] 5.1 Add explicit standalone initialization without source infobase or platform questions. Verify a web-only and Python-only project can initialize offline with local tooling.
+- [x] 5.2 Add standalone build, test, package and result adapters. Verify no 1C process is launched for a service-only route.
+- [x] 5.3 Connect existing HTML/JS, native toolchain and external-service guidance to component adapters. Verify one mixed pilot covers 1C HTML, Rust native and one external service.
 
 ## 6. PM5 GitLab migration integration
 
-- [ ] 6.1 Bind the Git source provider to the PM5 XML source and extension layout described by ADR 0011 and ADR 0012. Verify GitLab master and exact component commits reproduce a branch source.
-- [ ] 6.2 Support a project with PM5 Git components and a legacy storage component in parallel. Verify source provider transitions are explicit and Git and storage never write the same component concurrently.
-- [ ] 6.3 Add release manifest and CI input identity for project commit plus all component commits. Verify the same manifest rebuilds the same component set.
+- [x] 6.1 Bind the Git source provider to the PM5 XML source and extension layout described by ADR 0011 and ADR 0012. Verify GitLab master and exact component commits reproduce a branch source.
+- [x] 6.2 Support a project with PM5 Git components and a legacy storage component in parallel. Verify source provider transitions are explicit and Git and storage never write the same component concurrently.
+- [x] 6.3 Add release manifest and CI input identity for project commit plus all component commits. Verify the same manifest rebuilds the same component set.
 
 ## 7. Acceptance and rollout
 
-- [ ] 7.1 Run the compatibility matrix from `test-plan.md` on an unchanged simple 1C project. Verify init, branch creation, check, result, refresh and storage behavior remain unchanged.
-- [ ] 7.2 Run multi-1C, hybrid Git/storage and standalone pilots with remote GitLab/Jenkins/MCP unavailable where the route is local. Verify unrelated components continue and unavailable evidence is labeled.
-- [ ] 7.3 Update installed workflow guidance and client templates only after source tests and Targeted pass. Verify legacy update has no unrequested project migration.
+- [x] 7.1 Run the compatibility matrix from `test-plan.md` on an unchanged simple 1C project. Verify init, branch creation, check, result, refresh and storage behavior remain unchanged.
+- [x] 7.2 Run multi-1C, hybrid Git/storage and standalone pilots with remote GitLab/Jenkins/MCP unavailable where the route is local. Verify unrelated components continue and unavailable evidence is labeled.
+- [x] 7.3 Update installed workflow guidance and client templates only after source tests and Targeted pass. Verify legacy update has no unrequested project migration.
 
 ## Execution order
 

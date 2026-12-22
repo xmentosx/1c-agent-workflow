@@ -3,9 +3,10 @@ param(
     [string]$ProjectRoot = (Get-Location).Path,
     [string]$SourceRoot = $PSScriptRoot,
     [switch]$NoInit,
-    [ValidateSet("wizard", "json", "configured", "resume")]
+    [ValidateSet("wizard", "json", "configured", "resume", "standalone")]
     [string]$InitMode = "wizard",
     [string]$InitAnswersPath = "",
+    [string]$ProjectComponentsPath = "",
     [string]$ResumeRunStatusPath = "",
     [ValidateSet("codex", "kilocode", "claude-code", "cursor", "opencode", "kimi", "qwen", "command-code", "cline", "pi")]
     [string]$AgentTarget = "",
@@ -512,7 +513,8 @@ if (-not $SkipWorkflowSourceFreshnessCheck) {
 }
 
 Assert-SourcePackage -Root $sourceRootFull
-if (-not $NoInit) {
+# The path limit protects long 1C dump file names, which standalone lacks.
+if (-not $NoInit -and $InitMode -ne "standalone") {
     Assert-BootstrapProjectRootPathBudget -ProjectRoot $projectRootFull
 }
 New-Item -ItemType Directory -Force -Path $projectRootFull | Out-Null
@@ -588,6 +590,9 @@ try {
             Resolve-Agent1cFullPath -Path (Join-Path $callerRoot $InitAnswersPath)
         }
         $initArgs += @("-InitAnswersPath", $answersFull)
+    }
+    if ($ProjectComponentsPath) {
+        $initArgs += @("-ProjectComponentsPath", (Resolve-Agent1cFullPath -Path ([IO.Path]::Combine($callerRoot, $ProjectComponentsPath))))
     }
     if ($ResumeRunStatusPath) {
         $resumeStatusFull = if ([System.IO.Path]::IsPathRooted($ResumeRunStatusPath)) {

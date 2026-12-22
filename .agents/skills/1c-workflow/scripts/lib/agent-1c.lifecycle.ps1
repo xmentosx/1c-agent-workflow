@@ -14530,6 +14530,7 @@ function Write-DevBranchRunUserReport {
             Add-RunUserReportLine -Lines $lines -Label "Инвентаризация тестов" -Value (Get-StateValue -State $State -Name "verificationClassificationInventoryPath" -Default "")
         }
     } else {
+        Add-ItlGitSourceRunUserReportLines -Lines $lines -State $State
         Add-RunUserReportLine -Lines $lines -Label "База в launcher 1С" -Value (Get-StateValue -State $State -Name "launcherInfoBaseName" -Default "")
         Add-RunUserReportLine -Lines $lines -Label "Папка в launcher 1С" -Value (Get-StateValue -State $State -Name "launcherFolder" -Default "")
         $publicationUrl = Get-StateValue -State $State -Name "publicationUrl" -Default ""
@@ -15981,6 +15982,8 @@ function Initialize-ProjectCore {
     if ($InitMode -eq "wizard" -and [string]::IsNullOrWhiteSpace($RunStatusPath)) {
         Write-Host "WARNING: direct init-project wizard is not monitored. Agent-run initialization must use scripts/run-agent-1c-window.ps1 so the agent waits for completion and reads status.json. Use the direct wizard only for manual debugging."
     }
+    $gitOwnsSource = Test-ItlGitPrimarySource
+    if ($gitOwnsSource) { Assert-ItlGitPrimaryInitSource }
     $resumeStatus = $null
     $resumeStage = ""
     if ($InitMode -eq "resume") {
@@ -16048,11 +16051,14 @@ function Initialize-ProjectCore {
     Set-RunStage -Stage "init.git" -Detail "Preparing Git repository and master branch"
     Ensure-GitRepository
     Ensure-GitIgnore
-    Checkout-Master
+    Checkout-Master -NoPull:$gitOwnsSource
     Ensure-ItlPinnedOpenSpecGitAttributes | Out-Null
 
     $sourceRepositoryUpdated = $false
-    if (-not $dumpWasCompleted) {
+    if ($gitOwnsSource) {
+        Set-RunStage -Stage "init.seed" -Detail "Preparing the branch data seed; Git owns the configuration source"
+        Initialize-ItlGitDataSeed | Out-Null
+    } elseif (-not $dumpWasCompleted) {
         Set-RunStage -Stage "init.repository-update" -Detail "Applying the source repository update policy"
         $sourceRepositoryUpdated = Invoke-WithRunStatusHeartbeat { Update-BaseFromRepository }
         if ((Get-InfoBaseKind) -eq "file") {
@@ -16105,10 +16111,12 @@ function Initialize-ProjectCore {
             }
         }
     }
-    $dumpMessage = if ($sourceRepositoryUpdated) { "sync: export 1C configuration from repository" } else { "sync: export current 1C configuration from source infobase" }
-    Set-RunStage -Stage "init.commit-dump" -Detail "Committing baseline 1C configuration dump"
-    Invoke-WithRunStatusHeartbeat { Commit-AuthoritativeExportPathIfChanged -Message $dumpMessage -ExportPath $dumpResult.exportPath } | Out-Null
-    Assert-BaselineDumpCommitted -ExportPath $dumpResult.exportPath
+    if (-not $gitOwnsSource) {
+        $dumpMessage = if ($sourceRepositoryUpdated) { "sync: export 1C configuration from repository" } else { "sync: export current 1C configuration from source infobase" }
+        Set-RunStage -Stage "init.commit-dump" -Detail "Committing baseline 1C configuration dump"
+        Invoke-WithRunStatusHeartbeat { Commit-AuthoritativeExportPathIfChanged -Message $dumpMessage -ExportPath $dumpResult.exportPath } | Out-Null
+        Assert-BaselineDumpCommitted -ExportPath $dumpResult.exportPath
+    }
 
     Set-RunStage -Stage "init.install-ai-rules" -Detail "Installing or updating ai_rules_1c"
     if ($InitMode -eq "resume" -and (Test-InitAiRulesReady)) {
@@ -16184,6 +16192,12 @@ function Sync-Master {
                 return
             }
         }
+    }
+
+    $gitMasterSource = Get-ItlGitMasterSource
+    if ($null -ne $gitMasterSource) {
+        Sync-ItlGitMaster -Source $gitMasterSource
+        return
     }
 
     Assert-CleanGit
@@ -18214,6 +18228,7 @@ function Initialize-DevBranchRuntime {
 
     $copyPerformed = $false
     $seedManifest = $null
+    $gitPrimarySource = Test-ItlGitPrimarySource
     try {
         if ($currentStatus -eq "enterprise-normalization-pending") {
             Write-Host "Resuming final Enterprise normalization for existing development branch copy: $DevBranchInfoBasePath"
@@ -18243,6 +18258,8 @@ function Initialize-DevBranchRuntime {
             return
         }
 
+        # A caller without a lease has not prepared the seed of a Git source.
+        if ($gitPrimarySource -and $null -eq $BranchSeedLease) { Initialize-ItlGitDataSeed | Out-Null }
         if ($kind -eq "file") {
             if (Test-Path -LiteralPath $DevBranchInfoBasePath) {
                 if ($null -eq $existingState) {
@@ -18284,6 +18301,9 @@ function Initialize-DevBranchRuntime {
                 $stateHash["loadReason"] = "branch-copy-seed"
             } else {
                 $stateHash["loadReason"] = "branch-copy-seed-deferred"
+            }
+            if ($gitPrimarySource) {
+                Set-ItlGitSourceLoadPending -State $stateHash -SeedFingerprint ([string]$seedManifest.configurationFingerprint) -SourceFingerprint ([string]$stateHash["sourceFingerprint"])
             }
             $stateHash["designerInvoked"] = $false
             $stateHash["enterpriseInvoked"] = $false
@@ -18348,6 +18368,7 @@ function Initialize-DevBranchRuntime {
 
         $state = Read-DevBranchStateFile -Path $statePath
         Sync-DevBranchContextToDotEnv -State $state -AllowIncompleteExtension
+        if ($gitPrimarySource) { $state = Invoke-ItlGitSourceInfobaseLoad -State $state }
         $state = Invoke-DevBranchDefaultMcpSetup -State $state
         Invoke-DevBranchVibecoding1cMcpInheritance -MainProjectRoot $MainProjectRoot
         $state = Invoke-DevBranchPublicationCycle -State $state -PublicationEnabled $publicationEnabled -AttemptAuto $publicationAuto -SkipDataMcp
@@ -19880,10 +19901,15 @@ function New-DevBranchCore {
     Assert-MasterWorktreeContext -Operation "new development branch"
     Assert-CleanGit -Operation $(if ($DevBranchKind -eq 'extension') { 'new-extension-dev-branch' } else { 'new-dev-branch' })
     Assert-DevBranchUnsafeActionProtectionPromptAvailable
-    Checkout-Master
+    $gitMasterSource = Get-ItlGitMasterSource
+    Checkout-Master -NoPull:($null -ne $gitMasterSource)
 
     $seedManifest = Read-BranchSeedManifest -AllowMissing
-    if ($null -eq $seedManifest) {
+    if ($null -ne $gitMasterSource) {
+        # The branch is created from the exact local commit, also when offline.
+        Assert-ItlComponentGitPlanExact -Plan (Get-ItlComponentDeliveryPlan -ComponentId $gitMasterSource.componentId)
+        Initialize-ItlGitDataSeed | Out-Null
+    } elseif ($null -eq $seedManifest) {
         Write-Host "Legacy project has no branch seed. Running a compatible master sync before branch creation."
         Sync-Master -NoDelegate -SeedPolicy "EnsureCompatible"
     } else {
@@ -22474,7 +22500,9 @@ function Restore-ExistingDevBranchRuntimeFromSeed {
         -ExpectedConfigurationFingerprint $ExpectedConfigurationFingerprint `
         -Seed $CapturedSeed -ExistingLease $ExistingLease
     $repositoryUnbound = $false
-    if (Get-SourceUsesRepository) {
+    # A Git source can still seed its data from an infobase connected to storage.
+    if ((Get-SourceUsesRepository) -or ((Test-ItlGitPrimarySource) -and
+        (ConvertTo-BoolSetting -Value (Get-ConfigValue -Path "sourceUsesRepository" -Default $false) -Default $false))) {
         Set-RunStage -Stage "reset.repository-unbind" -Detail "Unbinding the restored development copy from the source configuration repository."
         Invoke-Designer `
             -InfoBasePath ([string]$State.devBranchInfoBasePath) `
@@ -22688,7 +22716,12 @@ function Open-DevBranchResetSourceInputs {
     param([object]$State, [object]$MasterSource)
     $expected = if ($null -ne $MasterSource) { [string]$MasterSource.fingerprint } else { [string]$State.resetMasterFingerprint }
     Set-RunStage -Stage 'reset.source' -Detail 'Capturing the compatible branch seed under shared source protection.'
+    # With a Git source the seed supplies data; src/cf is loaded after the reset.
+    $resetTargetCommit = if ($null -ne $MasterSource) { [string]$MasterSource.commit } else { [string]$State.resetMasterCommit }
+    $gitPrimarySource = Test-ItlGitPrimarySource -Commit $resetTargetCommit
+    if ($gitPrimarySource) { $expected = '' }
     Invoke-Agent1cMainWorktreeReadScope -ScriptBlock {
+        if ($gitPrimarySource) { Initialize-ItlGitDataSeed | Out-Null }
         $lease = Open-BranchSeedLease -Mode read
         try {
             $seed = Assert-BranchSeedReady -ExpectedConfigurationFingerprint $expected
@@ -22841,7 +22874,9 @@ function Reset-DevBranch {
         if ($phase -in @("git-reset-complete", "runtime-initializing")) {
             Stop-DevBranchRuntimeBeforeInfobaseMutation -State $state -Reason "reset-dev-branch"
             Set-RunStage -Stage "reset.infobase" -Detail "Restoring the development infobase from the exact compatible branch seed."
-            $runtimeRestore = Restore-ExistingDevBranchRuntimeFromSeed -State $state -ExpectedConfigurationFingerprint ([string]$state.resetMasterFingerprint) -CapturedSeed $inputs.seed -ExistingLease $seedLease
+            $gitPrimarySource = Test-ItlGitPrimarySource
+            $seedFingerprint = if ($gitPrimarySource) { [string]$inputs.seed.configurationFingerprint } else { [string]$state.resetMasterFingerprint }
+            $runtimeRestore = Restore-ExistingDevBranchRuntimeFromSeed -State $state -ExpectedConfigurationFingerprint $seedFingerprint -CapturedSeed $inputs.seed -ExistingLease $seedLease
             $seed = $runtimeRestore.seed
             $now = (Get-Date).ToString("o")
             $clear = @{
@@ -22861,6 +22896,9 @@ function Reset-DevBranch {
                 branchSeedBaselinePath = [string]$seed.baselinePath; branchSeedBaselineHash = [string]$seed.baselineHash; branchSeedBaselineCount = [int]$seed.baselineCount
                 enterpriseNormalizationStatus = "pending"; enterpriseNormalizationReason = "branch-reset"; enterpriseNormalizationError = ""
             }
+            if ($gitPrimarySource) {
+                Set-ItlGitSourceLoadPending -State $clear -SeedFingerprint $seedFingerprint -SourceFingerprint ([string]$state.resetMasterFingerprint)
+            }
             Add-DevBranchResetTransientStateClearUpdates -State $state -Updates $clear
             Update-DevBranchState -State $state -Updates $clear
             $state = Read-DevBranchState -Name $DevBranchName
@@ -22869,6 +22907,7 @@ function Reset-DevBranch {
             # Release before re-entering main: a seed writer may already own main.
             $seedLease.Dispose()
             $seedLease = $null
+            if ($gitPrimarySource) { $state = Invoke-ItlGitSourceInfobaseLoad -State (Read-DevBranchState -Name $DevBranchName) }
             Ensure-DevBranchEventLogPendingCursor -State $state -Reason "branch-reset" | Out-Null
             Ensure-DevBranchEnterpriseNormalized -State (Read-DevBranchState -Name $DevBranchName) -Reason "branch-reset" | Out-Null
             $state = Read-DevBranchState -Name $DevBranchName

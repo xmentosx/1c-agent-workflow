@@ -12,6 +12,9 @@ An unqualified user request and the mandatory final check always use the
 ordinary command below. See `references/verification-result.md` for scope
 and recovery. Fast may apply invalid BSL and cannot complete the task.
 
+If `.agent-1c/project.json` declares `components`, the same command
+checks every changed component; read `references/project-components.md`.
+
 <!-- ITL_LONG_RUN -->
 
 ```powershell

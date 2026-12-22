@@ -475,6 +475,10 @@ function Enable-InterruptedInitRecovery {
     if ((Get-AgentAction) -ne "init-project") {
         return
     }
+    # A standalone init is repeatable as is; resume belongs to the 1C stages.
+    if ((Get-AgentArgumentValue -Name "InitMode") -eq "standalone") {
+        return
+    }
 
     $latest = Get-LatestInitRunRecord
     if ($null -eq $latest -or (Test-InitRunSucceededValid -Status $latest.status)) {

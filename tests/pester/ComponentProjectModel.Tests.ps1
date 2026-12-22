@@ -280,7 +280,7 @@
             $git = $report.components[1]
             $git.status | Should -Be 'prepared'
             $git.git.preparedCommit | Should -Be $gitHead
-            $git.git.publication | Should -Be 'not-checked'
+            $git.git.publication.status | Should -Be 'not-published'
             $git.nextAction | Should -BeLike '*component-pin -ComponentId team/ui*'
             $git.PSObject.Properties['storage'] | Should -BeNullOrEmpty
 
@@ -481,6 +481,137 @@
         { New-ItlComponentGitDeliveryReceipt -ComponentId 'missing' } | Should -Throw '*ITL_COMPONENT_GIT_PATH_NOT_COMMITTED*'
         { Set-ItlComponentCommitPin -ComponentId 'mono' } | Should -Throw '*ITL_COMPONENT_PIN_PROJECT_OWNED*'
         { Set-ItlComponentCommitPin -ComponentId 'local-part' } | Should -Throw '*ITL_COMPONENT_PIN_PROVIDER*'
+    }
+
+    Context 'explicit push and merge request' {
+        BeforeEach {
+            $Root = New-ComponentProjectFixture -Config ([ordered]@{
+                schemaVersion = 1
+                components = @(
+                    [ordered]@{ componentId = 'main'; kind = 'onec-configuration'; sourceProvider = 'local'; path = 'src/cf' },
+                    [ordered]@{ componentId = 'service'; kind = 'service'; sourceProvider = 'git'; path = 'src'; repositoryPath = 'внешний репозиторий' }
+                )
+            })
+            $repo = Join-Path $Root 'внешний репозиторий'
+            $bare = Join-Path $Root 'удалённый сервер.git'
+            $first = New-ComponentGitRepository -Path $repo -Files @('src/app.txt')
+            & git init --quiet --bare $bare
+            & git -C $repo remote add origin $bare
+            & git -C $repo push --quiet origin "${first}:refs/heads/master" 2>&1 | Out-Null
+            & git -C $repo checkout --quiet -b 'feature/задача-1'
+            [IO.File]::WriteAllText((Join-Path $repo 'src/app.txt'), 'second')
+            $commit = Save-ComponentGitCommit -Path $repo
+            . $HelperPath -ProjectRoot $Root -Action help *> $null
+            Read-ProjectConfig
+            function Get-RemoteHead { param([string]$Branch) ([string](& git -C $bare for-each-ref "--format=%(objectname)" "refs/heads/$Branch" | Out-String)).Trim() }
+        }
+
+        It 'prepares and previews without a network and pushes only after consent' {
+            { Publish-ItlComponentGitCommit -ComponentId service } | Should -Throw 'ITL_COMPONENT_NOT_PREPARED*component-delivery-prepare*'
+            Rename-Item -LiteralPath $bare -NewName 'недоступен.git'
+            New-ItlComponentGitDeliveryReceipt -ComponentId service | Out-Null
+            $preview = Publish-ItlComponentGitCommit -ComponentId service
+            $preview.status | Should -Be 'authorization-required'
+            $preview.commit | Should -Be $commit
+            $preview.branch | Should -Be 'feature/задача-1'
+            { Publish-ItlComponentGitCommit -ComponentId service -Confirmed } | Should -Throw 'ITL_COMPONENT_REMOTE_UNAVAILABLE*'
+            (Get-ItlComponentDeliveryReport -ComponentId service).components[0].git.preparedCommit | Should -Be $commit
+
+            Rename-Item -LiteralPath (Join-Path $Root 'недоступен.git') -NewName 'удалённый сервер.git'
+            Get-RemoteHead 'feature/задача-1' | Should -BeNullOrEmpty
+            $done = Publish-ItlComponentGitCommit -ComponentId service -Confirmed
+            $done.pushed | Should -BeTrue
+            Get-RemoteHead 'feature/задача-1' | Should -Be $commit
+            $reported = (Get-ItlComponentDeliveryReport -ComponentId service).components[0].git.publication
+            $reported.status | Should -Be 'published'
+            $reported.commit | Should -Be $commit
+            # Preparing the same commit again keeps the proof; a new commit does not inherit it.
+            New-ItlComponentGitDeliveryReceipt -ComponentId service | Out-Null
+            (Get-ItlComponentDeliveryReport -ComponentId service).components[0].git.publication.status | Should -Be 'published'
+            [IO.File]::WriteAllText((Join-Path $repo 'src/app.txt'), 'third')
+            Save-ComponentGitCommit -Path $repo | Out-Null
+            (Get-ItlComponentDeliveryReport -ComponentId service).components[0].git.publication.status | Should -Be 'not-published'
+        }
+
+        It 'continues an interrupted push without another push or commit' {
+            New-ItlComponentGitDeliveryReceipt -ComponentId service | Out-Null
+            # The remote received the commit, but the caller never saw the answer.
+            & git -C $repo push --quiet origin "${commit}:refs/heads/feature/задача-1" 2>&1 | Out-Null
+            $before = ([string](& git -C $repo rev-list --count --all)).Trim()
+            $again = Publish-ItlComponentGitCommit -ComponentId service -Confirmed
+            $again.status | Should -Be 'published'
+            $again.pushed | Should -BeFalse
+            ([string](& git -C $repo rev-list --count --all)).Trim() | Should -Be $before
+            Get-RemoteHead 'feature/задача-1' | Should -Be $commit
+        }
+
+        It 'preserves foreign remote commits and continues after a merge' {
+            $other = Join-Path $Root 'чужая копия'
+            & git clone --quiet --branch master $bare $other 2>&1 | Out-Null
+            & git -C $other config user.email other@example.com
+            & git -C $other config user.name Other
+            [IO.File]::WriteAllText((Join-Path $other 'other.txt'), 'other')
+            $foreign = Save-ComponentGitCommit -Path $other
+            & git -C $other push --quiet origin 'HEAD:refs/heads/feature/задача-1' 2>&1 | Out-Null
+            New-ItlComponentGitDeliveryReceipt -ComponentId service | Out-Null
+            { Publish-ItlComponentGitCommit -ComponentId service -Confirmed } | Should -Throw 'ITL_COMPONENT_PUSH_DIVERGED*'
+            Get-RemoteHead 'feature/задача-1' | Should -Be $foreign
+
+            & git -C $repo merge --quiet --no-edit $foreign 2>&1 | Out-Null
+            New-ItlComponentGitDeliveryReceipt -ComponentId service | Out-Null
+            $done = Publish-ItlComponentGitCommit -ComponentId service -Confirmed
+            $done.pushed | Should -BeTrue
+            Get-RemoteHead 'feature/задача-1' | Should -Be $done.commit
+        }
+
+        It 'requires an explicit target on the main branch and reports a rejected push' {
+            & git -C $repo checkout --quiet -B master 2>&1 | Out-Null
+            New-ItlComponentGitDeliveryReceipt -ComponentId service | Out-Null
+            { Publish-ItlComponentGitCommit -ComponentId service } | Should -Throw 'ITL_COMPONENT_REMOTE_BRANCH_REQUIRED*-ComponentRemoteBranch*'
+            { Publish-ItlComponentGitCommit -ComponentId service -Remote 'http://foreign/repo.git' -RemoteBranch task } | Should -Throw 'ITL_COMPONENT_REMOTE_NOT_CONFIGURED*'
+            { Publish-ItlComponentGitCommit -ComponentId service -RemoteBranch 'bad..name' } | Should -Throw 'ITL_COMPONENT_REMOTE_BRANCH_INVALID*'
+            { Publish-ItlComponentGitCommit -ComponentId main } | Should -Throw 'ITL_COMPONENT_DELIVERY_PROVIDER*'
+            $hook = Join-Path $bare 'hooks/pre-receive'
+            [IO.File]::WriteAllText($hook, "#!/bin/sh`necho 'rejected by policy' >&2`nexit 1`n")
+            { Publish-ItlComponentGitCommit -ComponentId service -RemoteBranch task -Confirmed } | Should -Throw 'ITL_COMPONENT_PUSH_FAILED*rejected by policy*repeat the same command*'
+            Remove-Item -LiteralPath $hook
+            (Publish-ItlComponentGitCommit -ComponentId service -RemoteBranch task -Confirmed).pushed | Should -BeTrue
+            Get-RemoteHead 'master' | Should -Be $first
+        }
+
+        It 'requests a merge request with the push and names the manual route when the server cannot create it' {
+            New-ItlComponentGitDeliveryReceipt -ComponentId service | Out-Null
+            $manual = Publish-ItlComponentGitCommit -ComponentId service -MergeRequestTarget master -Confirmed
+            $manual.pushed | Should -BeTrue
+            $manual.mergeRequest.status | Should -Be 'manual'
+            $manual.nextAction | Should -BeLike '*published*create it*'
+
+            & git -C $bare config receive.advertisePushOptions true
+            $hook = Join-Path $bare 'hooks/post-receive'
+            [IO.File]::WriteAllText($hook, "#!/bin/sh`necho `"`$GIT_PUSH_OPTION_0 `$GIT_PUSH_OPTION_1`" > push-options`necho 'View merge request: https://gitlab.example/team/app/-/merge_requests/7' >&2`n")
+            $open = Publish-ItlComponentGitCommit -ComponentId service -RemoteBranch second -MergeRequestTarget master -Confirmed
+            $open.mergeRequest.status | Should -Be 'open'
+            $open.mergeRequest.url | Should -Be 'https://gitlab.example/team/app/-/merge_requests/7'
+            ([IO.File]::ReadAllText((Join-Path $bare 'push-options'))).Trim() | Should -Be 'merge_request.create merge_request.target=master'
+            # Repeating the command keeps the known merge request.
+            $repeat = Publish-ItlComponentGitCommit -ComponentId service -RemoteBranch second -MergeRequestTarget master -Confirmed
+            $repeat.pushed | Should -BeFalse
+            $repeat.mergeRequest.url | Should -Be $open.mergeRequest.url
+        }
+
+        It 'never exposes credentials and builds the merge request address: <Url>' -ForEach @(
+            @{ Url = 'https://user:secret@gitlab.example/team/app.git'; Expected = 'https://gitlab.example/team/app/-/merge_requests/new?*' }
+            @{ Url = 'git@gitlab.example:team/app.git'; Expected = 'https://gitlab.example/team/app/-/merge_requests/new?*' }
+            @{ Url = 'ssh://git@gitlab.example:2222/team/app.git'; Expected = 'https://gitlab.example/team/app/-/merge_requests/new?*' }
+            @{ Url = 'C:\repo\app.git'; Expected = '' }
+        ) {
+            $address = Get-ItlComponentMergeRequestUrl -RemoteUrl $Url -SourceBranch 'feature/один' -TargetBranch master
+            $address | Should -BeLike $Expected
+            $address | Should -Not -Match 'secret'
+            & git -C $repo remote set-url origin $Url
+            New-ItlComponentGitDeliveryReceipt -ComponentId service | Out-Null
+            (Publish-ItlComponentGitCommit -ComponentId service | ConvertTo-Json -Depth 8) | Should -Not -Match 'secret'
+        }
     }
 
     It 'builds a legacy manifest without a Git requirement or a project change' {

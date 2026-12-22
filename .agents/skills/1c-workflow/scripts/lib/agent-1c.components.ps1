@@ -61,6 +61,7 @@ function New-ItlLegacyComponent {
         sourceInfoBaseName = [string](Get-ConfigValue -Path 'sourceInfoBaseName' -Default '')
         mcpServerId = [string](Get-ConfigValue -Path 'mcpServerId' -Default '')
         dependencies = @()
+        contour = ''
         legacy = $true
     }
 }
@@ -98,6 +99,7 @@ function ConvertTo-ItlProjectComponent {
         artifactsPath = [string](Get-ConfigValueFromObject -Object $Component -Path 'artifactsPath' -Default '')
         repository = [string](Get-ConfigValueFromObject -Object $Component -Path 'repository' -Default '')
         repositoryPath = [string](Get-ConfigValueFromObject -Object $Component -Path 'repositoryPath' -Default '')
+        remote = [string](Get-ConfigValueFromObject -Object $Component -Path 'remote' -Default '')
         ref = [string](Get-ConfigValueFromObject -Object $Component -Path 'ref' -Default '')
         commit = [string](Get-ConfigValueFromObject -Object $Component -Path 'commit' -Default '')
         infoBasePath = [string](Get-ConfigValueFromObject -Object $Component -Path 'infoBasePath' -Default '')
@@ -107,6 +109,11 @@ function ConvertTo-ItlProjectComponent {
         transferScope = [string](Get-ConfigValueFromObject -Object $Component -Path 'transferScope' -Default '')
         mcpServerId = [string](Get-ConfigValueFromObject -Object $Component -Path 'mcpServerId' -Default '')
         dependencies = @($dependencies | Select-Object -Unique)
+        contour = [string](Get-ConfigValueFromObject -Object $Component -Path 'contour' -Default '')
+        build = @(ConvertTo-ItlComponentCommands -Component $Component -ComponentId $componentId -Step build -DefaultWorkingDirectory $paths[0])
+        test = @(ConvertTo-ItlComponentCommands -Component $Component -ComponentId $componentId -Step test -DefaultWorkingDirectory $paths[0])
+        package = @(ConvertTo-ItlComponentCommands -Component $Component -ComponentId $componentId -Step package -DefaultWorkingDirectory $paths[0])
+        artifacts = @(ConvertTo-ItlComponentArtifactPaths -Component $Component -ComponentId $componentId)
         legacy = $false
     }
 }
@@ -322,12 +329,207 @@ function New-ItlComponentGitDeliveryReceipt {
         status = 'prepared'
         createdAtUtc = [DateTime]::UtcNow.ToString('o')
     }
-    $json = $receipt | ConvertTo-Json -Depth 12
-    [IO.File]::WriteAllText($receiptPath, $json + "`n", [Text.UTF8Encoding]::new($false))
+    $previous = Read-ItlComponentReceipt -ComponentId $plan.componentId
+    $publication = Get-ConfigValueFromObject -Object $previous -Path 'publication' -Default $null
+    if ($null -ne $publication -and [string](Get-ConfigValueFromObject -Object $publication -Path 'commit' -Default '') -ieq $plan.commit) {
+        # Preparing the same commit again does not unpublish it.
+        $receipt.publication = $publication
+    }
+    Write-Utf8TextAtomic -Path $receiptPath -Value (($receipt | ConvertTo-Json -Depth 12) + "`n")
     $receiptSha256 = (Get-FileHash -LiteralPath $receiptPath -Algorithm SHA256).Hash.ToLowerInvariant()
     $receipt.receiptPath = $receiptPath
     $receipt.receiptSha256 = $receiptSha256
     [pscustomobject]$receipt
+}
+
+function Protect-ItlGitRemoteText {
+    param([string]$Text)
+    # Git repeats the remote address in its messages; an address may embed a login.
+    return [regex]::Replace([string]$Text, '(?i)([a-z][a-z0-9+.-]*://)[^/@\s]+@', '$1')
+}
+
+function Invoke-ItlComponentGitNetwork {
+    param(
+        [Parameter(Mandatory)][string]$Root,
+        [Parameter(Mandatory)][string[]]$Arguments,
+        [ValidateRange(1, 7200)][int]$TimeoutSeconds = 300
+    )
+
+    # A hidden credential prompt would look like a hang, so Git must fail instead.
+    $previous = @{}
+    $quiet = @{ GIT_TERMINAL_PROMPT = '0'; GCM_INTERACTIVE = 'Never' }
+    try {
+        foreach ($name in $quiet.Keys) {
+            $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+            [Environment]::SetEnvironmentVariable($name, $quiet[$name], 'Process')
+        }
+        return Invoke-ItlNativeProcessCapture -FilePath 'git.exe' `
+            -Arguments (@('-c', 'core.quotepath=false', '--no-pager', '-C', [IO.Path]::GetFullPath($Root)) + $Arguments) `
+            -WorkingDirectory $Root -TimeoutSeconds $TimeoutSeconds -OnWait { } -OnTimeout {
+                param($process)
+                Stop-ItlUiToolProcessTree -Process $process
+            }
+    } finally {
+        foreach ($name in $previous.Keys) { [Environment]::SetEnvironmentVariable($name, $previous[$name], 'Process') }
+    }
+}
+
+function Test-ItlComponentGitCheck {
+    param([Parameter(Mandatory)][string]$Root, [Parameter(Mandatory)][string[]]$Arguments)
+    # Windows PowerShell turns suppressed native stderr into a terminating error,
+    # so a negative answer of a quiet Git check needs the process helper.
+    return ((Invoke-ItlNativeProcessCapture -FilePath 'git.exe' -Arguments (@('-C', $Root) + $Arguments) -WorkingDirectory $Root).exitCode -eq 0)
+}
+
+function Read-ItlComponentReceipt {
+    param([Parameter(Mandatory)][string]$ComponentId)
+    $path = Get-ItlComponentReceiptPath -ComponentId $ComponentId
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $null }
+    return (Read-Utf8Text -Path $path | ConvertFrom-Json)
+}
+
+function Get-ItlComponentRemoteCommit {
+    param([string]$Root, [string]$Remote, [string]$Branch)
+
+    $result = Invoke-ItlComponentGitNetwork -Root $Root -Arguments @('ls-remote', '--heads', $Remote, "refs/heads/$Branch") -TimeoutSeconds 120
+    if ($result.exitCode -ne 0) {
+        throw "ITL_COMPONENT_REMOTE_UNAVAILABLE: remote '$Remote' did not answer: $((Protect-ItlGitRemoteText -Text $result.stderr).Trim()). The local commit and its receipt are preserved; restore access and repeat the same command."
+    }
+    foreach ($line in @($result.stdout -split "`r?`n")) {
+        $fields = @($line -split "`t")
+        if ($fields.Count -eq 2 -and $fields[1] -ceq "refs/heads/$Branch") { return $fields[0].Trim() }
+    }
+    return ''
+}
+
+function Get-ItlComponentMergeRequestUrl {
+    param([string]$RemoteUrl, [string]$SourceBranch, [string]$TargetBranch)
+
+    $address = (Protect-ItlGitRemoteText -Text $RemoteUrl) -replace '\.git/?$', ''
+    if ($address -match '^(?:ssh://)?(?:[^@/\s]+@)?(?<host>[^/:\s]+)(?::\d+/|:|/)(?<path>[^\\]+)$' -and $address -notmatch '^(?i)(?:https?|file)://' -and $address -notmatch '^[A-Za-z]:') {
+        $address = "https://$($Matches.host)/$($Matches.path)"
+    }
+    if ($address -notmatch '^(?i)https?://') { return '' }
+    return "$address/-/merge_requests/new?merge_request%5Bsource_branch%5D=$([Uri]::EscapeDataString($SourceBranch))&merge_request%5Btarget_branch%5D=$([Uri]::EscapeDataString($TargetBranch))"
+}
+
+function Publish-ItlComponentGitCommit {
+    param(
+        [string]$ComponentId = '',
+        [string]$Path = '',
+        [string]$Remote = '',
+        [string]$RemoteBranch = '',
+        [string]$MergeRequestTarget = '',
+        [switch]$Confirmed
+    )
+
+    $plan = Get-ItlComponentDeliveryPlan -ComponentId $ComponentId -Path $Path
+    $id = [string]$plan.componentId
+    if ($plan.provider -ne 'git') {
+        throw "ITL_COMPONENT_DELIVERY_PROVIDER: only git components are pushed. Component '$id' uses provider '$($plan.provider)'; see component-delivery-report -ComponentId $id."
+    }
+    Assert-ItlComponentGitPlanExact -Plan $plan
+    $receipt = Read-ItlComponentReceipt -ComponentId $id
+    if ([string](Get-ConfigValueFromObject -Object $receipt -Path 'commit' -Default '') -ine $plan.commit) {
+        throw "ITL_COMPONENT_NOT_PREPARED: commit '$($plan.commit)' of component '$id' has no delivery receipt. Run component-delivery-prepare -ComponentId $id, then repeat the action."
+    }
+
+    $root = [string]$plan.repositoryPath
+    $commit = [string]$plan.commit
+    if (-not $Remote) { $Remote = 'origin' }
+    # Only a configured remote name is accepted: a pasted address could send the source elsewhere.
+    if (@(Get-GitOutputAt -Root $root -Arguments @('remote')) -cnotcontains $Remote) {
+        throw "ITL_COMPONENT_REMOTE_NOT_CONFIGURED: repository '$root' has no remote '$Remote'. Add it with git remote add, or pass -ComponentRemote with an existing name. The commit stays available locally."
+    }
+    $remoteUrl = ([string](Get-GitOutputAt -Root $root -Arguments @('remote', 'get-url', '--push', $Remote))).Trim()
+    $currentBranch = ([string](Get-GitOutputAt -Root $root -Arguments @('branch', '--show-current'))).Trim()
+    if (-not $RemoteBranch) {
+        $mainBranches = @([string](Resolve-ItlProjectComponent -ComponentId $id).ref, 'master', 'main') | Where-Object { $_ }
+        if (-not $currentBranch -or $mainBranches -contains $currentBranch) {
+            throw "ITL_COMPONENT_REMOTE_BRANCH_REQUIRED: '$root' is $(if ($currentBranch) { "on the main branch '$currentBranch'" } else { 'not on a branch' }), so the target must be named explicitly. Repeat the action with -ComponentRemoteBranch <task branch>."
+        }
+        $RemoteBranch = $currentBranch
+    }
+    if (-not (Test-ItlComponentGitCheck -Root $root -Arguments @('check-ref-format', "refs/heads/$RemoteBranch"))) { throw "ITL_COMPONENT_REMOTE_BRANCH_INVALID: '$RemoteBranch' is not a branch name. Pass a valid name in -ComponentRemoteBranch." }
+    if ($MergeRequestTarget -and $MergeRequestTarget -ceq $RemoteBranch) {
+        throw "ITL_COMPONENT_MERGE_REQUEST_TARGET: source and target branch are both '$RemoteBranch'. Push to a task branch with -ComponentRemoteBranch."
+    }
+
+    $result = [ordered]@{
+        schemaVersion = 1
+        componentId = $id
+        repositoryPath = $root
+        repositoryOwner = [string]$plan.repositoryOwner
+        remote = $Remote
+        remoteUrl = Protect-ItlGitRemoteText -Text $remoteUrl
+        branch = $RemoteBranch
+        commit = $commit
+        status = 'authorization-required'
+        pushed = $false
+        mergeRequest = [ordered]@{ status = $(if ($MergeRequestTarget) { 'not-requested' } else { 'not-required' }); target = $MergeRequestTarget; url = '' }
+        nextAction = 'Show the user the remote, branch and commit. After their consent repeat the command with -ConfirmComponentPush. No network was used.'
+    }
+    if ($plan.repositoryOwner -eq 'project') {
+        $result.scopeNote = 'The component lives in the project repository, so the push carries every commit of the project branch, including other components.'
+    }
+    if (-not $Confirmed) { return [pscustomobject]$result }
+
+    $remoteCommit = Get-ItlComponentRemoteCommit -Root $root -Remote $Remote -Branch $RemoteBranch
+    $contains = {
+        param([string]$Candidate)
+        if ($Candidate -ieq $commit) { return $true }
+        if (-not $Candidate) { return $false }
+        if (-not (Test-ItlComponentGitCheck -Root $root -Arguments @('cat-file', '-e', "$Candidate^{commit}"))) {
+            $fetch = Invoke-ItlComponentGitNetwork -Root $root -Arguments @('fetch', '--no-tags', $Remote, "refs/heads/$RemoteBranch")
+            if ($fetch.exitCode -ne 0) { throw "ITL_COMPONENT_REMOTE_UNAVAILABLE: branch '$RemoteBranch' of '$Remote' could not be read: $((Protect-ItlGitRemoteText -Text $fetch.stderr).Trim()). Nothing was pushed; repeat the same command." }
+        }
+        return (Test-ItlComponentGitCheck -Root $root -Arguments @('merge-base', '--is-ancestor', $commit, $Candidate))
+    }
+    if (& $contains $remoteCommit) {
+        # An earlier push arrived although its answer was lost.
+        $result.status = 'published'
+    } else {
+        if ($remoteCommit) {
+            if (-not (Test-ItlComponentGitCheck -Root $root -Arguments @('merge-base', '--is-ancestor', $remoteCommit, $commit))) {
+                throw "ITL_COMPONENT_PUSH_DIVERGED: branch '$RemoteBranch' of '$Remote' contains commit '$remoteCommit' that component '$id' does not include. Nothing was pushed. Merge it in '$root', check the component, run component-delivery-prepare -ComponentId $id and repeat; or name another -ComponentRemoteBranch."
+            }
+        }
+        $pushOptions = @()
+        if ($MergeRequestTarget) { $pushOptions = @('-o', 'merge_request.create', '-o', "merge_request.target=$MergeRequestTarget") }
+        $refSpec = "${commit}:refs/heads/$RemoteBranch"
+        $push = Invoke-ItlComponentGitNetwork -Root $root -Arguments (@('push') + $pushOptions + @($Remote, $refSpec)) -TimeoutSeconds 1800
+        if ($push.exitCode -ne 0 -and $pushOptions.Count -gt 0 -and $push.stderr -match 'does not support push options') {
+            $pushOptions = @()
+            $push = Invoke-ItlComponentGitNetwork -Root $root -Arguments @('push', $Remote, $refSpec) -TimeoutSeconds 1800
+        }
+        # The remote ref, not the exit code, proves delivery.
+        if (-not (& $contains (Get-ItlComponentRemoteCommit -Root $root -Remote $Remote -Branch $RemoteBranch))) {
+            throw "ITL_COMPONENT_PUSH_FAILED: '$Remote' did not accept commit '$commit' into '$RemoteBranch': $((Protect-ItlGitRemoteText -Text $push.stderr).Trim()). The local commit and receipt are preserved. Remove the reported cause and repeat the same command."
+        }
+        $result.status = 'published'
+        $result.pushed = $true
+        if ($pushOptions.Count -gt 0) {
+            $result.mergeRequest.status = 'requested'
+            $url = [regex]::Match([string]$push.stderr, 'https?://\S+/merge_requests/\d+\S*')
+            if ($url.Success) { $result.mergeRequest.status = 'open'; $result.mergeRequest.url = $url.Value }
+        }
+    }
+    $result.nextAction = ''
+    if ($MergeRequestTarget -and $result.mergeRequest.status -ne 'open') {
+        $recorded = Get-ConfigValueFromObject -Object $receipt -Path 'publication.mergeRequest' -Default $null
+        if ([string](Get-ConfigValueFromObject -Object $recorded -Path 'status' -Default '') -eq 'open' -and [string](Get-ConfigValueFromObject -Object $recorded -Path 'target' -Default '') -ceq $MergeRequestTarget) {
+            $result.mergeRequest = $recorded
+        } else {
+            # A push options reply is the only proof of a merge request available here.
+            if (-not $result.mergeRequest.url) { $result.mergeRequest.url = Get-ItlComponentMergeRequestUrl -RemoteUrl $remoteUrl -SourceBranch $RemoteBranch -TargetBranch $MergeRequestTarget }
+            if ($result.mergeRequest.status -ne 'requested') { $result.mergeRequest.status = 'manual' }
+            $result.nextAction = "The commit is published. Check in the Git service whether a merge request from '$RemoteBranch' to '$MergeRequestTarget' exists$(if ($result.mergeRequest.url) { "; if not, create it at $($result.mergeRequest.url)" } else { ' and create it if needed' })."
+        }
+    }
+    $publication = [ordered]@{ status = 'published'; remote = $Remote; remoteUrl = $result.remoteUrl; branch = $RemoteBranch; commit = $commit; mergeRequest = $result.mergeRequest; confirmedAtUtc = [DateTime]::UtcNow.ToString('o') }
+    $receipt | Add-Member -NotePropertyName 'publication' -NotePropertyValue ([pscustomobject]$publication) -Force
+    Write-Utf8TextAtomic -Path (Get-ItlComponentReceiptPath -ComponentId $id) -Value (($receipt | ConvertTo-Json -Depth 12) + "`n")
+    return [pscustomobject]$result
 }
 
 function Test-ItlDeclaredComponents {
@@ -393,10 +595,12 @@ function Get-ItlGitComponentDeliveryReport {
 
     $plan = Get-ItlComponentDeliveryPlan -ComponentId $Component.componentId
     $id = [string]$plan.componentId
-    $receiptPath = Get-ItlComponentReceiptPath -ComponentId $id
-    $preparedCommit = ''
-    if (Test-Path -LiteralPath $receiptPath -PathType Leaf) {
-        $preparedCommit = [string](Get-ConfigValueFromObject -Object (Read-Utf8Text -Path $receiptPath | ConvertFrom-Json) -Path 'commit' -Default '')
+    $receipt = Read-ItlComponentReceipt -ComponentId $id
+    $preparedCommit = [string](Get-ConfigValueFromObject -Object $receipt -Path 'commit' -Default '')
+    # No remote is contacted here: this is the last confirmed push of this exact commit.
+    $publication = Get-ConfigValueFromObject -Object $receipt -Path 'publication' -Default $null
+    if ($null -eq $publication -or [string](Get-ConfigValueFromObject -Object $publication -Path 'commit' -Default '') -ine $plan.commit) {
+        $publication = [ordered]@{ status = 'not-published' }
     }
     $status = 'prepared'
     $nextAction = ''
@@ -427,8 +631,7 @@ function Get-ItlGitComponentDeliveryReport {
             preparedCommit = $preparedCommit
             pinnedCommit = [string]$plan.pinnedCommit
             pinStatus = [string]$plan.pinStatus
-            # No remote is contacted here, so publication is not claimed.
-            publication = 'not-checked'
+            publication = $publication
         }
     }
 }
@@ -583,6 +786,65 @@ function Get-ItlProjectComponentManifest {
         schemaVersion = 1
         projectRoot = $script:ProjectRoot
         components = @($entries)
+    }
+}
+
+function Get-ItlProjectInputIdentity {
+    # Everything a release or CI build needs to obtain the same component set.
+    # The project commit fixes every source inside the project; an external
+    # repository is fixed by its declared commit.
+    param([AllowNull()][object]$Manifest)
+
+    if (-not (Test-GitHasAnyCommit) -or (Test-GitHasChanges)) {
+        throw 'ITL_COMPONENT_INPUT_NOT_COMMITTED: the project has changes outside its commit, so another machine cannot reproduce them. Commit the prepared changes and repeat component-inputs.'
+    }
+    if ($null -eq $Manifest) { $Manifest = Get-ItlProjectComponentManifest -RequirePinnedGit 3>$null }
+    $projectCommit = Get-CurrentCommit
+    $projectPrefix = [IO.Path]::GetFullPath($script:ProjectRoot).TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
+    $components = @(foreach ($entry in @($Manifest.components)) {
+        $commit = [string]$entry.commit
+        if ($entry.provider -ne 'git') {
+            foreach ($path in @(Get-ItlComponentAbsolutePaths -Component (Resolve-ItlProjectComponent -ComponentId $entry.componentId))) {
+                if (-not $path.StartsWith($projectPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+                    throw "ITL_COMPONENT_INPUT_NOT_REPRODUCIBLE: component '$($entry.componentId)' is read from outside the project and has no commit. Move its source into the project or declare it with the git provider and pin its commit."
+                }
+            }
+            $commit = $projectCommit
+        } elseif ($entry.sourceIdentityStatus -notin @('exact', 'pinned-unverified')) {
+            throw "ITL_COMPONENT_INPUT_NOT_COMMITTED: component '$($entry.componentId)' differs from commit '$commit' ($($entry.sourceIdentityStatus)). Commit it in its repository, run component-pin and repeat component-inputs."
+        }
+        [pscustomobject][ordered]@{
+            componentId = [string]$entry.componentId
+            kind = [string]$entry.kind
+            provider = [string]$entry.provider
+            repository = Protect-ItlGitRemoteText -Text ([string]$entry.repository)
+            paths = @($entry.paths | ForEach-Object { ([string]$_).Replace('\', '/') })
+            commit = $commit.ToLowerInvariant()
+            sourceIdentityStatus = $(if ($entry.provider -eq 'git') { [string]$entry.sourceIdentityStatus } else { 'exact' })
+        }
+    })
+    # Plain sorted lines give the same digest in every PowerShell version.
+    $lines = @(foreach ($component in $components) {
+        (@('component', $component.componentId, $component.kind, $component.provider, $component.repository, $component.commit) + $component.paths) -join "`t"
+    })
+    [Array]::Sort($lines, [StringComparer]::Ordinal)
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { $digest = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes((@("project`t$projectCommit") + $lines) -join "`n")) } finally { $sha.Dispose() }
+    [pscustomobject][ordered]@{
+        schemaVersion = 1
+        kind = 'itl-project-inputs'
+        identity = [BitConverter]::ToString($digest).Replace('-', '').ToLowerInvariant()
+        projectCommit = $projectCommit
+        # False means that a pinned repository is not present here to be compared.
+        verified = (@($components | Where-Object { $_.sourceIdentityStatus -ne 'exact' }).Count -eq 0)
+        components = $components
+    }
+}
+
+function Assert-ItlProjectInputIdentity {
+    param([Parameter(Mandatory)][object]$Inputs, [string]$Expected = '')
+    if ($Expected -and $Inputs.identity -ine $Expected.Trim()) {
+        throw "ITL_COMPONENT_INPUT_MISMATCH: this checkout has input identity '$($Inputs.identity)', but '$Expected' was requested. Check out the project commit named in the release manifest, run component-restore and repeat."
     }
 }
 

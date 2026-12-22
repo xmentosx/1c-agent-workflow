@@ -81,7 +81,7 @@ exit 0
         $text | Should -Match "-InitMode\s+wizard"
         $text | Should -Match ([regex]::Escape(".agent-1c/runs/<run>/status.json"))
         $text | Should -Match "do not collect the (initialization )?questionnaire in chat"
-        $HelperText | Should -Match 'ValidateSet\("configured", "wizard", "json", "resume"\)'
+        $HelperText | Should -Match 'ValidateSet\("configured", "wizard", "json", "resume", "standalone"\)'
         $HelperText | Should -Match "ResumeRunStatusPath"
         $LauncherText | Should -Match 'Get-AgentAction\) -ne "init-project"'
         $text | Should -Match 'final response must be exactly that report'

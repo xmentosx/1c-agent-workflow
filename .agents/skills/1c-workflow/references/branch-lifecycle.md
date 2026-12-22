@@ -2,6 +2,8 @@
 
 Use this reference for creating, refreshing, switching, listing, or maintaining development branch worktrees and branch infobase copies.
 
+When a declared Git component owns `src/cf`, `sync-master` and branch creation follow [Git components as source](component-git-source.md).
+
 ## Git And Worktree Rules
 
 - `master` is the source worktree. New work uses sibling Git worktrees named `<project-folder>-<safe-branch>` by default, without an intermediate worktrees directory. OpenCode 1.18.3 or newer instead uses its native `worktree` workspace adapter through the managed ITL plugin; Kilo and every other client keep the external sibling-worktree flow. Successful init/update/switch for an OpenCode project persists `OPENCODE_EXPERIMENTAL_WORKSPACES=true` in the Windows user environment and prepares the dependency-lock-pinned `@opencode-ai/plugin` package under ignored `.opencode` runtime state. This preparation requires Node.js 22+ with npm and compensates for Windows Desktop builds that request the nonexistent package version `local`. Restart OpenCode so its server sees the capability flag and registers `itl_create_dev_workspace` before creating a branch.

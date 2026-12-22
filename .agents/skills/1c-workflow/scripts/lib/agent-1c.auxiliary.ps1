@@ -691,6 +691,36 @@ function Get-AuxiliaryVerificationFingerprint {
     return "v1|aux-verification-sha256|$hash"
 }
 
+function Get-AuxiliaryRequiredFeaturePaths {
+    param([Parameter(Mandatory = $true)][object]$Contour)
+    if ($Contour.testsIncludePrimary) { Get-VanessaFeaturesPath }
+    if ($Contour.testsPath) { $Contour.testsPath }
+}
+
+function Get-AuxiliaryContourVerification {
+    # Reads recorded evidence only; neither 1C nor the infobase is contacted.
+    param([Parameter(Mandatory = $true)][object]$Contour)
+    $state = Read-AuxiliaryContourState -Contour $Contour
+    if (-not $state) { return [pscustomobject]@{ status = 'not-run'; reason = "Contour '$($Contour.name)' was not loaded in this branch." } }
+    $source = Get-AuxiliaryContourFingerprint -Contour $Contour
+    $readiness = [string](Get-StateValue -State $state -Name 'readinessStatus' -Default '')
+    if ($readiness -in @('failed', 'confirmation-required')) { return [pscustomobject]@{ status = 'failed'; reason = [string](Get-StateValue -State $state -Name 'lastError' -Default $readiness) } }
+    if ($readiness -ne 'ready' -or [string](Get-StateValue -State $state -Name 'connectionIdentityHash' -Default '') -cne (Get-AuxiliaryContourConnection -Contour $Contour).identityHash -or
+        [string](Get-StateValue -State $state -Name 'sourceFingerprint' -Default '') -cne $source.combined) {
+        return [pscustomobject]@{ status = 'stale'; reason = "Contour '$($Contour.name)' does not hold the current source." }
+    }
+    $paths = @(Get-AuxiliaryRequiredFeaturePaths -Contour $Contour)
+    if ($paths.Count -eq 0) { return [pscustomobject]@{ status = 'partial'; reason = "The source loads into contour '$($Contour.name)', which has no automated tests." } }
+    $status = [string](Get-StateValue -State $state -Name 'lastVerificationStatus' -Default '')
+    $isCurrent = [string](Get-StateValue -State $state -Name 'lastVerificationFingerprint' -Default '') -ceq (Get-AuxiliaryVerificationFingerprint -ReadyContext ([pscustomobject]@{ source = $source }) -FeaturePaths $paths)
+    if ($status -in @('passed', 'failed')) {
+        if (-not $isCurrent) { return [pscustomobject]@{ status = 'stale'; reason = "Tests of contour '$($Contour.name)' ran on other inputs." } }
+        return [pscustomobject]@{ status = $status; reason = $(if ($status -eq 'failed') { [string](Get-StateValue -State $state -Name 'lastVerificationError' -Default '') } else { '' }) }
+    }
+    if ($status -eq 'diagnostic') { return [pscustomobject]@{ status = 'partial'; reason = "Only part of the test sets of contour '$($Contour.name)' was run." } }
+    return [pscustomobject]@{ status = 'not-run'; reason = "Tests of contour '$($Contour.name)' were not run on the current source." }
+}
+
 function Update-ActiveVanessaVerificationState {
     param([Parameter(Mandatory = $true)][object]$State, [Parameter(Mandatory = $true)][hashtable]$Updates)
     if (-not $script:ActiveAuxiliaryVanessaContext) {
@@ -810,9 +840,7 @@ function Export-AuxiliaryContourResult {
     }
     $verificationStatus = [string](Get-StateValue -State $ready.state -Name "lastVerificationStatus" -Default "")
     $verificationFingerprint = [string](Get-StateValue -State $ready.state -Name "lastVerificationFingerprint" -Default "")
-    $requiredFeaturePaths = @()
-    if ($contour.testsIncludePrimary) { $requiredFeaturePaths += Get-VanessaFeaturesPath }
-    if ($contour.testsPath) { $requiredFeaturePaths += $contour.testsPath }
+    $requiredFeaturePaths = @(Get-AuxiliaryRequiredFeaturePaths -Contour $contour)
     $currentVerificationFingerprint = if ($requiredFeaturePaths.Count -gt 0) { Get-AuxiliaryVerificationFingerprint -ReadyContext $ready -FeaturePaths $requiredFeaturePaths } else { "" }
     $verified = $verificationStatus -eq 'passed' -and [bool]$currentVerificationFingerprint -and $verificationFingerprint -ceq $currentVerificationFingerprint
     if (-not $verified -and -not $AllowUnverifiedResult) {

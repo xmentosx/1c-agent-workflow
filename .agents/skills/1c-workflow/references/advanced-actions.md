@@ -81,6 +81,16 @@ component-delivery-plan
 component-delivery-prepare
 component-delivery-report
 component-pin
+component-publish
+component-status
+component-inputs
+component-update
+check-components
+export-component-result
+component-build
+component-package
+component-restore
+component-provider-transition
 validate
 validate-test-classification
 check-tools
