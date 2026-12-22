@@ -12,8 +12,11 @@ MAX_INPUT = 5 * 1024 * 1024
 MAX_TEXT = 100_000
 MAX_ZIP_UNCOMPRESSED = 50 * 1024 * 1024
 MAX_ZIP_ENTRIES = 10_000
+# Part of every file descriptor: change it only when already extracted text must
+# be rebuilt. A newly supported format is requeued by the State backfill instead.
 PARSER_VERSION = "pdf-docx-xlsx-v1"
-SUPPORTED = {"pdf", "docx", "xlsx"}
+TEXT_FORMATS = {"md", "txt"}
+SUPPORTED = {"pdf", "docx", "xlsx"} | TEXT_FORMATS
 
 
 def extension(filename):
@@ -27,6 +30,34 @@ def _zip_guard(data):
             raise ValueError("expanded_zip_limit")
         if any(item.flag_bits & 1 for item in members):
             raise ValueError("encrypted_zip")
+
+
+def _decode_text(data):
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return data.decode("utf-16")
+    if b"\0" in data:
+        raise ValueError("binary_text")
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return data.decode("cp1251", errors="replace")
+
+
+def _text_blocks(text):
+    """Group whole lines into search-sized blocks located by their first line."""
+    block, start, size = [], 0, 0
+    for number, line in enumerate(text.splitlines(), 1):
+        if block and size + len(line) + 1 > 1620:
+            yield start, "\n".join(block)
+            block, size = [], 0
+        if not block:
+            if not line.strip():
+                continue
+            start = number
+        block.append(line)
+        size += len(line) + 1
+    if block:
+        yield start, "\n".join(block)
 
 
 class Collector:
@@ -71,6 +102,10 @@ def extract_bytes(filename, data):
                     result.partial = True
                     break
                 if not result.add({"page": number}, page.extract_text() or ""):
+                    break
+        elif kind in TEXT_FORMATS:
+            for number, block in _text_blocks(_decode_text(data)):
+                if not result.add({"line": number}, block):
                     break
         else:
             _zip_guard(data)

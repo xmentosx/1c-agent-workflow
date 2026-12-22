@@ -4,11 +4,15 @@
 TBD - created by archiving change mantis-attachment-content-search. Update Purpose after archive.
 ## Requirements
 ### Requirement: Bounded extraction of visible supported files
-Mantis MCP SHALL extract text from visible PDF text layers, DOCX and XLSX files in private projects within published limits for input size, parser time/memory, pages/paragraphs/cells and output text. It MUST NOT execute macros, follow external links or OCR a scan in this change.
+Mantis MCP SHALL extract text from visible PDF text layers, DOCX, XLSX, MD and TXT files in private projects within published limits for input size, parser time/memory, pages/paragraphs/cells and output text. It MUST NOT execute macros, follow external links or OCR a scan in this change.
 
 #### Scenario: Supported attachment
 - **WHEN** a visible issue contains a supported file within limits
-- **THEN** the service records bounded text segments with the file ID and page, paragraph or sheet/cell coordinate
+- **THEN** the service records bounded text segments with the file ID and page, paragraph, sheet/cell or starting line coordinate
+
+#### Scenario: Newly supported format in an existing index
+- **WHEN** an upgraded service supports a format whose files were already recorded as unsupported
+- **THEN** those files are queued for extraction once, while completed extraction of other files is retained
 
 #### Scenario: Unsupported or oversized attachment
 - **WHEN** a file has no supported text layer, uses an unsupported format or exceeds a limit
