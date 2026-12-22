@@ -145,6 +145,8 @@ function Get-ItlComponentSelection {
         # A separate repository inside the project folder is compared by its own commit below.
         $external = @(Get-ItlProjectPathPrefixes -Paths @($components | Where-Object { $_.sourceProvider -eq 'git' -and $_.repositoryPath } | ForEach-Object { $_.repositoryPath }))
         foreach ($path in @([Collections.Generic.HashSet[string]]::new([string[]]$changed))) {
+            # 1C rewrites this index while loading; source fingerprints ignore it too.
+            if ([IO.Path]::GetFileName($path) -ieq 'ConfigDumpInfo.xml') { continue }
             $candidate = $path.TrimEnd('/') + '/'
             $owned = $false
             foreach ($scope in $scopes) {

@@ -24,13 +24,13 @@
 
 - [x] 4.1 Add per-component source paths, tests, artifacts and runtime state while retaining the primary legacy fields. Verify one project branch can contain two independent 1C components with separate infobases.
 - [x] 4.2 Make refresh and load select only the affected 1C components. Verify a service-only change does not start 1C and a cross-component change runs the declared integration route.
-- [ ] 4.3 Extend `itl-check` selection and evidence to component scope. Verify unchanged components are not silently claimed as checked and aggregate status preserves partial results.
-- [ ] 4.4 Extend `itl-result` to per-component manifests plus a project manifest. Verify legacy projects still receive the existing CF/CFE report and paths.
+- [x] 4.3 Extend `itl-check` selection and evidence to component scope. Verify unchanged components are not silently claimed as checked and aggregate status preserves partial results.
+- [x] 4.4 Extend `itl-result` to per-component manifests plus a project manifest. Verify legacy projects still receive the existing CF/CFE report and paths.
 
 ## 5. Standalone and mixed projects
 
-- [ ] 5.1 Add explicit standalone initialization without source infobase or platform questions. Verify a web-only and Python-only project can initialize offline with local tooling.
-- [ ] 5.2 Add standalone build, test, package and result adapters. Verify no 1C process is launched for a service-only route.
+- [x] 5.1 Add explicit standalone initialization without source infobase or platform questions. Verify a web-only and Python-only project can initialize offline with local tooling.
+- [x] 5.2 Add standalone build, test, package and result adapters. Verify no 1C process is launched for a service-only route.
 - [ ] 5.3 Connect existing HTML/JS, native toolchain and external-service guidance to component adapters. Verify one mixed pilot covers 1C HTML, Rust native and one external service.
 
 ## 6. PM5 GitLab migration integration

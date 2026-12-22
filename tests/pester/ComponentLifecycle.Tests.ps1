@@ -204,6 +204,15 @@
             @($script:HelperCalls) | Should -Be @('update-auxiliary-contour -AuxiliaryContourName receiver')
         }
 
+        It 'does not take the dump index rewritten by a load for a source change' {
+            Write-FixtureFile (Join-Path $Root 'src/cf/ConfigDumpInfo.xml') 'written by 1C'
+            Save-FixtureCommit $Root
+            Write-FixtureFile (Join-Path $Root 'src/приёмник/cf/ConfigDumpInfo.xml') 'written by 1C'
+            $selection = Get-ItlComponentSelection
+            @($selection.entries | Where-Object { $_.changed }).Count | Should -Be 0
+            @($selection.unownedChanges).Count | Should -Be 0
+        }
+
         It 'reports changes outside every component without claiming their check' {
             Write-FixtureFile (Join-Path $Root 'общая библиотека/lib.txt') 'x'
             $report = Invoke-ItlComponentChecks 6>$null
