@@ -469,6 +469,7 @@
       "paths": [
         ".agents/skills/1c-workflow/scripts/agent-1c.ps1",
         ".agents/skills/1c-workflow/scripts/lib/agent-1c.components.ps1",
+        ".agents/skills/1c-workflow/scripts/lib/agent-1c.repository-transfer.ps1",
         "openspec/changes/component-project-model/inventory.md",
         "openspec/changes/component-project-model/tasks.md",
         "tests/pester/ComponentProjectModel.Tests.ps1"
