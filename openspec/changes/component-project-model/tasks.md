@@ -3,7 +3,7 @@
 ## 1. Architecture and compatibility foundation
 
 - [x] 1.1 Approve the package-architecture checkpoint for per-component state, locks, source ownership and aggregate result without introducing a second global coordinator. Verify the decision is recorded in `docs/package-architecture.md` or an accepted ADR. The active change design records the checkpoint and retains the existing lifecycle owner.
-- [ ] 1.2 Inventory current single-component assumptions in init, branch state, source sync, check, result, review scope, storage transfer, MCP selection and client templates. Verify the inventory names owner, input, output and legacy behavior for every affected route.
+- [x] 1.2 Inventory current single-component assumptions in init, branch state, source sync, check, result, review scope, storage transfer, MCP selection and client templates. Verify the inventory names owner, input, output and legacy behavior for every affected route.
 - [x] 1.3 Define the explicit component manifest schema and the legacy normalization to `onec-main`. Verify old `project.json` fixtures remain byte-compatible when no components are declared.
 
 ## 2. Agent context and component routing
@@ -14,7 +14,7 @@
 
 ## 3. Source providers and Git delivery
 
-- [ ] 3.1 Add provider-specific source bindings for `git`, `onec-storage` and `local`. Verify legacy `sourceUsesRepository` projects normalize to `onec-storage` without mutation.
+- [x] 3.1 Add provider-specific source bindings for `git`, `onec-storage` and `local`. Verify legacy `sourceUsesRepository` projects normalize to `onec-storage` without mutation.
 - [ ] 3.2 Implement Git component delivery preparation with per-repository scope, component checks, commit receipt and exact source identity. Verify no storage command is called for a Git component.
 - [ ] 3.3 Implement project manifest updates for external component commits. Verify a project branch records exact candidate commits and rejects a moving ref at result or release time.
 - [ ] 3.4 Preserve and route existing storage lock, review and auto commit commands by provider. Verify a mixed project produces separate Git and storage delivery reports.

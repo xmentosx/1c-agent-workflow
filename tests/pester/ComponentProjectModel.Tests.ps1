@@ -108,6 +108,29 @@ Describe 'ITL component project model' {
         { Resolve-ItlProjectComponent -Repository 'http://gitlab/unknown.git' } | Should -Throw '*ITL_COMPONENT_OWNERSHIP_NOT_FOUND*'
     }
 
+    It 'builds provider-specific source bindings without mutating the project' {
+        $config = [ordered]@{
+            schemaVersion = 1
+            components = @(
+                [ordered]@{ componentId = 'git-part'; kind = 'service'; sourceProvider = 'git'; path = 'services/git'; repository = 'http://gitlab/git.git'; ref = 'main'; commit = 'b' * 40 },
+                [ordered]@{ componentId = 'storage-part'; kind = 'onec-configuration'; sourceProvider = 'onec-storage'; path = 'src/storage'; repositoryPath = 'C:\repo'; sourceInfoBasePath = 'C:\bases\source'; transferScope = 'configuration' },
+                [ordered]@{ componentId = 'local-part'; kind = 'web'; sourceProvider = 'local'; path = 'web/local' }
+            )
+        }
+        $Root = New-ComponentProjectFixture -Config $config
+        $configPath = Join-Path $Root '.agent-1c/project.json'
+        $before = [IO.File]::ReadAllBytes($configPath)
+        . $HelperPath -ProjectRoot $Root -Action help *> $null
+        Read-ProjectConfig
+
+        $components = @(Get-ItlProjectComponents)
+        (Get-ItlComponentSourceBinding -Component $components[0]).storageTransferAllowed | Should -BeFalse
+        (Get-ItlComponentSourceBinding -Component $components[1]).storageTransferAllowed | Should -BeTrue
+        (Get-ItlComponentSourceBinding -Component $components[1]).sourceInfoBasePath | Should -Be 'C:\bases\source'
+        (Get-ItlComponentSourceBinding -Component $components[2]).localOnly | Should -BeTrue
+        [IO.File]::ReadAllBytes($configPath) | Should -Be $before
+    }
+
     It 'exposes the normalized inventory through the read-only list-components action' {
         $Root = New-ComponentProjectFixture -Config ([ordered]@{
             schemaVersion = 1
