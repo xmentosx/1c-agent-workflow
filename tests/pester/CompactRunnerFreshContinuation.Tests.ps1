@@ -297,7 +297,8 @@ exit 0
     }
 
     It 'requires a project without prompting in an attached hidden console across the original fresh-process boundary' {
-        $fixture=Invoke-FreshCompactFixture -Mode catalog-input -SilentSeconds 1
+        # Prompting is the subject here; the short stale threshold has its own cases below.
+        $fixture=Invoke-FreshCompactFixture -Mode catalog-input -SilentSeconds 1 -DefaultStale
         try {
             $fixture.result.exitCode | Should -Be 0 -Because $fixture.result.combinedText
             $fixture.status.status | Should -Be succeeded
@@ -313,7 +314,7 @@ exit 0
     }
 
     It 'returns the unattended project choice from a failed fresh child as a user decision in the compact summary' {
-        $fixture=Invoke-FreshCompactFixture -Mode catalog-blocker -SilentSeconds 1
+        $fixture=Invoke-FreshCompactFixture -Mode catalog-blocker -SilentSeconds 1 -DefaultStale
         try {
             $fixture.result.exitCode | Should -Not -Be 0 -Because $fixture.result.combinedText
             $fixture.summary.status | Should -Be failed
