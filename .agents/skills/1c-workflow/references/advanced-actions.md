@@ -78,6 +78,7 @@ Common internal actions:
 init-project
 list-components
 component-delivery-plan
+component-delivery-prepare
 validate
 validate-test-classification
 check-tools

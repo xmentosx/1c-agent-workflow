@@ -162,6 +162,31 @@ Describe 'ITL component project model' {
         $probe.combinedText | Should -Match 'local-unpinned'
     }
 
+    It 'writes an exact Git delivery receipt only for a locally identified Git component' {
+        $Root = New-ComponentProjectFixture -Config ([ordered]@{
+            schemaVersion = 1
+            components = @([ordered]@{
+                componentId = 'git-part'
+                kind = 'service'
+                sourceProvider = 'git'
+                path = 'services/git'
+                repositoryPath = 'repo'
+                commit = 'a' * 40
+            })
+        })
+        New-Item -ItemType Directory -Force -Path (Join-Path $Root 'repo/.git') | Out-Null
+        . $HelperPath -ProjectRoot $Root -Action help *> $null
+        Read-ProjectConfig
+        Mock Get-GitOutputAt { return ('a' * 40) }
+
+        $receipt = New-ItlComponentGitDeliveryReceipt -ComponentId 'git-part'
+        $receipt.status | Should -Be 'prepared'
+        $receipt.sourceIdentityStatus | Should -Be 'exact'
+        $receipt.storageTransferAllowed | Should -BeFalse
+        Test-Path -LiteralPath $receipt.receiptPath | Should -BeTrue
+        $receipt.receiptSha256 | Should -Match '^[0-9a-f]{64}$'
+    }
+
     It 'exposes the normalized inventory through the read-only list-components action' {
         $Root = New-ComponentProjectFixture -Config ([ordered]@{
             schemaVersion = 1

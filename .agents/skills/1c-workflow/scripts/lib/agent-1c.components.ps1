@@ -175,6 +175,9 @@ function Get-ItlComponentDeliveryPlan {
 
     if ($binding.provider -eq 'git') {
         $repositoryPath = [string]$binding.repositoryPath
+        if ($repositoryPath -and -not [IO.Path]::IsPathRooted($repositoryPath)) {
+            $repositoryPath = Join-Path $script:ProjectRoot $repositoryPath
+        }
         if (-not $repositoryPath -and (Test-Path -LiteralPath $binding.repository -PathType Container)) {
             $repositoryPath = [string]$binding.repository
         }
@@ -200,6 +203,45 @@ function Get-ItlComponentDeliveryPlan {
     }
 
     [pscustomobject]$plan
+}
+
+function New-ItlComponentGitDeliveryReceipt {
+    param(
+        [string]$ComponentId = '',
+        [string]$Path = ''
+    )
+
+    $plan = Get-ItlComponentDeliveryPlan -ComponentId $ComponentId -Path $Path
+    if ($plan.provider -ne 'git') {
+        throw "ITL_COMPONENT_DELIVERY_PROVIDER: receipt preparation is only available for git components. Provider '$($plan.provider)' remains on its existing route."
+    }
+    if ($plan.status -ne 'ready' -or $plan.sourceIdentityStatus -ne 'exact' -or -not $plan.commit) {
+        throw "ITL_COMPONENT_GIT_SOURCE_UNAVAILABLE: exact local Git identity is required before preparing a delivery receipt."
+    }
+
+    $safeId = ([string]$plan.componentId -replace '[^A-Za-z0-9._-]', '_')
+    $directory = Join-Path $script:ProjectRoot '.agent-1c/component-delivery'
+    New-Item -ItemType Directory -Force -Path $directory | Out-Null
+    $receiptPath = Join-Path $directory ($safeId + '.json')
+    $receipt = [ordered]@{
+        schemaVersion = 1
+        kind = 'itl-component-git-delivery'
+        componentId = [string]$plan.componentId
+        provider = 'git'
+        repositoryPath = [string]$plan.repositoryPath
+        sourcePath = [string]$plan.sourcePath
+        commit = [string]$plan.commit
+        sourceIdentityStatus = 'exact'
+        storageTransferAllowed = $false
+        status = 'prepared'
+        createdAtUtc = [DateTime]::UtcNow.ToString('o')
+    }
+    $json = $receipt | ConvertTo-Json -Depth 12
+    [IO.File]::WriteAllText($receiptPath, $json + "`n", [Text.UTF8Encoding]::new($false))
+    $receiptSha256 = (Get-FileHash -LiteralPath $receiptPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $receipt.receiptPath = $receiptPath
+    $receipt.receiptSha256 = $receiptSha256
+    [pscustomobject]$receipt
 }
 
 function Get-ItlProjectComponents {
