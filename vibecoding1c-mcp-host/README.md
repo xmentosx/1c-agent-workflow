@@ -11,7 +11,7 @@ For `dev-karimov-new` Linux VM upgrades, the durable owner is [the private distr
 For native Code/Graph on a dedicated Linux VM with systemd recovery, see
 [the Linux host backend](linux-native-host/README.md).
 For the SPPR Docker reader, Windows collector and project client connection, see [SPPR operations](sppr-mcp/README.md).
-For the opt-in 1C:DO server and client access token, see [Document Management operations](document-management-mcp/README.md).
+For the built-in 1C:DO server and its source credentials, see [Document Management operations](document-management-mcp/README.md).
 For opt-in Windows capacity checks, accepted snapshot retention and scheduled
 Docker VHD reclaim, see [storage retention](../docs/mcp-storage-retention.md).
 The canonical upstream MCP behavior and environment contract is documented at [OneRPA MCP servers for 1C](https://docs.onerpa.ru/mcp-servery-1c).
@@ -84,6 +84,16 @@ cost limits, permission coverage, recovery, and rollback.
 Ticket reads return original image attachments as MCP image content. Per-call OCR is disabled by
 default so vision-capable models inspect the original; clients without image support can repeat
 `read_ticket` with `image_ocr=true` to receive the draft OCR fallback alongside the original.
+
+The `document-management` global server is enabled in the example host configuration and is also
+automatically included whenever `documentManagementServer.configPath` and `statePath` are present
+in an existing host configuration. Setup publishes the direct `itl-document-management-mcp`
+endpoint. It provides read-only search and reading of the configured 1C:Document Management corpus.
+There is no per-user MCP token or user allowlist in the corporate-network mode. The configured
+1C:DO service account remains the source identity. The project workflow discovers this endpoint
+from the host registry and exposes it through the shared `itl` gateway. Configure the source
+connection and index paths from the [Document Management operations](document-management-mcp/README.md)
+guide before setup.
 
 BookStack uses its direct MCP endpoint (normally `:18005/mcp`). To remove an existing BookStack
 proxy, first change clients from `:22005/mcp` to the tracked `directUrl`, then run:

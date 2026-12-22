@@ -130,7 +130,7 @@
     "aiGatewayRestart": false
   },
   "enabledServers": {
-    "global": [ "docs", "templates", "syntax", "codechecker", "ssl", "bookstack", "mantis" ],
+    "global": [ "docs", "templates", "syntax", "codechecker", "ssl", "bookstack", "mantis", "document-management" ],
     "project": [ "code", "graph" ]
   },
   "configurations": [
