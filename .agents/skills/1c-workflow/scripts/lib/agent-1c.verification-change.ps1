@@ -332,6 +332,37 @@ function New-VerificationChangeDraftPlan {
     return [pscustomobject]@{ hits = $hits; path = (Get-VerificationRepoRelativePath -Path $draftPath); uncoveredPaths = @($uncovered); masterOverlapPaths = @($bothSides); overlapSuiteIds = @($overlapSuites.Keys) }
 }
 
+function Read-VerificationChangePlan {
+    # The plan is written by an agent. Give absent fields their empty value so
+    # registration reports its own rejection and continuation, never a
+    # strict-mode property error.
+    param([Parameter(Mandatory=$true)][string]$Path, [AllowNull()][object]$Previous)
+    $plan = Read-Utf8Text -Path $Path | ConvertFrom-Json -ErrorAction Stop
+    $taskId = if ($plan -is [pscustomobject]) { [string](Get-VerificationCatalogValue -Value $plan -Name taskId -Default '') } else { '' }
+    if ($taskId -notmatch '^[a-z0-9][a-z0-9._-]*$') {
+        $registered = [string](Get-VerificationCatalogValue -Value $Previous -Name taskId -Default '')
+        $use = if ($registered) { "the registered taskId '$registered'" } else { 'a stable lowercase taskId for this feature and its acceptance' }
+        throw "VERIFICATION_CHANGE_TASK_INVALID: '$(Get-VerificationRepoRelativePath -Path $Path)' is not an impact plan with a valid taskId. Pass a plan (taskId, checks, paths, criteria), not a run result or proof; set $use and repeat begin-verification-change -VerificationEvidencePath."
+    }
+    $shape = [ordered]@{
+        checks = @{}
+        paths = @{path='';checkIds=@();reason=''}
+        criteria = @{id='';expectedResult='';decision='';checkIds=@();reason=''}
+        retainedDispositions = @{suiteId='';decision='';reason=''}
+    }
+    foreach ($section in $shape.Keys) {
+        $entries = @(Get-VerificationCatalogValue -Value $plan -Name $section -Default @())
+        foreach ($entry in $entries) {
+            if ($entry -isnot [pscustomobject]) { throw "VERIFICATION_CHANGE_PLAN_ENTRY_INVALID: every '$section' entry of '$(Get-VerificationRepoRelativePath -Path $Path)' must be a JSON object; correct it and repeat begin-verification-change." }
+            foreach ($name in $shape[$section].Keys) {
+                if ($null -eq $entry.PSObject.Properties[$name]) { $entry | Add-Member -NotePropertyName $name -NotePropertyValue $shape[$section][$name] }
+            }
+        }
+        $plan | Add-Member -NotePropertyName $section -NotePropertyValue $entries -Force
+    }
+    return $plan
+}
+
 function Start-VerificationChange {
     param([string]$EvidencePath = '')
     if ((Get-VerificationModel) -cne 'change') { throw 'VERIFICATION_CHANGE_MODEL: select ITL_VERIFICATION_MODEL=change before preparing a change plan.' }
@@ -376,7 +407,7 @@ function Start-VerificationChange {
             draftUncoveredPaths=$draft.uncoveredPaths
             draftMasterOverlapPaths=@(Get-VerificationCatalogValue -Value $draft -Name masterOverlapPaths -Default @())
             draftOverlapSuiteIds=@(Get-VerificationCatalogValue -Value $draft -Name overlapSuiteIds -Default @())
-            draftNote=$(if ($draft.path) { 'Edit the draft: replace every DRAFT reason, decide each uncovered path, add the task description, source and criteria, then pass it as -VerificationEvidencePath.' } else { "No draft: $($draft.issue) Prepare the plan manually." })
+            draftNote=$(if ($draft.path) { 'Agent: complete this draft yourself; do not hand it to the user, who answers only unclear requirements. Keep its taskId and criteria, replace every DRAFT reason, decide each uncovered path, add the task description, source and criteria, then pass it as -VerificationEvidencePath.' } else { "No draft: $($draft.issue) Prepare the plan manually." })
             systemCoveredPaths=[pscustomobject]@{acceptedMasterCommit=$system.acceptedMasterCommit;importedPaths=$system.importedPaths;verificationOwnerPaths=$system.verificationOwnerPaths;reason='No impact decision: master input is the accepted base and the verification owner runs every suite; overlaps with branch changes are proposed in the draft.'}
             taskId=(Get-VerificationCatalogValue -Value $previous -Name taskId -Default '')
             criteria=@(Get-VerificationCatalogValue -Value $previous -Name criteria -Default @())
@@ -385,9 +416,8 @@ function Start-VerificationChange {
     }
     $full = Resolve-ProjectPath $EvidencePath
     $relative = Get-VerificationRepoRelativePath -Path $full
-    $plan = Read-Utf8Text -Path $full | ConvertFrom-Json -ErrorAction Stop
-    if ([string]$plan.taskId -notmatch '^[a-z0-9][a-z0-9._-]*$') { throw 'VERIFICATION_CHANGE_TASK_INVALID: use a stable taskId for this feature and its acceptance.' }
     $previous = Read-VerificationChange
+    $plan = Read-VerificationChangePlan -Path $full -Previous $previous
     if ($null -ne $previous -and [string]$previous.taskId -cne [string]$plan.taskId -and -not [bool](Get-VerificationChangeTaskAssessment -Change $previous).accepted) {
         throw 'VERIFICATION_CHANGE_TASK_PENDING: finish or explicitly resolve the previous task acceptance; a new task name cannot discard its remaining criteria.'
     }

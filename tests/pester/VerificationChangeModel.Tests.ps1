@@ -576,6 +576,7 @@ Describe 'Change mode recovery and reuse boundaries' {
             Write-Utf8TextAtomic -Path (Join-Path $root 'src/cf/current.bsl') -Value 'Current fix'
             Write-Utf8TextAtomic -Path (Join-Path $root 'src/cf/other.bsl') -Value 'Other fix'
             $preview=Start-VerificationChange
+            $preview.draftNote | Should -Match '^Agent:'
             @($preview.changedPaths) | Should -Be @('src/cf/current.bsl','src/cf/other.bsl')
             @($preview.draftUncoveredPaths) | Should -Be @('src/cf/other.bsl')
             $preview.draftPlanPath | Should -BeExactly '.agent-1c/verification-selection/change-plan.draft.json'
@@ -1021,6 +1022,50 @@ Describe 'Current change proof and whole task acceptance' {
             (Get-FileHash -LiteralPath (Get-VerificationOneOffProofPath first)).Hash | Should -BeExactly $firstHash
             (Get-VerificationState -State $script:ChangeTestState).isFreshPassed | Should -BeTrue
             { Start-VerificationOneOffProof -ObligationId first } | Should -Throw '*VERIFICATION_ONE_OFF_OBLIGATION_MISSING*'
+        }
+    }
+    It 'names an incomplete impact plan field instead of a PowerShell property error and accepts the completed plan' {
+        $root=Join-Path $TestDrive 'Неполный план проверки'; New-ChangeFixture $root
+        Enter-ChangeFixture $root {
+            Write-Utf8TextAtomic -Path (Join-Path $root 'src/cf/current.bsl') -Value 'Changed current'
+            $file=Write-CurrentPlan
+            $full=Join-Path $root $file
+            $complete=Read-Utf8Text -Path $full
+            Start-VerificationChange -EvidencePath $file | Out-Null
+            $registered=(Get-FileHash -LiteralPath (Get-VerificationChangePath)).Hash
+            # The registered plan becomes stale; its recovery receives an incomplete file.
+            Write-Utf8TextAtomic -Path (Join-Path $root 'src/cf/current.bsl') -Value 'Changed current again'
+            foreach ($text in '','[]','{}','{"status":"failed"}') {
+                Write-Utf8TextAtomic -Path $full -Value $text
+                { Start-VerificationChange -EvidencePath $file } | Should -Throw "*VERIFICATION_CHANGE_TASK_INVALID*plan-first.json*'feature'*" -Because "plan text '$text'"
+            }
+            foreach ($case in @(
+                @{drop={param($p) $p.PSObject.Properties.Remove('taskId')};code='TASK_INVALID'}
+                @{drop={param($p) $p.PSObject.Properties.Remove('checks')};code='CHECKS_MISSING'}
+                @{drop={param($p) $p.PSObject.Properties.Remove('paths')};code='PATH_PENDING'}
+                @{drop={param($p) $p.paths[0].PSObject.Properties.Remove('path')};code='PATH_PENDING'}
+                @{drop={param($p) $p.paths[0].PSObject.Properties.Remove('reason')};code='PATH_PENDING'}
+                @{drop={param($p) $p.paths[0].PSObject.Properties.Remove('checkIds')};code='PATH_UNCOVERED'}
+                @{drop={param($p) $p.paths=@('src/cf/current.bsl')};code='PLAN_ENTRY_INVALID'}
+                @{drop={param($p) $p.PSObject.Properties.Remove('criteria')};code='ACCEPTANCE_MISSING'}
+                @{drop={param($p) $p.criteria[0].PSObject.Properties.Remove('id')};code='ACCEPTANCE_INCOMPLETE'}
+                @{drop={param($p) $p.criteria[0].PSObject.Properties.Remove('expectedResult')};code='CRITERION_INVALID'}
+                @{drop={param($p) $p.criteria[0].PSObject.Properties.Remove('decision')};code='CRITERION_INVALID'}
+                @{drop={param($p) $p.criteria[0].PSObject.Properties.Remove('checkIds')};code='CRITERION_UNCOVERED'}
+                @{drop={param($p) $p.criteria[0].decision='unaffected'};code='REUSE_UNPROVED'}
+                @{drop={param($p) $p|Add-Member -Force retainedDispositions @([pscustomobject]@{reason='No suite named'})};code='SUITE_INVALID'}
+            )) {
+                $plan=$complete|ConvertFrom-Json; & $case.drop $plan
+                Write-Utf8TextAtomic -Path $full -Value ($plan|ConvertTo-Json -Depth 10)
+                { Start-VerificationChange -EvidencePath $file } | Should -Throw "*VERIFICATION_CHANGE_$($case.code)*" -Because "$($case.drop)"
+            }
+            (Get-FileHash -LiteralPath (Get-VerificationChangePath)).Hash | Should -BeExactly $registered
+            # Completing the same file continues the original task.
+            Write-Utf8TextAtomic -Path $full -Value $complete
+            $updated=Start-VerificationChange -EvidencePath $file
+            $updated.taskId | Should -BeExactly 'feature'
+            $updated.tree | Should -BeExactly (Get-VerificationSelectionEffectiveTree)
+            { Assert-VerificationChangeCurrent -Change (Read-VerificationChange) } | Should -Not -Throw
         }
     }
     It 'rejects omitted source, omitted criteria and post-plan edits without advancing the base' {
