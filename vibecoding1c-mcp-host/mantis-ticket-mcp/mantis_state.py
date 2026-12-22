@@ -747,10 +747,17 @@ class State:
                 self.run("DELETE FROM fragments WHERE id=?", (row["id"],))
 
     def enqueue_existing_attachments(self, limit=100):
-        """Pace the v1 filename backfill; newly refreshed issues enqueue directly."""
+        """Pace the filename backfill; newly refreshed issues enqueue directly.
+
+        A changed format set restarts it once, so files recorded as unsupported
+        are requeued without re-extracting or re-embedding the other formats.
+        """
+        formats = ",".join(sorted(SUPPORTED))
         with self.transaction():
             saved = self.one("SELECT value FROM meta WHERE key='attachment_backfill_rowid'")
-            cursor = int(saved["value"]) if saved else 0
+            known = self.one("SELECT value FROM meta WHERE key='attachment_backfill_formats'")
+            cursor = int(saved["value"]) if saved and known and known["value"] == formats else 0
+            self.run("INSERT OR REPLACE INTO meta VALUES('attachment_backfill_formats',?)", (formats,))
             rows = self.all("SELECT f.rowid,f.issue_id,f.file_id,f.source FROM fragments f "
                             "JOIN issues i ON i.id=f.issue_id WHERE f.kind='filename' AND f.rowid>? "
                             "ORDER BY f.rowid LIMIT ?", (cursor, limit))
@@ -760,6 +767,10 @@ class State:
                          "(issue_id,file_id,descriptor,status,content_hash,segments,error,retry_at,updated)"
                          " VALUES(?,?,?,?,?,?,?,?,?)", (row["issue_id"], row["file_id"], "", status,
                          "", "[]", "" if status == "pending" else "format", 0, self.clock()))
+                if status == "pending":
+                    self.run("UPDATE attachment_extracts SET status='pending',error='',retry_at=0,updated=? "
+                             "WHERE issue_id=? AND file_id=? AND status='unsupported' AND error='format'",
+                             (self.clock(), row["issue_id"], row["file_id"]))
             if rows:
                 self.run("INSERT OR REPLACE INTO meta VALUES('attachment_backfill_rowid',?)", (str(rows[-1]["rowid"]),))
             self.run("INSERT OR REPLACE INTO meta VALUES('attachment_backfill_complete',?)",

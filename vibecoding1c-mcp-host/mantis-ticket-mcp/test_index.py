@@ -1683,6 +1683,30 @@ class IndexTests(unittest.TestCase):
         self.assertTrue(self.state.rehydrate_attachment())
         self.assertTrue(self.search("текстизвлечённогофайла", mode="attachment_contents")["issues"])
 
+    def test_newly_supported_text_formats_are_requeued_once(self):
+        self.api.items[1]["attachments"] = [{"id": 91, "filename": "ready.pdf", "size": 12},
+            {"id": 92, "filename": "Отчёт о сбое.md", "size": 40}, {"id": 93, "filename": "trace.log", "size": 12}]
+        self.api.files[92] = {"id": 92,
+            "content": base64.b64encode("# Сбой\nуникальныйтекстразметки".encode()).decode()}
+        with patch("mantis_state.SUPPORTED", {"pdf", "docx", "xlsx"}):
+            self.index.refresh(1)
+            info = file_descriptors(self.api.items[1])[91]
+            self.state.publish_attachment(1, 91, info["descriptor"], "sha-pdf",
+                {"status": "ready", "segments": [{"location": {"page": 1}, "text": "готовыйдокумент"}]})
+            while self.state.enqueue_existing_attachments():
+                pass
+        self.assertEqual(self.state.attachment_status()["unsupported"], 2)
+        # A database written before this change has a finished cursor and no format marker.
+        self.state.run("DELETE FROM meta WHERE key='attachment_backfill_formats'")
+        self.index.attachment_enabled = True
+        self.assertEqual(self.index.extract_pending(), 1)
+        status = self.state.attachment_status()
+        self.assertEqual((status["ready"], status["unsupported"], status["pending"]), (2, 1, 0))
+        self.assertTrue(self.search("уникальныйтекстразметки", mode="attachment_contents")["issues"])
+        self.assertTrue(self.search("готовыйдокумент", mode="attachment_contents")["issues"])
+        self.assertEqual(self.index.extract_pending(), 0)
+        self.assertEqual(self.state.enqueue_existing_attachments(), 0)
+
     def test_attachment_rehydration_uses_issue_index(self):
         # A global kind scan is repeated for every ready attachment and held
         # the state lock for minutes on the production corpus.

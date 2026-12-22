@@ -55,6 +55,16 @@ Describe 'HostMantis component regressions' {
         $result.stdout | Should -Match ([regex]::Escape('Mantis UTF-8: путь с пробелом / original имя.txt'))
     }
 
+    It 'extracts bounded text attachments with line coordinates' {
+        . (Join-Path $RepoRoot '.agents/skills/1c-workflow/scripts/lib/agent-1c.core.ps1')
+        . (Join-Path $RepoRoot '.agents/skills/1c-workflow/scripts/lib/agent-1c.vanessa.ps1')
+        $script:ProjectRoot = $RepoRoot
+        $testPath = Join-Path $RepoRoot 'vibecoding1c-mcp-host/mantis-ticket-mcp/test_extract.py'
+        $result = Invoke-ItlNativeProcessCapture -FilePath $SourceTestPython -Arguments @('-X', 'utf8', '-B', $testPath, 'TextExtractionTests')
+        $result.exitCode | Should -Be 0 -Because $result.stderr
+        $result.stderr | Should -Match 'Ran 2 tests'
+    }
+
     It 'proves native search lookup preserves source identity and scope' {
         . (Join-Path $RepoRoot '.agents/skills/1c-workflow/scripts/lib/agent-1c.core.ps1')
         . (Join-Path $RepoRoot '.agents/skills/1c-workflow/scripts/lib/agent-1c.vanessa.ps1')
