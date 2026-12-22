@@ -155,24 +155,168 @@
         [IO.File]::ReadAllBytes($configPath) | Should -Be $before
     }
 
-    It 'routes storage commands only to onec-storage components' {
-        $Root = New-ComponentProjectFixture -Config ([ordered]@{
-            schemaVersion = 1
-            components = @(
-                [ordered]@{ componentId = 'storage-part'; kind = 'onec-configuration'; sourceProvider = 'onec-storage'; path = 'src/storage' },
-                [ordered]@{ componentId = 'git-part'; kind = 'service'; sourceProvider = 'git'; path = 'services/git'; repository = 'https://gitlab.example/git.git'; commit = 'a' * 40 },
-                [ordered]@{ componentId = 'local-part'; kind = 'web'; sourceProvider = 'local'; path = 'web/local' }
-            )
-        })
-        . $HelperPath -ProjectRoot $Root -Action help *> $null
-        Read-ProjectConfig
+    Context 'provider-specific delivery' {
+        BeforeEach {
+            $savedEnvironment = @{}
+            foreach ($name in @('SOURCE_USES_REPOSITORY', 'REPOSITORY_PATH')) {
+                $savedEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+                [Environment]::SetEnvironmentVariable($name, $null, 'Process')
+            }
+        }
+        AfterEach {
+            foreach ($name in $savedEnvironment.Keys) { [Environment]::SetEnvironmentVariable($name, $savedEnvironment[$name], 'Process') }
+        }
 
-        $storage = Get-ItlComponentDeliveryRoute -ComponentId 'storage-part'
-        $storage.route | Should -Be 'storage'
-        $storage.storageCommandsAllowed | Should -BeTrue
-        (Get-ItlComponentDeliveryRoute -ComponentId 'git-part').storageCommandsAllowed | Should -BeFalse
-        (Get-ItlComponentDeliveryRoute -ComponentId 'local-part').storageCommandsAllowed | Should -BeFalse
-        { Get-ItlComponentDeliveryRoute } | Should -Throw '*ITL_COMPONENT_SELECTION_REQUIRED*'
+        It 'routes storage commands only to the storage component of the primary contour' {
+            $Root = New-ComponentProjectFixture -Config ([ordered]@{
+                schemaVersion = 1
+                repositoryPath = 'C:\Хранилище проекта'
+                components = @(
+                    [ordered]@{ componentId = 'main'; kind = 'onec-configuration'; sourceProvider = 'onec-storage'; path = 'src/cf'; repositoryPath = 'c:/хранилище проекта/' },
+                    [ordered]@{ componentId = 'second'; kind = 'onec-configuration'; sourceProvider = 'onec-storage'; path = 'src/second'; repositoryPath = 'C:\Другое хранилище' },
+                    [ordered]@{ componentId = 'git-part'; kind = 'onec-configuration'; sourceProvider = 'git'; path = 'src/git' },
+                    [ordered]@{ componentId = 'service'; kind = 'service'; sourceProvider = 'local'; path = 'services/one' }
+                )
+            })
+            . $HelperPath -ProjectRoot $Root -Action help *> $null
+            Read-ProjectConfig
+            $script:NativeCalls = 0
+            function Read-DevBranchState { [pscustomobject]@{ devBranch = 'itldev/mixed'; devBranchKind = 'configuration' } }
+            function Assert-DevelopmentBranchWorktreeContext {}
+            function Get-DevBranchInitializationStatus { 'ready' }
+            function Invoke-Designer { $script:NativeCalls++ }
+            function Repair-OneCSourceLineEndings { throw 'LOCK_ROUTE_REACHED' }
+
+            Get-SourceUsesRepository | Should -BeTrue
+            # One storage target needs no selection, although the project has several components.
+            $ComponentId = ''
+            (Assert-RepositoryTransferBranch).devBranch | Should -Be 'itldev/mixed'
+            { Lock-ConfigRepositoryObjects } | Should -Throw 'LOCK_ROUTE_REACHED'
+            $ComponentId = 'main'
+            (Assert-RepositoryTransferBranch).devBranch | Should -Be 'itldev/mixed'
+            foreach ($case in @(@('git-part', 'PROVIDER'), @('service', 'PROVIDER'), @('second', 'CONTOUR'))) {
+                $ComponentId = $case[0]
+                { Assert-RepositoryTransferBranch } | Should -Throw "ITL_COMPONENT_STORAGE_$($case[1])*"
+                { Lock-ConfigRepositoryObjects } | Should -Throw "ITL_COMPONENT_STORAGE_$($case[1])*"
+            }
+            $env:REPOSITORY_PATH = 'C:\Чужое хранилище'
+            $ComponentId = ''
+            { Assert-RepositoryTransferBranch } | Should -Throw 'ITL_COMPONENT_STORAGE_REPOSITORY_MISMATCH*'
+            $script:NativeCalls | Should -Be 0
+        }
+
+        It 'does not connect a primary Git configuration to storage even when the legacy setting asks for it' {
+            $Root = New-ComponentProjectFixture -Config ([ordered]@{
+                schemaVersion = 1
+                sourceUsesRepository = $true
+                components = @(
+                    [ordered]@{ componentId = 'main'; kind = 'onec-configuration'; sourceProvider = 'git'; paths = @('src/cf', 'src/cfe') },
+                    [ordered]@{ componentId = 'service'; kind = 'service'; sourceProvider = 'local'; path = 'services/one' }
+                )
+            })
+            . $HelperPath -ProjectRoot $Root -Action help *> $null
+            Read-ProjectConfig
+            Get-SourceUsesRepository | Should -BeFalse
+            Update-BaseFromRepository 6>$null | Should -BeFalse
+            { Assert-ItlStorageComponentRoute } | Should -Throw 'ITL_COMPONENT_STORAGE_PROVIDER*'
+        }
+
+        It 'keeps the project setting for a legacy project: <Setting>' -ForEach @(@{ Setting = $true }, @{ Setting = $false }) {
+            $Root = New-ComponentProjectFixture -Config ([ordered]@{ schemaVersion = 1; sourceUsesRepository = $Setting })
+            . $HelperPath -ProjectRoot $Root -Action help *> $null
+            Read-ProjectConfig
+            Get-SourceUsesRepository | Should -Be $Setting
+            { Assert-ItlStorageComponentRoute } | Should -Not -Throw
+        }
+
+        It 'produces separate Git, storage and local delivery reports for a mixed project' {
+            $Root = New-ComponentProjectFixture -Config ([ordered]@{
+                schemaVersion = 1
+                components = @(
+                    [ordered]@{ componentId = 'main'; kind = 'onec-configuration'; sourceProvider = 'onec-storage'; path = 'src/cf' },
+                    [ordered]@{ componentId = 'team/ui'; kind = 'onec-extension'; sourceProvider = 'git'; path = 'src/расширение'; repositoryPath = 'внешний репозиторий' },
+                    [ordered]@{ componentId = 'broken'; kind = 'service'; sourceProvider = 'git'; path = 'services/broken'; repositoryPath = 'пустой репозиторий' },
+                    [ordered]@{ componentId = 'service'; kind = 'service'; sourceProvider = 'local'; path = 'services/one' }
+                )
+            })
+            $repo = Join-Path $Root 'внешний репозиторий'
+            $gitHead = New-ComponentGitRepository -Path $repo -Files @('src/расширение/Configuration.xml')
+            New-Item -ItemType Directory -Force -Path (Join-Path $Root 'пустой репозиторий') | Out-Null
+            & git -C (Join-Path $Root 'пустой репозиторий') init --quiet
+            [IO.File]::WriteAllText((Join-Path $Root '.gitignore'), "внешний репозиторий/`nпустой репозиторий/`n.agent-1c/dev-branches/`n.agent-1c/runtime/`n", [Text.UTF8Encoding]::new($false))
+            $projectHead = New-ComponentGitRepository -Path $Root -Files @('src/cf/Configuration.xml')
+            & git -C $Root checkout --quiet -b itldev/mixed
+
+            function ConvertFrom-ReportProbe {
+                param([object]$Result)
+                $Result.exitCode | Should -Be 0 -Because $Result.combinedText
+                $text = [string]$Result.combinedText
+                return ($text.Substring($text.IndexOf('{'), $text.LastIndexOf('}') - $text.IndexOf('{') + 1) | ConvertFrom-Json)
+            }
+
+            # No branch state yet: only the storage part is unavailable.
+            $report = ConvertFrom-ReportProbe (Invoke-Agent1cEntrypointProbe -ProbeId 'component-delivery-report-without-state' -HelperPath $HelperPath -ProjectRoot $Root -Action 'component-delivery-report')
+            @($report.components.componentId) | Should -Be @('main', 'team/ui', 'broken', 'service')
+            @($report.components.status) | Should -Be @('unavailable', 'not-prepared', 'unavailable', 'no-delivery-route')
+
+            New-Item -ItemType Directory -Force -Path (Join-Path $Root '.agent-1c/dev-branches') | Out-Null
+            $state = [ordered]@{
+                devBranchName = 'mixed'; devBranch = 'itldev/mixed'; devBranchKind = 'configuration'
+                repositoryTransfer = [ordered]@{ stage = 'committed'; mode = 'review'; baseVersion = 6; committedVersion = 7; head = $projectHead; objects = @('Справочник.Товары'); nextAction = 'update-master' }
+            }
+            [IO.File]::WriteAllText((Join-Path $Root '.agent-1c/dev-branches/mixed.json'), ($state | ConvertTo-Json -Depth 8), [Text.UTF8Encoding]::new($false))
+            . $HelperPath -ProjectRoot $Root -Action help *> $null
+            Read-ProjectConfig
+            (New-ItlComponentGitDeliveryReceipt -ComponentId 'team/ui').receiptPath | Should -BeLike '*team%2Fui.json'
+
+            $report = ConvertFrom-ReportProbe (Invoke-Agent1cEntrypointProbe -ProbeId 'component-delivery-report' -HelperPath $HelperPath -ProjectRoot $Root -Action 'component-delivery-report')
+            $storage = $report.components[0]
+            $storage.status | Should -Be 'committed'
+            $storage.nextAction | Should -Be 'update-master'
+            $storage.storage.committedVersion | Should -Be 7
+            $storage.storage.sourceIsCurrentHead | Should -BeTrue
+            @($storage.storage.objects) | Should -Be @('Справочник.Товары')
+            $storage.PSObject.Properties['git'] | Should -BeNullOrEmpty
+            $git = $report.components[1]
+            $git.status | Should -Be 'prepared'
+            $git.git.preparedCommit | Should -Be $gitHead
+            $git.git.publication | Should -Be 'not-checked'
+            $git.nextAction | Should -BeLike '*component-pin -ComponentId team/ui*'
+            $git.PSObject.Properties['storage'] | Should -BeNullOrEmpty
+
+            Set-ItlComponentCommitPin -ComponentId 'team/ui' | Out-Null
+            $single = ConvertFrom-ReportProbe (Invoke-Agent1cEntrypointProbe -ProbeId 'component-delivery-report-single' -HelperPath $HelperPath -ProjectRoot $Root -Action 'component-delivery-report' -Arguments @{ ComponentId = 'team/ui' })
+            @($single.components).Count | Should -Be 1
+            $single.components[0].nextAction | Should -BeNullOrEmpty
+            [IO.File]::WriteAllText((Join-Path $repo 'src/расширение/Configuration.xml'), 'second')
+            (Get-ItlComponentDeliveryReport -ComponentId 'team/ui').components[0].status | Should -Be 'blocked'
+            Save-ComponentGitCommit -Path $repo | Out-Null
+            (Get-ItlComponentDeliveryReport -ComponentId 'team/ui').components[0].status | Should -Be 'stale'
+        }
+
+        It 'reports a legacy project without declared components' {
+            $Root = New-ComponentProjectFixture -Config ([ordered]@{ schemaVersion = 1; sourceUsesRepository = $true })
+            . $HelperPath -ProjectRoot $Root -Action help *> $null
+            Read-ProjectConfig
+            function Read-DevBranchState { [pscustomobject]@{ devBranch = 'itldev/old'; devBranchKind = 'configuration' } }
+            function Get-CurrentCommit { 'a' * 40 }
+            $report = Get-ItlComponentDeliveryReport
+            @($report.components).Count | Should -Be 1
+            $report.components[0].componentId | Should -Be 'onec-main'
+            $report.components[0].status | Should -Be 'not-started'
+            $report.components[0].storage.sourceIsCurrentHead | Should -BeFalse
+        }
+
+        It 'reads component state without waiting for the lifecycle lock' {
+            $Root = New-ComponentProjectFixture -Config ([ordered]@{ schemaVersion = 1 })
+            . $HelperPath -ProjectRoot $Root -Action help *> $null
+            foreach ($action in @('list-components', 'component-delivery-plan', 'component-delivery-report')) {
+                Test-Agent1cActionRequiresLifecycleLock -RequestedAction $action | Should -BeFalse
+            }
+            foreach ($action in @('component-delivery-prepare', 'component-pin')) {
+                Test-Agent1cActionRequiresLifecycleLock -RequestedAction $action | Should -BeTrue
+            }
+        }
     }
 
     It 'prepares a scoped delivery plan without entering a storage command' {

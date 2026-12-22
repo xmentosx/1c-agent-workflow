@@ -22042,6 +22042,7 @@ function Lock-ConfigRepositoryObjects {
     if ((Get-DevBranchKind -State $state) -ne "configuration") {
         throw "LOCK_CONFIG_REPOSITORY_EXTENSION_UNSUPPORTED: extension repository ownership is not configured by this command."
     }
+    Assert-ItlStorageComponentRoute -ComponentId $ComponentId
     if (-not (Get-SourceUsesRepository)) {
         throw "LOCK_CONFIG_REPOSITORY_NOT_CONFIGURED: SOURCE_USES_REPOSITORY=false."
     }
@@ -24317,7 +24318,7 @@ function Export-DevBranchResult {
     Assert-SingleManagedExtensionArtifact -State $state
     # Reject an unusable component pin before the long 1C export. The manifest
     # is read again after it, because component repositories can move meanwhile.
-    $hasDeclaredComponents = (@(Get-ConfigValue -Path 'components' -Default @()).Count -gt 0)
+    $hasDeclaredComponents = Test-ItlDeclaredComponents
     if ($hasDeclaredComponents) { Get-ItlProjectComponentManifest -RequirePinnedGit | Out-Null }
     Repair-OneCSourceLineEndings | Out-Null
     Sync-DevBranchContextToDotEnv -State $state

@@ -152,29 +152,6 @@ function Get-ItlComponentSourceBinding {
     }
 }
 
-function Get-ItlComponentDeliveryRoute {
-    param(
-        [string]$ComponentId = '',
-        [string]$Path = ''
-    )
-
-    $component = Resolve-ItlProjectComponent -ComponentId $ComponentId -Path $Path
-    $binding = Get-ItlComponentSourceBinding -Component $component
-    [pscustomobject][ordered]@{
-        componentId = [string]$component.componentId
-        provider = [string]$binding.provider
-        route = $(switch ([string]$binding.provider) {
-            'onec-storage' { 'storage' }
-            'git' { 'git' }
-            'local' { 'local' }
-            default { 'unsupported' }
-        })
-        storageCommandsAllowed = ([string]$binding.provider -eq 'onec-storage')
-        gitCommandsAllowed = ([string]$binding.provider -eq 'git')
-        localCommandsAllowed = ([string]$binding.provider -eq 'local')
-    }
-}
-
 function Get-ItlComponentGitLocation {
     param([Parameter(Mandatory)][object]$Component)
 
@@ -308,6 +285,13 @@ function Assert-ItlComponentGitPlanExact {
     }
 }
 
+function Get-ItlComponentReceiptPath {
+    param([Parameter(Mandatory)][string]$ComponentId)
+    # Installed projects already ignore .agent-1c/runtime/. Only '/' of the
+    # allowed id characters is unsafe in a file name; the mapping stays unique.
+    return (Join-Path $script:ProjectRoot ('.agent-1c/runtime/component-delivery/' + $ComponentId.Replace('/', '%2F') + '.json'))
+}
+
 function New-ItlComponentGitDeliveryReceipt {
     param(
         [string]$ComponentId = '',
@@ -320,11 +304,8 @@ function New-ItlComponentGitDeliveryReceipt {
     }
     Assert-ItlComponentGitPlanExact -Plan $plan
 
-    $safeId = ([string]$plan.componentId -replace '[^A-Za-z0-9._-]', '_')
-    # Installed projects already ignore .agent-1c/runtime/.
-    $directory = Join-Path $script:ProjectRoot '.agent-1c/runtime/component-delivery'
-    New-Item -ItemType Directory -Force -Path $directory | Out-Null
-    $receiptPath = Join-Path $directory ($safeId + '.json')
+    $receiptPath = Get-ItlComponentReceiptPath -ComponentId $plan.componentId
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $receiptPath) | Out-Null
     $receipt = [ordered]@{
         schemaVersion = 1
         kind = 'itl-component-git-delivery'
@@ -347,6 +328,173 @@ function New-ItlComponentGitDeliveryReceipt {
     $receipt.receiptPath = $receiptPath
     $receipt.receiptSha256 = $receiptSha256
     [pscustomobject]$receipt
+}
+
+function Test-ItlDeclaredComponents {
+    return (@(Get-ConfigValue -Path 'components' -Default @()).Count -gt 0)
+}
+
+function Get-ItlPrimaryComponent {
+    # Storage, seed and refresh commands work with one 1C contour: src/cf and
+    # the project-level infobase and repository settings.
+    $primaryPath = [IO.Path]::GetFullPath((Join-Path $script:ProjectRoot (Get-ExportPath))).TrimEnd('\', '/')
+    $matches = @(Get-ItlProjectComponents | Where-Object {
+        $owns = $false
+        foreach ($root in @(Get-ItlComponentAbsolutePaths -Component $_)) {
+            $root = $root.TrimEnd('\', '/')
+            if ($primaryPath -ieq $root -or $primaryPath.StartsWith($root + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) { $owns = $true }
+        }
+        $owns
+    })
+    if ($matches.Count -gt 1) {
+        throw "ITL_COMPONENT_AMBIGUOUS: '$(Get-ExportPath)' belongs to multiple components: $(@($matches | ForEach-Object { $_.componentId }) -join ', '). Give each component separate paths in .agent-1c/project.json."
+    }
+    if ($matches.Count -eq 0) { return $null }
+    return $matches[0]
+}
+
+function Get-ItlStorageRouteProblem {
+    param([Parameter(Mandatory)][object]$Component)
+
+    $id = [string]$Component.componentId
+    if ($Component.sourceProvider -ne 'onec-storage') {
+        return "ITL_COMPONENT_STORAGE_PROVIDER: component '$id' uses provider '$($Component.sourceProvider)'; storage commands are allowed only for onec-storage components. See component-delivery-report -ComponentId $id for its own route."
+    }
+    $primary = Get-ItlPrimaryComponent
+    if ($null -eq $primary -or $primary.componentId -cne $id) {
+        return "ITL_COMPONENT_STORAGE_CONTOUR: storage commands use '$(Get-ExportPath)' and the project repository, which do not belong to component '$id'. Deliver this component in Designer against its own repository; the other components keep their routes."
+    }
+    $configured = [string](Get-Setting -EnvName 'REPOSITORY_PATH' -ConfigName 'repositoryPath' -Default '')
+    $declared = [string]$Component.repositoryPath
+    if ($configured -and $declared -and $configured.Replace('/', '\').TrimEnd('\') -ine $declared.Replace('/', '\').TrimEnd('\')) {
+        return "ITL_COMPONENT_STORAGE_REPOSITORY_MISMATCH: component '$id' declares repository '$declared', but the project is connected to '$configured'. Correct the component repositoryPath or REPOSITORY_PATH, then repeat the action."
+    }
+    return ''
+}
+
+function Assert-ItlStorageComponentRoute {
+    param([string]$ComponentId = '')
+
+    # Projects without declared components keep the project-level setting.
+    if (-not (Test-ItlDeclaredComponents)) {
+        if ($ComponentId) { Resolve-ItlProjectComponent -ComponentId $ComponentId | Out-Null }
+        return
+    }
+    $component = $(if ($ComponentId) { Resolve-ItlProjectComponent -ComponentId $ComponentId } else { Get-ItlPrimaryComponent })
+    if ($null -eq $component) {
+        throw "ITL_COMPONENT_STORAGE_CONTOUR: no declared component owns '$(Get-ExportPath)', the only source path of storage commands. See component-delivery-report for the available routes."
+    }
+    $problem = Get-ItlStorageRouteProblem -Component $component
+    if ($problem) { throw $problem }
+}
+
+function Get-ItlGitComponentDeliveryReport {
+    param([Parameter(Mandatory)][object]$Component)
+
+    $plan = Get-ItlComponentDeliveryPlan -ComponentId $Component.componentId
+    $id = [string]$plan.componentId
+    $receiptPath = Get-ItlComponentReceiptPath -ComponentId $id
+    $preparedCommit = ''
+    if (Test-Path -LiteralPath $receiptPath -PathType Leaf) {
+        $preparedCommit = [string](Get-ConfigValueFromObject -Object (Read-Utf8Text -Path $receiptPath | ConvertFrom-Json) -Path 'commit' -Default '')
+    }
+    $status = 'prepared'
+    $nextAction = ''
+    if ($plan.status -eq 'unavailable') {
+        $status = 'unavailable'
+        $nextAction = 'Clone the repository and set repositoryPath of the component.'
+    } elseif ($plan.status -eq 'blocked') {
+        $status = 'blocked'
+        $nextAction = "Commit the component source in '$($plan.repositoryPath)', then run component-delivery-prepare -ComponentId $id."
+    } elseif ($preparedCommit -ine $plan.commit) {
+        $status = $(if ($preparedCommit) { 'stale' } else { 'not-prepared' })
+        $nextAction = "Run component-delivery-prepare -ComponentId $id."
+    } elseif ($plan.pinStatus -in @('unpinned', 'invalid', 'mismatch')) {
+        $nextAction = "Run component-pin -ComponentId $id."
+    } elseif ($plan.pinStatus -eq 'unsupported') {
+        $nextAction = 'Remove the commit field of the component; the project commit identifies it.'
+    }
+    return [ordered]@{
+        status = $status
+        nextAction = $nextAction
+        git = [ordered]@{
+            repository = [string]$Component.repository
+            repositoryPath = [string]$plan.repositoryPath
+            repositoryOwner = [string]$plan.repositoryOwner
+            scopePaths = @($plan.scopePaths)
+            commit = [string]$plan.commit
+            sourceIdentityStatus = [string]$plan.sourceIdentityStatus
+            preparedCommit = $preparedCommit
+            pinnedCommit = [string]$plan.pinnedCommit
+            pinStatus = [string]$plan.pinStatus
+            # No remote is contacted here, so publication is not claimed.
+            publication = 'not-checked'
+        }
+    }
+}
+
+function Get-ItlStorageComponentDeliveryReport {
+    param([Parameter(Mandatory)][object]$Component)
+
+    if (-not $Component.legacy) {
+        $problem = Get-ItlStorageRouteProblem -Component $Component
+        if ($problem) { return [ordered]@{ status = 'blocked'; nextAction = $problem } }
+    }
+    $state = Read-DevBranchState -Name $DevBranchName
+    if ((Get-DevBranchKind -State $state) -ne 'configuration') {
+        return [ordered]@{ status = 'manual'; nextAction = 'Extension branches use the manual storage route.' }
+    }
+    # The transfer record of the branch remains the only owner of this state.
+    $record = Get-RepositoryTransferRecord -State $state
+    $stage = [string](Get-RepositoryTransferValue -Record $record -Name 'stage' -Default 'not-started')
+    $transfer = [ordered]@{ branch = [string](Get-StateValue -State $state -Name 'devBranch' -Default ''); stage = $stage }
+    foreach ($name in @('mode', 'baseVersion', 'committedVersion', 'masterCommit', 'cfSha256', 'lastError')) {
+        $transfer[$name] = Get-RepositoryTransferValue -Record $record -Name $name -Default ''
+    }
+    $transfer['objects'] = @(Get-RepositoryTransferValue -Record $record -Name 'objects' -Default @())
+    $transferHead = [string](Get-RepositoryTransferValue -Record $record -Name 'head' -Default '')
+    $transfer['sourceCommit'] = $transferHead
+    $transfer['sourceIsCurrentHead'] = [bool]($transferHead -and $transferHead -ieq (Get-CurrentCommit))
+    $nextAction = [string](Get-RepositoryTransferValue -Record $record -Name 'nextAction' -Default '')
+    if ($stage -in @('not-started', 'cancelled')) {
+        $nextAction = 'After a current check and result export, run repository-transfer -RepositoryTransferStep prepare.'
+    }
+    return [ordered]@{ status = $stage; nextAction = $nextAction; storage = $transfer }
+}
+
+function Get-ItlComponentDeliveryReport {
+    param(
+        [string]$ComponentId = '',
+        [string]$Path = ''
+    )
+
+    $components = $(if ($ComponentId -or $Path) { @(Resolve-ItlProjectComponent -ComponentId $ComponentId -Path $Path) } else { @(Get-ItlProjectComponents) })
+    $reports = @(foreach ($component in $components) {
+        $report = [ordered]@{
+            componentId = [string]$component.componentId
+            kind = [string]$component.kind
+            provider = [string]$component.sourceProvider
+            paths = @($component.paths)
+        }
+        # One unreadable component must not hide the state of the others.
+        try {
+            $details = switch ([string]$component.sourceProvider) {
+                'git' { Get-ItlGitComponentDeliveryReport -Component $component }
+                'onec-storage' { Get-ItlStorageComponentDeliveryReport -Component $component }
+                default { [ordered]@{ status = 'no-delivery-route'; nextAction = 'A local source has no delivery target. Set sourceProvider to git or onec-storage before a release.' } }
+            }
+        } catch {
+            $details = [ordered]@{ status = 'unavailable'; nextAction = $_.Exception.Message }
+        }
+        foreach ($name in $details.Keys) { $report[$name] = $details[$name] }
+        [pscustomobject]$report
+    })
+    [pscustomobject][ordered]@{
+        schemaVersion = 1
+        kind = 'itl-component-delivery-report'
+        projectRoot = $script:ProjectRoot
+        components = $reports
+    }
 }
 
 function Set-ItlComponentCommitPin {

@@ -60,8 +60,8 @@ Candidate может отличаться от текущего head ветки,
 - Добавлены provider bindings для `git`, `onec-storage` и `local`.
 - Для Git-компоненты добавлена read-only подготовка delivery, проверка scoped checkout, точного commit и receipt в игнорируемом `.agent-1c/runtime/component-delivery/`.
 - Добавлен component manifest reader, который проверяет pinned Git commit. Объявленный commit при недоступном remote получает `pinned-unverified`, отсутствие commit блокируется.
-- Добавлен `Get-ItlComponentDeliveryRoute`.
-- Repository transfer для explicit component project теперь пропускает storage-команды только для provider `onec-storage`. Git и local останавливаются до внешнего transfer. Для multi-component без `-ComponentId` требуется явный выбор.
+- Команды хранилища проходят через `Assert-ItlStorageComponentRoute`; отчёт по каждой компоненте даёт `component-delivery-report`.
+- Захват и перенос в хранилище доступны только компоненте `onec-storage`, которой принадлежит `src/cf`. Без `-ComponentId` она выбирается сама. Git, local и второй контур хранилища останавливаются до внешнего действия.
 
 ### Result integration
 
@@ -87,7 +87,6 @@ Candidate может отличаться от текущего head ветки,
 
 Это важно не считать завершённым:
 
-- Нет полного раздельного delivery отчёта для смешанного Git/storage проекта.
 - Push и MR для Git-компоненты не реализованы. Подготовка локального receipt не публикует commit.
 - `itl-result` пока расширен частично. Нет отдельных per-component result-файлов и полноценного project manifest для всех маршрутов. Интеграция сейчас проходит через `Export-DevBranchResult`.
 - Нет per-component runtime state, scoped refresh/load и независимых branch infobase lifecycle.
@@ -102,7 +101,7 @@ Candidate может отличаться от текущего head ветки,
 Порядок брать из `openspec/changes/component-project-model/tasks.md` и не менять без отдельного архитектурного решения.
 
 1. **3.3** — выполнено: `component-pin` и строгая проверка pins в manifest.
-2. **3.4** — provider-specific delivery reports и сохранение storage review/lock маршрутов.
+2. **3.4** — выполнено: маршрутизация по provider и `component-delivery-report`.
 3. **3.5** — явный push/MR continuation с авторизацией и recovery без дублей.
 4. **4.1** — per-component source, tests, artifacts и runtime state для нескольких 1С-компонент.
 5. **4.2** — scoped refresh/load и интеграционный маршрут.
@@ -140,7 +139,7 @@ Get-Content .\openspec\changes\component-project-model\tasks.md
 Для диагностики текущей реализации полезны:
 
 ```powershell
-rg -n "Get-ItlProjectComponentManifest|Get-ItlComponentDeliveryRoute|ComponentManifest|Export-DevBranchResult|Assert-RepositoryTransferBranch" .agents tests openspec
+rg -n "Get-ItlProjectComponentManifest|Assert-ItlStorageComponentRoute|ComponentManifest|Export-DevBranchResult|Assert-RepositoryTransferBranch" .agents tests openspec
 ```
 
 Не использовать `Start-Process` напрямую для workflow-owned 1С-запусков, не менять `D:\Git\pm5-plan-html`, не останавливать процессы из других worktrees и не добавлять CMake, MSVC, SDK, GitLab, Jenkins или MCP как обязательные зависимости всех проектов.

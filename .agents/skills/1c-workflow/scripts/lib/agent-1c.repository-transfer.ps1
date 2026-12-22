@@ -344,13 +344,8 @@ function Assert-RepositoryTransferBranch {
     if ((Get-DevBranchKind -State $state) -ne 'configuration') {
         throw 'REPOSITORY_TRANSFER_EXTENSION_UNSUPPORTED: repository transfer covers configuration branches only; extension (CFE) branches keep the manual route.'
     }
-    $declaredComponents = Get-ConfigValue -Path 'components' -Default $null
-    if ($null -ne $declaredComponents -and @($declaredComponents).Count -gt 0) {
-        $route = Get-ItlComponentDeliveryRoute -ComponentId $ComponentId
-        if (-not $route.storageCommandsAllowed) {
-            throw "REPOSITORY_TRANSFER_COMPONENT_PROVIDER: component '$($route.componentId)' uses provider '$($route.provider)'; storage transfer is allowed only for onec-storage components."
-        }
-    } elseif (-not (Get-SourceUsesRepository)) {
+    Assert-ItlStorageComponentRoute -ComponentId $ComponentId
+    if (-not (Get-SourceUsesRepository)) {
         throw 'REPOSITORY_TRANSFER_NOT_CONFIGURED: SOURCE_USES_REPOSITORY=false; the project has no configuration repository.'
     }
     if ((Get-DevBranchInitializationStatus -State $state) -ne 'ready') {
