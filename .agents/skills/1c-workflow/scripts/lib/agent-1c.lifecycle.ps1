@@ -2399,7 +2399,7 @@ function Invoke-DesignerGate6CheckLadder {
                 continue
             }
             $analysis = @{structureOnly=0}
-            if ($script:ItlEdtPreflightPassed -and (Test-ItlIntermediateCheck) -and ($step.args -join '|') -ceq ((@('/CheckModules') + @(Get-PlatformCheckRuntimeModes)) -join '|') -and
+            if ((Test-ItlIntermediateCheck) -and $script:ItlEdtPreflightPassed -and ($step.args -join '|') -ceq ((@('/CheckModules') + @(Get-PlatformCheckRuntimeModes)) -join '|') -and
                 (Test-ItlPreviewLoad -Analysis $analysis -State $CompilationState -EditableLoad $EditableLoad -InfoBasePath $InfoBasePath -InfoBaseKind $InfoBaseKind)) {
                 Write-Host "CheckModules: deferred for this intermediate load. BSL modules checked for structure only: $($analysis.structureOnly). Run /itl-check without -Fast to qualify the applied source."
                 return [pscustomobject]@{
