@@ -1,24 +1,10 @@
 ﻿Describe "ROCTUP managed port lifecycle" {
     BeforeAll {
         . (Join-Path $PSScriptRoot 'TestSupport.ps1')
+        . (Join-Path $PSScriptRoot 'ManagedPort.TestSupport.ps1')
         $context = Initialize-WorkflowPesterContext
         $RepoRoot = $context.RepoRoot
         $HelperPath = $context.HelperPath
-
-        function Get-FreeRoctupPort {
-            for ($port = 46000; $port -lt 55000; $port += 7) {
-                $listener = $null
-                try {
-                    $listener = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, $port)
-                    $listener.Start()
-                    return $port
-                } catch {
-                } finally {
-                    if ($null -ne $listener) { $listener.Stop() }
-                }
-            }
-            throw "No free TCP port found for ROCTUP lifecycle test."
-        }
     }
 
     It "checks the launch focus at most every 500 ms while ROCTUP opens its port" {
@@ -81,15 +67,11 @@
 
     It "migrates a legacy ROCTUP allocation and reuses its immutable token after restart" {
         $tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("itl-roctup-port-restart-" + [guid]::NewGuid().ToString("N"))
-        $oldRegistryHome = [Environment]::GetEnvironmentVariable("ITL_PORT_REGISTRY_HOME", "Process")
         $oldRange = [Environment]::GetEnvironmentVariable("ROCTUP_MCP_PORT_RANGE", "Process")
         try {
             $stateDir = Join-Path $tempRoot ".agent-1c\dev-branches"
             New-Item -ItemType Directory -Force -Path $stateDir | Out-Null
             & git -C $tempRoot init *> $null
-            $port = Get-FreeRoctupPort
-            [Environment]::SetEnvironmentVariable("ITL_PORT_REGISTRY_HOME", (Join-Path $tempRoot "registry"), "Process")
-            [Environment]::SetEnvironmentVariable("ROCTUP_MCP_PORT_RANGE", "$port..$port", "Process")
             $savedState = [ordered]@{
                 devBranchName = "Feature"
                 safeDevBranchName = "feature"
@@ -99,7 +81,9 @@
             }
             [System.IO.File]::WriteAllText((Join-Path $stateDir "feature.json"), (($savedState | ConvertTo-Json) + [Environment]::NewLine), [System.Text.UTF8Encoding]::new($false))
 
-            $result = & {
+            $result = Invoke-WithFreeTestPorts -Count 1 -RegistryRoot $tempRoot -Scenario {
+                param($port)
+                [Environment]::SetEnvironmentVariable("ROCTUP_MCP_PORT_RANGE", "$port..$port", "Process")
                 . $HelperPath -ProjectRoot $tempRoot -Action help *> $null
                 $state = [pscustomobject]@{
                     devBranchName = "Feature"
@@ -138,7 +122,6 @@
             $result.allocationCount | Should -Be 1
         } finally {
             Set-Location -LiteralPath $RepoRoot
-            [Environment]::SetEnvironmentVariable("ITL_PORT_REGISTRY_HOME", $oldRegistryHome, "Process")
             [Environment]::SetEnvironmentVariable("ROCTUP_MCP_PORT_RANGE", $oldRange, "Process")
             Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
         }
@@ -146,15 +129,13 @@
 
     It "reclaims a crashed ROCTUP lease only when all conservative proofs pass" {
         $tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("itl-roctup-port-crash-" + [guid]::NewGuid().ToString("N"))
-        $oldRegistryHome = [Environment]::GetEnvironmentVariable("ITL_PORT_REGISTRY_HOME", "Process")
         try {
             $stateDir = Join-Path $tempRoot ".agent-1c\dev-branches"
             New-Item -ItemType Directory -Force -Path $stateDir | Out-Null
             & git -C $tempRoot init *> $null
-            $port = Get-FreeRoctupPort
-            [Environment]::SetEnvironmentVariable("ITL_PORT_REGISTRY_HOME", (Join-Path $tempRoot "registry"), "Process")
 
-            $result = & {
+            $result = Invoke-WithFreeTestPorts -Count 1 -RegistryRoot $tempRoot -Scenario {
+                param($port)
                 . $HelperPath -ProjectRoot $tempRoot -Action help *> $null
                 $allocation = [ordered]@{
                     family = "roctup-mcp"
@@ -186,8 +167,8 @@
                 $withOwner = Test-ItlPortAllocationSafelyStale -Allocation $owned
 
                 $listener = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, $port)
-                $listener.Start()
                 try {
+                    $listener.Start()
                     $withOpenPort = Test-ItlPortAllocationSafelyStale -Allocation $allocation
                 } finally {
                     $listener.Stop()
@@ -209,7 +190,7 @@
                     withOwner = $withOwner
                     withOpenPort = $withOpenPort
                     allProofs = $allProofs
-                    replacementPort = $replacement.port
+                    replacementOffset = $replacement.port - $port
                 }
             }
 
@@ -218,10 +199,9 @@
             $result.withOwner | Should -BeFalse
             $result.withOpenPort | Should -BeFalse
             $result.allProofs | Should -BeTrue
-            $result.replacementPort | Should -Be $port
+            $result.replacementOffset | Should -Be 0
         } finally {
             Set-Location -LiteralPath $RepoRoot
-            [Environment]::SetEnvironmentVariable("ITL_PORT_REGISTRY_HOME", $oldRegistryHome, "Process")
             Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
         }
     }
@@ -233,13 +213,12 @@
             New-Item -ItemType Directory -Force -Path $tempRoot | Out-Null
             & git -C $tempRoot init *> $null
             [Environment]::SetEnvironmentVariable("ITL_PORT_REGISTRY_HOME", (Join-Path $tempRoot "registry"), "Process")
-            $port = Get-FreeRoctupPort
             $result = & {
                 . $HelperPath -ProjectRoot $tempRoot -Action help *> $null
                 $allocation = [ordered]@{
                     family = "roctup-mcp"
                     key = "same-branch"
-                    port = $port
+                    port = 48161 # Release never probes the port.
                     status = "allocated"
                     projectRoot = $tempRoot
                     worktreePath = $tempRoot
