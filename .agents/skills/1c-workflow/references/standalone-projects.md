@@ -38,6 +38,7 @@ Add the commands to a component in `.agent-1c/project.json`:
 | --- | --- |
 | `passed` | every declared step and the tests passed, all artifacts exist |
 | `partial` | no tests are declared, or some steps were not run; never report it as verified |
+| `unverified` | a declared tool is not installed here; install it or check elsewhere |
 | `failed` | a command, artifact or source problem; `error` names it and the exit code is non-zero |
 | `not-run` | the component declares no commands |
 

@@ -397,9 +397,10 @@ function Invoke-ItlComponentChecks {
     $completed = @{}
     $details = @()
     $broken = @{}
-    $results = @(foreach ($entry in $selection.entries) {
+    $results = @(foreach ($id in @($selection.entries | ForEach-Object { [string]$_.component.componentId })) {
+        # A build may generate files of a later component, such as an embedded page.
+        $entry = @($selection.entries | Where-Object { $_.component.componentId -ceq $id })[0]
         $component = $entry.component
-        $id = [string]$component.componentId
         $result = [ordered]@{ componentId = $id; kind = [string]$component.kind; selected = $entry.selected; reasons = @($entry.reasons); affectedBy = @($entry.affectedBy); routes = @(); reused = $false; status = 'unchanged'; reason = '' }
         if (-not $entry.selected) {
             # Neither state claims a check; a changed component keeps the whole result partial.
@@ -417,7 +418,7 @@ function Invoke-ItlComponentChecks {
             $failedDependencies = @($entry.affectedBy | Where-Object { $broken.ContainsKey($_) })
             if ($component.kind -eq 'integration' -and $failedDependencies.Count -gt 0) {
                 $result.status = 'not-run'
-                $result.reason = "Not started: $($failedDependencies -join ', ') failed. Fix it and repeat the check."
+                $result.reason = "Not started: $($failedDependencies -join ', ') has no passed check. Resolve it and repeat the check."
             } elseif ($routes.Count -eq 0) {
                 $result.status = 'unverified'
                 $result.reason = Get-ItlComponentRouteHint -Component $component
@@ -438,7 +439,12 @@ function Invoke-ItlComponentChecks {
                         }
                     })
                     if ($child.userReport) { $details += $child.userReport }
-                    if (-not $child.succeeded) { throw $child.error }
+                    if ($route.kind -eq 'build') { $selection = Get-ItlComponentSelection -ComponentId $ComponentId }
+                    if (-not $child.succeeded) {
+                        $broken[$id] = $true
+                        # A missing local toolchain leaves the component unverified, not wrong.
+                        if ($route.kind -ne 'build' -or (Get-ItlComponentRouteEvidence -Component $component -Route $route -State $state).status -ne 'unverified') { throw $child.error }
+                    }
                 }
                 $result.reused = -not $ran
                 $evidence = Get-ItlComponentEvidence -Component $component -State (Get-ItlBranchStateOrNull)

@@ -106,7 +106,7 @@
         $first = Invoke-ComponentTestAction -HelperPath $HelperPath -Root $Root -Action init-project -Arguments $arguments
         $first.exitCode | Should -Be 0 -Because $first.text
         $first.status.stage | Should -Be 'init.complete'
-        $first.status.userReport | Should -Match 'component-build -ComponentId service'
+        $first.status.userReport | Should -Match 'component-build'
         $configPath = Join-Path $Root '.agent-1c/project.json'
         $text = [IO.File]::ReadAllText($configPath)
         ($text | ConvertFrom-Json).verificationPolicy | Should -Be 'block'

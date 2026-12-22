@@ -488,7 +488,13 @@ function Invoke-ItlComponentBuildRoute {
         } catch {
             $problem = $_.Exception.Message
         }
-        if ($problem) {
+        if ($problem -like 'ITL_COMPONENT_COMMAND_NOT_FOUND*') {
+            # An absent toolchain says nothing about the component itself.
+            $evidence.status = 'unverified'
+            if ($evidence.testStatus -eq 'failed') { $evidence.testStatus = 'not-run' }
+            $evidence.error = $problem
+            $evidence.nextStep = "Install the named tool or check the component where it is available, then run component-build -ComponentId $id."
+        } elseif ($problem) {
             $evidence.status = 'failed'
             $evidence.error = $problem
             $evidence.nextStep = "Correct the reported cause, then run component-build -ComponentId $id."
@@ -616,7 +622,7 @@ function Invoke-ItlComponentBuildAction {
 
     $evidence = Invoke-ItlComponentBuildRoute -Component (Resolve-ItlProjectComponent -ComponentId $ComponentId -Path $Path)
     $evidence | ConvertTo-Json -Depth 8
-    if ($evidence.status -eq 'failed') { throw "$($evidence.error)$(if ($evidence.logPath) { " Log: $($evidence.logPath)" })" }
+    if ($evidence.status -in @('failed', 'unverified')) { throw "$($evidence.error)$(if ($evidence.logPath) { " Log: $($evidence.logPath)" })" }
     if ($evidence.nextStep) { Write-Warning "Component '$($evidence.componentId)' check status: $($evidence.status). $($evidence.nextStep)" }
 }
 

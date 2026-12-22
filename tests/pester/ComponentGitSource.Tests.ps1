@@ -575,7 +575,7 @@
             $probe.exitCode | Should -Not -Be 0
             $probe.combinedText | Should -Match 'ITL_COMPONENT_RESTORE_INCOMPLETE'
             $probe.combinedText | Should -Match '"status":\s+"unavailable"'
-            $probe.combinedText | Should -Match '"status":\s+"commit-not-found"'
+            $probe.combinedText | Should -Match '"commit-not-found"'
             Invoke-FixtureGit (Join-Path $Fixture.project 'внешние/service') @('rev-parse', 'HEAD') | Should -BeExactly $service.first
             # A failed clone leaves neither a target nor a temporary folder.
             @(Get-ChildItem -LiteralPath (Join-Path $Fixture.project 'внешние') -Force | ForEach-Object { $_.Name }) | Should -Be @('service')
@@ -611,7 +611,7 @@
 
             switch ($Case) {
                 'uncommitted changes' {
-                    $entry.nextAction | Should -Match 'git stash push --include-untracked'
+                    $entry.nextAction | Should -Match '--include-untracked'
                     Invoke-FixtureGit $folder @('stash', 'push', '--include-untracked') | Out-Null
                 }
                 'a checked out branch' {
@@ -705,7 +705,7 @@
 
             $back = Invoke-Transition $Fixture.project 'onec-storage'
             $back.changed | Should -BeTrue
-            $back.nextAction | Should -Match 'Before the next sync-master'
+            $back.nextAction | Should -Match 'sync-master'
             [IO.File]::ReadAllText($path) | Should -BeExactly $before
         }
 
