@@ -1,6 +1,6 @@
 # HTML, Native API and service changes
 
-Use this reference only for a task that crosses one of these boundaries. Keep the project's own build, dependency lock, tests and packaging. Do not execute discovered installation hooks or start services merely by opening a worktree. No external toolchain is needed to edit unrelated BSL.
+Use this reference only for a task that crosses one of these boundaries. Keep the project's own build, dependency lock, tests and packaging. Do not execute discovered installation hooks or start services merely by opening a worktree. No external toolchain is needed to edit unrelated BSL. A project that declares these parts as [components](project-components.md) builds and checks them through `/itl-check`; an ordinary project uses its own commands.
 
 ## Pick the shortest sufficient proof
 

@@ -31,19 +31,19 @@
 
 - [x] 5.1 Add explicit standalone initialization without source infobase or platform questions. Verify a web-only and Python-only project can initialize offline with local tooling.
 - [x] 5.2 Add standalone build, test, package and result adapters. Verify no 1C process is launched for a service-only route.
-- [ ] 5.3 Connect existing HTML/JS, native toolchain and external-service guidance to component adapters. Verify one mixed pilot covers 1C HTML, Rust native and one external service.
+- [x] 5.3 Connect existing HTML/JS, native toolchain and external-service guidance to component adapters. Verify one mixed pilot covers 1C HTML, Rust native and one external service.
 
 ## 6. PM5 GitLab migration integration
 
-- [ ] 6.1 Bind the Git source provider to the PM5 XML source and extension layout described by ADR 0011 and ADR 0012. Verify GitLab master and exact component commits reproduce a branch source.
-- [ ] 6.2 Support a project with PM5 Git components and a legacy storage component in parallel. Verify source provider transitions are explicit and Git and storage never write the same component concurrently.
-- [ ] 6.3 Add release manifest and CI input identity for project commit plus all component commits. Verify the same manifest rebuilds the same component set.
+- [x] 6.1 Bind the Git source provider to the PM5 XML source and extension layout described by ADR 0011 and ADR 0012. Verify GitLab master and exact component commits reproduce a branch source.
+- [x] 6.2 Support a project with PM5 Git components and a legacy storage component in parallel. Verify source provider transitions are explicit and Git and storage never write the same component concurrently.
+- [x] 6.3 Add release manifest and CI input identity for project commit plus all component commits. Verify the same manifest rebuilds the same component set.
 
 ## 7. Acceptance and rollout
 
-- [ ] 7.1 Run the compatibility matrix from `test-plan.md` on an unchanged simple 1C project. Verify init, branch creation, check, result, refresh and storage behavior remain unchanged.
-- [ ] 7.2 Run multi-1C, hybrid Git/storage and standalone pilots with remote GitLab/Jenkins/MCP unavailable where the route is local. Verify unrelated components continue and unavailable evidence is labeled.
-- [ ] 7.3 Update installed workflow guidance and client templates only after source tests and Targeted pass. Verify legacy update has no unrequested project migration.
+- [x] 7.1 Run the compatibility matrix from `test-plan.md` on an unchanged simple 1C project. Verify init, branch creation, check, result, refresh and storage behavior remain unchanged.
+- [x] 7.2 Run multi-1C, hybrid Git/storage and standalone pilots with remote GitLab/Jenkins/MCP unavailable where the route is local. Verify unrelated components continue and unavailable evidence is labeled.
+- [x] 7.3 Update installed workflow guidance and client templates only after source tests and Targeted pass. Verify legacy update has no unrequested project migration.
 
 ## Execution order
 

@@ -7,6 +7,9 @@ Use this command only from an active `itldev/*` development branch worktree.
 
 Run the helper from the current project directory:
 
+If `.agent-1c/project.json` declares `components`, the same command
+exports every changed component and a project manifest; read `references/project-components.md`.
+
 <!-- ITL_LONG_RUN -->
 
 ```powershell

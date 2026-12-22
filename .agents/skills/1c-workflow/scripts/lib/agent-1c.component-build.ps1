@@ -314,7 +314,7 @@ function Resolve-ItlComponentExecutable {
         if ($found.Count -gt 0) { throw "ITL_COMPONENT_COMMAND_NOT_EXECUTABLE: Windows cannot start '$($found[0])' directly. Declare its interpreter as the command, for example powershell.exe with args -NoProfile, -File and the script, then repeat component-build." }
         throw "ITL_COMPONENT_COMMAND_NOT_FOUND: '$Command' was not found on PATH or relative to the working directory. Install the tool for the current user or correct the command in .agent-1c/project.json, then repeat component-build."
     }
-    if ([IO.Path]::GetFileName($executable) -match '^(1cv8.*|1cestart|ibcmd|ibsrv)\.exe$') {
+    if ([IO.Path]::GetFileName($executable) -match '^(1cv8.*|1cestart|ib(cmd|srv))\.exe$') {
         # A direct launch would bypass the per-infobase session guard.
         throw "ITL_COMPONENT_COMMAND_ONEC: component commands must not start 1C ('$Command'). Remove it and check the 1C component through check-dev-branch."
     }
