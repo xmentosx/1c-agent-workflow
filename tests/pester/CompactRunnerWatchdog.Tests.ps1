@@ -481,6 +481,104 @@ exit $payload.exitCode
         }
     }
 
+    It 'keeps a real update-dev-branch-base live while source validation before a full load outlasts the watchdog' {
+        # PM5 2026-12-12 (itldev, after a refresh): a deletion in the exported tree
+        # forced a full load; the forms and templates were validated one process
+        # at a time for over two minutes at stage config-load.fingerprint and the
+        # runner stopped the update before Designer. Here every validator is
+        # shorter than the 20 s watchdog and only their sum exceeds it.
+        $tempRoot = Join-Path $TestDrive 'source validation путь'
+        $savedEnvironment = @{}
+        foreach ($name in @('ITL_RUNNER_STATUS_STALE_WARNING_SECONDS','ITL_RUNNER_STATUS_STALE_TIMEOUT_SECONDS','ITL_RUNNER_OPERATION_TIMEOUT_SECONDS')) {
+            $savedEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+        }
+        try {
+            $scriptRoot = Join-Path $tempRoot '.agents/skills/1c-workflow/scripts'
+            [void][IO.Directory]::CreateDirectory($scriptRoot)
+            Copy-RunnerFixture -Destination (Join-Path $scriptRoot 'run-itl-command.ps1')
+            $exportRoot = Join-Path $tempRoot 'src/cf'
+            [void][IO.Directory]::CreateDirectory($exportRoot)
+            [IO.File]::WriteAllText((Join-Path $exportRoot 'Configuration.xml'), '<MetaDataObject/>')
+            foreach ($form in 1..3) { [IO.File]::WriteAllText((Join-Path $exportRoot "Форма$form.xml"), '<Form/>') }
+            [IO.File]::WriteAllText((Join-Path $tempRoot 'slow validator.ps1'),
+                "Start-Sleep -Seconds 9`n[IO.File]::AppendAllText((Join-Path `$PSScriptRoot 'validated.txt'), 'x')`nexit 0", [Text.UTF8Encoding]::new($true))
+            $helperPath = Join-Path $RepoRoot '.agents/skills/1c-workflow/scripts/agent-1c.ps1'
+            $body = @'
+param([string]$ProjectRoot,[string]$RunStatusPath,[string]$RunLogPath,[string]$Action)
+$fixtureStatusPath=$RunStatusPath
+. '__HELPER__' -ProjectRoot $ProjectRoot -Action help *> $null
+$script:RunStatusPath=$fixtureStatusPath
+$script:fixtureState=[pscustomobject]@{devBranchInfoBasePath='fixture';infoBaseKind='file'}
+# Keep the real update, load decision, source validation, validator processes,
+# stages and heartbeat. Branch admission and Git are fixtures; Designer is not reached.
+function Read-DevBranchState { $script:fixtureState }
+function Assert-DevelopmentBranchWorktreeContext {}
+function Assert-DevBranchExtensionInitialized {}
+function Assert-SingleManagedExtensionArtifact {}
+function Repair-OneCSourceLineEndings {}
+function Sync-DevBranchContextToDotEnv {}
+function Ensure-DevBranchEventLogBaseline { $script:fixtureState }
+function Ensure-DevBranchEventLogPendingCursor {}
+function Get-DevBranchKind { 'configuration' }
+function Get-ExportPath { 'src/cf' }
+function Get-CurrentCommit { '1' * 40 }
+function Test-GitMergeInProgress { $false }
+function Get-VerificationWorkingTreeChangePaths { @() }
+function Get-OneCConfigurationSourceValidatorPath { Join-Path $ProjectRoot 'slow validator.ps1' }
+function Get-OneCSourceIntegrityValidatorPath { Join-Path $ProjectRoot 'slow validator.ps1' }
+function Get-ConfigSourceFingerprint { [pscustomobject]@{fingerprint='new';fileCount=4;treeObjectId=('2' * 40)} }
+function Get-ConfigLoadChangeSet {
+    [pscustomobject]@{files=@('Форма1.xml','Форма2.xml','Форма3.xml');missingFiles=@();absoluteExportPath=(Join-Path $ProjectRoot 'src/cf')
+        requiresFullLoad=$true;fullLoadReason='designer-tree-deletion-detected'}
+}
+function Test-ItlIntermediateCheck { $false }
+function Get-PlatformCheckProfile { 'fixture' }
+function Test-MainConfigurationGate6Required { $false }
+function Stop-DevBranchRuntimeBeforeInfobaseMutation {
+    [IO.File]::WriteAllText((Join-Path $ProjectRoot 'load-mode.txt'), $Mode)
+    throw 'fixture reached Designer load'
+}
+$now=[DateTimeOffset]::Now.ToString('o')
+$payload=[ordered]@{schemaVersion=1;projectRoot=$ProjectRoot;pid=$PID;action='update-dev-branch-base';status='running';stage='start';stageDetail='fixture';startedAt=$now;updatedAt=$now;exitCode=$null;errorMessage=''}
+Write-Utf8TextAtomic -Path $script:RunStatusPath -Value ($payload|ConvertTo-Json)
+try {
+    Update-DevBranchBase
+    throw 'fixture load returned without reaching Designer'
+} catch {
+    if ($_.Exception.Message -ceq 'fixture reached Designer load') {
+        $payload.status='succeeded';$payload.stage='complete';$payload.exitCode=0
+    } else {
+        $payload.status='failed';$payload.stage='load-failed';$payload.exitCode=1;$payload.errorMessage=$_.Exception.Message
+    }
+}
+$payload.updatedAt=[DateTimeOffset]::Now.ToString('o')
+Write-Utf8TextAtomic -Path $script:RunStatusPath -Value ($payload|ConvertTo-Json)
+exit $payload.exitCode
+'@
+            $body = $body.Replace('__HELPER__', $helperPath.Replace("'", "''"))
+            [IO.File]::WriteAllText((Join-Path $scriptRoot 'agent-1c.ps1'), $body, [Text.UTF8Encoding]::new($true))
+            $env:ITL_RUNNER_STATUS_STALE_WARNING_SECONDS = '1'
+            $env:ITL_RUNNER_STATUS_STALE_TIMEOUT_SECONDS = '20'
+            $env:ITL_RUNNER_OPERATION_TIMEOUT_SECONDS = '180'
+            Push-Location $tempRoot
+            try {
+                $result = Invoke-TestPowerShellFile -FilePath (Join-Path $scriptRoot 'run-itl-command.ps1') -Arguments @('--','-Action','update-dev-branch-base')
+            } finally { Pop-Location }
+            $summary = ($result.stdout -join "`n") | ConvertFrom-Json
+            $log = Get-Content -LiteralPath (Join-Path (Split-Path -Parent $summary.statusPath) 'console.log') -Raw -Encoding UTF8
+            if ($summary.stage -ne 'complete') { Write-Host ($result.stderr -join "`n"); Write-Host $log }
+            $summary.error | Should -Not -Match 'RUNNER_STATUS_STALE'
+            $summary.stage | Should -BeExactly 'complete'
+            $result.exitCode | Should -Be 0
+            [IO.File]::ReadAllText((Join-Path $tempRoot 'load-mode.txt')) | Should -BeExactly 'Full'
+            # The configuration root and three forms: 36 s of silent validation.
+            [IO.File]::ReadAllText((Join-Path $tempRoot 'validated.txt')) | Should -BeExactly 'xxxx'
+            Test-Path -LiteralPath ($summary.statusPath + '.heartbeat') | Should -BeFalse
+        } finally {
+            foreach ($name in @($savedEnvironment.Keys)) { [Environment]::SetEnvironmentVariable($name, $savedEnvironment[$name], 'Process') }
+        }
+    }
+
     It 'keeps a real update-workflow-branch child live through a contended heartbeat tick beyond the watchdog' {
         # PM5 2026-11-15: the branch child's rules/MCP phase never republished
         # status.json; a concurrent sidecar read made one heartbeat touch fail,
