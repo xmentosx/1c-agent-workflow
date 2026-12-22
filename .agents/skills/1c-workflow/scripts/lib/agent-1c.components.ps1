@@ -109,6 +109,10 @@ function ConvertTo-ItlProjectComponent {
         mcpServerId = [string](Get-ConfigValueFromObject -Object $Component -Path 'mcpServerId' -Default '')
         dependencies = @($dependencies | Select-Object -Unique)
         contour = [string](Get-ConfigValueFromObject -Object $Component -Path 'contour' -Default '')
+        build = @(ConvertTo-ItlComponentCommands -Component $Component -ComponentId $componentId -Step build -DefaultWorkingDirectory $paths[0])
+        test = @(ConvertTo-ItlComponentCommands -Component $Component -ComponentId $componentId -Step test -DefaultWorkingDirectory $paths[0])
+        package = @(ConvertTo-ItlComponentCommands -Component $Component -ComponentId $componentId -Step package -DefaultWorkingDirectory $paths[0])
+        artifacts = @(ConvertTo-ItlComponentArtifactPaths -Component $Component -ComponentId $componentId)
         legacy = $false
     }
 }

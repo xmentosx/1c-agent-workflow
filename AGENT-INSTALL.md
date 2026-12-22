@@ -10,6 +10,8 @@ The agent must read this file, run the one-step bootstrap script for the target 
 
 If the developer answers no to the wizard's project-root confirmation, the helper and launcher write terminal `cancelled` status and exit. The confirmation runs before helper-side project mutation; the launcher removes its cancelled run artifacts, and the bootstrap installer restores every managed target path to its exact pre-copy state while preserving unrelated project files. This is a final user decision, not a recoverable initialization failure: do not restart bootstrap or the wizard unless the developer explicitly asks to initialize again.
 
+Only when the developer explicitly asks for a project without 1C, pass `-InitMode standalone -ProjectComponentsPath <json>` to the same bootstrap script instead of the wizard. It needs no platform, infobase or questionnaire; the component format is in `.agents/skills/1c-workflow/references/standalone-projects.md`.
+
 Canonical bootstrap source selected by the developer's URL:
 
 - Repository: `https://github.com/xmentosx/1c-agent-workflow.git`

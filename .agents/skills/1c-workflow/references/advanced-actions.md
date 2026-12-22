@@ -87,6 +87,8 @@ component-inputs
 component-update
 check-components
 export-component-result
+component-build
+component-package
 validate
 validate-test-classification
 check-tools
