@@ -462,13 +462,14 @@
   "contracts": [
     {
       "id": "component-project-model",
-      "owner": "component inventory, legacy normalization and read-only component context",
+      "owner": "component inventory, legacy normalization, ownership guards and provider bindings",
       "gate": "targeted",
       "budgetSeconds": 120,
       "primaryTest": "tests/pester/ComponentProjectModel.Tests.ps1",
       "paths": [
         ".agents/skills/1c-workflow/scripts/agent-1c.ps1",
         ".agents/skills/1c-workflow/scripts/lib/agent-1c.components.ps1",
+        "openspec/changes/component-project-model/inventory.md",
         "openspec/changes/component-project-model/tasks.md",
         "tests/pester/ComponentProjectModel.Tests.ps1"
       ],

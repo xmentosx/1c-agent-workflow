@@ -97,12 +97,57 @@ function ConvertTo-ItlProjectComponent {
         testsPath = [string](Get-ConfigValueFromObject -Object $Component -Path 'testsPath' -Default '')
         artifactsPath = [string](Get-ConfigValueFromObject -Object $Component -Path 'artifactsPath' -Default '')
         repository = [string](Get-ConfigValueFromObject -Object $Component -Path 'repository' -Default '')
+        repositoryPath = [string](Get-ConfigValueFromObject -Object $Component -Path 'repositoryPath' -Default '')
         ref = [string](Get-ConfigValueFromObject -Object $Component -Path 'ref' -Default '')
         commit = [string](Get-ConfigValueFromObject -Object $Component -Path 'commit' -Default '')
         infoBasePath = [string](Get-ConfigValueFromObject -Object $Component -Path 'infoBasePath' -Default '')
+        sourceInfoBasePath = [string](Get-ConfigValueFromObject -Object $Component -Path 'sourceInfoBasePath' -Default '')
+        sourceServerName = [string](Get-ConfigValueFromObject -Object $Component -Path 'sourceServerName' -Default '')
+        sourceInfoBaseName = [string](Get-ConfigValueFromObject -Object $Component -Path 'sourceInfoBaseName' -Default '')
+        transferScope = [string](Get-ConfigValueFromObject -Object $Component -Path 'transferScope' -Default '')
         mcpServerId = [string](Get-ConfigValueFromObject -Object $Component -Path 'mcpServerId' -Default '')
         dependencies = @($dependencies | Select-Object -Unique)
         legacy = $false
+    }
+}
+
+function Get-ItlComponentSourceBinding {
+    param([Parameter(Mandatory)][object]$Component)
+
+    $provider = [string]$Component.sourceProvider
+    switch ($provider) {
+        'git' {
+            return [pscustomobject][ordered]@{
+                provider = 'git'
+                repository = [string]$Component.repository
+                path = [string]$Component.path
+                ref = [string]$Component.ref
+                commit = [string]$Component.commit
+                storageTransferAllowed = $false
+                localOnly = $false
+            }
+        }
+        'onec-storage' {
+            return [pscustomobject][ordered]@{
+                provider = 'onec-storage'
+                repositoryPath = $(if ($Component.repositoryPath) { [string]$Component.repositoryPath } else { [string]$Component.repository })
+                sourceInfoBasePath = $(if ($Component.sourceInfoBasePath) { [string]$Component.sourceInfoBasePath } else { [string]$Component.infoBasePath })
+                sourceServerName = [string]$Component.sourceServerName
+                sourceInfoBaseName = [string]$Component.sourceInfoBaseName
+                transferScope = [string]$Component.transferScope
+                storageTransferAllowed = $true
+                localOnly = $false
+            }
+        }
+        'local' {
+            return [pscustomobject][ordered]@{
+                provider = 'local'
+                path = [string]$Component.path
+                storageTransferAllowed = $false
+                localOnly = $true
+            }
+        }
+        default { throw "ITL_COMPONENT_SOURCE_PROVIDER_INVALID: cannot build a binding for '$provider'." }
     }
 }
 
