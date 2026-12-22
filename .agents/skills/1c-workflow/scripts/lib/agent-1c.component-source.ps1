@@ -155,6 +155,15 @@ function Sync-ItlGitMaster {
     Write-AndSetRunUserReport -Lines $report
 }
 
+function Assert-ItlGitPrimaryInitSource {
+    # Initialization never exports an infobase over a source that Git owns.
+    $status = 'path-not-in-commit'
+    if (Test-GitHasAnyCommit) { $status = [string](Get-ItlComponentDeliveryPlan -ComponentId (Get-ItlPrimaryComponent).componentId).sourceIdentityStatus }
+    if ($status -ne 'exact') {
+        throw "ITL_COMPONENT_GIT_INIT_SOURCE_NOT_READY ($status): Git owns '$(Get-ExportPath)', so initialization needs it committed there. Commit or restore the source and repeat init-project. If the infobase must supply it instead, set sourceProvider of the component to local first."
+    }
+}
+
 function Initialize-ItlGitDataSeed {
     # For a Git source the seed supplies data only. Its fingerprint is a marker:
     # it never equals a source fingerprint, so src/cf is always loaded over it.

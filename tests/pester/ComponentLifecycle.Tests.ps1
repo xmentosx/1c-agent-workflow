@@ -347,7 +347,7 @@
     It 'gives a clone with the pinned commits the same input identity' {
         $components = @(
             [ordered]@{ componentId = 'main'; kind = 'onec-configuration'; path = 'src/cf' }
-            [ordered]@{ componentId = 'svc'; kind = 'service'; sourceProvider = 'git'; path = 'app'; repositoryPath = 'внешний/svc' }
+            [ordered]@{ componentId = 'svc'; kind = 'service'; sourceProvider = 'git'; path = 'app'; repositoryPath = 'внешний/svc'; repository = '../../внешний/svc' }
         )
         $Root = New-LifecycleFixture -Components $components -Branch ''
         $repo = Join-Path $Root 'внешний/svc'
@@ -371,7 +371,8 @@
         $absent = Invoke-Agent1cEntrypointProbe -ProbeId 'component-inputs-absent' -HelperPath $HelperPath -ProjectRoot $clone -Action 'component-inputs' -Arguments @{ ExpectedInputIdentity = $first.identity }
         $absent.exitCode | Should -Be 0 -Because $absent.combinedText
         $absent.combinedText | Should -Match '"verified":\s+false'
-        & git clone --quiet $repo (Join-Path $clone 'внешний/svc') 2>&1 | Out-Null
+        $restore = Invoke-Agent1cEntrypointProbe -ProbeId 'component-restore-inputs' -HelperPath $HelperPath -ProjectRoot $clone -Action 'component-restore'
+        $restore.exitCode | Should -Be 0 -Because $restore.combinedText
         $restored = Invoke-Agent1cEntrypointProbe -ProbeId 'component-inputs-restored' -HelperPath $HelperPath -ProjectRoot $clone -Action 'component-inputs' -Arguments @{ ExpectedInputIdentity = $first.identity }
         $restored.exitCode | Should -Be 0 -Because $restored.combinedText
         $restored.combinedText | Should -Match '"verified":\s+true'

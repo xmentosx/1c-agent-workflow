@@ -346,6 +346,42 @@
             }
         }
 
+        It 'initializes a clone offline without exporting an infobase over the Git source' {
+            $Fixture = New-GitSourceFixture
+            $source = Join-Path $Fixture.base 'исходная база'
+            New-Item -ItemType Directory -Force -Path $source | Out-Null
+            [IO.File]::WriteAllBytes((Join-Path $source '1Cv8.1CD'), [byte[]](1, 2, 3))
+            Rename-Item -LiteralPath $Fixture.remote -NewName 'выключен.git'
+            $module = Join-Path $Fixture.project 'src/cf/Объект.xml'
+            Add-Content -LiteralPath $module -Value 'local'
+            $env:SOURCE_INFOBASE_PATH = $source
+            try {
+                $result = & {
+                    . $HelperPath -ProjectRoot $Fixture.project -Action help -InitMode configured *> $null
+                    Set-StrictMode -Version Latest
+                    . $NativeStubs
+                    . $BranchStubs
+                    foreach ($name in 'Assert-Agent1cInitialProjectRootPathBudget', 'Prepare-ConfiguredInitProjectSettings', 'Complete-InitProjectSettingsPreparation', 'Apply-BootstrapWorkflowPackageProvenance',
+                        'Sync-WorkflowManagedDependencyLockEntries', 'Enter-ItlInitializationNativePhase', 'Initialize-SourceInfoBaseUnsafeActionProtection', 'Prepare-Vibecoding1cMcpSelectionForInit', 'Check-Tools',
+                        'Remove-ItlOnDemandStaleInstances', 'Install-RoctupMcp', 'Install-VanessaMcpArtifacts', 'Install-ItlOnDemandMcp') { Set-Item -Path "function:$name" -Value {} }
+                    foreach ($name in 'Update-BaseFromRepository', 'Dump-ConfigToFiles', 'Dump-ConfigToFilesFromInfoBase', 'Commit-AuthoritativeExportPathIfChanged') { Set-Item -Path "function:$name" -Value { throw 'the Git source was overwritten' } }
+                    function Install-AiRules1c { throw 'fixture-stop-after-source' }
+                    $dirty = ''; $stopped = ''
+                    try { Initialize-ProjectCore *> $null } catch { $dirty = $_.Exception.Message }
+                    # The printed continuation: restore the committed source and repeat.
+                    Invoke-FixtureGit $Fixture.project @('checkout', '--', 'src/cf') | Out-Null
+                    try { Initialize-ProjectCore *> $null } catch { $stopped = $_.Exception.Message }
+                    [pscustomobject]@{ dirty = $dirty; stopped = $stopped; seed = (Read-BranchSeedManifest); calls = @($script:NativeCalls) }
+                }
+            } finally { $env:SOURCE_INFOBASE_PATH = $null }
+            $result.dirty | Should -BeLike 'ITL_COMPONENT_GIT_INIT_SOURCE_NOT_READY (modified)*repeat init-project*'
+            $result.stopped | Should -BeExactly 'fixture-stop-after-source'
+            $result.seed.configurationFingerprint | Should -Be 'git-source-data-only'
+            $result.calls.Count | Should -Be 0
+            Invoke-FixtureGit $Fixture.project @('rev-parse', 'HEAD') | Should -BeExactly $Fixture.first
+            [Convert]::ToBase64String([IO.File]::ReadAllBytes($module)) | Should -BeExactly ([Convert]::ToBase64String($Fixture.bytes))
+        }
+
         It 'creates the branch from the exact local commit without a remote and loads that tree into its infobase' {
             $Fixture = New-GitSourceFixture
             $source = Join-Path $Fixture.base 'исходная база'

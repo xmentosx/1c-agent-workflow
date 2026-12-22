@@ -702,12 +702,6 @@ try {
         Invoke-ItlMemorySetup -Mode $MemoryAction -SettingsPath $MemorySettingsPath -PolicyPath $MemoryPolicyPath -Client $(if($Client){$Client}else{Get-ItlActiveClient}) -Checkpoint $checkpoint | ConvertTo-Json -Depth 20 -Compress
     } elseif ($CatalogAction -like 'reference-*') {
         Invoke-ItlCodexReferenceMcpSwitch -Mode $CatalogAction -Name $McpServerId
-    } elseif ($script:ItlComponentOrchestration) {
-        $(switch ($Action) {
-            { $_ -in @('check-dev-branch', 'check-components') } { Invoke-ItlComponentChecks -ComponentId $ComponentId }
-            { $_ -in @('export-dev-branch-result', 'export-component-result') } { Export-ItlComponentResults -ComponentId $ComponentId }
-            'component-update' { Update-ItlComponents -ComponentId $ComponentId }
-        }) | ConvertTo-Json -Depth 12
     } else { switch ($Action) {
         "help" { Show-Help }
         "doctor" { Show-ItlDoctor }
@@ -797,7 +791,10 @@ try {
         "start-vanessa-profile" { Start-DevBranchVanessaInteractiveProfile | Out-Null }
         "status-vanessa-profile" { Show-DevBranchVanessaInteractiveProfile | Out-Null }
         "stop-vanessa-profile" { Stop-DevBranchVanessaInteractiveProfile | Out-Null }
-        "check-dev-branch" { Check-DevBranch }
+        "check-dev-branch" {
+            if ($script:ItlComponentOrchestration) { Invoke-ItlComponentChecks -ComponentId $ComponentId | ConvertTo-Json -Depth 12 }
+            else { Check-DevBranch }
+        }
         "verify-dev-branch" { Verify-DevBranch }
         "init-project" {
             if ($InitMode -eq 'standalone') { Initialize-ItlStandaloneProject }
@@ -808,6 +805,9 @@ try {
         "component-delivery-report" { Get-ItlComponentDeliveryReport -ComponentId $ComponentId -Path $ComponentPath | ConvertTo-Json -Depth 12 }
         "component-pin" { Set-ItlComponentCommitPin -ComponentId $ComponentId -Path $ComponentPath | ConvertTo-Json -Depth 12 }
         "component-status" { Get-ItlComponentStatusReport -ComponentId $ComponentId | ConvertTo-Json -Depth 12 }
+        "component-update" { Update-ItlComponents -ComponentId $ComponentId | ConvertTo-Json -Depth 12 }
+        "check-components" { Invoke-ItlComponentChecks -ComponentId $ComponentId | ConvertTo-Json -Depth 12 }
+        "export-component-result" { Export-ItlComponentResults -ComponentId $ComponentId | ConvertTo-Json -Depth 12 }
         "component-inputs" {
             $componentInputs = Get-ItlProjectInputIdentity
             Assert-ItlProjectInputIdentity -Inputs $componentInputs -Expected $ExpectedInputIdentity
@@ -850,7 +850,10 @@ try {
         "reset-dev-branch" { Reset-DevBranch }
         "lock-config-repository-objects" { Lock-ConfigRepositoryObjects }
         "repository-transfer" { Invoke-RepositoryTransfer }
-        "export-dev-branch-result" { Export-DevBranchResult }
+        "export-dev-branch-result" {
+            if ($script:ItlComponentOrchestration) { Export-ItlComponentResults -ComponentId $ComponentId | ConvertTo-Json -Depth 12 }
+            else { Export-DevBranchResult }
+        }
         "get-review-scope" { Invoke-ReviewScopeAction -ReviewPurpose $ReviewPurpose -ReviewRange $ReviewRange -ReviewSince $ReviewSince }
         "close-dev-branch" { Close-DevBranch }
         "switch-master" { Switch-Master }

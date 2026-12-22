@@ -7,6 +7,7 @@ Use this only when `.agent-1c/project.json` declares `components`. Without them,
 Applies when the component that owns `src/cf` has `sourceProvider: "git"` and no `repository`/`repositoryPath`. Optional fields: `remote` (name of a configured Git remote, default `origin`) and `ref` (branch, default the project's master).
 
 - `sync-master` fetches that branch and only fast-forwards the local master. It starts no 1C, exports no infobase and creates no commit. The report names the exact commits separately from the state of the files and of the infobase.
+- `init-project` in a clone keeps the committed `src/cf`: the infobase supplies only the data seed, nothing is exported or committed over the source.
 - Without a remote, or when it is unavailable, master stays where it is. A warning names its commit and date. `new-dev-branch` still works from that exact commit.
 - Diverged histories stop with nothing changed. Follow the printed commands: they keep the local commits on their own branch before master is moved. Never force or merge.
 - A new or reset branch infobase takes its data from the seed of the source infobase and its configuration from the exact commit, through a normal checked load. The load is skipped only if the seed is proved to hold the same configuration. An interrupted load continues when the same command is repeated.

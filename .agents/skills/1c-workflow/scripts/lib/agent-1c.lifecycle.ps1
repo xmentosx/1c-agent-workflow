@@ -15968,6 +15968,8 @@ function Initialize-ProjectCore {
     if ($InitMode -eq "wizard" -and [string]::IsNullOrWhiteSpace($RunStatusPath)) {
         Write-Host "WARNING: direct init-project wizard is not monitored. Agent-run initialization must use scripts/run-agent-1c-window.ps1 so the agent waits for completion and reads status.json. Use the direct wizard only for manual debugging."
     }
+    $gitOwnsSource = Test-ItlGitPrimarySource
+    if ($gitOwnsSource) { Assert-ItlGitPrimaryInitSource }
     $resumeStatus = $null
     $resumeStage = ""
     if ($InitMode -eq "resume") {
@@ -16035,11 +16037,14 @@ function Initialize-ProjectCore {
     Set-RunStage -Stage "init.git" -Detail "Preparing Git repository and master branch"
     Ensure-GitRepository
     Ensure-GitIgnore
-    Checkout-Master
+    Checkout-Master -NoPull:$gitOwnsSource
     Ensure-ItlPinnedOpenSpecGitAttributes | Out-Null
 
     $sourceRepositoryUpdated = $false
-    if (-not $dumpWasCompleted) {
+    if ($gitOwnsSource) {
+        Set-RunStage -Stage "init.seed" -Detail "Preparing the branch data seed; Git owns the configuration source"
+        Initialize-ItlGitDataSeed | Out-Null
+    } elseif (-not $dumpWasCompleted) {
         Set-RunStage -Stage "init.repository-update" -Detail "Applying the source repository update policy"
         $sourceRepositoryUpdated = Invoke-WithRunStatusHeartbeat { Update-BaseFromRepository }
         if ((Get-InfoBaseKind) -eq "file") {
@@ -16092,10 +16097,12 @@ function Initialize-ProjectCore {
             }
         }
     }
-    $dumpMessage = if ($sourceRepositoryUpdated) { "sync: export 1C configuration from repository" } else { "sync: export current 1C configuration from source infobase" }
-    Set-RunStage -Stage "init.commit-dump" -Detail "Committing baseline 1C configuration dump"
-    Invoke-WithRunStatusHeartbeat { Commit-AuthoritativeExportPathIfChanged -Message $dumpMessage -ExportPath $dumpResult.exportPath } | Out-Null
-    Assert-BaselineDumpCommitted -ExportPath $dumpResult.exportPath
+    if (-not $gitOwnsSource) {
+        $dumpMessage = if ($sourceRepositoryUpdated) { "sync: export 1C configuration from repository" } else { "sync: export current 1C configuration from source infobase" }
+        Set-RunStage -Stage "init.commit-dump" -Detail "Committing baseline 1C configuration dump"
+        Invoke-WithRunStatusHeartbeat { Commit-AuthoritativeExportPathIfChanged -Message $dumpMessage -ExportPath $dumpResult.exportPath } | Out-Null
+        Assert-BaselineDumpCommitted -ExportPath $dumpResult.exportPath
+    }
 
     Set-RunStage -Stage "init.install-ai-rules" -Detail "Installing or updating ai_rules_1c"
     if ($InitMode -eq "resume" -and (Test-InitAiRulesReady)) {
