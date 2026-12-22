@@ -74,6 +74,12 @@ Git-компонент проходит task branch, component checks, commit, p
 
 `itl-result` остаётся экспортом и доказательством. Для multi-component проекта он создаёт per-component manifests и общий project manifest. Legacy-проект получает прежний CF/CFE report.
 
+Маршрут хранилища выбирается так:
+
+- Команды захвата и переноса работают только с компонентой `onec-storage`, которой принадлежит `src/cf`. Она выбирается без `-ComponentId`, даже если компонент несколько. Другая 1С-компонента с хранилищем получает отказ, чтобы её перенос не попал в хранилище основного контура.
+- Если компоненты объявлены, подключение к хранилищу определяет provider основной компоненты, а не `sourceUsesRepository`. Проекты без `components` сохраняют прежнюю настройку.
+- `component-delivery-report` читает состояние у владельцев: перенос в состоянии ветки, Git-квитанцию и pin. Отдельная копия состояния не хранится. Ошибка одной компоненты не скрывает отчёты остальных. Публикация Git-коммита до задачи 3.5 получает статус `not-checked`.
+
 ### 7. Explicit standalone route
 
 Обычный `init-project -InitMode wizard` сохраняет текущие вопросы для 1С-проекта. Standalone и mixed routes выбираются отдельным пользовательским запросом или явным JSON/project kind. В standalone route нет source infobase, platform question, branch infobase, 1С seed и storage operations.

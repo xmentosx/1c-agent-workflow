@@ -846,7 +846,10 @@ function Test-Agent1cActionRequiresLifecycleLock {
         "detect-apache",
         "openspec-context",
         "vibecoding1c-mcp-status",
-        "status-vanessa-profile"
+        "status-vanessa-profile",
+        "list-components",
+        "component-delivery-plan",
+        "component-delivery-report"
     )
     # These actions are nested under the call-scoped execution guard owned by
     # the facade. They must not acquire a lifecycle lock while the call runs.
@@ -3584,6 +3587,12 @@ function Resolve-EnterpriseClientExecutablePath {
 }
 
 function Get-SourceUsesRepository {
+    # The provider of the component that owns the primary 1C contour decides for
+    # every storage consumer. Projects without components keep their setting.
+    if (@(Get-ConfigValue -Path 'components' -Default @()).Count -gt 0) {
+        $primary = Get-ItlPrimaryComponent
+        if ($null -ne $primary) { return ($primary.sourceProvider -eq 'onec-storage') }
+    }
     $value = Get-Setting -EnvName "SOURCE_USES_REPOSITORY" -ConfigName "sourceUsesRepository" -Default $true
     return ConvertTo-BoolSetting -Value $value -Default $true
 }
