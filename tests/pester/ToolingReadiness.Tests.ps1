@@ -170,6 +170,77 @@ Describe "Tooling runtime Git isolation" {
     }
 }
 
+Describe 'Tooling probe configuration signature refusal' {
+    It 'launches the probe <launches> time(s): <case>' -ForEach @(
+        @{ case='refused then opened'; outcomes=@('signature-throw','ok'); launches=2; expected=@() },
+        @{ case='refused with exit code zero then opened'; outcomes=@('signature-return','ok'); launches=2; expected=@() },
+        @{ case='refused twice'; outcomes=@('signature-throw','signature-throw','ok'); launches=2; expected=@('ONEC_CONFIGURATION_SIGNATURE_INVALID','attempts=2') },
+        @{ case='another platform failure'; outcomes=@('other-throw','ok'); launches=1; expected=@('1C Enterprise failed with exit code 1') },
+        @{ case='no report without a refusal'; outcomes=@('other-return','ok'); launches=1; expected=@('No runtime report') },
+        @{ case='refused then another failure'; outcomes=@('signature-throw','other-throw','ok'); launches=2; expected=@('1C Enterprise failed with exit code 1') }
+    ) {
+        # Real 1C 8.3.27.2342, 2026-12-22: the service infobase probe failed
+        # check-dev-branch at the first refusal; the repeated check passed.
+        $savedRoot=$script:ProjectRoot; $savedLog=$script:LastLogPath
+        $savedCategory=$script:RunErrorCategory; $savedAction=$script:RunRequiredAction
+        $root=Join-Path $TestDrive ('Проба подписи ' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $root -Force | Out-Null
+        try {
+            $script:ProjectRoot=$root
+            $script:LastLogPath=Join-Path $root 'earlier.log'
+            $script:RunErrorCategory=''; $script:RunRequiredAction=''
+            $script:probeOutcomes=[Collections.Generic.Queue[string]]::new([string[]]$outcomes)
+            $script:probeLaunches=0
+            $script:probeRoot=$root
+            Mock Ensure-ToolingProbeEpf { Join-Path $script:probeRoot 'ToolingProbe.epf' }
+            Mock Start-Sleep {}
+            Mock Invoke-Enterprise {
+                param($InfoBasePath,$EnterpriseArgs)
+                $script:probeLaunches++
+                $outcome=$script:probeOutcomes.Dequeue()
+                $log=Join-Path $script:probeRoot "1c-enterprise-$($script:probeLaunches).log"
+                $script:LastLogPath=$log
+                $text=if ($outcome -like 'signature-*') { "Цифровая подпись конфигурации неверна`r`n" } elseif ($outcome -like 'other-*') { "Ошибка соединения с информационной базой`r`n" } else { '' }
+                [IO.File]::WriteAllText($log,$text,[Text.UTF8Encoding]::new($true))
+                if ($outcome -like '*-throw') { throw "1C Enterprise failed with exit code 1. PID: 1. Log: $log" }
+                if ($outcome -eq 'ok') {
+                    $request=Read-Utf8Text -Path $EnterpriseArgs[-1].Substring('/CToolingProbe;Params='.Length) | ConvertFrom-Json
+                    Write-Utf8Text -Path $request.outputPath -Value (@{
+                        status='passed'; nonce=$request.nonce; extensions=@(New-ReadyToolingRuntime client_mcp)
+                    } | ConvertTo-Json -Depth 5)
+                }
+                return $log
+            }
+            $serviceBase=Join-Path $root 'Служебная база'
+            $state=[pscustomobject]@{ infoBaseKind='file'; devBranchInfoBasePath=$serviceBase }
+            $failure=''; $runtime=@()
+            try { $runtime=@(Get-ToolingRuntimeExtensions -State $state -Names @('client_mcp') -User '' -Password '' 6>$null) } catch { $failure=$_.Exception.Message }
+
+            $script:probeLaunches | Should -Be $launches
+            Should -Invoke Invoke-Enterprise -Times $launches -Exactly -ParameterFilter { $InfoBasePath -ceq $serviceBase }
+            Should -Invoke Start-Sleep -Times ($launches - 1) -Exactly
+            if ($expected.Count -eq 0) {
+                $failure | Should -BeNullOrEmpty
+                # Only the report reaches the caller, never a launch log path.
+                $runtime.Count | Should -Be 1
+                $runtime[0].name | Should -BeExactly 'client_mcp'
+                $script:RunErrorCategory | Should -BeNullOrEmpty
+            } else {
+                $failure | Should -Match '^ITL_TOOLING_PROBE_FAILED: '
+                foreach ($part in $expected) { $failure | Should -Match ([regex]::Escape($part)) }
+                if ($expected -contains 'ONEC_CONFIGURATION_SIGNATURE_INVALID') {
+                    $failure | Should -Match ([regex]::Escape("infobase '$serviceBase'"))
+                } else { $failure | Should -Not -Match 'ONEC_CONFIGURATION_SIGNATURE_INVALID' }
+                $script:RunErrorCategory | Should -BeExactly 'runner'
+                $script:RunRequiredAction | Should -BeExactly 'repair-dev-branch-tooling'
+            }
+        } finally {
+            $script:ProjectRoot=$savedRoot; $script:LastLogPath=$savedLog
+            $script:RunErrorCategory=$savedCategory; $script:RunRequiredAction=$savedAction
+        }
+    }
+}
+
 Describe "Tooling generation and recovery" {
     BeforeEach {
         $script:toolingState = [pscustomobject]@{

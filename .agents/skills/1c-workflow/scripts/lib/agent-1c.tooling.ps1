@@ -64,8 +64,10 @@ function Get-ToolingRuntimeExtensions {
     $nonce = [guid]::NewGuid().ToString("N")
     Write-Utf8Text -Path $request -Value (@{ names = @($Names); nonce = $nonce; outputPath = $output } | ConvertTo-Json -Depth 5)
     try {
-        Invoke-Enterprise -InfoBaseKind $State.infoBaseKind -InfoBasePath $State.devBranchInfoBasePath -User $User -Password $Password `
-            -EnterpriseArgs @("/Execute", $epf, "/CToolingProbe;Params=$request") -TimeoutSeconds 120 | Out-Null
+        Invoke-OneCLaunchWithSignatureRetry -InfoBasePath ([string]$State.devBranchInfoBasePath) -Launch {
+            Invoke-Enterprise -InfoBaseKind $State.infoBaseKind -InfoBasePath $State.devBranchInfoBasePath -User $User -Password $Password `
+                -EnterpriseArgs @("/Execute", $epf, "/CToolingProbe;Params=$request") -TimeoutSeconds 120
+        } | Out-Null
         if (-not (Test-Path -LiteralPath $output -PathType Leaf)) {
             $tail = Read-VanessaDesignerAgentSafeLogTail -Path $script:LastLogPath
             throw "No runtime report: $output; log='$script:LastLogPath'; detail='$tail'"

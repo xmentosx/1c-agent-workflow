@@ -6535,7 +6535,7 @@ function Run-DevBranchTests {
     try {
         Set-RunStage -Stage "vanessa.run" -Detail "Running TESTMANAGER and TESTCLIENT."
         # A repeated TESTMANAGER is a new process: let the window helper adopt it.
-        $logPath = Invoke-VanessaManagerLaunchWithSignatureRetry -InfoBasePath ([string]$serviceInfoBase.path) -BeforeRetry { $windowGroupRoot.adopted = $false } -Launch {
+        $logPath = Invoke-OneCLaunchWithSignatureRetry -InfoBasePath ([string]$serviceInfoBase.path) -BeforeRetry { $windowGroupRoot.adopted = $false } -Launch {
             $pauseProbe = $null
             if ($null -ne $windowGroup -and $windowGroup.ready) {
                 $baseline = Get-ItlWindowHelperPause -Directory $windowGroup.directory -NowUtc ([DateTime]::UtcNow)
@@ -9779,10 +9779,10 @@ function Get-OneCConfigurationSignatureFailureMessage {
     return "ONEC_CONFIGURATION_SIGNATURE_INVALID: 1C could not open infobase '$InfoBasePath': the configuration digital signature is invalid (log '$LogPath'; attempts=$Attempts). Nothing ran in that infobase. If its files were copied or replaced while a 1C process held them, recreate the infobase through its owner; then repeat the original command."
 }
 
-# One automatic repeat of a TESTMANAGER launch that 1C refused with an invalid
-# configuration signature. The refusal precedes all configuration code, so the
-# repeat cannot duplicate work; any other failure is returned unchanged.
-function Invoke-VanessaManagerLaunchWithSignatureRetry {
+# One automatic repeat of a 1C launch (TESTMANAGER, tooling probe) refused with an
+# invalid configuration signature. The refusal precedes all configuration code, so
+# the repeat cannot duplicate work; any other failure is returned unchanged.
+function Invoke-OneCLaunchWithSignatureRetry {
     param(
         [Parameter(Mandatory = $true)][string]$InfoBasePath,
         [Parameter(Mandatory = $true)][scriptblock]$Launch,
