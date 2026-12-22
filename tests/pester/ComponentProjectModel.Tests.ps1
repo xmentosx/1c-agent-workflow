@@ -215,6 +215,16 @@ Describe 'ITL component project model' {
         Read-ProjectConfig
         Mock Get-GitOutputAt { return ('b' * 40) }
         { Get-ItlProjectComponentManifest -RequirePinnedGit } | Should -Throw '*ITL_COMPONENT_MANIFEST_UNPINNED*'
+
+        $Root = New-ComponentProjectFixture -Config ([ordered]@{
+            schemaVersion = 1
+            components = @([ordered]@{ componentId = 'remote'; kind = 'service'; sourceProvider = 'git'; path = 'service'; repository = 'https://gitlab.example/remote.git'; commit = 'c' * 40 })
+        })
+        . $HelperPath -ProjectRoot $Root -Action help *> $null
+        Read-ProjectConfig
+        $remoteManifest = Get-ItlProjectComponentManifest -RequirePinnedGit
+        $remoteManifest.components[0].commit | Should -Be ('c' * 40)
+        $remoteManifest.components[0].sourceIdentityStatus | Should -Be 'pinned-unverified'
     }
 
     It 'exposes the normalized inventory through the read-only list-components action' {
