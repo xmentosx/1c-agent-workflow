@@ -1,4 +1,5 @@
-# Host lifecycle and private mounts for the opt-in 1C:DO MCP.
+# Host lifecycle and shared mounts for the 1C:DO MCP. Corporate-network mode
+# deliberately has no per-user admission list or client token.
 function Get-DocumentManagementServerDefinition {
     return [pscustomobject][ordered]@{
         id = 'document-management'

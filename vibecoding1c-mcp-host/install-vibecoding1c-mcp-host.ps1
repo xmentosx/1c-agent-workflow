@@ -1245,6 +1245,18 @@ function Get-EnabledServerIds {
     $enabledServers = Get-ObjectValue -Object $Config -Name "enabledServers" -Default $null
     $enabled = @(As-Array (Get-ObjectValue -Object $enabledServers -Name $Scope -Default @()) | ForEach-Object { [string]$_ })
     if ($Scope -eq "global") {
+        # Document Management is a shared global source whenever its source and
+        # index locations are configured. It does not require a per-client MCP
+        # token in corporate-network mode, so users should not have to maintain
+        # a second enablement list just to receive the registry endpoint.
+        $documentSettings = Get-ObjectValue -Object $Config -Name "documentManagementServer" -Default $null
+        $documentConfigPath = [string](Get-ObjectValue -Object $documentSettings -Name "configPath" -Default "")
+        $documentStatePath = [string](Get-ObjectValue -Object $documentSettings -Name "statePath" -Default "")
+        if ($documentConfigPath -and $documentStatePath -and
+            (Test-Path -LiteralPath $documentConfigPath -PathType Leaf) -and
+            $enabled -notcontains "document-management") {
+            $enabled += "document-management"
+        }
         return @($enabled | Where-Object { -not (Test-ConfigSpecificServerId -Id $_) })
     }
     if ($Scope -eq "project") {

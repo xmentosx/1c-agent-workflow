@@ -86,7 +86,7 @@ Describe '1C Document Management host component' {
         }
     }
 
-    It 'registers the server as opt-in and separates the read-only settings from the index' {
+    It 'auto-enables the shared server from its configured source and index paths' {
         $hostConfig = Join-Path $TestDrive 'host.json'
         $protected = Join-Path $TestDrive 'настройки доступа.json'
         '{}' | Set-Content -LiteralPath $protected -Encoding UTF8
@@ -105,7 +105,7 @@ Describe '1C Document Management host component' {
             $manifest = Add-HostVirtualServersToManifest -Manifest @{servers = @()} -Config $data
             $server = $manifest.servers | Where-Object id -eq 'document-management'
             $server.mcpNameTemplate | Should -BeExactly 'itl-document-management-mcp'
-            (Get-EnabledServerIds -Config $data -Scope global) | Should -Not -Contain 'document-management'
+            (Get-EnabledServerIds -Config $data -Scope global) | Should -Contain 'document-management'
             $volumes = @(Resolve-ServerVolumes -Config $data -Server $server)
             $volumes.Count | Should -Be 2
             $volumes[0].host | Should -BeExactly $protected
@@ -114,5 +114,34 @@ Describe '1C Document Management host component' {
             $volumes[1].readOnly | Should -BeFalse
             Get-HostServerSafeHealthTool -ServerId 'document-management' | Should -BeExactly 'health'
         }
+    }
+
+    It 'ships document-management in the standard host configuration' {
+        $example = Get-Content -LiteralPath (Join-Path $RepoRoot 'vibecoding1c-mcp-host/host.config.example.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+        @($example.enabledServers.global) | Should -Contain 'document-management'
+    }
+
+    It 'does not start the server from placeholder paths before source settings exist' {
+        $hostConfig = Join-Path $TestDrive 'host.json'
+        $data = @{
+            schemaVersion = 1
+            stateRoot = $TestDrive
+            enabledServers = @{global = @('mantis')}
+            documentManagementServer = @{
+                configPath = Join-Path $TestDrive 'missing settings.json'
+                statePath = Join-Path $TestDrive 'данные индекса'
+            }
+        }
+        $data | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $hostConfig -Encoding UTF8
+        & {
+            . $McpHostPath -Action status -ConfigPath $hostConfig *> $null
+            (Get-EnabledServerIds -Config $data -Scope global) | Should -Not -Contain 'document-management'
+        }
+    }
+
+    It 'documents corporate-network mode without client admission controls' {
+        $readme = Get-Content -LiteralPath (Join-Path $RepoRoot 'vibecoding1c-mcp-host/document-management-mcp/README.md') -Raw -Encoding UTF8
+        $readme | Should -Match 'не проверяет пользователей'
+        $readme | Should -Match 'не требует клиентских токенов'
     }
 }
