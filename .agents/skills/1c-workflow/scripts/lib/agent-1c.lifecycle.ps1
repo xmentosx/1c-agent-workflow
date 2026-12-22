@@ -2399,7 +2399,7 @@ function Invoke-DesignerGate6CheckLadder {
                 continue
             }
             $analysis = @{structureOnly=0}
-            if ($script:ItlEdtPreflightPassed -and (Test-ItlIntermediateCheck) -and ($step.args -join '|') -ceq ((@('/CheckModules') + @(Get-PlatformCheckRuntimeModes)) -join '|') -and
+            if ((Test-ItlIntermediateCheck) -and $script:ItlEdtPreflightPassed -and ($step.args -join '|') -ceq ((@('/CheckModules') + @(Get-PlatformCheckRuntimeModes)) -join '|') -and
                 (Test-ItlPreviewLoad -Analysis $analysis -State $CompilationState -EditableLoad $EditableLoad -InfoBasePath $InfoBasePath -InfoBaseKind $InfoBaseKind)) {
                 Write-Host "CheckModules: deferred for this intermediate load. BSL modules checked for structure only: $($analysis.structureOnly). Run /itl-check without -Fast to qualify the applied source."
                 return [pscustomobject]@{
@@ -14430,7 +14430,9 @@ function Write-InitRunUserReport {
     Add-ItlClientMcpEnablementRunUserReportLines -McpLines $lines -AdviceLines $advice
     Add-KiloBrowserRunUserReportLines -McpLines $lines -AdviceLines $advice -ProjectRoot $script:ProjectRoot
 
-    if (-not $usesRepository) {
+    if (Get-RunUserReportObservedValue -Read { Test-ItlGitPrimarySource } -Default $false) {
+        $advice.Add("- Исходники master взяты из Git, коммит $(Get-CurrentCommit); исходная информационная база даёт веткам только данные, её конфигурация не выгружалась.")
+    } elseif (-not $usesRepository) {
         $advice.Add("- Обновление из хранилища не выполнялось; выгрузка master использует текущее состояние исходной информационной базы.")
     }
     if (-not $facadeExecutable -or -not (Test-Path -LiteralPath $facadeExecutable -PathType Leaf)) {
