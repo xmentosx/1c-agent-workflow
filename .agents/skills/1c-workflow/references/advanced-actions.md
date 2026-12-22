@@ -83,6 +83,7 @@ component-delivery-report
 component-pin
 component-publish
 component-status
+component-inputs
 component-update
 check-components
 export-component-result

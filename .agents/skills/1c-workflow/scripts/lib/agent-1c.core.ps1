@@ -851,6 +851,7 @@ function Test-Agent1cActionRequiresLifecycleLock {
         "component-delivery-plan",
         "component-delivery-report",
         "component-status",
+        "component-inputs",
         # These run every component as a helper process that takes the lock itself.
         "check-components",
         "component-update",

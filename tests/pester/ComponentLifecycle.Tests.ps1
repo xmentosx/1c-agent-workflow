@@ -225,6 +225,11 @@
             @($manifest.components).Count | Should -Be 5
             $manifest.project.commit | Should -Be ([string](& git -C $Root rev-parse HEAD)).Trim()
             $manifest.project.worktreeClean | Should -BeFalse
+            $manifest.inputs.identity | Should -Be ''
+            $manifest.inputs.reason | Should -Be 'ITL_COMPONENT_INPUT_NOT_COMMITTED'
+            Save-FixtureCommit $Root
+            $committed = Read-Utf8Text -Path (Export-ItlComponentResults 6>$null).manifestPath | ConvertFrom-Json
+            $committed.inputs.identity | Should -Be (Get-ItlProjectInputIdentity).identity
             $receiver = Get-ComponentResult $manifest 'receiver'
             $receiver.checkStatus | Should -Be 'passed'
             $file = Join-Path $Root ('build/result/' + $receiver.manifests[0].file)
@@ -328,6 +333,48 @@
         & $reason | Should -Contain 'external-source'
         Set-ItlComponentCommitPin -ComponentId svc | Out-Null
         @(& $reason) | Should -Be @('declaration')
+    }
+
+    It 'gives a clone with the pinned commits the same input identity' {
+        $components = @(
+            [ordered]@{ componentId = 'main'; kind = 'onec-configuration'; path = 'src/cf' }
+            [ordered]@{ componentId = 'svc'; kind = 'service'; sourceProvider = 'git'; path = 'app'; repositoryPath = 'внешний/svc' }
+        )
+        $Root = New-LifecycleFixture -Components $components -Branch ''
+        $repo = Join-Path $Root 'внешний/svc'
+        Write-FixtureFile (Join-Path $repo 'app/main.txt') 'first'
+        & git -C $repo init --quiet
+        foreach ($setting in @(@('user.email', 'test@example.com'), @('user.name', 'Fixture'), @('core.autocrlf', 'false'))) { & git -C $repo config @setting }
+        Save-FixtureCommit $repo
+        . $HelperPath -ProjectRoot $Root -Action help *> $null
+        Read-ProjectConfig
+        { Get-ItlProjectInputIdentity } | Should -Throw '*ITL_COMPONENT_MANIFEST_UNPINNED*component-pin*'
+        Set-ItlComponentCommitPin -ComponentId svc | Out-Null
+        { Get-ItlProjectInputIdentity } | Should -Throw 'ITL_COMPONENT_INPUT_NOT_COMMITTED*Commit the prepared changes*'
+        Save-FixtureCommit $Root
+        $first = Get-ItlProjectInputIdentity
+        $first.verified | Should -BeTrue
+        ($first | ConvertTo-Json -Depth 12) | Should -Not -Match 'itl lifecycle'
+
+        $clone = Join-Path $Root 'build/копия сборки'
+        & git clone --quiet $Root $clone 2>&1 | Out-Null
+        # The pin alone defines the input; an absent repository is reported as not verified.
+        $absent = Invoke-Agent1cEntrypointProbe -ProbeId 'component-inputs-absent' -HelperPath $HelperPath -ProjectRoot $clone -Action 'component-inputs' -Arguments @{ ExpectedInputIdentity = $first.identity }
+        $absent.exitCode | Should -Be 0 -Because $absent.combinedText
+        $absent.combinedText | Should -Match '"verified":\s+false'
+        & git clone --quiet $repo (Join-Path $clone 'внешний/svc') 2>&1 | Out-Null
+        $restored = Invoke-Agent1cEntrypointProbe -ProbeId 'component-inputs-restored' -HelperPath $HelperPath -ProjectRoot $clone -Action 'component-inputs' -Arguments @{ ExpectedInputIdentity = $first.identity }
+        $restored.exitCode | Should -Be 0 -Because $restored.combinedText
+        $restored.combinedText | Should -Match '"verified":\s+true'
+
+        Write-FixtureFile (Join-Path $repo 'app/main.txt') 'second'
+        { Get-ItlProjectInputIdentity } | Should -Throw 'ITL_COMPONENT_INPUT_NOT_COMMITTED*svc*component-pin*'
+        Save-FixtureCommit $repo
+        Set-ItlComponentCommitPin -ComponentId svc | Out-Null
+        Save-FixtureCommit $Root
+        $second = Get-ItlProjectInputIdentity
+        $second.identity | Should -Not -Be $first.identity
+        { Assert-ItlProjectInputIdentity -Inputs $second -Expected $first.identity } | Should -Throw 'ITL_COMPONENT_INPUT_MISMATCH*component-restore*'
     }
 
     It 'runs a component through a real helper process that owns its lock and status' {

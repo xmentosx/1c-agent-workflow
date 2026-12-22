@@ -543,12 +543,18 @@ function Export-ItlComponentResults {
             manifests = @($result.manifests | ForEach-Object { [ordered]@{ file = (& $relativeName $_); sha256 = (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash.ToLowerInvariant() } })
         }
     })
+    $inputs = $(try {
+        $current = Get-ItlProjectInputIdentity -Manifest $identity
+        [ordered]@{ identity = $current.identity; verified = $current.verified; reason = '' }
+    } catch { [ordered]@{ identity = ''; verified = $false; reason = [string]([regex]::Match($_.Exception.Message, '^ITL_[A-Z_]+').Value) } })
     $failed = @($results.Values | Where-Object { $_.status -eq 'failed' })
     $exported = @($results.Values | Where-Object { $_.status -eq 'exported' })
     $status = $(if ($failed.Count -gt 0 -or @($exported | Where-Object { $_.checkStatus -ne 'passed' }).Count -gt 0 -or @($results.Values | Where-Object { $_.selection -eq 'changed-not-requested' }).Count -gt 0) { 'partial' } elseif ($exported.Count -eq 0) { 'empty' } else { 'complete' })
     $manifest = [ordered]@{
         schemaVersion = 1; kind = 'itl-project-result'; status = $status
         project = [ordered]@{ branch = $branch; commit = $(if ($hasCommit) { Get-CurrentCommit } else { '' }); worktreeClean = $(if ($hasCommit) { -not (Test-GitHasChanges) } else { $false }) }
+        # Empty identity: these files cannot be rebuilt from commits alone.
+        inputs = $inputs
         components = $components
         createdAtUtc = [DateTime]::UtcNow.ToString('o')
     }

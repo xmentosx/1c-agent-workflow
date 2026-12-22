@@ -784,6 +784,65 @@ function Get-ItlProjectComponentManifest {
     }
 }
 
+function Get-ItlProjectInputIdentity {
+    # Everything a release or CI build needs to obtain the same component set.
+    # The project commit fixes every source inside the project; an external
+    # repository is fixed by its declared commit.
+    param([AllowNull()][object]$Manifest)
+
+    if (-not (Test-GitHasAnyCommit) -or (Test-GitHasChanges)) {
+        throw 'ITL_COMPONENT_INPUT_NOT_COMMITTED: the project has changes outside its commit, so another machine cannot reproduce them. Commit the prepared changes and repeat component-inputs.'
+    }
+    if ($null -eq $Manifest) { $Manifest = Get-ItlProjectComponentManifest -RequirePinnedGit 3>$null }
+    $projectCommit = Get-CurrentCommit
+    $projectPrefix = [IO.Path]::GetFullPath($script:ProjectRoot).TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
+    $components = @(foreach ($entry in @($Manifest.components)) {
+        $commit = [string]$entry.commit
+        if ($entry.provider -ne 'git') {
+            foreach ($path in @(Get-ItlComponentAbsolutePaths -Component (Resolve-ItlProjectComponent -ComponentId $entry.componentId))) {
+                if (-not $path.StartsWith($projectPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+                    throw "ITL_COMPONENT_INPUT_NOT_REPRODUCIBLE: component '$($entry.componentId)' is read from outside the project and has no commit. Move its source into the project or declare it with the git provider and pin its commit."
+                }
+            }
+            $commit = $projectCommit
+        } elseif ($entry.sourceIdentityStatus -notin @('exact', 'pinned-unverified')) {
+            throw "ITL_COMPONENT_INPUT_NOT_COMMITTED: component '$($entry.componentId)' differs from commit '$commit' ($($entry.sourceIdentityStatus)). Commit it in its repository, run component-pin and repeat component-inputs."
+        }
+        [pscustomobject][ordered]@{
+            componentId = [string]$entry.componentId
+            kind = [string]$entry.kind
+            provider = [string]$entry.provider
+            repository = Protect-ItlGitRemoteText -Text ([string]$entry.repository)
+            paths = @($entry.paths | ForEach-Object { ([string]$_).Replace('\', '/') })
+            commit = $commit.ToLowerInvariant()
+            sourceIdentityStatus = $(if ($entry.provider -eq 'git') { [string]$entry.sourceIdentityStatus } else { 'exact' })
+        }
+    })
+    # Plain sorted lines give the same digest in every PowerShell version.
+    $lines = @(foreach ($component in $components) {
+        (@('component', $component.componentId, $component.kind, $component.provider, $component.repository, $component.commit) + $component.paths) -join "`t"
+    })
+    [Array]::Sort($lines, [StringComparer]::Ordinal)
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { $digest = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes((@("project`t$projectCommit") + $lines) -join "`n")) } finally { $sha.Dispose() }
+    [pscustomobject][ordered]@{
+        schemaVersion = 1
+        kind = 'itl-project-inputs'
+        identity = [BitConverter]::ToString($digest).Replace('-', '').ToLowerInvariant()
+        projectCommit = $projectCommit
+        # False means that a pinned repository is not present here to be compared.
+        verified = (@($components | Where-Object { $_.sourceIdentityStatus -ne 'exact' }).Count -eq 0)
+        components = $components
+    }
+}
+
+function Assert-ItlProjectInputIdentity {
+    param([Parameter(Mandatory)][object]$Inputs, [string]$Expected = '')
+    if ($Expected -and $Inputs.identity -ine $Expected.Trim()) {
+        throw "ITL_COMPONENT_INPUT_MISMATCH: this checkout has input identity '$($Inputs.identity)', but '$Expected' was requested. Check out the project commit named in the release manifest, run component-restore and repeat."
+    }
+}
+
 function Get-ItlProjectComponents {
     $declared = Get-ConfigValue -Path 'components' -Default $null
     if ($null -ne $declared -and @($declared).Count -gt 0) {
