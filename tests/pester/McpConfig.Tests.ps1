@@ -95,6 +95,34 @@
         }
     }
 
+    It "discovers 1C Document Management in the host registry as a shared read-only gateway source" -Tag DocumentManagement {
+        $root = Join-Path $TestDrive 'Документооборот через ITL'
+        $registryRoot = Join-Path $root 'registry'
+        New-Item -ItemType Directory -Path $registryRoot -Force | Out-Null
+        $endpoint = @{ id = 'document-management'; scope = 'global'; family = 'vibecoding1c'; provider = 'remote'; name = 'itl-document-management-mcp'; hostId = 'doc-host'; url = 'http://doc-host:18009/mcp'; endpointMode = 'direct'; health = 'running' }
+        @{ schemaVersion = 1; host = @{ hostId = 'doc-host' }; configurations = @(); servers = @($endpoint) } | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $registryRoot 'registry.json') -Encoding UTF8
+        & {
+            . $HelperPath -ProjectRoot $root -Action help -McpServerId document-management -McpProvider local *> $null
+            function Get-Vibecoding1cMcpRegistryRoot { return $registryRoot }
+            function Test-Vibecoding1cMcpBookStackVirtualServerEnabled { return $false }
+            function Test-Vibecoding1cMcpMantisTicketVirtualServerEnabled { return $false }
+            function Ensure-Vibecoding1cMcpRegistry { }
+            $manifest = Add-Vibecoding1cMcpVirtualServersToManifest -Manifest @{ servers = @() }
+            @($manifest.servers).Count | Should -Be 1
+            $server = $manifest.servers[0]
+            $server.id | Should -Be 'document-management'
+            $server.scope | Should -Be 'global'
+            (Get-Vibecoding1cMcpSelectedProvider -Server $server -Selection @{ defaultProvider = 'local' }) | Should -Be 'remote'
+            (Test-Vibecoding1cMcpServerNeedsRemoteConfig -Server $server) | Should -BeFalse
+            (Get-Vibecoding1cMcpAiRules1cClientName -ServerId 'document-management') | Should -Be 'itl-document-management-mcp'
+            $selection = @{ servers = @(@{ id = 'document-management'; enabled = $true; provider = 'remote'; hostId = 'doc-host' }) }
+            function Read-Vibecoding1cMcpSelection { return $selection }
+            $runtime = New-Vibecoding1cMcpRemoteRuntime -Server $server -Selection $selection
+            $runtime.url | Should -Be $endpoint.url
+            $runtime.scope | Should -Be 'global'
+        }
+    }
+
     It "refreshes the registry before discovering a newly published SPPR during MCP setup" -Tag Sppr {
         $root = Join-Path $TestDrive 'СППР обновление с пробелом'
         $publisher = Join-Path $root 'published registry'

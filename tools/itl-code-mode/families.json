@@ -88,6 +88,12 @@
     "purpose": "Требования и проектные решения",
     "route": "Сверить область проекта и актуальность."
   },
+  "document-management": {
+    "server": "itl-document-management-mcp",
+    "category": "documentManagement",
+    "purpose": "Внутренние документы 1С:Документооборота",
+    "route": "Сначала искать по доступному корпусу 1С:ДО, затем читать найденный фрагмент по ссылке. Проверять применимость к продукту и версии."
+  },
   "cognee": {
     "category": "memory",
     "policy": "TOOL_COGNEE",
