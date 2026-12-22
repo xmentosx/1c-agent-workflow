@@ -135,7 +135,7 @@ function Get-ItlComponentSourceBinding {
                 sourceInfoBasePath = $(if ($Component.sourceInfoBasePath) { [string]$Component.sourceInfoBasePath } else { [string]$Component.infoBasePath })
                 sourceServerName = [string]$Component.sourceServerName
                 sourceInfoBaseName = [string]$Component.sourceInfoBaseName
-                transferScope = [string]$Component.transferScope
+                transferScope = [string](Get-ConfigValueFromObject -Object $Component -Path 'transferScope' -Default '')
                 storageTransferAllowed = $true
                 localOnly = $false
             }
@@ -175,6 +175,55 @@ function Get-ItlComponentDeliveryRoute {
     }
 }
 
+function Get-ItlComponentGitLocation {
+    param([Parameter(Mandatory)][object]$Component)
+
+    # A Git component without repository fields lives in the project repository.
+    # A declared remote never falls back to the project repository: its HEAD
+    # would be recorded as the identity of unrelated source.
+    $binding = Get-ItlComponentSourceBinding -Component $Component
+    $projectRoot = [IO.Path]::GetFullPath($script:ProjectRoot).TrimEnd('\', '/')
+    $root = $projectRoot
+    if ($binding.repositoryPath) {
+        $root = [IO.Path]::GetFullPath([IO.Path]::Combine($projectRoot, [string]$binding.repositoryPath)).TrimEnd('\', '/')
+    } elseif ($binding.repository) {
+        $root = ''
+        if (Test-Path -LiteralPath $binding.repository -PathType Container -ErrorAction SilentlyContinue) {
+            $root = [IO.Path]::GetFullPath([IO.Path]::Combine($projectRoot, [string]$binding.repository)).TrimEnd('\', '/')
+        }
+    }
+
+    $scopePaths = @()
+    if ($root) {
+        foreach ($path in @($Component.paths)) {
+            # Component paths are project-relative. When they lie outside the
+            # component repository, they are relative to that repository.
+            $full = [IO.Path]::GetFullPath([IO.Path]::Combine($projectRoot, [string]$path)).TrimEnd('\', '/')
+            $relative = [string]$path
+            if ($full -ieq $root) {
+                $relative = '.'
+            } elseif ($full.StartsWith($root + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
+                $relative = $full.Substring($root.Length + 1)
+            }
+            $relative = $relative.Replace('\', '/')
+            while ($relative.StartsWith('./')) { $relative = $relative.Substring(2) }
+            $relative = $relative.TrimEnd('/')
+            $scopePaths += $(if ($relative) { $relative } else { '.' })
+        }
+    }
+    [pscustomobject][ordered]@{
+        root = $root
+        owner = $(if ($root -and $root -ieq $projectRoot) { 'project' } else { 'external' })
+        scopePaths = @($scopePaths | Select-Object -Unique)
+        available = [bool]($root -and (Test-Path -LiteralPath (Join-Path $root '.git')))
+    }
+}
+
+function Test-ItlExactGitCommitId {
+    param([string]$Commit)
+    return [bool]($Commit -match '^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$')
+}
+
 function Get-ItlComponentDeliveryPlan {
     param(
         [string]$ComponentId = '',
@@ -194,30 +243,49 @@ function Get-ItlComponentDeliveryPlan {
         sourceIdentityStatus = 'not-required'
         commit = ''
         repositoryPath = ''
+        repositoryOwner = ''
+        scopePaths = @()
+        pinnedCommit = ''
+        pinStatus = 'not-applicable'
     }
 
     if ($binding.provider -eq 'git') {
-        $repositoryPath = [string]$binding.repositoryPath
-        if ($repositoryPath -and -not [IO.Path]::IsPathRooted($repositoryPath)) {
-            $repositoryPath = Join-Path $script:ProjectRoot $repositoryPath
-        }
-        if (-not $repositoryPath -and (Test-Path -LiteralPath $binding.repository -PathType Container)) {
-            $repositoryPath = [string]$binding.repository
-        }
-        if (-not $repositoryPath) {
-            $repositoryPath = [string]$script:ProjectRoot
-        }
-        $plan.repositoryPath = $repositoryPath
-        if (-not (Test-Path -LiteralPath (Join-Path $repositoryPath '.git'))) {
+        $location = Get-ItlComponentGitLocation -Component $component
+        $plan.repositoryPath = [string]$location.root
+        $plan.repositoryOwner = [string]$location.owner
+        $plan.scopePaths = @($location.scopePaths)
+        $plan.pinnedCommit = [string]$binding.commit
+        if (-not $location.available) {
             $plan.status = 'unavailable'
             $plan.sourceIdentityStatus = 'repository-not-local'
         } else {
-            $head = ([string](Get-GitOutputAt -Root $repositoryPath -Arguments @('rev-parse', 'HEAD'))).Trim()
-            $plan.commit = $head
+            $plan.commit = ([string](Get-GitOutputAt -Root $location.root -Arguments @('rev-parse', '--verify', 'HEAD'))).Trim()
             $plan.sourceIdentityStatus = 'exact'
-            if ($binding.commit -and $binding.commit -ine $head) {
-                throw "ITL_COMPONENT_GIT_COMMIT_MISMATCH: component '$($component.componentId)' records '$($binding.commit)' but repository HEAD is '$head'."
+            foreach ($scopePath in $location.scopePaths) {
+                if ($scopePath -ne '.' -and @(Get-GitPathListAt -Root $location.root -Arguments @('ls-tree', '-z', '--name-only', $plan.commit, '--', $scopePath)).Count -eq 0) {
+                    $plan.sourceIdentityStatus = 'path-not-in-commit'
+                }
             }
+            if ($plan.sourceIdentityStatus -eq 'exact') {
+                $pathSpecs = @($location.scopePaths | ForEach-Object { ':(literal)' + $_ })
+                $changes = @(Get-GitPathListAt -Root $location.root -CheckFileScan -Arguments (@('status', '--porcelain=v1', '-z', '--untracked-files=all', '--') + $pathSpecs))
+                if ($changes.Count -gt 0) { $plan.sourceIdentityStatus = 'modified' }
+            }
+            if ($plan.sourceIdentityStatus -ne 'exact') { $plan.status = 'blocked' }
+        }
+
+        if ($location.owner -eq 'project') {
+            # The project commit already fixes this source. A pin stored inside
+            # the same commit could never equal it.
+            $plan.pinStatus = $(if ($binding.commit) { 'unsupported' } else { 'project-commit' })
+        } elseif (-not $binding.commit) {
+            $plan.pinStatus = 'unpinned'
+        } elseif (-not (Test-ItlExactGitCommitId -Commit $binding.commit)) {
+            $plan.pinStatus = 'invalid'
+        } elseif (-not $plan.commit) {
+            $plan.pinStatus = 'unverified'
+        } else {
+            $plan.pinStatus = $(if ($binding.commit -ieq $plan.commit) { 'matched' } else { 'mismatch' })
         }
     } elseif ($binding.provider -eq 'onec-storage') {
         $plan.sourceIdentityStatus = 'storage-context'
@@ -226,6 +294,18 @@ function Get-ItlComponentDeliveryPlan {
     }
 
     [pscustomobject]$plan
+}
+
+function Assert-ItlComponentGitPlanExact {
+    param([Parameter(Mandatory)][object]$Plan)
+
+    $id = [string]$Plan.componentId
+    switch ([string]$Plan.sourceIdentityStatus) {
+        'exact' { return }
+        'modified' { throw "ITL_COMPONENT_GIT_SOURCE_MODIFIED: component '$id' has uncommitted changes in '$($Plan.repositoryPath)' under: $(@($Plan.scopePaths) -join ', '). Commit them in that repository, then repeat the action." }
+        'path-not-in-commit' { throw "ITL_COMPONENT_GIT_PATH_NOT_COMMITTED: commit '$($Plan.commit)' in '$($Plan.repositoryPath)' does not contain every path of component '$id': $(@($Plan.scopePaths) -join ', '). Commit the source or correct the component paths, then repeat the action." }
+        default { throw "ITL_COMPONENT_GIT_SOURCE_UNAVAILABLE: no local Git repository is available for component '$id'. Clone it and set its repositoryPath in .agent-1c/project.json, then repeat the action." }
+    }
 }
 
 function New-ItlComponentGitDeliveryReceipt {
@@ -238,12 +318,11 @@ function New-ItlComponentGitDeliveryReceipt {
     if ($plan.provider -ne 'git') {
         throw "ITL_COMPONENT_DELIVERY_PROVIDER: receipt preparation is only available for git components. Provider '$($plan.provider)' remains on its existing route."
     }
-    if ($plan.status -ne 'ready' -or $plan.sourceIdentityStatus -ne 'exact' -or -not $plan.commit) {
-        throw "ITL_COMPONENT_GIT_SOURCE_UNAVAILABLE: exact local Git identity is required before preparing a delivery receipt."
-    }
+    Assert-ItlComponentGitPlanExact -Plan $plan
 
     $safeId = ([string]$plan.componentId -replace '[^A-Za-z0-9._-]', '_')
-    $directory = Join-Path $script:ProjectRoot '.agent-1c/component-delivery'
+    # Installed projects already ignore .agent-1c/runtime/.
+    $directory = Join-Path $script:ProjectRoot '.agent-1c/runtime/component-delivery'
     New-Item -ItemType Directory -Force -Path $directory | Out-Null
     $receiptPath = Join-Path $directory ($safeId + '.json')
     $receipt = [ordered]@{
@@ -252,9 +331,12 @@ function New-ItlComponentGitDeliveryReceipt {
         componentId = [string]$plan.componentId
         provider = 'git'
         repositoryPath = [string]$plan.repositoryPath
+        repositoryOwner = [string]$plan.repositoryOwner
         sourcePath = [string]$plan.sourcePath
+        scopePaths = @($plan.scopePaths)
         commit = [string]$plan.commit
         sourceIdentityStatus = 'exact'
+        pinStatus = [string]$plan.pinStatus
         storageTransferAllowed = $false
         status = 'prepared'
         createdAtUtc = [DateTime]::UtcNow.ToString('o')
@@ -267,35 +349,82 @@ function New-ItlComponentGitDeliveryReceipt {
     [pscustomobject]$receipt
 }
 
+function Set-ItlComponentCommitPin {
+    param(
+        [string]$ComponentId = '',
+        [string]$Path = ''
+    )
+
+    $plan = Get-ItlComponentDeliveryPlan -ComponentId $ComponentId -Path $Path
+    if ($plan.provider -ne 'git') {
+        throw "ITL_COMPONENT_PIN_PROVIDER: only git components record a commit. Component '$($plan.componentId)' uses provider '$($plan.provider)'."
+    }
+    if ($plan.repositoryOwner -eq 'project') {
+        throw "ITL_COMPONENT_PIN_PROJECT_OWNED: component '$($plan.componentId)' lives in the project repository; the project commit is its exact identity. No pin is needed; remove any declared commit."
+    }
+    Assert-ItlComponentGitPlanExact -Plan $plan
+
+    $changed = ([string]$plan.pinnedCommit -cne [string]$plan.commit)
+    if ($changed) {
+        $config = Read-Utf8Text -Path $script:ConfigPath | ConvertFrom-Json
+        $entries = @(@($config.components) | Where-Object { (ConvertTo-ItlProjectComponent -Component $_).componentId -ceq $plan.componentId })
+        if ($entries.Count -ne 1) {
+            throw "ITL_COMPONENT_NOT_FOUND: component '$($plan.componentId)' changed in project.json while its commit was being recorded. Repeat the action."
+        }
+        $entries[0] | Add-Member -NotePropertyName 'commit' -NotePropertyValue ([string]$plan.commit) -Force
+        Write-Utf8TextAtomic -Path $script:ConfigPath -Value (($config | ConvertTo-Json -Depth 64) + [Environment]::NewLine)
+        Read-ProjectConfig
+    }
+    [pscustomobject][ordered]@{
+        schemaVersion = 1
+        componentId = [string]$plan.componentId
+        repositoryPath = [string]$plan.repositoryPath
+        previousCommit = [string]$plan.pinnedCommit
+        commit = [string]$plan.commit
+        changed = $changed
+        configPath = [string]$script:ConfigPath
+    }
+}
+
+function Assert-ItlComponentManifestPin {
+    param([Parameter(Mandatory)][object]$Plan)
+
+    $id = [string]$Plan.componentId
+    switch ([string]$Plan.pinStatus) {
+        'unpinned' { throw "ITL_COMPONENT_MANIFEST_UNPINNED: Git component '$id' must declare a pinned commit before result or release. Run component-pin -ComponentId $id." }
+        'invalid' { throw "ITL_COMPONENT_MANIFEST_MOVING_REF: Git component '$id' declares '$($Plan.pinnedCommit)', which is not a full commit id. Run component-pin -ComponentId $id, or record the full commit id when the repository is not available locally." }
+        'mismatch' { throw "ITL_COMPONENT_GIT_COMMIT_MISMATCH: component '$id' records '$($Plan.pinnedCommit)' but repository HEAD is '$($Plan.commit)'. Run component-pin -ComponentId $id to accept HEAD, or check out the recorded commit in '$($Plan.repositoryPath)'." }
+        'unsupported' { throw "ITL_COMPONENT_PROJECT_COMMIT_DECLARED: component '$id' lives in the project repository, so its declared commit cannot match the commit that contains it. Remove the commit field; the project commit is recorded instead." }
+    }
+}
+
 function Get-ItlProjectComponentManifest {
     param([switch]$RequirePinnedGit)
 
     $entries = @()
     foreach ($component in @(Get-ItlProjectComponents)) {
-        $binding = Get-ItlComponentSourceBinding -Component $component
-        $commit = [string]$component.commit
+        $plan = Get-ItlComponentDeliveryPlan -ComponentId $component.componentId
+        $commit = ''
         $identityStatus = 'not-required'
-        if ($binding.provider -eq 'git') {
-            $plan = Get-ItlComponentDeliveryPlan -ComponentId $component.componentId
-            if ($RequirePinnedGit -and -not $component.commit) {
-                throw "ITL_COMPONENT_MANIFEST_UNPINNED: Git component '$($component.componentId)' must declare a pinned commit before result or release."
-            }
-            if ($plan.status -eq 'ready' -and $plan.sourceIdentityStatus -eq 'exact') {
-                if ($plan.commit) { $commit = [string]$plan.commit }
-                $identityStatus = 'exact'
-            } elseif ($component.commit) {
+        if ($plan.provider -eq 'git') {
+            if ($RequirePinnedGit) { Assert-ItlComponentManifestPin -Plan $plan }
+            $commit = [string]$plan.commit
+            $identityStatus = [string]$plan.sourceIdentityStatus
+            if ($plan.pinStatus -eq 'unverified') {
                 # A remote repository may be unavailable. The declared commit
-                # remains a usable immutable input and is reported as pending
-                # local revalidation instead of inventing a moving ref.
+                # remains a usable immutable input pending local revalidation.
+                $commit = [string]$plan.pinnedCommit
                 $identityStatus = 'pinned-unverified'
-            } else {
-                $identityStatus = [string]$plan.sourceIdentityStatus
+            }
+            if ($identityStatus -ne 'exact') {
+                Write-Warning "Component '$($component.componentId)' source identity is '$identityStatus'; the manifest does not claim that its working files match commit '$commit'."
             }
         }
         $entries += [pscustomobject][ordered]@{
             componentId = [string]$component.componentId
             kind = [string]$component.kind
-            provider = [string]$binding.provider
+            provider = [string]$plan.provider
+            repository = $(if ($plan.provider -eq 'git') { [string]$component.repository } else { '' })
             paths = @($component.paths)
             commit = $commit
             sourceIdentityStatus = $identityStatus

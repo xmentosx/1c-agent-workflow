@@ -16,7 +16,7 @@
 
 - [x] 3.1 Add provider-specific source bindings for `git`, `onec-storage` and `local`. Verify legacy `sourceUsesRepository` projects normalize to `onec-storage` without mutation.
 - [x] 3.2 Implement Git component delivery preparation with per-repository scope, component checks, commit receipt and exact source identity. Verify no storage command is called for a Git component.
-- [ ] 3.3 Implement project manifest updates for external component commits. Verify a project branch records exact candidate commits and rejects a moving ref at result or release time.
+- [x] 3.3 Implement project manifest updates for external component commits. Verify a project branch records exact candidate commits and rejects a moving ref at result or release time. `component-pin` records the commit; result export checks pins before and after the 1C export. Task 6.3 must call the same manifest check from the release route.
 - [ ] 3.4 Preserve and route existing storage lock, review and auto commit commands by provider. Verify a mixed project produces separate Git and storage delivery reports.
 - [ ] 3.5 Add explicit push and MR continuation with user authorization. Verify local preparation works without network and an interrupted push does not duplicate the component commit.
 

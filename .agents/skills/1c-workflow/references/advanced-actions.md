@@ -79,6 +79,7 @@ init-project
 list-components
 component-delivery-plan
 component-delivery-prepare
+component-pin
 validate
 validate-test-classification
 check-tools

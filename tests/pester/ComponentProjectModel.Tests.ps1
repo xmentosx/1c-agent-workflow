@@ -1,4 +1,4 @@
-Describe 'ITL component project model' {
+﻿Describe 'ITL component project model' {
     BeforeAll {
         . (Join-Path $PSScriptRoot 'TestSupport.ps1')
         $context = Initialize-WorkflowPesterContext
@@ -6,11 +6,35 @@ Describe 'ITL component project model' {
 
         function New-ComponentProjectFixture {
             param([hashtable]$Config)
-            $root = Join-Path ([IO.Path]::GetTempPath()) ('itl-component-model-' + [guid]::NewGuid().ToString('N'))
+            $root = Join-Path ([IO.Path]::GetTempPath()) ('itl component модель ' + [guid]::NewGuid().ToString('N'))
             New-Item -ItemType Directory -Force -Path (Join-Path $root '.agent-1c') | Out-Null
             $json = $Config | ConvertTo-Json -Depth 20
             [IO.File]::WriteAllText((Join-Path $root '.agent-1c/project.json'), $json + "`n", [Text.UTF8Encoding]::new($false))
             return $root
+        }
+
+        function Save-ComponentGitCommit {
+            param([string]$Path)
+            foreach ($arguments in @(@('add', '--all'), @('commit', '--quiet', '-m', 'fixture'))) {
+                $output = & git -C $Path @arguments 2>&1
+                if ($LASTEXITCODE -ne 0) { throw "git $($arguments -join ' ') failed: $output" }
+            }
+            return ([string](& git -C $Path rev-parse HEAD)).Trim()
+        }
+
+        function New-ComponentGitRepository {
+            param([string]$Path, [string[]]$Files)
+            New-Item -ItemType Directory -Force -Path $Path | Out-Null
+            & git -C $Path init --quiet
+            & git -C $Path config user.email test@example.com
+            & git -C $Path config user.name Fixture
+            & git -C $Path config core.autocrlf false
+            foreach ($file in $Files) {
+                $target = Join-Path $Path $file
+                New-Item -ItemType Directory -Force -Path (Split-Path -Parent $target) | Out-Null
+                [IO.File]::WriteAllText($target, 'first')
+            }
+            return (Save-ComponentGitCommit -Path $Path)
         }
 
     }
@@ -182,69 +206,151 @@ Describe 'ITL component project model' {
         $probe.combinedText | Should -Match 'local-unpinned'
     }
 
-    It 'writes an exact Git delivery receipt only for a locally identified Git component' {
+    It 'writes an exact Git delivery receipt only for committed component source' {
         $Root = New-ComponentProjectFixture -Config ([ordered]@{
             schemaVersion = 1
-            components = @([ordered]@{
-                componentId = 'git-part'
-                kind = 'service'
-                sourceProvider = 'git'
-                path = 'services/git'
-                repositoryPath = 'repo'
-                commit = 'a' * 40
-            })
+            components = @([ordered]@{ componentId = 'git-part'; kind = 'service'; sourceProvider = 'git'; path = 'services/сервис один'; repositoryPath = 'внешний репозиторий' })
         })
-        New-Item -ItemType Directory -Force -Path (Join-Path $Root 'repo/.git') | Out-Null
+        $repo = Join-Path $Root 'внешний репозиторий'
+        $head = New-ComponentGitRepository -Path $repo -Files @('services/сервис один/app.py', 'other/readme.txt')
         . $HelperPath -ProjectRoot $Root -Action help *> $null
         Read-ProjectConfig
-        Mock Get-GitOutputAt { return ('a' * 40) }
 
+        # Changes outside the component do not affect its identity.
+        [IO.File]::WriteAllText((Join-Path $repo 'other/readme.txt'), 'changed')
         $receipt = New-ItlComponentGitDeliveryReceipt -ComponentId 'git-part'
-        $receipt.status | Should -Be 'prepared'
+        $receipt.commit | Should -Be $head
         $receipt.sourceIdentityStatus | Should -Be 'exact'
+        $receipt.repositoryOwner | Should -Be 'external'
+        $receipt.pinStatus | Should -Be 'unpinned'
         $receipt.storageTransferAllowed | Should -BeFalse
-        Test-Path -LiteralPath $receipt.receiptPath | Should -BeTrue
         $receipt.receiptSha256 | Should -Match '^[0-9a-f]{64}$'
+        $receipt.receiptPath | Should -BeLike '*\.agent-1c\runtime\component-delivery\git-part.json'
+        ([IO.File]::ReadAllText($receipt.receiptPath) | ConvertFrom-Json).scopePaths | Should -Be @('services/сервис один')
+
+        $untracked = Join-Path $repo 'services/сервис один/новый.py'
+        [IO.File]::WriteAllText($untracked, 'new')
+        { New-ItlComponentGitDeliveryReceipt -ComponentId 'git-part' } | Should -Throw '*ITL_COMPONENT_GIT_SOURCE_MODIFIED*'
+        { Set-ItlComponentCommitPin -ComponentId 'git-part' } | Should -Throw '*ITL_COMPONENT_GIT_SOURCE_MODIFIED*'
+
+        # The reported continuation completes the original task.
+        $next = Save-ComponentGitCommit -Path $repo
+        (New-ItlComponentGitDeliveryReceipt -ComponentId 'git-part').commit | Should -Be $next
     }
 
-    It 'builds a project manifest from exact component commits and rejects an unpinned Git ref' {
-        $Root = New-ComponentProjectFixture -Config ([ordered]@{
-            schemaVersion = 1
-            components = @(
-                [ordered]@{ componentId = 'git-part'; kind = 'service'; sourceProvider = 'git'; path = 'services/git'; repositoryPath = 'repo'; commit = 'a' * 40 },
-                [ordered]@{ componentId = 'local-part'; kind = 'web'; sourceProvider = 'local'; path = 'web/local' }
-            )
-        })
-        New-Item -ItemType Directory -Force -Path (Join-Path $Root 'repo/.git') | Out-Null
-        . $HelperPath -ProjectRoot $Root -Action help *> $null
-        Read-ProjectConfig
-        Mock Get-GitOutputAt { return ('a' * 40) }
-
-        $manifest = Get-ItlProjectComponentManifest -RequirePinnedGit
-        @($manifest.components).Count | Should -Be 2
-        $manifest.components[0].commit | Should -Be ('a' * 40)
-        $manifest.components[0].sourceIdentityStatus | Should -Be 'exact'
-        $manifest.components[1].provider | Should -Be 'local'
-
-        $Root = New-ComponentProjectFixture -Config ([ordered]@{
-            schemaVersion = 1
-            components = @([ordered]@{ componentId = 'moving'; kind = 'service'; sourceProvider = 'git'; path = 'service'; repositoryPath = 'repo' })
-        })
-        New-Item -ItemType Directory -Force -Path (Join-Path $Root 'repo/.git') | Out-Null
-        . $HelperPath -ProjectRoot $Root -Action help *> $null
-        Read-ProjectConfig
-        Mock Get-GitOutputAt { return ('b' * 40) }
-        { Get-ItlProjectComponentManifest -RequirePinnedGit } | Should -Throw '*ITL_COMPONENT_MANIFEST_UNPINNED*'
-
+    It 'never uses the project commit for a remote-only component' {
         $Root = New-ComponentProjectFixture -Config ([ordered]@{
             schemaVersion = 1
             components = @([ordered]@{ componentId = 'remote'; kind = 'service'; sourceProvider = 'git'; path = 'service'; repository = 'https://gitlab.example/remote.git'; commit = 'c' * 40 })
         })
+        $null = New-ComponentGitRepository -Path $Root -Files @('service/app.py')
         . $HelperPath -ProjectRoot $Root -Action help *> $null
         Read-ProjectConfig
-        $remoteManifest = Get-ItlProjectComponentManifest -RequirePinnedGit
-        $remoteManifest.components[0].commit | Should -Be ('c' * 40)
-        $remoteManifest.components[0].sourceIdentityStatus | Should -Be 'pinned-unverified'
+
+        (Get-ItlComponentDeliveryPlan -ComponentId 'remote').commit | Should -BeNullOrEmpty
+        { New-ItlComponentGitDeliveryReceipt -ComponentId 'remote' } | Should -Throw '*ITL_COMPONENT_GIT_SOURCE_UNAVAILABLE*'
+        $entry = @((Get-ItlProjectComponentManifest -RequirePinnedGit 3>$null).components)[0]
+        $entry.commit | Should -Be ('c' * 40)
+        $entry.sourceIdentityStatus | Should -Be 'pinned-unverified'
+        $entry.repository | Should -Be 'https://gitlab.example/remote.git'
+    }
+
+    It 'rejects a moving ref or short commit id even when the repository is unavailable: <Ref>' -ForEach @(
+        @{ Ref = 'main' }, @{ Ref = 'v1.0' }, @{ Ref = 'abcdef1' }
+    ) {
+        $Root = New-ComponentProjectFixture -Config ([ordered]@{
+            schemaVersion = 1
+            components = @([ordered]@{ componentId = 'remote'; kind = 'service'; sourceProvider = 'git'; path = 'service'; repository = 'https://gitlab.example/remote.git'; commit = $Ref })
+        })
+        . $HelperPath -ProjectRoot $Root -Action help *> $null
+        Read-ProjectConfig
+        { Get-ItlProjectComponentManifest -RequirePinnedGit } | Should -Throw '*ITL_COMPONENT_MANIFEST_MOVING_REF*'
+    }
+
+    It 'records the exact external commit through component-pin and preserves the rest of project.json' {
+        $Root = New-ComponentProjectFixture -Config ([ordered]@{
+            schemaVersion = 1
+            exportPath = 'src/cf'
+            nested = [ordered]@{ a = [ordered]@{ b = [ordered]@{ c = [ordered]@{ d = [ordered]@{ e = [ordered]@{ f = [ordered]@{ g = @('один') } } } } } } }
+            components = @(
+                [ordered]@{ componentId = 'git-part'; displayName = 'Сервис'; kind = 'service'; sourceProvider = 'git'; path = 'services/git'; repositoryPath = 'внешний репозиторий'; custom = @('x') },
+                [ordered]@{ componentId = 'local-part'; kind = 'web'; sourceProvider = 'local'; path = 'web/local' }
+            )
+        })
+        $configPath = Join-Path $Root '.agent-1c/project.json'
+        $repo = Join-Path $Root 'внешний репозиторий'
+        $first = New-ComponentGitRepository -Path $repo -Files @('services/git/app.py')
+        . $HelperPath -ProjectRoot $Root -Action help *> $null
+        Read-ProjectConfig
+        { Get-ItlProjectComponentManifest -RequirePinnedGit } | Should -Throw '*ITL_COMPONENT_MANIFEST_UNPINNED*component-pin*'
+
+        $probe = Invoke-Agent1cEntrypointProbe -ProbeId 'component-pin' -HelperPath $HelperPath -ProjectRoot $Root -Action 'component-pin' -Arguments @{ ComponentId = 'git-part' }
+        $probe.exitCode | Should -Be 0 -Because $probe.combinedText
+        $saved = [IO.File]::ReadAllText($configPath) | ConvertFrom-Json
+        $saved.components[0].commit | Should -Be $first
+        $saved.components[0].displayName | Should -Be 'Сервис'
+        @($saved.components[0].custom) | Should -Be @('x')
+        $saved.components[1].PSObject.Properties['commit'] | Should -BeNullOrEmpty
+        @($saved.nested.a.b.c.d.e.f.g) | Should -Be @('один')
+        $saved.exportPath | Should -Be 'src/cf'
+
+        Read-ProjectConfig
+        $manifest = Get-ItlProjectComponentManifest -RequirePinnedGit
+        @($manifest.components).Count | Should -Be 2
+        $manifest.components[0].commit | Should -Be $first
+        $manifest.components[0].sourceIdentityStatus | Should -Be 'exact'
+        $manifest.components[1].sourceIdentityStatus | Should -Be 'not-required'
+
+        $before = [IO.File]::ReadAllBytes($configPath)
+        (Set-ItlComponentCommitPin -ComponentId 'git-part').changed | Should -BeFalse
+        [IO.File]::ReadAllBytes($configPath) | Should -Be $before
+
+        [IO.File]::WriteAllText((Join-Path $repo 'services/git/app.py'), 'second')
+        $modified = @((Get-ItlProjectComponentManifest -RequirePinnedGit 3>$null).components)[0]
+        $modified.commit | Should -Be $first
+        $modified.sourceIdentityStatus | Should -Be 'modified'
+        $second = Save-ComponentGitCommit -Path $repo
+        { Get-ItlProjectComponentManifest -RequirePinnedGit } | Should -Throw '*ITL_COMPONENT_GIT_COMMIT_MISMATCH*component-pin*'
+        $pin = Set-ItlComponentCommitPin -ComponentId 'git-part'
+        $pin.previousCommit | Should -Be $first
+        $pin.commit | Should -Be $second
+        (Get-ItlProjectComponentManifest -RequirePinnedGit).components[0].commit | Should -Be $second
+    }
+
+    It 'identifies a component inside the project repository by the project commit' {
+        $Root = New-ComponentProjectFixture -Config ([ordered]@{
+            schemaVersion = 1
+            components = @(
+                [ordered]@{ componentId = 'mono'; kind = 'web'; sourceProvider = 'git'; path = 'web/planner' },
+                [ordered]@{ componentId = 'missing'; kind = 'web'; sourceProvider = 'git'; path = 'web/missing' },
+                [ordered]@{ componentId = 'local-part'; kind = 'web'; sourceProvider = 'local'; path = 'web/local' }
+            )
+        })
+        $head = New-ComponentGitRepository -Path $Root -Files @('web/planner/app.js')
+        . $HelperPath -ProjectRoot $Root -Action help *> $null
+        Read-ProjectConfig
+
+        $manifest = Get-ItlProjectComponentManifest -RequirePinnedGit 3>$null
+        $manifest.components[0].commit | Should -Be $head
+        $manifest.components[0].sourceIdentityStatus | Should -Be 'exact'
+        $manifest.components[1].sourceIdentityStatus | Should -Be 'path-not-in-commit'
+        { New-ItlComponentGitDeliveryReceipt -ComponentId 'missing' } | Should -Throw '*ITL_COMPONENT_GIT_PATH_NOT_COMMITTED*'
+        { Set-ItlComponentCommitPin -ComponentId 'mono' } | Should -Throw '*ITL_COMPONENT_PIN_PROJECT_OWNED*'
+        { Set-ItlComponentCommitPin -ComponentId 'local-part' } | Should -Throw '*ITL_COMPONENT_PIN_PROVIDER*'
+    }
+
+    It 'builds a legacy manifest without a Git requirement or a project change' {
+        $Root = New-ComponentProjectFixture -Config ([ordered]@{ schemaVersion = 1; exportPath = 'src/cf'; sourceUsesRepository = $true })
+        $configPath = Join-Path $Root '.agent-1c/project.json'
+        $before = [IO.File]::ReadAllBytes($configPath)
+        . $HelperPath -ProjectRoot $Root -Action help *> $null
+        Read-ProjectConfig
+        $manifest = Get-ItlProjectComponentManifest -RequirePinnedGit
+        @($manifest.components).Count | Should -Be 1
+        $manifest.components[0].componentId | Should -Be 'onec-main'
+        $manifest.components[0].sourceIdentityStatus | Should -Be 'not-required'
+        { Set-ItlComponentCommitPin } | Should -Throw '*ITL_COMPONENT_PIN_PROVIDER*'
+        [IO.File]::ReadAllBytes($configPath) | Should -Be $before
     }
 
     It 'exposes the normalized inventory through the read-only list-components action' {

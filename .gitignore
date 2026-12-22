@@ -53,7 +53,6 @@ temp/
 .agent-1c/tools/roctup-mcp-toolkit/
 .agent-1c/tools/openspec-cli/
 .agent-1c/mcp/
-.agent-1c/component-delivery/
 .agent-1c/client-surface.json
 build/data-mcp-tools-loader/
 build/tooling-probe/
