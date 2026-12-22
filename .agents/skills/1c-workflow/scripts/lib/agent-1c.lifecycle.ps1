@@ -14430,7 +14430,9 @@ function Write-InitRunUserReport {
     Add-ItlClientMcpEnablementRunUserReportLines -McpLines $lines -AdviceLines $advice
     Add-KiloBrowserRunUserReportLines -McpLines $lines -AdviceLines $advice -ProjectRoot $script:ProjectRoot
 
-    if (-not $usesRepository) {
+    if (Get-RunUserReportObservedValue -Read { Test-ItlGitPrimarySource } -Default $false) {
+        $advice.Add("- Исходники master взяты из Git, коммит $(Get-CurrentCommit); исходная информационная база даёт веткам только данные, её конфигурация не выгружалась.")
+    } elseif (-not $usesRepository) {
         $advice.Add("- Обновление из хранилища не выполнялось; выгрузка master использует текущее состояние исходной информационной базы.")
     }
     if (-not $facadeExecutable -or -not (Test-Path -LiteralPath $facadeExecutable -PathType Leaf)) {
