@@ -1741,6 +1741,20 @@ function Assert-OneCConfigurationSourceIntegrity {
         [string[]]$AdditionalRelativePaths = @()
     )
 
+    # One validator process runs per changed form, template or object, so a
+    # large merge outlasts the status watchdog although every call is short.
+    # Each validator keeps its own timeout.
+    $integrityArguments = $PSBoundParameters
+    Invoke-WithRunStatusHeartbeat { Assert-OneCConfigurationSourceIntegrityCore @integrityArguments }
+}
+
+function Assert-OneCConfigurationSourceIntegrityCore {
+    param(
+        [string]$ExportPath = (Get-ExportPath),
+        [string[]]$AdditionalPaths = @(),
+        [string[]]$AdditionalRelativePaths = @()
+    )
+
     $script:RunSourceIntegrityPaths = @()
     $script:RunSourceIntegrityReportPath = ""
     try {
