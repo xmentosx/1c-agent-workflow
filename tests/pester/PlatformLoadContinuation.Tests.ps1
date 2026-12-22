@@ -91,6 +91,8 @@ Describe 'Checked load continuation with development and production cadence' {
         $script:VerificationTrigger='command'
         $script:Fast=$false
         $script:ResultPurpose='development'
+        # Each helper run is a new process: only check-dev-branch and the EDT preflight set this flag.
+        Remove-Variable -Name ItlEdtPreflightPassed -Scope Script -ErrorAction SilentlyContinue
         $f | Add-Member -NotePropertyName previous -NotePropertyValue (Get-ConfigSourceFingerprint -ExportPath 'src/cf')
         [IO.Directory]::CreateDirectory($f.infoBase) | Out-Null
         [IO.File]::WriteAllBytes($f.database,[byte[]](1,2,3,4))
@@ -511,6 +513,7 @@ Describe 'Checked load continuation with development and production cadence' {
 
     It 'requires exact prior loaded evidence and complete delta for <Case>' -ForEach @(
         @{Case='comment';Eligible=$true},@{Case='format';Eligible=$true},@{Case='literal';Eligible=$false},
+        @{Case='refresh';Eligible=$false},
         @{Case='mixed';Eligible=$false},@{Case='missing-log';Eligible=$false},@{Case='foreign-tree';Eligible=$false},
         @{Case='forced';Eligible=$false},@{Case='apply-error';Eligible=$true},@{Case='partial-retry';Eligible=$false}
     ) {
@@ -537,6 +540,7 @@ Describe 'Checked load continuation with development and production cadence' {
         $after=$before+[Environment]::NewLine+'// Новый комментарий'
         $mode='Auto'
         switch($Case){
+            'refresh' { $script:Action='refresh-dev-branch'; $after=$before.Replace('Возврат 2','Возврат 3') }
             'format' { $after=$before.Replace('Возврат 2','Возврат    2') }
             'literal' { $after=$before.Replace('Возврат 2','Возврат 3') }
             'mixed' { Write-ContinuationSource $f.root 'CommonModules/Прежний/Ext/Module.bsl' 'Функция Значение() Возврат 3; КонецФункции' }

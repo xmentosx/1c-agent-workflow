@@ -371,13 +371,17 @@
                     # The printed continuation: restore the committed source and repeat.
                     Invoke-FixtureGit $Fixture.project @('checkout', '--', 'src/cf') | Out-Null
                     try { Initialize-ProjectCore *> $null } catch { $stopped = $_.Exception.Message }
-                    [pscustomobject]@{ dirty = $dirty; stopped = $stopped; seed = (Read-BranchSeedManifest); calls = @($script:NativeCalls) }
+                    Write-InitRunUserReport -VibecodingDeferred $false 6>$null
+                    [pscustomobject]@{ dirty = $dirty; stopped = $stopped; seed = (Read-BranchSeedManifest); calls = @($script:NativeCalls); report = $script:RunUserReport }
                 }
             } finally { $env:SOURCE_INFOBASE_PATH = $null }
             $result.dirty | Should -BeLike 'ITL_COMPONENT_GIT_INIT_SOURCE_NOT_READY (modified)*repeat init-project*'
             $result.stopped | Should -BeExactly 'fixture-stop-after-source'
             $result.seed.configurationFingerprint | Should -Be 'git-source-data-only'
             $result.calls.Count | Should -Be 0
+            # The report names the source that was really used.
+            $result.report | Should -Match ([regex]::Escape("Исходники master взяты из Git, коммит $($Fixture.first)"))
+            $result.report | Should -Not -Match 'выгрузка master использует'
             Invoke-FixtureGit $Fixture.project @('rev-parse', 'HEAD') | Should -BeExactly $Fixture.first
             [Convert]::ToBase64String([IO.File]::ReadAllBytes($module)) | Should -BeExactly ([Convert]::ToBase64String($Fixture.bytes))
         }

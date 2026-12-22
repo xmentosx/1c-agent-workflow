@@ -286,7 +286,8 @@ Start-Sleep -Seconds 120
         $script:RunErrorCategory = ''; $script:RunRequiredAction = ''
         Set-RunFailureContextFromMessage -Message 'EXECUTION_GUARD_BRANCH_HOLDER_RETAINED: holder'
         $script:RunRequiredAction | Should -Be 'repair-dev-branch-tooling'
-        $release = Invoke-ItlBranchHolderRelease -Bases ($bases + @([pscustomobject]@{kind='file';path=(Resolve-Agent1cFullPath -Path (Join-Path $TestDrive 'Чужая база'))})) -Mode repair
+        # A waiting command repeats a holder lookup that ran out of its 5 s; this is a single direct call.
+        $release = Invoke-ItlBranchHolderRelease -TimeoutSeconds 30 -Bases ($bases + @([pscustomobject]@{kind='file';path=(Resolve-Agent1cFullPath -Path (Join-Path $TestDrive 'Чужая база'))})) -Mode repair
         @($release.released.executionId).Count | Should -Be 1
         @($release.preserved | Where-Object class -eq 'other-worktree').Count | Should -Be 1
         Get-Process -Id $holder.supervisor -ErrorAction SilentlyContinue | Should -BeNullOrEmpty
