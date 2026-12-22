@@ -711,7 +711,7 @@ function Get-Vibecoding1cMcpSelectedProvider {
     )
 
     $id = [string](Get-Vibecoding1cMcpObjectValue -Object $Server -Name "id" -Default "")
-    if ($id -in @("mantis", "sppr")) {
+    if ($id -in @("mantis", "sppr", "document-management")) {
         return "remote"
     }
     if ($McpProvider -and ((-not $McpServerId) -or $McpServerId -eq $id)) {
@@ -896,6 +896,7 @@ function Get-Vibecoding1cMcpAiRules1cClientName {
         "bookstack" { return "BookStack-product-docs-mcp" }
         "mantis" { return "itl-mantis-ticket-mcp" }
         "sppr" { return "sppr-knowledge" }
+        "document-management" { return "itl-document-management-mcp" }
         default { return "" }
     }
 }
@@ -2165,6 +2166,31 @@ function Get-Vibecoding1cMcpMantisTicketServerDefinition {
     }
 }
 
+function Test-Vibecoding1cMcpDocumentManagementVirtualServerEnabled {
+    $configured = [string](Get-EnvValue -Name "VIBECODING1C_MCP_DOCUMENT_MANAGEMENT_ENABLED" -Default (Get-ConfigValue -Path "vibecoding1cMcp.documentManagementEnabled" -Default ""))
+    if ($configured -match '^(1|true|yes|on)$') { return $true }
+    if ($configured -match '^(0|false|no|off)$') { return $false }
+
+    $registryPath = Join-Path (Get-Vibecoding1cMcpRegistryRoot) "registry.json"
+    if (-not (Test-Path -LiteralPath $registryPath -PathType Leaf -ErrorAction SilentlyContinue)) { return $false }
+    $registry = Read-Vibecoding1cMcpRegistry
+    foreach ($endpoint in Get-Vibecoding1cMcpRegistryServers -Registry $registry) {
+        if ([string](Get-Vibecoding1cMcpObjectValue -Object $endpoint -Name "family" -Default "") -ne "vibecoding1c") { continue }
+        if ([string](Get-Vibecoding1cMcpObjectValue -Object $endpoint -Name "id" -Default "") -eq "document-management") { return $true }
+    }
+    return $false
+}
+
+function Get-Vibecoding1cMcpDocumentManagementServerDefinition {
+    return [pscustomobject][ordered]@{
+        id = "document-management"
+        title = "1C Document Management"
+        scope = "global"
+        mcpNameTemplate = "itl-document-management-mcp"
+        containerNameTemplate = "itl-document-management-mcp"
+    }
+}
+
 function Test-Vibecoding1cMcpBookStackVirtualServerEnabled {
     $configured = [string](Get-EnvValue -Name "VIBECODING1C_MCP_BOOKSTACK_ENABLED" -Default (Get-ConfigValue -Path "vibecoding1cMcp.bookStackProductDocsEnabled" -Default ""))
     if ($configured -match '^(1|true|yes|on)$') {
@@ -2224,6 +2250,7 @@ function Add-Vibecoding1cMcpVirtualServersToManifest {
     $servers = @(ConvertTo-Vibecoding1cMcpArray (Get-Vibecoding1cMcpObjectValue -Object $manifestHash -Name "servers" -Default @()))
     $hasBookStack = $false
     $hasMantis = $false
+    $hasDocumentManagement = $false
     foreach ($server in $servers) {
         $id = [string](Get-Vibecoding1cMcpObjectValue -Object $server -Name "id" -Default "")
         if ($id -eq "bookstack") {
@@ -2232,12 +2259,18 @@ function Add-Vibecoding1cMcpVirtualServersToManifest {
         if ($id -eq "mantis") {
             $hasMantis = $true
         }
+        if ($id -eq "document-management") {
+            $hasDocumentManagement = $true
+        }
     }
     if ((-not $hasBookStack) -and (Test-Vibecoding1cMcpBookStackVirtualServerEnabled)) {
         $servers += Get-Vibecoding1cMcpBookStackServerDefinition
     }
     if ((-not $hasMantis) -and (Test-Vibecoding1cMcpMantisTicketVirtualServerEnabled)) {
         $servers += Get-Vibecoding1cMcpMantisTicketServerDefinition
+    }
+    if ((-not $hasDocumentManagement) -and (Test-Vibecoding1cMcpDocumentManagementVirtualServerEnabled)) {
+        $servers += Get-Vibecoding1cMcpDocumentManagementServerDefinition
     }
     # SPPR is hosted centrally. Advertise it only when the shared registry contains
     # the endpoint; installed projects never provision a collector or its secrets.

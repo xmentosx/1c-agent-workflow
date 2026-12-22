@@ -428,6 +428,21 @@ Describe 'Automatic product projection and eligibility' {
     }
 }
 
+Describe 'Shared document-management gateway source' {
+    It 'turns the published 1C:DO endpoint into one shared read-only grant set' {
+        $contracts = @{
+            'document-management' = @{ server = 'itl-document-management-mcp'; policy = ''; read = @('search_documents', 'read_document', 'document_index_status'); write = @() }
+        }
+        $endpoint = @{ id = 'document-management'; scope = 'global'; hostId = 'doc-host'; configId = ''; url = 'https://doc-host.example/mcp' }
+        $grants = @(Get-ItlCodeModeDefaultSources @{ components = @() } @{} @{ localOnly = $false } $contracts @{} @() @($endpoint) 'codex')
+        $grants.Count | Should -Be 1
+        $grants[0].target | Should -BeExactly 'shared/project'
+        $grants[0].sourceId | Should -BeExactly 'document-management'
+        $grants[0].read | Should -Be @('search_documents', 'read_document', 'document_index_status')
+        $grants[0].write | Should -BeNullOrEmpty
+    }
+}
+
 Describe 'Integrated Code Mode selection and revocation' {
     BeforeEach {
         $root=Join-Path $TestDrive ('local selection '+[guid]::NewGuid().ToString('N'))
