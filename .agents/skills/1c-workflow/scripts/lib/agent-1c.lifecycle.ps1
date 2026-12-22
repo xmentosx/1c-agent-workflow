@@ -5723,6 +5723,7 @@ function New-ResultManifest {
         [bool]$VerificationScopeCommitted = $true,
         [bool]$UnverifiedOverride = $false,
         [object]$TransferScope = $null,
+        [AllowNull()][object]$ComponentManifest = $null,
         [ValidateSet("", "fresh-passed", "warn-unverified", "repository-as-is", "transfer-checked")]
         [string]$VerificationDecision = ""
     )
@@ -5785,6 +5786,15 @@ function New-ResultManifest {
         latest1cLogPath = [string]$script:LastLogPath
         unverifiedOverride = [bool]$UnverifiedOverride
         manualImportNote = "Import this CF/CFE into the source infobase manually after backup and normal acceptance checks. The ITL helper does not load development branch changes into the source infobase."
+    }
+
+    if ($null -ne $ComponentManifest) {
+        $manifest.components = @($ComponentManifest.components)
+        $manifest.componentModel = [ordered]@{
+            schemaVersion = [int](Get-ConfigValueFromObject -Object $ComponentManifest -Path 'schemaVersion' -Default 1)
+            projectRoot = [string](Get-ConfigValueFromObject -Object $ComponentManifest -Path 'projectRoot' -Default $script:ProjectRoot)
+            source = 'component-project-model'
+        }
     }
 
     if ($VerificationDecision -eq 'transfer-checked') { $manifest.verification['transferScope'] = $TransferScope }
@@ -24386,6 +24396,11 @@ function Export-DevBranchResult {
     $worktreeClean = -not (Test-GitHasChanges)
     $verificationScopeCommitted = (@(Get-VerificationWorkingTreeChangePaths -PathSpec (Get-VerificationFingerprintScopePaths)).Count -eq 0)
     $platformPreparation = Confirm-DevBranchProductionPreparation -State $state -ExportPath $loadExportPath -ContentKind $kind
+    $componentManifest = $null
+    $declaredComponents = Get-ConfigValue -Path 'components' -Default $null
+    if ($null -ne $declaredComponents -and @($declaredComponents).Count -gt 0) {
+        $componentManifest = Get-ItlProjectComponentManifest -RequirePinnedGit
+    }
     $manifestPath = New-ResultManifest `
         -PlatformPreparation $platformPreparation `
         -State $state `
@@ -24400,7 +24415,7 @@ function Export-DevBranchResult {
         -WorktreeClean ([bool]$worktreeClean) `
         -VerificationScopeCommitted ([bool]$verificationScopeCommitted) `
         -UnverifiedOverride ([bool]$unverifiedOverride) `
-        -TransferScope $transferScope -VerificationDecision $verificationDecision
+        -TransferScope $transferScope -ComponentManifest $componentManifest -VerificationDecision $verificationDecision
     $manifestPath = Resolve-Agent1cFullPath -Path $manifestPath
     $updates = @{}
     $updates["lastResultPath"] = $resultPath

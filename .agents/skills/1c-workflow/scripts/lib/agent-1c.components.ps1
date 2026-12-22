@@ -254,11 +254,20 @@ function Get-ItlProjectComponentManifest {
         $identityStatus = 'not-required'
         if ($binding.provider -eq 'git') {
             $plan = Get-ItlComponentDeliveryPlan -ComponentId $component.componentId
-            if ($RequirePinnedGit -and (-not $component.commit -or $plan.status -ne 'ready' -or $plan.sourceIdentityStatus -ne 'exact')) {
-                throw "ITL_COMPONENT_MANIFEST_UNPINNED: Git component '$($component.componentId)' must have an exact local commit before result or release."
+            if ($RequirePinnedGit -and -not $component.commit) {
+                throw "ITL_COMPONENT_MANIFEST_UNPINNED: Git component '$($component.componentId)' must declare a pinned commit before result or release."
             }
-            if ($plan.commit) { $commit = [string]$plan.commit }
-            $identityStatus = [string]$plan.sourceIdentityStatus
+            if ($plan.status -eq 'ready' -and $plan.sourceIdentityStatus -eq 'exact') {
+                if ($plan.commit) { $commit = [string]$plan.commit }
+                $identityStatus = 'exact'
+            } elseif ($component.commit) {
+                # A remote repository may be unavailable. The declared commit
+                # remains a usable immutable input and is reported as pending
+                # local revalidation instead of inventing a moving ref.
+                $identityStatus = 'pinned-unverified'
+            } else {
+                $identityStatus = [string]$plan.sourceIdentityStatus
+            }
         }
         $entries += [pscustomobject][ordered]@{
             componentId = [string]$component.componentId
