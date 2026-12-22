@@ -187,6 +187,36 @@ Describe 'ITL component project model' {
         $receipt.receiptSha256 | Should -Match '^[0-9a-f]{64}$'
     }
 
+    It 'builds a project manifest from exact component commits and rejects an unpinned Git ref' {
+        $Root = New-ComponentProjectFixture -Config ([ordered]@{
+            schemaVersion = 1
+            components = @(
+                [ordered]@{ componentId = 'git-part'; kind = 'service'; sourceProvider = 'git'; path = 'services/git'; repositoryPath = 'repo'; commit = 'a' * 40 },
+                [ordered]@{ componentId = 'local-part'; kind = 'web'; sourceProvider = 'local'; path = 'web/local' }
+            )
+        })
+        New-Item -ItemType Directory -Force -Path (Join-Path $Root 'repo/.git') | Out-Null
+        . $HelperPath -ProjectRoot $Root -Action help *> $null
+        Read-ProjectConfig
+        Mock Get-GitOutputAt { return ('a' * 40) }
+
+        $manifest = Get-ItlProjectComponentManifest -RequirePinnedGit
+        @($manifest.components).Count | Should -Be 2
+        $manifest.components[0].commit | Should -Be ('a' * 40)
+        $manifest.components[0].sourceIdentityStatus | Should -Be 'exact'
+        $manifest.components[1].provider | Should -Be 'local'
+
+        $Root = New-ComponentProjectFixture -Config ([ordered]@{
+            schemaVersion = 1
+            components = @([ordered]@{ componentId = 'moving'; kind = 'service'; sourceProvider = 'git'; path = 'service'; repositoryPath = 'repo' })
+        })
+        New-Item -ItemType Directory -Force -Path (Join-Path $Root 'repo/.git') | Out-Null
+        . $HelperPath -ProjectRoot $Root -Action help *> $null
+        Read-ProjectConfig
+        Mock Get-GitOutputAt { return ('b' * 40) }
+        { Get-ItlProjectComponentManifest -RequirePinnedGit } | Should -Throw '*ITL_COMPONENT_MANIFEST_UNPINNED*'
+    }
+
     It 'exposes the normalized inventory through the read-only list-components action' {
         $Root = New-ComponentProjectFixture -Config ([ordered]@{
             schemaVersion = 1
