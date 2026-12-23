@@ -8967,7 +8967,11 @@ function Invoke-DesignerAttempt {
     }
     if ($result.exitCode -ne 0 -and -not $stableArtifactRecovered) {
         $nativeLogState = Get-DesignerLogTerminalState -LogPath $logPath -SuccessPattern ''
-        $nativeDetail = if ($nativeLogState.state -eq 'failure') { " Native error: $($nativeLogState.detail)." } else { '' }
+        $nativeDetail = if ($nativeLogState.state -eq 'failure') { " Native error: $($nativeLogState.detail)." } else {
+            # A refused login has no word that marks an error, only its reason.
+            $lastLine = [string]$(if (Test-Path -LiteralPath $logPath -PathType Leaf) { @((Read-Utf8Text -Path $logPath).TrimStart([char]0xFEFF) -split '[\r\n]+' | Where-Object { $_.Trim() }) | Select-Object -Last 1 })
+            if ($lastLine) { " 1C reported: $($lastLine.Trim().Substring(0, [Math]::Min(300, $lastLine.Trim().Length)))." } else { '' }
+        }
         $nativeFailure = [InvalidOperationException]::new("1C Designer failed with exit code $($result.exitCode).$nativeDetail Log: $logPath")
         # Preserve the failed native verdict. Only the checked-load owner may
         # assess a completed CheckConfig diagnostic result against its baseline.

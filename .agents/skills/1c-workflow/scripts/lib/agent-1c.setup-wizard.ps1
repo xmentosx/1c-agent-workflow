@@ -119,6 +119,20 @@ function Get-ItlSetupExtensions {
     return @(([string]$log).TrimStart([char]0xFEFF) -split "`r?`n" | ForEach-Object { $_.Trim().Trim('"') } | Where-Object { $_ -match '^[\p{L}_][\p{L}\p{Nd}_]*$' -and $_ -cne 'VAExtension' })
 }
 
+function Assert-ItlSetupLogin {
+    # Only a refused login stops the page: a base that is busy right now may
+    # still be enough for the chosen work.
+    param([Parameter(Mandatory)][object]$Page)
+
+    try { Get-ItlSetupExtensions -Page $Page | Out-Null }
+    catch {
+        $reason = $_.Exception.Message
+        if ($script:LastLogPath -and (Test-Path -LiteralPath $script:LastLogPath -PathType Leaf)) { $reason = (Read-Utf8Text -Path $script:LastLogPath).Trim([char]0xFEFF, "`r", "`n", ' ') }
+        if ($reason -match '(?i)идентифи|парол|password|not (identified|authenticated)') { throw "1С не пустила в базу: $($reason.TrimEnd('.')). Вернитесь к шагу с базой и исправьте пользователя или пароль." }
+        Write-Warning "Вход в базу не проверен: $reason" -WarningAction Continue
+    }
+}
+
 function ConvertTo-ItlSetupAnswers {
     param([Parameter(Mandatory)][object]$Page)
 
@@ -321,6 +335,7 @@ function Read-ItlSetupPageAnswers {
                 Assert-InitAnswers -Answers $checked
                 Assert-ItlInitRepositories -Answers $checked -Request $(if ($checked.components.Count) { Get-ItlInitComponentsRequest -Answers $checked })
             }
+            Assert-ItlSetupLogin -Page $Body
             $Session.value = $answers
             $Session.outcome = 'saved'
             [ordered]@{ ok = $true } }

@@ -307,6 +307,14 @@ $silent.Close()
                     throw '1C Designer failed with exit code 1.'
                 }
                 { Get-ItlSetupExtensions -Page (New-PageAnswers) } | Should -Throw '*Неправильное имя или пароль*'
+                { Assert-ItlSetupLogin -Page (New-PageAnswers) } | Should -Throw '1С не пустила в базу: Неправильное имя или пароль.*'
+
+                function Invoke-Designer {
+                    $script:LastLogPath = Join-Path $script:ProjectRoot 'занята.log'
+                    [IO.File]::WriteAllText($script:LastLogPath, 'Конфигуратор уже открыт', [Text.UTF8Encoding]::new($true))
+                    throw '1C Designer failed with exit code 1.'
+                }
+                { Assert-ItlSetupLogin -Page (New-PageAnswers) 3>$null } | Should -Not -Throw
             }
         } finally { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }
     }

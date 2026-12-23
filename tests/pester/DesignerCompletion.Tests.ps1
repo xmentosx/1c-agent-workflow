@@ -3265,6 +3265,7 @@ Describe '1C Designer license refusal' {
         $result.attempts | Should -Be 3
         $result.message | Should -Match '^1C Designer failed with exit code 1\.'
         $result.message | Should -Match ([regex]::Escape($result.logs[2]))
+        $result.message | Should -BeLike "* 1C reported: $LicenseRefusal*"
     }
 
     It 'does not repeat <case>' -TestCases @(
