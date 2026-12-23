@@ -146,6 +146,63 @@ $silent.Close()
         } finally { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }
     }
 
+    It 'creates the project from the chosen parts of the catalog' {
+        $root = Join-Path ([IO.Path]::GetTempPath()) ('itl состав ' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Force -Path (Join-Path $root '.agent-1c') | Out-Null
+        [IO.File]::WriteAllText((Join-Path $root '.agent-1c/project.json'), '{ "schemaVersion": 1, "sourceUsesRepository": false }')
+        try {
+            & {
+                . $HelperPath -ProjectRoot $root -Action help *> $null
+                . Import-ItlSetupWizard
+                . Import-ItlProductProjectSetup
+                Read-ProjectConfig
+                $published = '{"products":[{"productId":"pm5","composition":[{"componentId":"pm5","kind":"onec-configuration","path":"src/cf","sourceProvider":"onec-storage"},{"componentId":"core","kind":"service","path":"modules/core"},{"componentId":"editor","kind":"web","path":"modules/editor","dependencies":["core"]},{"componentId":"other","kind":"service","path":"modules/other"},{"componentId":"later","kind":"service","path":"later","unavailableReason":"ещё нет"}]}],"projects":[{"projectId":"dev","productId":"pm5"}]}' | ConvertFrom-Json
+                function Read-ItlProductProjectSnapshot { [pscustomobject]@{ stale = $false; catalog = $published } }
+
+                $page = New-PageAnswers @{ task = 'configuration'; projectId = 'dev'; components = @('pm5', 'editor') }
+                $answers = ConvertTo-ItlSetupAnswers -Page $page
+                @($answers.components) | Should -Be @('pm5', 'editor')
+                $local = ConvertTo-ItlSetupAnswers -Page (New-PageAnswers)
+                $local.components = @('pm5')
+                @((Normalize-InitAnswers -Answers $local).components) | Should -Be @('pm5')
+                Set-ItlInitComponents -Request (Get-ItlInitComponentsRequest -Answers $answers) *> $null
+                $declared = @((Read-Utf8Text -Path $script:ConfigPath | ConvertFrom-Json).components)
+                @($declared.componentId) | Should -Be @('pm5', 'core', 'editor')
+                # The person said that this base has no storage.
+                $declared[0].sourceProvider | Should -BeExactly 'local'
+                Get-SourceUsesRepository | Should -BeFalse
+                $before = [IO.File]::ReadAllText($script:ConfigPath)
+                Set-ItlInitComponents -Request (Get-ItlInitComponentsRequest -Answers $answers) *> $null
+                [IO.File]::ReadAllText($script:ConfigPath) | Should -BeExactly $before
+
+                # A storage of an additional part has its own settings; those of the project stay.
+                $published.products[0].composition[2].kind = 'onec-extension'; $published.products[0].composition[2].path = 'src/cfe/Editor'
+                Set-DotEnvValues -Values @{ REPOSITORY_PATH = 'tcp://сервер/основное'; REPOSITORY_USER = 'главный' }
+                $answers.componentRepositories = @([pscustomobject]@{ componentId = 'editor'; repositoryPath = 'tcp://сервер/мост'; repositoryUser = 'агент'; repositoryPassword = 'слово 7' })
+                Assert-ItlInitRepositories -Answers $answers -Request (Get-ItlInitComponentsRequest -Answers $answers)
+                Save-ItlInitRepositories -Answers $answers *> $null
+                Get-EnvValue -Name 'COMPONENT_EDITOR_REPOSITORY_PATH' | Should -BeExactly 'tcp://сервер/мост'
+                Get-EnvValue -Name 'COMPONENT_EDITOR_REPOSITORY_PASSWORD' | Should -BeExactly 'слово 7'
+                Get-EnvValue -Name 'REPOSITORY_PATH' | Should -BeExactly 'tcp://сервер/основное'
+                (Get-ItlComponentRepositoryKeys -ComponentId 'pm5').user | Should -BeExactly 'REPOSITORY_USER'
+                [IO.File]::ReadAllText($script:ConfigPath) | Should -Not -Match 'слово'
+                foreach ($wrong in @(@{ componentId = 'pm5'; repositoryPath = 'x'; repositoryUser = 'x' }, @{ componentId = 'editor'; repositoryPath = 'x'; repositoryUser = '' })) {
+                    $answers.componentRepositories = @([pscustomobject]$wrong)
+                    { Assert-ItlInitRepositories -Answers $answers -Request (Get-ItlInitComponentsRequest -Answers $answers) } | Should -Throw -Because $wrong.componentId
+                }
+                $extension = ConvertTo-ItlSetupAnswers -Page (New-PageAnswers @{ workId = 'moe'; componentRepositories = @([pscustomobject]@{ componentId = 'moe'; repositoryPath = 'x'; repositoryUser = 'x'; repositoryPassword = 'слово 8' }) })
+                $extension.firstWork.ownRepository | Should -BeTrue
+                ($extension.firstWork | ConvertTo-Json) | Should -Not -Match 'слово'
+
+                $answers.components = @('later')
+                { Get-ItlInitComponentsRequest -Answers $answers } | Should -Throw '*CATALOG_PART_UNAVAILABLE*'
+                $answers.catalogMode = 'local'
+                { Get-ItlInitComponentsRequest -Answers $answers } | Should -Throw '*ITL_INIT_COMPONENTS*'
+                @((ConvertTo-ItlSetupAnswers -Page (New-PageAnswers @{ projectId = 'dev'; components = @('pm5') })).components).Count | Should -Be 0
+            }
+        } finally { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+
     It 'offers the login saved beside the base without sending its password to the page' {
         $root = Join-Path ([IO.Path]::GetTempPath()) ('itl мастер ' + [guid]::NewGuid().ToString('N'))
         New-Item -ItemType Directory -Force -Path $root | Out-Null
@@ -208,13 +265,14 @@ $silent.Close()
             function Read-ItlProductProjectSnapshot {
                 if (-not (Get-Variable ItlMcpRegistryOperation -Scope Script -ErrorAction SilentlyContinue)) { throw 'CATALOG_OPERATION_CONTEXT_REQUIRED' }
                 if ($script:CatalogDown) { throw 'CATALOG_REFRESH_UNAVAILABLE' }
-                [pscustomobject]@{ stale = $false }
+                [pscustomobject]@{ stale = $false; catalog = ('{"products":[{"productId":"pm5","name":"PM5","composition":[{"componentId":"pm5","kind":"onec-configuration","path":"src/cf"},{"componentId":"bridge","displayName":"Мост","kind":"onec-extension","path":"src/cfe/Bridge","appliesTo":["pm5"]},{"componentId":"later","path":"later","unavailableReason":"ещё нет"}]}],"projects":[{"projectId":"pm5","productId":"pm5","name":"Разработка"}]}' | ConvertFrom-Json) }
             }
             function Get-ItlProductProjectChoices { [pscustomobject]@{ id = 'pm5'; name = 'Разработка'; productName = 'PM5'; family = 'PM5' }; [pscustomobject]@{ id = 'x'; name = 'x'; productName = 'x'; family = '' } }
             $script:CatalogDown = $false
             $catalog = Get-ItlSetupCatalog
             $catalog.message | Should -BeNullOrEmpty
-            @($catalog.projects.id) | Should -Be @('pm5')
+            @($catalog.projects | ForEach-Object { $_.id }) | Should -Be @('pm5')
+            @($catalog.projects[0].parts | ForEach-Object { "$($_.id)|$($_.name)|$($_.needs -join ',')|$($_.unavailable)" }) | Should -Be @('pm5|pm5||', 'bridge|Мост|pm5|', 'later|later||ещё нет')
             $script:CatalogDown = $true
             $catalog = Get-ItlSetupCatalog 3>$null
             $catalog.message | Should -Not -BeNullOrEmpty

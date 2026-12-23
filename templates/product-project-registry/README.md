@@ -9,6 +9,10 @@ type, properties/required/additionalProperties, enum, pattern/minLength/maxLengt
 items/minItems/maxItems/uniqueItems, minProperties and minimum. Reference integrity, cycles, role matching,
 canonical home and Mantis subsets/routes are checked by the same catalog owner.
 Unknown optional metadata survives reading; it is not a new policy language.
+`composition` of a product or project is an optional list of components in the
+fields of `component-set`, without passwords, local paths or infobases. The list
+of a project replaces the one of its product. `unavailableReason` shows a part
+that cannot be taken yet.
 Catalog IDs are lowercase stable business identifiers. Rename changes `name`.
 
 `pilot/` is a prepared, **unpublished** minimal catalog. The user confirmed the

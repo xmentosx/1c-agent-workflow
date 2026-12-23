@@ -152,6 +152,71 @@ function Assert-ItlCatalogAcyclic {
     $Done[$Id] = $true
 }
 
+function Assert-ItlCatalogParts {
+    # The rules of a composition belong to the project components; the catalog
+    # adds only what may not be published: local paths and connections.
+    param([AllowNull()][object]$Parts, [string]$Path)
+
+    if ($Parts -isnot [array] -or $Parts.Count -eq 0) { throw "CATALOG_INVALID: $Path must be a non-empty list of components" }
+    if (-not (Test-Path -LiteralPath 'Function:\Assert-ItlComponentGraph')) { . (Join-Path $PSScriptRoot 'agent-1c.components.ps1') }
+    if (-not (Test-Path -LiteralPath 'Function:\Get-ItlProjectComposition')) { . (Join-Path $PSScriptRoot 'agent-1c.project-composition.ps1') }
+    $local = @('repositoryPath', 'infoBasePath', 'sourceInfoBasePath', 'sourceServerName', 'sourceInfoBaseName')
+    $allowed = @(Get-ItlComponentRequestFields | Where-Object { $_ -cnotin $local }) + 'unavailableReason'
+    foreach ($part in $Parts) {
+        $extra = @(Get-ItlCatalogKeys $part | Where-Object { $_ -cnotin $allowed })
+        if ($extra.Count) { throw "CATALOG_INVALID: $Path.$(Get-ItlCatalogField $part 'componentId') has fields that a catalog does not publish: $($extra -join ', ')" }
+    }
+    try {
+        $declared = @($Parts | ForEach-Object { Get-ItlComponentDeclaration -Component $_ })
+        Assert-ItlComponentGraph -Components $declared
+        $composition = Get-ItlProjectComposition -Project ([pscustomobject]@{ components = $Parts })
+        foreach ($component in $composition.components) {
+            if ($component.kind -cin @('extension', 'onec-processor', 'onec-report') -and @($component.appliesTo).Count -eq 0) {
+                throw "ITL_COMPONENT_CONFIGURATION_REQUIRED: component '$($component.id)' needs a configuration to work with."
+            }
+        }
+    } catch { throw "CATALOG_INVALID: ${Path}: $($_.Exception.Message)" }
+}
+
+function Get-ItlCatalogProjectParts {
+    # The composition of a project replaces the one of its product as a whole.
+    param([object]$Catalog, [string]$ProjectId)
+
+    $project = @($Catalog.projects | Where-Object { [string](Get-ItlCatalogField $_ 'projectId') -ceq $ProjectId })[0]
+    $product = @($Catalog.products | Where-Object { [string](Get-ItlCatalogField $_ 'productId') -ceq [string](Get-ItlCatalogField $project 'productId') })[0]
+    foreach ($record in @($project, $product)) {
+        $parts = Get-ItlCatalogField $record 'composition'
+        if ($null -ne $parts) { return @($parts) }
+    }
+}
+
+function Resolve-ItlCatalogPartsRequest {
+    # Turns chosen parts into a component-set request together with the parts
+    # they cannot work without.
+    param([object[]]$Parts, [string[]]$Selected)
+
+    if (-not (Test-Path -LiteralPath 'Function:\Get-ItlComponentDeclaration')) { . (Join-Path $PSScriptRoot 'agent-1c.components.ps1') }
+    $byId = [ordered]@{}
+    foreach ($part in $Parts) { $byId[(Get-ItlComponentDeclaration -Component $part).componentId] = $part }
+    $neededBy = [ordered]@{}
+    $queue = [Collections.Generic.Queue[object]]::new()
+    foreach ($id in $Selected) { $queue.Enqueue(@($id, '')) }
+    while ($queue.Count) {
+        $id, $reason = $queue.Dequeue()
+        if ($neededBy.Contains($id)) { continue }
+        if (-not $byId.Contains($id)) { throw "CATALOG_PART_UNKNOWN: '$id' is not a part of this project. Available: $($byId.Keys -join ', ')." }
+        $unavailable = [string](Get-ItlCatalogField $byId[$id] 'unavailableReason' '')
+        if ($unavailable) { throw "CATALOG_PART_UNAVAILABLE: '$id'$(if ($reason) { " is needed by '$reason' and" }) cannot be taken: $unavailable" }
+        $neededBy[$id] = $reason
+        $declaration = Get-ItlComponentDeclaration -Component $byId[$id]
+        foreach ($next in @($declaration.dependencies) + @($declaration.appliesTo)) { if ($next -and $next -cne $id) { $queue.Enqueue(@($next, $id)) } }
+    }
+    return [pscustomobject][ordered]@{
+        components = @($byId.Keys | Where-Object { $neededBy.Contains($_) } | ForEach-Object { $byId[$_] })
+        added = @($neededBy.Keys | Where-Object { $neededBy[$_] } | ForEach-Object { [pscustomobject][ordered]@{ componentId = $_; neededBy = $neededBy[$_] } })
+    }
+}
+
 function Assert-ItlProductCatalog {
     param([object]$Catalog, [object]$Relations, [object]$Registry,
         [string]$SchemaRoot = (Join-Path $PSScriptRoot '../../../../../templates/product-project-registry/schemas'))
@@ -177,6 +242,12 @@ function Assert-ItlProductCatalog {
     }
     foreach ($record in @($Catalog.products) + @($Catalog.projects) + @((Get-ItlCatalogField $Catalog 'profiles' @()))) {
         Assert-ItlCatalogSettings $record $sources $instances 'catalog'
+    }
+    foreach ($group in @(@('products', 'productId', $Catalog.products), @('projects', 'projectId', $Catalog.projects))) {
+        foreach ($record in @($group[2])) {
+            $parts = Get-ItlCatalogField $record 'composition'
+            if ($null -ne $parts) { Assert-ItlCatalogParts -Parts $parts -Path "$($group[0]).$(Get-ItlCatalogField $record $group[1]).composition" }
+        }
     }
     foreach ($source in @($Catalog.sources)) {
         $origin = Get-ItlCatalogField $source 'origin'

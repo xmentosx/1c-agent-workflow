@@ -19,7 +19,14 @@ function Get-ItlSetupCatalog {
     try {
         . Import-ItlProductProjectSetup
         $snapshot = Invoke-Vibecoding1cMcpRegistryOperation -Operation { Read-ItlProductProjectSnapshot }
-        $result.projects = @(Get-ItlProductProjectChoices -Snapshot $snapshot | Where-Object { $_.family } | Select-Object id, name, productName)
+        $result.projects = @(Get-ItlProductProjectChoices -Snapshot $snapshot | Where-Object { $_.family } | ForEach-Object {
+            [ordered]@{ id = $_.id; name = $_.name; productName = $_.productName; parts = @(Get-ItlCatalogProjectParts -Catalog $snapshot.catalog -ProjectId $_.id | ForEach-Object {
+                $part = Get-ItlComponentDeclaration -Component $_
+                [ordered]@{ id = $part.componentId; name = [string](Get-ItlCatalogField $_ 'displayName' $part.componentId); kind = $part.kind
+                    main = Test-ItlComponentOwnsPath -Component $part -ProjectPath (Get-ExportPath); provider = Get-ItlComponentSourceProvider -Component $_
+                    needs = @(@($part.dependencies) + @($part.appliesTo) | Select-Object -Unique); unavailable = [string](Get-ItlCatalogField $_ 'unavailableReason' '') }
+            }) }
+        })
         if ([bool](Get-ItlCatalogField $snapshot 'stale' $false)) { $result.message = 'Каталог сейчас недоступен. Показан последний сохранённый список.' }
     } catch {
         Write-Warning "Catalog: $($_.Exception.Message)" -WarningAction Continue
@@ -137,13 +144,81 @@ function ConvertTo-ItlSetupAnswers {
         repositoryPassword = $(if ($storage) { [string]$repository.repositoryPassword } else { '' })
         saveSourceConnectionSettings = -not $server -and $null -eq $connection.saved -and [bool](Get-StateValue -State $Page -Name 'saveSourceConnectionSettings' -Default $false)
         sourceInfoBaseUnsafeActionProtectionMode = 'confirmed'; dependencyMode = 'workflow'
+        components = @(@(Get-StateValue -State $Page -Name 'components' -Default @()) | Where-Object { $_ -and $project -and $task -ceq 'configuration' } | ForEach-Object { [string]$_ })
+        componentRepositories = @(@(Get-ConfigValueFromObject -Object $Page -Path 'componentRepositories' -Default @()) | Where-Object { $_ -and $task -cin @('configuration', 'extension') })
         vibecoding1cMcpSetupDuringInit = [bool]$project; installVanessaIfMissing = $true
     }
     if ($task -cin @('extension', 'processor', 'report')) {
         $answers.firstWork = [ordered]@{ kind = $task; mode = [string]$Page.workMode; name = [string]$Page.workName; filePath = ([string]$Page.workFile).Trim('"', ' '); componentId = [string]$Page.workId }
+        if ($task -ceq 'extension' -and $answers.componentRepositories.Count) { $answers.firstWork.ownRepository = $true }
         Assert-ItlFirstWork -Work ([pscustomobject]$answers.firstWork)
     }
     return [pscustomobject]$answers
+}
+
+function Assert-ItlInitRepositories {
+    # Storages of the parts besides the main configuration. The own extension of
+    # the short path is one of them; the main configuration has its own answers.
+    param([Parameter(Mandatory)][object]$Answers, [AllowNull()][object]$Request)
+
+    $work = Get-StateValue -State $Answers -Name 'firstWork' -Default $null
+    $known = @(if ($work -and $work.kind -ceq 'extension') { [string]$work.componentId })
+    foreach ($component in @(if ($Request) { $Request.components })) {
+        $part = Get-ItlComponentDeclaration -Component $component
+        if ($part.kind -cin @('onec-extension', 'onec-configuration') -and -not (Test-ItlComponentOwnsPath -Component $part -ProjectPath (Get-ExportPath))) { $known += $part.componentId }
+    }
+    foreach ($item in @($Answers.componentRepositories)) {
+        $id = [string](Get-StateValue -State $item -Name 'componentId' -Default '')
+        if (-not $id -or $id -cnotin $known) { throw "ITL_INIT_REPOSITORY: '$id' is not an extension or an additional configuration of this project." }
+        foreach ($name in @('repositoryPath', 'repositoryUser')) {
+            if (-not [string](Get-StateValue -State $item -Name $name -Default '')) { throw "Хранилище для '$id': укажите адрес и пользователя." }
+        }
+    }
+}
+
+function Save-ItlInitRepositories {
+    param([Parameter(Mandatory)][object]$Answers)
+
+    foreach ($item in @($Answers.componentRepositories)) {
+        Save-ItlComponentRepository -ComponentId $item.componentId -Path $item.repositoryPath -User $item.repositoryUser -Password (ConvertFrom-OptionalPasswordAnswer ([string](Get-StateValue -State $item -Name 'repositoryPassword' -Default '')))
+        Write-Host "Хранилище для '$($item.componentId)' записано. Помещать в него изменения пока нужно через Конфигуратор."
+    }
+}
+
+function Get-ItlInitComponentsRequest {
+    # The chosen parts of the catalog project, read from the same published
+    # catalog that the binding of the project uses.
+    param([Parameter(Mandatory)][object]$Answers)
+
+    if ([string]$Answers.catalogMode -cne 'catalog') { throw 'ITL_INIT_COMPONENTS: components are taken from a catalog project; pass projectId, or declare them later with component-set.' }
+    . Import-ItlProductProjectSetup
+    $snapshot = Invoke-Vibecoding1cMcpRegistryOperation -Operation { Read-ItlProductProjectSnapshot }
+    $parts = @(Get-ItlCatalogProjectParts -Catalog $snapshot.catalog -ProjectId $Answers.projectId)
+    return (Resolve-ItlCatalogPartsRequest -Parts $parts -Selected @($Answers.components))
+}
+
+function Set-ItlInitComponents {
+    param([Parameter(Mandatory)][object]$Request, [AllowEmptyCollection()][string[]]$WithRepository = @())
+
+    $path = Join-Path $script:ProjectRoot '.agent-1c/runtime/init-components.json'
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $path) | Out-Null
+    $components = @($Request.components | Select-Object * -ExcludeProperty unavailableReason)
+    $mode = Get-ItlConfigurationSourceMode
+    foreach ($component in $components) {
+        # Whether the storage is used here was answered on the step of the base.
+        $declaration = Get-ItlComponentDeclaration -Component $component
+        if ($declaration.kind -ceq 'onec-configuration' -and (Get-ItlComponentSourceProvider -Component $component) -cne 'git' -and (Test-ItlComponentOwnsPath -Component $declaration -ProjectPath (Get-ExportPath))) {
+            $component | Add-Member -NotePropertyName sourceProvider -NotePropertyValue $(if (Get-SourceUsesRepository) { 'onec-storage' } else { 'local' }) -Force
+        } elseif ($declaration.componentId -cin $WithRepository) { $component | Add-Member -NotePropertyName sourceProvider -NotePropertyValue 'onec-storage' -Force }
+    }
+    try {
+        Write-Utf8Text -Path $path -Value (ConvertTo-Json -InputObject ([ordered]@{ components = $components }) -Depth 64)
+        $result = Set-ItlProjectComponentDeclarations -Path $path
+        # The answers decide how the configuration is used, not the catalog.
+        Set-ItlConfigurationSourceMode -Mode $mode
+    } finally { Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue }
+    foreach ($item in @($Request.added)) { Write-Host "Добавлена часть '$($item.componentId)': без неё не работает '$($item.neededBy)'." }
+    foreach ($step in @($result.preparation | Where-Object { $_.code -cne 'sources-missing' -or $_.nextAction -cnotmatch 'sync-master' })) { Write-Host "- $($step.componentId): $($step.nextAction)" }
 }
 
 function Assert-ItlFirstWork {
@@ -157,7 +232,7 @@ function Assert-ItlFirstWork {
         throw "Файл '$($Work.filePath)' не найден или это не $($extensions[[string]$Work.kind])."
     }
     if ($Work.kind -ceq 'extension' -or $Work.mode -ceq 'new') { Assert-ExtensionInitName -Name ([string]$Work.name) | Out-Null }
-    if ($Work.kind -cne 'extension' -and [string]$Work.componentId -cnotmatch '^[a-z\d][a-z\d-]*$') { throw 'Короткий код: латинские буквы, цифры и дефис.' }
+    if (($Work.kind -cne 'extension' -or [bool](Get-StateValue -State $Work -Name 'ownRepository' -Default $false)) -and [string]$Work.componentId -cnotmatch '^[a-z\d][a-z\d-]*$') { throw 'Короткий код: латинские буквы, цифры и дефис.' }
 }
 
 function Get-ItlFirstWorkPath { return (Join-Path $script:ProjectRoot '.agent-1c/runtime/first-work.json') }
@@ -193,6 +268,10 @@ function Invoke-ItlFirstWork {
                 Init-DevBranchExtension
             }
             $paths = @("src/cfe/$($Work.name)")
+            if ([bool](Get-StateValue -State $Work -Name 'ownRepository' -Default $false)) {
+                Set-ItlInitComponents -Request ([pscustomobject]@{ added = @(); components = @([pscustomobject][ordered]@{ componentId = [string]$Work.componentId; displayName = [string]$Work.name; kind = 'onec-extension'; path = "src/cfe/$($Work.name)" }) }) -WithRepository @([string]$Work.componentId)
+                $paths += ConvertTo-ProjectRelativePath -Path $script:ConfigPath
+            }
             $line = "- Расширение '$($Work.name)' готово к доработке: ``src/cfe/$($Work.name)``."
         } else {
             $created = $(if ($Work.mode -ceq 'file') { Initialize-ItlExternalFile -ComponentId $Work.componentId -FilePath $Work.filePath } else { Initialize-ItlExternalFile -ComponentId $Work.componentId -Kind $Work.kind -Name $Work.name })
@@ -237,7 +316,11 @@ function Read-ItlSetupPageAnswers {
                     SOURCE_SERVER_NAME = $answers.sourceServerName; SOURCE_INFOBASE_NAME = $answers.sourceInfoBaseName; WORK_BASE = $answers.workBase; WORK_BASE_PATH = $answers.workBasePath
                 } -Body { Assert-ItlWorkBaseReady }
             } elseif ($answers.infoBaseKind -ceq 'file') { Assert-InfoBaseAvailable -Kind 'file' -Path $answers.sourceInfoBasePath }
-            Invoke-Vibecoding1cMcpRegistryOperation -Operation { Assert-InitAnswers -Answers (Normalize-InitAnswers -Answers $answers) }
+            Invoke-Vibecoding1cMcpRegistryOperation -Operation {
+                $checked = Normalize-InitAnswers -Answers $answers
+                Assert-InitAnswers -Answers $checked
+                Assert-ItlInitRepositories -Answers $checked -Request $(if ($checked.components.Count) { Get-ItlInitComponentsRequest -Answers $checked })
+            }
             $Session.value = $answers
             $Session.outcome = 'saved'
             [ordered]@{ ok = $true } }

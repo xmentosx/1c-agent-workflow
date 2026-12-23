@@ -5475,6 +5475,8 @@ function Normalize-InitAnswers {
         vibecoding1cMcpSetupDuringInit = -not $localProject
         installVanessaIfMissing = (ConvertTo-YesNoBool -Value (Get-AnswerValue -Answers $Answers -Names @("installVanessaIfMissing", "INSTALL_VANESSA_IF_MISSING") -Default $false) -Default $false)
         firstWork = Get-AnswerValue -Answers $Answers -Names @("firstWork") -Default $null
+        componentRepositories = @(@(Get-AnswerValue -Answers $Answers -Names @("componentRepositories") -Default @()) | Where-Object { $_ })
+        components = @(@(Get-AnswerValue -Answers $Answers -Names @("components") -Default @()) | Where-Object { $_ } | ForEach-Object { [string]$_ })
     }
 }
 
@@ -5588,7 +5590,15 @@ function Prepare-InitProjectSettings {
         if (-not $answers.workBase) { throw 'ITL_FIRST_WORK_INVALID: firstWork needs a project that works with a base; set workBase to direct or copy.' }
         Assert-ItlFirstWork -Work $answers.firstWork
     }
+    $componentRequest = $null
+    if ($answers.components.Count -or $answers.componentRepositories.Count) {
+        . Import-ItlSetupWizard
+        if ($answers.components.Count) { $componentRequest = Get-ItlInitComponentsRequest -Answers $answers }
+        Assert-ItlInitRepositories -Answers $answers -Request $componentRequest
+    }
     Save-InitAnswers -Answers $answers
+    if ($componentRequest) { Set-ItlInitComponents -Request $componentRequest -WithRepository @($answers.componentRepositories | ForEach-Object { [string]$_.componentId }) }
+    if ($answers.componentRepositories.Count) { Save-ItlInitRepositories -Answers $answers }
     if ($answers.firstWork) { Save-ItlFirstWork -Work $answers.firstWork }
     $script:PreparedInitProjectAnswers = $answers
 }

@@ -771,6 +771,29 @@ function Assert-ItlConfigurationWritable {
     throw "ITL_CONFIGURATION_READ_ONLY: '$Operation' would change or hand over the configuration, and this project uses it $usage. Nothing was changed. Ask the user whether to develop the configuration itself; then $step and repeat the command."
 }
 
+function Get-ItlComponentRepositoryKeys {
+    # The main configuration keeps the settings of the project, so the storage
+    # commands read what they always did. Any other component has its own keys.
+    param([Parameter(Mandatory)][string]$ComponentId)
+
+    $primary = Get-ItlPrimaryComponent
+    $prefix = $(if ($null -ne $primary -and $primary.componentId -ceq $ComponentId) { '' } else { 'COMPONENT_' + [regex]::Replace($ComponentId.ToUpperInvariant(), '[^A-Z0-9]', '_') + '_' })
+    return [pscustomobject]@{ path = "${prefix}REPOSITORY_PATH"; user = "${prefix}REPOSITORY_USER"; password = "${prefix}REPOSITORY_PASSWORD" }
+}
+
+function Save-ItlComponentRepository {
+    param([Parameter(Mandatory)][string]$ComponentId, [Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$User, [AllowEmptyString()][string]$Password = '')
+
+    $keys = Get-ItlComponentRepositoryKeys -ComponentId $ComponentId
+    foreach ($other in @(Get-ItlProjectComponents | Where-Object { $_.componentId -cne $ComponentId })) {
+        if ((Get-ItlComponentRepositoryKeys -ComponentId $other.componentId).path -ceq $keys.path) {
+            throw "ITL_COMPONENT_REPOSITORY_KEY: components '$ComponentId' and '$($other.componentId)' would share the setting $($keys.path). Give one of them another id. Nothing was changed."
+        }
+    }
+    Set-DotEnvValues -Values @{ $keys.path = $Path; $keys.user = $User; $keys.password = $Password }
+    Import-DotEnv -Path (Join-Path $script:ProjectRoot '.dev.env') -Overwrite
+}
+
 function Get-ItlStorageRouteProblem {
     param([Parameter(Mandatory)][object]$Component)
 
@@ -780,7 +803,8 @@ function Get-ItlStorageRouteProblem {
     }
     $primary = Get-ItlPrimaryComponent
     if ($null -eq $primary -or $primary.componentId -cne $id) {
-        return "ITL_COMPONENT_STORAGE_CONTOUR: storage commands use '$(Get-ExportPath)' and the project repository, which do not belong to component '$id'. Deliver this component in Designer against its own repository; the other components keep their routes."
+        $own = [string](Get-EnvValue -Name (Get-ItlComponentRepositoryKeys -ComponentId $id).path -Default '')
+        return "ITL_COMPONENT_STORAGE_CONTOUR: storage commands use '$(Get-ExportPath)' and the project repository, which do not belong to component '$id'. Deliver this component in Designer against its own repository$(if ($own) { " '$own'" }); the other components keep their routes."
     }
     $configured = [string](Get-Setting -EnvName 'REPOSITORY_PATH' -ConfigName 'repositoryPath' -Default '')
     $declared = [string]$Component.repositoryPath
@@ -941,7 +965,7 @@ function ConvertTo-ItlComponentProductSummary {
 }
 
 function Read-ItlRequestedComponents {
-    param([string]$Path)
+    param([string]$Path, [switch]$WithRemoved)
 
     if (-not $Path) { return }
     $full = Resolve-ProjectPath $Path
@@ -949,8 +973,35 @@ function Read-ItlRequestedComponents {
     try { $document = Read-Utf8Text -Path $full | ConvertFrom-Json -ErrorAction Stop }
     catch { throw "ITL_COMPONENTS_FILE: '$full' is not valid JSON: $($_.Exception.Message)" }
     $components = @(Get-ConfigValueFromObject -Object $document -Path 'components' -Default @())
+    $removed = @(@(Get-ConfigValueFromObject -Object $document -Path 'remove' -Default @()) | Where-Object { $_ } | ForEach-Object { [string]$_ })
+    if ($WithRemoved -and $removed.Count) { return [pscustomobject]@{ components = $components; removed = $removed } }
+    if ($removed.Count) { throw "ITL_COMPONENTS_FILE: 'remove' in '$full' is accepted only by component-set." }
     if ($components.Count -eq 0) { throw "ITL_COMPONENTS_FILE: '$full' must be an object with a non-empty 'components' array. See references/project-components.md." }
+    if ($WithRemoved) { return [pscustomobject]@{ components = $components; removed = @() } }
     return $components
+}
+
+function Assert-ItlComponentsRemovable {
+    # Only the description goes away, so nothing that remains may need it.
+    param([string[]]$Removed, [object[]]$Declared, [object[]]$Remaining)
+
+    $ids = @($Declared | ForEach-Object { $_.componentId })
+    $primary = Get-ItlPrimaryComponent
+    foreach ($id in $Removed) {
+        if ($id -cnotin $ids) { throw "ITL_COMPONENT_NOT_FOUND: component '$id' is not declared, so it cannot be removed. Declared: $($ids -join ', '). Nothing was changed." }
+        if ($null -ne $primary -and $primary.componentId -ceq $id -and [string](Get-ConfigValue -Path 'projectKind' -Default '') -ine 'standalone') {
+            throw "ITL_COMPONENT_REMOVE_MAIN: '$id' is the main configuration of this project; its infobase and branches belong to it. Nothing was changed."
+        }
+        $users = @($Remaining | Where-Object { $id -cin @($_.dependencies) -or $id -cin @($_.appliesTo) } | ForEach-Object { $_.componentId })
+        if ($users.Count) { throw "ITL_COMPONENT_IN_USE: '$id' is needed by $($users -join ', '). Remove them in the same request or change their dependencies and appliesTo. Nothing was changed." }
+    }
+    if ($Remaining.Count -eq 0) { throw 'ITL_COMPONENT_REMOVE_LAST: a project needs at least one component. Nothing was changed.' }
+}
+
+function Get-ItlComponentRequestFields {
+    return @('componentId', 'id', 'displayName', 'kind', 'sourceProvider', 'path', 'paths', 'root', 'testsPath', 'artifactsPath', 'repository', 'repositoryPath',
+        'remote', 'ref', 'commit', 'infoBasePath', 'sourceInfoBasePath', 'sourceServerName', 'sourceInfoBaseName', 'transferScope', 'mcpServerId', 'dependencies',
+        'contour', 'build', 'test', 'package', 'artifacts', 'appliesTo', 'productProject', 'catalogMode', 'baseProductId', 'version', 'sourceMode')
 }
 
 function Merge-ItlComponentRequest {
@@ -958,9 +1009,7 @@ function Merge-ItlComponentRequest {
     # else of the declaration changes.
     param([AllowNull()][object]$Current, [Parameter(Mandatory)][object]$Requested)
 
-    $known = @('componentId', 'id', 'displayName', 'kind', 'sourceProvider', 'path', 'paths', 'root', 'testsPath', 'artifactsPath', 'repository', 'repositoryPath',
-        'remote', 'ref', 'commit', 'infoBasePath', 'sourceInfoBasePath', 'sourceServerName', 'sourceInfoBaseName', 'transferScope', 'mcpServerId', 'dependencies',
-        'contour', 'build', 'test', 'package', 'artifacts', 'appliesTo', 'productProject', 'catalogMode', 'baseProductId', 'version', 'sourceMode')
+    $known = @(Get-ItlComponentRequestFields)
     $id = [string](Get-ConfigValueFromObject -Object $Requested -Path 'componentId' -Default (Get-ConfigValueFromObject -Object $Requested -Path 'id' -Default ''))
     $fields = @($Requested.PSObject.Properties)
     $unknown = @($fields | Where-Object { $_.Name -cnotin $known } | ForEach-Object { $_.Name })
@@ -1055,9 +1104,11 @@ function Get-ItlComponentPreparation {
     }
 }
 
-function Assert-ItlComponentSet {
-    # Everything the later owners would reject, checked before the file is written.
-    $components = @(Get-ItlProjectComponents)
+function Assert-ItlComponentGraph {
+    # Links and paths of a list of components, whether it is a project or a
+    # composition published in the catalog.
+    param([AllowEmptyCollection()][object[]]$Components = @())
+
     $owners = [Collections.Generic.List[object]]::new()
     foreach ($component in $components) {
         foreach ($dependency in $component.dependencies) {
@@ -1085,6 +1136,12 @@ function Assert-ItlComponentSet {
         if ($next.Count -eq $left.Count) { throw "ITL_COMPONENT_DEPENDENCY_CYCLE: these components depend on each other: $($names -join ', '). Remove one of the dependencies." }
         $left = $next
     }
+}
+
+function Assert-ItlComponentSet {
+    # Everything the later owners would reject, checked before the file is written.
+    $components = @(Get-ItlProjectComponents)
+    Assert-ItlComponentGraph -Components $components
     # The same composition the MCP clients receive.
     . Import-ItlProductProject
     if (-not (Test-Path -LiteralPath 'Function:\Get-ItlProjectComposition')) { . (Join-Path $PSScriptRoot 'agent-1c.project-composition.ps1') }
@@ -1101,7 +1158,9 @@ function Set-ItlProjectComponentDeclarations {
     if (-not (Test-Path -LiteralPath $script:ConfigPath -PathType Leaf)) {
         throw "ITL_COMPONENT_SET_UNINITIALIZED: '$($script:ConfigPath)' does not exist. Initialize the project first with install-agent-1c-workflow.ps1."
     }
-    $requested = @(Read-ItlRequestedComponents -Path $Path)
+    $request = Read-ItlRequestedComponents -Path $Path -WithRemoved
+    $requested = @($request.components)
+    $removed = @($request.removed)
     . Import-ItlProductProject
     $registry = 'not-used'
     foreach ($item in $requested) {
@@ -1153,6 +1212,14 @@ function Set-ItlProjectComponentDeclarations {
         } else { $entries.Add($item) }
         $changes += [pscustomobject][ordered]@{ componentId = $item.componentId; change = $change }
     }
+    if ($removed.Count) {
+        $both = @($removed | Where-Object { $added.ContainsKey($_) })
+        if ($both.Count) { throw "ITL_COMPONENT_REMOVE_CONFLICT: the request both changes and removes $($both -join ', '). Nothing was changed." }
+        $declared = @($entries | ForEach-Object { Get-ItlComponentDeclaration -Component $_ })
+        Assert-ItlComponentsRemovable -Removed $removed -Declared $declared -Remaining @($declared | Where-Object { $_.componentId -cnotin $removed })
+        [void]$entries.RemoveAll([Predicate[object]] { param($entry) (Get-ItlComponentDeclaration -Component $entry).componentId -cin $removed })
+        $changes += @($removed | Select-Object -Unique | ForEach-Object { [pscustomobject][ordered]@{ componentId = $_; change = 'removed' } })
+    }
     $changed = @($changes | Where-Object { $_.change -cne 'unchanged' }).Count -gt 0
     if ($changed) {
         Initialize-ItlJsoncRuntime
@@ -1170,7 +1237,7 @@ function Set-ItlProjectComponentDeclarations {
         }
         $products = Get-ItlProjectComponentProducts
         # Older declarations keep opening; the next change of one names its configuration.
-        foreach ($component in @($components | Where-Object { $_.componentId -cin @($merged.componentId) -and (Test-ItlDependentComponentKind -Kind $_.kind) })) {
+        foreach ($component in @($components | Where-Object { $_.componentId -cin @($merged | ForEach-Object { $_.componentId }) -and (Test-ItlDependentComponentKind -Kind $_.kind) })) {
             if (@($products[$component.componentId].appliesTo).Count -eq 0) {
                 throw "ITL_COMPONENT_CONFIGURATION_REQUIRED: component '$($component.componentId)' of kind '$($component.kind)' needs a configuration to work with. Add an onec-configuration component to the same request and name it in appliesTo; sourceMode base-only needs no sources. Nothing was changed."
             }
