@@ -25,7 +25,21 @@ Describe "Interactive Vanessa profiling lifecycle" {
         $facadeText | Should -Match '"open_feature_file"'
         $facadeText | Should -Not -Match '"run_scenario"'
         $facadeText | Should -Match 'suppressEvidence:\s*true'
-        $helperText | Should -Match '"check-dev-branch" \{ Check-DevBranch \}'
+        # A project with components routes the check itself; every other project still runs Check-DevBranch.
+        $tokens = $null; $parseErrors = $null
+        $helperAst = [Management.Automation.Language.Parser]::ParseFile($HelperPath, [ref]$tokens, [ref]$parseErrors)
+        $checkClauses = @($helperAst.FindAll({ param($node) $node -is [Management.Automation.Language.SwitchStatementAst] }, $true) |
+            ForEach-Object { $_.Clauses } | Where-Object { $_.Item1.Extent.Text -eq '"check-dev-branch"' } |
+            Where-Object { $_.Item2.Extent.Text -like '*Check-DevBranch*' })
+        $checkClauses.Count | Should -Be 1
+        $run = & {
+            function Check-DevBranch { 'Check-DevBranch' }
+            function Invoke-ItlComponentChecks { 'Invoke-ItlComponentChecks' }
+            $ComponentId = ''
+            foreach ($script:ItlComponentOrchestration in @($false, $true)) { . ([scriptblock]::Create($checkClauses[0].Item2.Extent.Text.Trim().TrimStart('{').TrimEnd('}'))) }
+        }
+        $run[0] | Should -BeExactly 'Check-DevBranch'
+        ($run -join ' ') | Should -Not -Match 'profile'
         $helperText | Should -Match '"verify-dev-branch" \{ Verify-DevBranch \}'
     }
 

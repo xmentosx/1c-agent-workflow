@@ -252,12 +252,14 @@
     },
     {
       "incidentKey": "VANESSA_SERVICE_INFOBASE_SIGNATURE_INVALID@vanessa-service-start",
+      "generation": 2,
+      "affects": ["develop", "master"],
       "codes": [
         "Цифровая подпись конфигурации неверна"
       ],
-      "symptom": "The Vanessa service TESTMANAGER infobase sometimes fails to start with an invalid configuration signature; no automatic retry exists.",
-      "fixedIn": "develop 55330bf6 (a launch refused by the signature check is repeated once automatically; the root cause is not established)",
-      "regression": "tests/pester/VanessaRunnerTopology.Tests.ps1"
+      "symptom": "1C sometimes refuses to open the Vanessa service infobase with an invalid configuration signature. The TESTMANAGER launch was already repeated once, but the tooling probe of the same infobase failed check-dev-branch with ITL_TOOLING_PROBE_FAILED at the first refusal.",
+      "fixedIn": "develop 55330bf6 (TESTMANAGER launch) + develop (commit: Repeat a tooling probe refused by 1C's configuration signature check); a refused launch is repeated once automatically, the root cause is not established",
+      "regression": "tests/pester/VanessaRunnerTopology.Tests.ps1, tests/pester/ToolingReadiness.Tests.ps1"
     },
     {
       "incidentKey": "ITL_DROPDOWN_FOCUS_LOST@window-helper",
