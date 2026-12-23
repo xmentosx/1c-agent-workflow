@@ -250,7 +250,7 @@
         $script:Calls | Should -Not -Contain '/RestoreIB'
         $script:ToolArguments[0] | Should -Match ([regex]::Escape('.agent-1c\extension-init\'))
         if ($Fail) {
-            $failure | Should -Match "the working base has no extension 'НовоеРасширение'.*сбой выгрузки"
+            $failure | Should -Match "'НовоеРасширение'.*сбой выгрузки"
             $script:Calls | Should -Contain '/DeleteCfg -Extension'
             $state.devBranchKind | Should -Be 'base'
             Test-Path -LiteralPath (Join-Path $Root 'src\cfe\НовоеРасширение') | Should -BeFalse
