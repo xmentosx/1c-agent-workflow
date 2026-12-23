@@ -1204,7 +1204,7 @@ Describe "Vanessa verification failure classification" {
                 $failure = ''
                 $returned = ''
                 try {
-                    $returned = Invoke-VanessaManagerLaunchWithSignatureRetry -InfoBasePath $serviceBase -Launch $launch -BeforeRetry { $script:fixtureRetries++ } -RetryDelaySeconds 0 6>$null
+                    $returned = Invoke-OneCLaunchWithSignatureRetry -InfoBasePath $serviceBase -Launch $launch -BeforeRetry { $script:fixtureRetries++ } -RetryDelaySeconds 0 6>$null
                 } catch { $failure = $_.Exception.Message }
                 [pscustomobject]@{ launches = $script:fixtureLaunches; retries = $script:fixtureRetries; failure = $failure; returned = $returned
                     category = [string]$script:RunErrorCategory; serviceBase = $serviceBase; lastLog = $script:LastLogPath }
