@@ -137,6 +137,8 @@
         $created.name | Should -Be 'ГотоваяОбработка'
         [IO.File]::ReadAllText($ready) | Should -BeExactly 'исходный файл'
         { Initialize-ItlExternalFile -ComponentId 'ready' -FilePath $ready } | Should -Throw 'ITL_EXTERNAL_FILE_EXISTS*'
+        New-Item -ItemType Directory -Path (Join-Path $Root 'src/epf/interrupted') | Out-Null
+        { Initialize-ItlExternalFile -ComponentId 'interrupted' -FilePath $ready } | Should -Throw 'ITL_EXTERNAL_FILE_UNDECLARED*component-set*'
     }
 
     It 'reports every configuration of a shared file separately' {

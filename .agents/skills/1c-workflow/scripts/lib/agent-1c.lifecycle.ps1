@@ -23,6 +23,10 @@ function Update-BaseFromRepository {
         Write-Host "ITL will not run /ConfigurationRepositoryUpdateCfg or /UpdateDBCfg against the source infobase."
         return $false
     }
+    if (Test-ItlProtectedInfoBase -InfoBaseKind (Get-InfoBaseKind) -InfoBasePath (Get-SourceInfoBasePath)) {
+        Write-Host "Source repository update skipped: the source infobase is the user's own working base. The dump uses its current configuration."
+        return $false
+    }
 
     $repositoryArgs = (New-RepositoryConnectionArgs) + @(
         "/ConfigurationRepositoryUpdateCfg", "-force",
@@ -15788,6 +15792,7 @@ function Invoke-DevBranchPublicationCycle {
 
 function Publish-DevBranch {
     $state = Read-DevBranchState -Name $DevBranchName
+    if (Test-ItlBaseWorkplace -State $state) { Assert-ItlBaseWorkplaceOperation -State $state -Operation "publish-dev-branch" }
     Assert-CurrentProjectRootMatchesDevBranchState -State $state -Operation "publish-dev-branch"
     $state = Ensure-DevBranchEnterpriseNormalized -State $state -Reason "legacy-preflight"
     $state = Invoke-DevBranchPublicationCycle -State $state -PublicationEnabled $true -AttemptAuto (Get-WebPublishAuto)
@@ -19989,7 +19994,7 @@ function New-DevBranchCore {
     } elseif ($null -eq $seedManifest) {
         Write-Host "Legacy project has no branch seed. Running a compatible master sync before branch creation."
         Sync-Master -NoDelegate -SeedPolicy "EnsureCompatible"
-    } else {
+    } elseif (-not (Resume-ItlConfigurationDevelopment -SeedManifest $seedManifest)) {
         Assert-BranchSeedReady | Out-Null
     }
 
@@ -20256,7 +20261,8 @@ function Invoke-ExtensionLifecycleTool {
         [string[]]$Arguments
     )
 
-    & powershell -NoProfile -ExecutionPolicy Bypass -File $ScriptPath @Arguments
+    # Its text is for the reader and must not mix into the caller's result.
+    & powershell -NoProfile -ExecutionPolicy Bypass -File $ScriptPath @Arguments | ForEach-Object { Write-Host $_ }
     if ($LASTEXITCODE -ne 0) {
         throw "Extension lifecycle tool failed with exit code ${LASTEXITCODE}: $ScriptPath"
     }
@@ -20376,10 +20382,13 @@ function Init-DevBranchExtension {
     if (Test-Path -LiteralPath $absoluteDumpPath -PathType Leaf -ErrorAction SilentlyContinue) {
         throw "Extension dump target is a file: $absoluteDumpPath"
     }
+    if ($baseWorkplace -and (Test-DevBranchExtensionExists -State $state -Name $ExtensionName)) {
+        throw "EXTENSION_ALREADY_IN_WORKING_BASE: extension '$ExtensionName' is already in the working base, from its users or from an interrupted run. Nothing was changed. To develop it here run set-dev-branch-extension -ExtensionName $ExtensionName and then dump-dev-branch-extension. If src/cfe/$ExtensionName holds an unfinished dump without Configuration.xml, move that folder away first."
+    }
     if ($targetExisted -and @(Get-ChildItem -LiteralPath $absoluteDumpPath -Force -ErrorAction Stop).Count -gt 0) {
         throw "Extension dump target is not empty; refusing to overwrite it: $absoluteDumpPath"
     }
-    if (Test-DevBranchExtensionExists -State $state -Name $ExtensionName) {
+    if (-not $baseWorkplace -and (Test-DevBranchExtensionExists -State $state -Name $ExtensionName)) {
         throw "Extension '$ExtensionName' already exists in the development branch infobase; refusing to overwrite it."
     }
 
@@ -20551,7 +20560,10 @@ function Init-DevBranchExtension {
                 Invoke-CheckedLoadNativeRollback -Point ([pscustomobject]@{ kind = 'absent-extension'; extensionName = $ExtensionName }) `
                     -InfoBasePath $state.devBranchInfoBasePath -InfoBaseKind $state.infoBaseKind `
                     -User (Get-EnvValue -Name "IB_USER") -Password (Get-EnvValue -Name "IB_PASSWORD") | Out-Null
-                Update-DevBranchState -State $state -Updates @{ devBranchKind = "base"; extensionName = ""; lastExtensionDesignerFingerprint = ""; lastExtensionDesignerTreeObjectId = "" }
+                Update-DevBranchState -State $state -Updates @{
+                    devBranchKind = "base"; extensionName = ""; safeExtensionName = ""; extensionInitializedAt = ""; extensionDumpPath = ""; extensionExportPath = ""
+                    lastExtensionDesignerFingerprint = ""; lastExtensionDesignerTreeObjectId = ""; lastExtensionDesignerLoadedAt = ""
+                }
             } catch {
                 $rollbackError = $_.Exception.Message
             }
@@ -20642,7 +20654,8 @@ function Init-DevBranchExtension {
 function Set-DevBranchExtension {
     $state = Read-DevBranchState -Name $DevBranchName
     Assert-DevelopmentBranchWorktreeContext -State $state -Operation "set-dev-branch-extension"
-    Assert-DevBranchKind -State $state -Expected "extension"
+    # A working base takes over an extension that its users already have.
+    if (-not (Test-ItlBaseWorkplace -State $state)) { Assert-DevBranchKind -State $state -Expected "extension" }
     Assert-ExtensionInitName -Name $ExtensionName | Out-Null
 
     $existing = Get-StateValue -State $state -Name "extensionName" -Default ""
@@ -20693,6 +20706,7 @@ function Set-DevBranchExtension {
         }
     }
     $updates = @{
+        devBranchKind = "extension"
         extensionName = $ExtensionName
         safeExtensionName = $safeExtensionName
         extensionDumpPath = $extensionExportPath
@@ -22200,6 +22214,7 @@ function Lock-ConfigRepositoryObjects {
     if (-not (Get-SourceUsesRepository)) {
         throw "LOCK_CONFIG_REPOSITORY_NOT_CONFIGURED: SOURCE_USES_REPOSITORY=false."
     }
+    Assert-ItlSourceBaseTransferAllowed
 
     Repair-OneCSourceLineEndings | Out-Null
     $plan = Get-ConfigRepositoryTransferPlan -ExportPath (Get-ExportPath) -State $state -ForRepositoryLock

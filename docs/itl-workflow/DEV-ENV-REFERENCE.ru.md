@@ -39,7 +39,7 @@ Workflow-managed Vanessa Automation, ROCTUP, Vanessa UI MCP и YAxUnit binaries 
 | `DESIGNER_STALL_TIMEOUT_SECONDS` | Fail-closed порог без роста CPU/log и изменений owned-процессов; helper останавливает только exact owned Designer | default `600`; `60..86400`, больше warning | user |
 | `DESIGNER_DUMP_STABILITY_SECONDS` | Интервал стабильности файлов результата или `/Out` перед приемкой операции Designer | default `5`; `0..300` | user |
 | `INFOBASE_KIND` | Тип исходной базы | `file`/`server`, default `file` | user |
-| `WORK_BASE` | С какой базой работает проект без веток: `direct` — с самой базой, `copy` — с одной отдельной копией | `direct`/`copy` | init/user |
+| `WORK_BASE` | С какой базой работает проект без веток: `direct` — с самой базой, `copy` — с одной отдельной копией (только файловая база) | `direct`/`copy` | init/user |
 | `WORK_BASE_PATH` | Где лежит эта копия; пусто — внутри проекта | путь | init/user |
 | `SOURCE_USES_REPOSITORY` | Используется ли хранилище 1С | `true`/`false` | init/user |
 | `SOURCE_REPOSITORY_UPDATE_MODE` | Кто обновляет исходную базу из хранилища перед фиксацией в `master` | `workflow`/`external`, default `workflow` | `/itl-repository-mode` из `master` |

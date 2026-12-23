@@ -10,17 +10,17 @@ Ask one extra question: work in the base itself or in one copy of it. Add the an
 
 | Field | Value |
 | --- | --- |
-| `workBase` | `direct`: the base itself, no copy. `copy`: one separate copy; a server base also needs `workBasePath` and the project's server copy script |
-| `workBasePath` | Address of the copy; for a file base empty places it inside the project |
+| `workBase` | `direct`: the base itself, no copy. `copy`: one separate copy of a file base. For a server base prepare a copy with server tools, give its address as the base and use `direct` |
+| `workBasePath` | An empty folder for the copy; empty places it inside the project |
 
 Recommend `copy` when other people use the base or its data matters: changes made in `direct` cannot be undone. A copy is disconnected from the 1C repository without its password. Repeat the same command after an interruption.
 
 ## What works here
 
 - ROCTUP queries, Vanessa UI and `/itl-check` use the working base exactly as they use a branch base.
-- `init-dev-branch-extension` creates an extension in the working base.
+- `init-dev-branch-extension` creates an extension in the working base. For an extension that is already there run `set-dev-branch-extension -ExtensionName <name>` and then `dump-dev-branch-extension`.
 - `/itl-check` compares the work with the commit that connected the base. `/itl-result` hands over the changed extension, processors and reports. Queries and tests alone have no result.
-- In `direct` the configuration and data are never replaced. The Vanessa check installs its service extension `VAExtension` in the base and leaves it there. Say so before the first check in `direct`.
+- In `direct` the configuration and data are never replaced. The Vanessa check installs its service extension `VAExtension` in the base and leaves it there. Say so before the first check in `direct`. A later update of the configuration by the base users does not make a passed check stale: repeat it before handing the result over.
 - `sync-master` takes the copy again and discards changes made in the old one. Ask before it.
 - Commit extension, processor and test sources to `master`; they reach later branches from there.
 
@@ -39,7 +39,7 @@ powershell -ExecutionPolicy Bypass -File .\.agents\skills\1c-workflow\scripts\ru
 ```
 
 - For a ready file pass `-ExternalFilePath <file.epf|erf>` without kind and name. The file is unpacked into sources and is not changed.
-- `-ComponentAppliesTo` lists the configurations the file is made for. It may be omitted when the project has one.
+- `-ComponentAppliesTo` lists the configurations the file is made for. It may be omitted when the project has one. The base of another configuration is connected as an [auxiliary contour](auxiliary-contours.md); `attached-readonly` is enough to open the file there.
 - `/itl-check` builds the file and opens it with its main form in the base of every listed configuration. Designer reports success even for a broken module, so a build alone proves nothing. `notOpenedForms` lists other forms that nobody opened.
 - `/itl-result` puts the finished `.epf` or `.erf` next to its manifest.
 - Opening does not prove correct results. Cover behavior with a Vanessa feature when the task needs it.

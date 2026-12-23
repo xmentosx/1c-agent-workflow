@@ -92,8 +92,18 @@
         (Get-ItlComponentChangeBase).commit | Should -Be $start
         (Get-DevBranchResultTransferBaseline -State (Read-ItlBaseWorkplace)).commit | Should -Be $start
         (Get-VerificationAcceptedMasterInput -CurrentTree (& git -C $Root rev-parse 'HEAD^{tree}')).acceptedCommit | Should -Be $start
+        # The sources dumped for the first branch are no work of the main folder.
+        New-Item -ItemType Directory -Force -Path (Join-Path $Root 'src\cf') | Out-Null
+        [IO.File]::WriteAllText((Join-Path $Root 'src\cf\Configuration.xml'), '<MetaDataObject/>')
+        & git -C $Root add src
+        & git -C $Root commit -q -m 'dump'
+        Get-VerificationFingerprintScopePaths | Should -Not -Contain 'src/cf'
+        & git -C $Root rm -q -r tests
+        & git -C $Root commit -q -m 'no test'
+        @((Get-ItlComponentSelection).entries | Where-Object { $_.selected }).Count | Should -Be 0
         & git -C $Root switch -q -c itldev/task1
         Get-ItlBaseWorkplaceBaseline | Should -Be ''
+        Get-VerificationFingerprintScopePaths | Should -Contain 'src/cf'
     }
 
     It 'checks a base without sources and explains that queries leave no result' {
@@ -168,6 +178,36 @@
         (Write-ItlBaseWorkplaceStatusLines 6>&1 | Out-String) | Should -Match 'cannot be undone'
     }
 
+    It 'protects the own base from a branch folder, a storage transfer and a web publication' {
+        $Root = New-WorkplaceProject
+        . $HelperPath -ProjectRoot $Root -Action help *> $null
+        $base = [string](Read-DevBranchState -Name '').devBranchInfoBasePath
+        [Environment]::SetEnvironmentVariable('INFOBASE_KIND', 'file')
+        [Environment]::SetEnvironmentVariable('SOURCE_INFOBASE_PATH', $base)
+        { Publish-DevBranch } | Should -Throw 'ITL_BASE_WORKPLACE_BRANCH_REQUIRED*'
+        function Get-MainWorktreePath { return $Root }
+        $script:ProjectRoot = Join-Path $TestDrive 'папка ветки'
+        New-Item -ItemType Directory -Force -Path $script:ProjectRoot | Out-Null
+        { Assert-ItlDirectBaseDesignerOperation -InfoBaseKind file -InfoBasePath $base -DesignerArgs @('/UpdateDBCfg') } | Should -Throw 'ITL_BASE_WORKPLACE_PROTECTED*'
+        { Assert-ItlSourceBaseTransferAllowed } | Should -Throw 'ITL_BASE_WORKPLACE_PROTECTED*SOURCE_INFOBASE_PATH*'
+        [Environment]::SetEnvironmentVariable('SOURCE_INFOBASE_PATH', (Join-Path $Root 'отдельная база'))
+        { Assert-ItlSourceBaseTransferAllowed } | Should -Not -Throw
+        foreach ($name in @('INFOBASE_KIND', 'SOURCE_INFOBASE_PATH')) { [Environment]::SetEnvironmentVariable($name, $null) }
+    }
+
+    It 'repeats an unfinished dump of the first branch only in a project with a working base' {
+        $Root = New-WorkplaceProject
+        . $HelperPath -ProjectRoot $Root -Action help *> $null
+        $script:Synced = 0
+        function Sync-Master { param([switch]$NoDelegate, [string]$SeedPolicy) if ($SeedPolicy -cne 'Rebuild') { throw $SeedPolicy }; $script:Synced++ }
+        function Test-BranchSeedArtifactReady { param($Manifest) return [string]$Manifest.status -ceq 'ready' }
+        Resume-ItlConfigurationDevelopment -SeedManifest ([pscustomobject]@{ status = 'failed' }) 6> $null | Should -BeTrue
+        Resume-ItlConfigurationDevelopment -SeedManifest ([pscustomobject]@{ status = 'ready' }) | Should -BeFalse
+        function Read-ItlBaseWorkplace { return $null }
+        Resume-ItlConfigurationDevelopment -SeedManifest ([pscustomobject]@{ status = 'failed' }) | Should -BeFalse
+        $script:Synced | Should -Be 1
+    }
+
     It 'creates an extension without a full base copy and removes only it after a failure' -ForEach @(@{ Fail = $false }, @{ Fail = $true }) {
         $Root = New-WorkplaceProject
         $tools = Join-Path $Root 'инструменты'
@@ -220,6 +260,32 @@
             $state.devBranchKind | Should -Be 'extension'
             $state.extensionExportPath | Should -Be 'src/cfe/НовоеРасширение'
         }
+    }
+
+    It 'takes over an extension that is already in the working base' {
+        $Root = New-WorkplaceProject
+        . $HelperPath -ProjectRoot $Root -Action help -ExtensionInitMode Empty -ExtensionName 'ГотовоеРасширение' *> $null
+        function Test-DevBranchExtensionExists { return $true }
+        function Sync-DevBranchContextToDotEnv {}
+        { Init-DevBranchExtension 6> $null } | Should -Throw 'EXTENSION_ALREADY_IN_WORKING_BASE*set-dev-branch-extension*dump-dev-branch-extension*'
+        Set-DevBranchExtension 6> $null
+        $state = Read-DevBranchState -Name ''
+        $state.devBranchKind | Should -Be 'extension'
+        $state.extensionName | Should -Be 'ГотовоеРасширение'
+
+        $tools = Join-Path $Root 'инструменты'
+        New-Item -ItemType Directory -Force -Path $tools | Out-Null
+        foreach ($name in @('cfe-init.ps1', 'cfe-validate.ps1')) { [IO.File]::WriteAllText((Join-Path $tools $name), "'validator text'") }
+        $script:ExtensionLifecycleToolRootOverride = $tools
+        function Invoke-Designer {
+            param([string]$InfoBasePath, [string]$InfoBaseKind, [string[]]$DesignerArgs)
+            $content = '<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses"><Configuration><Properties><Name>ГотовоеРасширение</Name></Properties></Configuration></MetaDataObject>'
+            [IO.File]::WriteAllText((Join-Path $DesignerArgs[1] 'Configuration.xml'), $content, [Text.UTF8Encoding]::new($false))
+            [IO.File]::WriteAllText((Join-Path $DesignerArgs[1] 'ConfigDumpInfo.xml'), '<ConfigDumpInfo />')
+        }
+        Dump-DevBranchExtension 6> $null
+        (Read-DevBranchState -Name '').extensionRecoveryStatus | Should -Be 'passed'
+        Test-Path -LiteralPath (Join-Path $Root 'src\cfe\ГотовоеРасширение\Configuration.xml') | Should -BeTrue
     }
 
     Context 'project creation' {
@@ -290,10 +356,12 @@
             Initialize-ItlBaseWorkplace 6> $null | Out-Null
             $script:Normalized | Should -Be 1
             # sync-master takes the copy again and forgets what was loaded into the old one.
-            Update-DevBranchState -State (Read-ItlBaseWorkplace) -Updates @{ lastExtensionDesignerFingerprint = 'old' }
+            Update-DevBranchState -State (Read-ItlBaseWorkplace) -Updates @{ lastExtensionDesignerFingerprint = 'old'; lastVerificationStatus = 'passed'; toolingInfoBaseGeneration = 'old' }
             Sync-ItlBaseWorkplace 6> $null
             [IO.File]::ReadAllBytes((Join-Path $copy '1Cv8.1CD')) | Should -Be ([byte[]](1, 2, 3))
             (Read-ItlBaseWorkplace).lastExtensionDesignerFingerprint | Should -BeNullOrEmpty
+            (Read-ItlBaseWorkplace).lastVerificationStatus | Should -Be 'stale'
+            (Read-ItlBaseWorkplace).toolingInfoBaseGeneration | Should -Not -BeIn @('', 'old')
         }
 
         It 'stops before the long setup and names the continuation' {
@@ -314,10 +382,35 @@
             [Environment]::SetEnvironmentVariable('INFOBASE_KIND', 'server')
             [Environment]::SetEnvironmentVariable('SOURCE_INFOBASE_PATH', 'Srvr="s";Ref="b";')
             [Environment]::SetEnvironmentVariable('WORK_BASE', 'copy')
-            [Environment]::SetEnvironmentVariable('WORK_BASE_PATH', 'Srvr="s";Ref="b_copy";')
-            { Assert-ItlWorkBaseReady } | Should -Throw 'ITL_BASE_COPY_PROVIDER_MISSING*WORK_BASE=direct*'
+            [Environment]::SetEnvironmentVariable('WORK_BASE_PATH', 'Srvr="s:1541";Ref="b";')
+            { Assert-ItlWorkBaseReady } | Should -Throw 'ITL_WORK_BASE_COPY_SERVER*WORK_BASE=direct*'
             [Environment]::SetEnvironmentVariable('WORK_BASE', 'direct')
             { Assert-ItlWorkBaseReady } | Should -Not -Throw
+        }
+
+        It 'never copies over the base that was the working base itself' {
+            $Root = New-WorkplaceProject
+            $own = Join-Path $Root 'база пользователя'
+            $other = Join-Path $Root 'другая база'
+            New-Item -ItemType Directory -Path $other | Out-Null
+            [IO.File]::WriteAllBytes((Join-Path $own '1Cv8.1CD'), [byte[]](7))
+            [IO.File]::WriteAllBytes((Join-Path $other '1Cv8.1CD'), [byte[]](8))
+            Set-WorkBase copy $own
+            . $HelperPath -ProjectRoot $Root -Action help *> $null
+            [Environment]::SetEnvironmentVariable('SOURCE_INFOBASE_PATH', $other)
+            { Sync-ItlBaseWorkplace } | Should -Throw 'ITL_WORK_BASE_COPY_OCCUPIED*'
+            [IO.File]::ReadAllBytes((Join-Path $own '1Cv8.1CD')) | Should -Be ([byte[]](7))
+        }
+
+        It 'keeps dumped sources in development when the setup is repeated' {
+            $Root = New-WorkplaceProject -NoRecord
+            . $HelperPath -ProjectRoot $Root -Action help *> $null
+            Set-ItlConfigurationSourceMode -Mode edit
+            New-Item -ItemType Directory -Force -Path (Join-Path $Root 'src\cf') | Out-Null
+            [IO.File]::WriteAllText((Join-Path $Root 'src\cf\Configuration.xml'), '<x />')
+            $answers = Normalize-InitAnswers ([pscustomobject]@{ agentTarget = 'kilocode'; platformPath = 'p'; catalogMode = 'local'; sourceInfoBasePath = 'b'; workBase = 'direct'; sourceInfoBaseUnsafeActionProtectionMode = 'confirmed' })
+            Save-InitAnswers -Answers $answers 6> $null
+            Test-ItlBaseOnlyProject | Should -BeFalse
         }
 
         It 'does not ask for storage and records the choice for the next run' {

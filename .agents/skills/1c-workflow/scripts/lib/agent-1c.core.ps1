@@ -5515,7 +5515,9 @@ function Save-InitAnswers {
     # terminal where executor detection has no client marker.
     $script:AgentTarget = $Answers.agentTarget
     Set-ProjectBaseConfigurationVersion -Version $Answers.baseConfigurationVersion -LocalProject:((Get-AnswerValue -Answers $Answers -Names @('catalogMode')) -eq 'local')
-    Set-ItlConfigurationSourceMode -Mode $(if (Get-AnswerValue -Answers $Answers -Names @("workBase") -Default "") { 'base-only' }
+    # Sources that were already dumped for branches stay in development.
+    $sourcesDumped = Test-Path -LiteralPath (Join-Path (Resolve-ProjectPath (Get-ExportPath)) 'Configuration.xml') -PathType Leaf
+    Set-ItlConfigurationSourceMode -Mode $(if (-not $sourcesDumped -and (Get-AnswerValue -Answers $Answers -Names @("workBase") -Default "")) { 'base-only' }
         elseif ((Get-ItlConfigurationSourceMode) -ceq 'base-only') { 'edit' } else { Get-ItlConfigurationSourceMode })
     Set-DependencyLockMode -Mode $Answers.dependencyMode
     Import-DotEnv -Path (Join-Path $script:ProjectRoot ".dev.env") -Overwrite

@@ -66,7 +66,7 @@ function Get-ItlExternalFileTarget {
     }
     $contour = Get-ItlComponentContour -Component $configuration -State $state
     if ($null -eq $contour) {
-        throw "ITL_EXTERNAL_FILE_BASE: configuration '$ConfigurationId' has no infobase in this folder. Configure it with configure-auxiliary-contour in a development branch, or remove it from appliesTo."
+        throw "ITL_EXTERNAL_FILE_BASE: configuration '$ConfigurationId' has no infobase in this folder. Connect one with configure-auxiliary-contour, where attached-readonly is enough, or remove the configuration from appliesTo."
     }
     $connection = Get-AuxiliaryContourConnection -Contour $contour
     return [pscustomobject]@{
@@ -77,7 +77,9 @@ function Get-ItlExternalFileTarget {
 }
 
 function Get-ItlExternalFileBaseIdentity {
-    # Part of the checked inputs: another base or its new configuration makes the proof stale.
+    # Part of the checked inputs: another base or a configuration that the
+    # workflow loaded makes the proof stale. A base that its users update
+    # themselves shows this only when the file is opened again.
     param([Parameter(Mandatory)][object]$Component)
     return (@(foreach ($command in $Component.test) {
         try { (Get-ItlExternalFileTarget -ConfigurationId ([string]($command.args | Select-Object -First 1))).identity } catch { 'unavailable' }
@@ -201,7 +203,10 @@ function Initialize-ItlExternalFile {
     $type = Get-ItlExternalFileType -Kind "onec-$Kind"
     $relative = "$($type.folder)/$ComponentId"
     $destination = Join-Path $script:ProjectRoot $relative
-    if (Test-Path -LiteralPath $destination) { throw "ITL_EXTERNAL_FILE_EXISTS: '$relative' already exists. Choose another -ComponentId, or edit these sources; nothing was changed." }
+    if (Test-Path -LiteralPath $destination) {
+        if (@(Get-ItlProjectComponents | Where-Object { $_.componentId -ceq $ComponentId }).Count -eq 0) { throw "ITL_EXTERNAL_FILE_UNDECLARED: '$relative' exists, but no component describes it, for example after an interrupted run. Nothing was changed. Keep these sources by adding a component with this id, kind $($type.kind) and this path with component-set, or move the folder away and repeat the command." }
+        throw "ITL_EXTERNAL_FILE_EXISTS: '$relative' already exists. Choose another -ComponentId, or edit these sources; nothing was changed."
+    }
     $target = Get-ItlExternalFileTarget -ConfigurationId ''
     $targets = @(@($AppliesTo) | ForEach-Object { "$_" -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
     if ($targets.Count -eq 0) {

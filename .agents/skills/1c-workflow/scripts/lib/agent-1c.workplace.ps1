@@ -29,13 +29,33 @@ function Test-ItlDirectBaseWorkplace {
 function Read-ItlBaseWorkplace {
     # Only the record of this very folder counts: a branch worktree or another
     # project never inherits somebody else's working infobase.
-    $path = Join-Path $script:ProjectRoot (".agent-1c\dev-branches\{0}.json" -f (Get-ItlBaseWorkplaceName))
+    param([string]$ProjectRoot = $script:ProjectRoot)
+
+    $path = Join-Path $ProjectRoot (".agent-1c\dev-branches\{0}.json" -f (Get-ItlBaseWorkplaceName))
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $null }
     $state = Read-DevBranchStateFile -Path $path
     if (-not (Test-ItlBaseWorkplace -State $state)) {
         throw "ITL_BASE_WORKPLACE_INVALID: '$path' is not a working base record. Repeat init-project for this project; the infobase itself is not touched."
     }
     return $state
+}
+
+function Test-ItlProtectedInfoBase {
+    # The user's own base of this project. Branch worktrees reach it as well: it
+    # is the source base of the project.
+    param([string]$InfoBaseKind, [string]$InfoBasePath)
+
+    $state = Read-ItlBaseWorkplace
+    if ($null -eq $state) { $state = Read-ItlBaseWorkplace -ProjectRoot (Get-MainWorktreePath) }
+    if (-not (Test-ItlDirectBaseWorkplace -State $state)) { return $false }
+    $own = Get-OneCInfoBaseIdentity -InfoBaseKind ([string]$state.infoBaseKind) -InfoBasePath ([string]$state.devBranchInfoBasePath)
+    return ([string]$own.key -ceq [string](Get-OneCInfoBaseIdentity -InfoBaseKind $InfoBaseKind -InfoBasePath $InfoBasePath).key)
+}
+
+function Assert-ItlSourceBaseTransferAllowed {
+    # Refuses before the first lock in the 1C repository, not halfway.
+    if (-not (Test-ItlProtectedInfoBase -InfoBaseKind (Get-InfoBaseKind) -InfoBasePath (Get-SourceInfoBasePath))) { return }
+    throw "ITL_BASE_WORKPLACE_PROTECTED: the source base '$(Get-SourceInfoBasePath)' is the user's own working base, and a transfer to the 1C repository would replace its configuration. Nothing was started. Export the result with export-dev-branch-result and transfer it by hand, or set SOURCE_INFOBASE_PATH in .dev.env of the main folder to a separate base connected to the repository and run sync-master."
 }
 
 function Assert-ItlDirectBaseDesignerOperation {
@@ -45,13 +65,9 @@ function Assert-ItlDirectBaseDesignerOperation {
 
     if ($DesignerArgs -contains '-Extension') { return }
     $forbidden = @($DesignerArgs | Where-Object { $_ -in @('/LoadCfg', '/LoadConfigFromFiles', '/MergeCfg', '/UpdateCfg', '/DeleteCfg', '/RollbackCfg',
-        '/UpdateDBCfg', '/RestoreIB', '/EraseData', '/ConfigurationRepositoryBindCfg', '/ConfigurationRepositoryUnbindCfg') })
+        '/UpdateDBCfg', '/RestoreIB', '/EraseData', '/ConfigurationRepositoryUpdateCfg', '/ConfigurationRepositoryBindCfg', '/ConfigurationRepositoryUnbindCfg') })
     if ($forbidden.Count -eq 0) { return }
-    $state = Read-ItlBaseWorkplace
-    if (-not (Test-ItlDirectBaseWorkplace -State $state)) { return }
-    $own = Get-OneCInfoBaseIdentity -InfoBaseKind ([string]$state.infoBaseKind) -InfoBasePath ([string]$state.devBranchInfoBasePath)
-    $target = Get-OneCInfoBaseIdentity -InfoBaseKind $InfoBaseKind -InfoBasePath $InfoBasePath
-    if ([string]$own.key -cne [string]$target.key) { return }
+    if (-not (Test-ItlProtectedInfoBase -InfoBaseKind $InfoBaseKind -InfoBasePath $InfoBasePath)) { return }
     throw "ITL_BASE_WORKPLACE_PROTECTED: '$($forbidden[0])' would replace the configuration or data of the user's own base. Nothing was started. Change the configuration in a branch: -Action new-dev-branch -DevBranchName <name>."
 }
 
@@ -131,12 +147,10 @@ function Get-ItlWorkBaseTarget {
     $mode = Get-ItlWorkBaseMode
     $path = $source
     if ($mode -ceq 'copy') {
+        # Nothing proves that a server address is free, so a server base is never overwritten here.
+        if ($kind -ne 'file') { throw 'ITL_WORK_BASE_COPY_SERVER: a separate copy is made only of a file base. Prepare a copy of the server base with its own tools, give the address of that copy as the base and set WORK_BASE=direct, or work directly in the chosen base. Then repeat init-project.' }
         $path = [string](Get-EnvValue -Name 'WORK_BASE_PATH' -Default '')
-        if ($kind -eq 'file') {
-            $path = Resolve-ProjectPath $(if ($path) { $path } else { Join-Path (Get-DevBranchInfoBaseRoot) (Get-ItlBaseWorkplaceName) })
-        } elseif (-not $path) {
-            throw 'ITL_WORK_BASE_PATH_REQUIRED: a copy of a server base needs its own address. Set WORK_BASE_PATH in .dev.env (workBasePath in the answers) and repeat init-project.'
-        }
+        $path = Resolve-ProjectPath $(if ($path) { $path } else { Join-Path (Get-DevBranchInfoBaseRoot) (Get-ItlBaseWorkplaceName) })
         $sourceIdentity = Get-OneCInfoBaseIdentity -InfoBaseKind $kind -InfoBasePath $source
         if ([string]$sourceIdentity.key -ceq [string](Get-OneCInfoBaseIdentity -InfoBaseKind $kind -InfoBasePath $path).key) {
             throw "ITL_WORK_BASE_COPY_IS_SOURCE: '$path' is the source base itself. Choose another WORK_BASE_PATH, or WORK_BASE=direct to work in this base."
@@ -148,14 +162,7 @@ function Get-ItlWorkBaseTarget {
 function Assert-ItlWorkBaseReady {
     # Fails before the long part of the setup, not after it.
     $target = Get-ItlWorkBaseTarget
-    if ($target.kind -ne 'file') {
-        if ($target.mode -ceq 'copy') {
-            try { Get-BranchSeedServerProviderCapabilities | Out-Null } catch {
-                throw "ITL_BASE_COPY_PROVIDER_MISSING: this project cannot copy a server base: $($_.Exception.Message) Either prepare a copy yourself and give its address as the base with WORK_BASE=direct, or work directly in the chosen base."
-            }
-        }
-        return
-    }
+    if ($target.kind -ne 'file') { return }
     $file = Join-Path $target.source '1Cv8.1CD'
     if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
         throw "ITL_WORK_BASE_MISSING: '$($target.source)' has no file infobase (1Cv8.1CD). Correct SOURCE_INFOBASE_PATH and repeat init-project."
@@ -163,7 +170,8 @@ function Assert-ItlWorkBaseReady {
     if ($target.mode -cne 'copy') { return }
     $copied = Test-Path -LiteralPath (Join-Path $target.path '1Cv8.1CD') -PathType Leaf
     $workplace = Read-ItlBaseWorkplace
-    if ($copied -and ($null -eq $workplace -or (Get-FullPathNormalized ([string]$workplace.devBranchInfoBasePath)) -ne (Get-FullPathNormalized $target.path))) {
+    # A base that was connected as the user's own stays the user's own.
+    if ($copied -and ($null -eq $workplace -or [string]$workplace.infoBaseOwnership -cne 'copy' -or (Get-FullPathNormalized ([string]$workplace.devBranchInfoBasePath)) -ne (Get-FullPathNormalized $target.path))) {
         throw "ITL_WORK_BASE_COPY_OCCUPIED: '$($target.path)' already holds a base that this project did not create. It is not changed. Choose an empty folder in WORK_BASE_PATH and repeat init-project."
     }
     if (-not $copied) {
@@ -181,21 +189,6 @@ function Assert-ItlWorkBaseReady {
 function Copy-ItlWorkBase {
     param([Parameter(Mandatory)][object]$Target)
 
-    if ($Target.kind -ne 'file') {
-        # The provider restores from a dump; the dump itself is not kept.
-        $provider = Get-BranchSeedServerProviderCapabilities
-        $dump = Join-Path $script:ProjectRoot ".agent-1c\base-copy\$([guid]::NewGuid().ToString('N')).dt"
-        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dump) | Out-Null
-        try {
-            Invoke-Designer -InfoBasePath $Target.source -InfoBaseKind 'server' -DesignerArgs @('/DumpIB', $dump) | Out-Null
-            & powershell -NoProfile -ExecutionPolicy Bypass -File $provider.path -Operation 'restore-seed' -ProjectRoot $script:ProjectRoot `
-                -DevBranchName (Get-ItlBaseWorkplaceName) -SeedArtifactPath $dump -DevBranchInfoBasePath $Target.path
-            if ($LASTEXITCODE -ne 0) { throw "ITL_WORK_BASE_COPY_FAILED: the server copy provider ended with code $LASTEXITCODE. Repeat the same command after correcting the cause." }
-        } finally {
-            Remove-Item -LiteralPath $dump -Force -ErrorAction SilentlyContinue
-        }
-        return
-    }
     # An interrupted copy never looks finished: the base gets its name last.
     New-Item -ItemType Directory -Force -Path $Target.path | Out-Null
     $partial = Join-Path $Target.path '1Cv8.1CD.partial'
@@ -267,6 +260,12 @@ function Initialize-ItlBaseWorkplace {
         $state['enterpriseNormalizationStatus'] = 'pending'
         $state['enterpriseNormalizationProofVersion'] = 0
         $state['repositoryUnbound'] = $false
+        $state['toolingInfoBaseGeneration'] = [guid]::NewGuid().ToString('N')
+        if ([string](Get-StateValue -State $existing -Name 'lastVerificationStatus' -Default '') -ceq 'passed') {
+            $state['lastVerificationStatus'] = 'stale'
+            $state['lastVerificationStaleAt'] = $now
+            $state['lastVerificationStaleReason'] = 'The working base was replaced.'
+        }
         # The record precedes the copy: an interrupted copy is recognized as ours.
         Save-ItlBaseWorkplaceStep -State $state -Status 'initializing'
         if ($ownership -ceq 'copy') {
@@ -350,10 +349,16 @@ function Export-ItlConfigurationRoot {
     return $OutputPath
 }
 
+function Test-ItlWorkplaceIgnoresConfigurationSource {
+    # The working base brings its own configuration and never loads src/cf. The
+    # sources dumped for branches are no work done in the main folder.
+    return [bool](Get-ItlBaseWorkplaceBaseline)
+}
+
 function Start-ItlConfigurationDevelopment {
     # The first branch of a project without configuration sources asks for them.
     # Everything made so far is committed in master, so the branch receives it.
-    # An interrupted dump is continued by repeating the same branch command.
+    # An interrupted dump is continued by Resume-ItlConfigurationDevelopment.
     Write-Host 'The first development branch: the configuration sources are dumped now and stay in the project.'
     Set-ItlConfigurationSourceMode -Mode 'edit'
     $relative = ConvertTo-ProjectRelativePath -Path $script:ConfigPath
@@ -362,9 +367,26 @@ function Start-ItlConfigurationDevelopment {
     $script:ItlConfigurationDevelopmentStarted = $true
 }
 
+function Resume-ItlConfigurationDevelopment {
+    # Repeating the first branch command finishes a dump that did not end. An
+    # ordinary project has no working base record and keeps its own refusal.
+    param([AllowNull()][object]$SeedManifest)
+
+    if ($null -eq (Read-ItlBaseWorkplace) -or $null -eq $SeedManifest -or (Test-BranchSeedArtifactReady -Manifest $SeedManifest)) { return $false }
+    Write-Host 'The previous dump of the configuration sources did not finish. Repeating it.'
+    $script:ItlConfigurationDevelopmentStarted = $true
+    Sync-Master -NoDelegate -SeedPolicy 'Rebuild'
+    return $true
+}
+
 function Write-ItlConfigurationDevelopmentNotice {
     if (-not (Get-Variable -Name ItlConfigurationDevelopmentStarted -Scope Script -ValueOnly -ErrorAction SilentlyContinue)) { return }
-    $line = '- Конфигурация теперь дорабатывается в ветках: её исходники выгружены в проект. Если она хранится в хранилище 1С, укажите в `.dev.env` основного каталога SOURCE_USES_REPOSITORY=true и данные REPOSITORY_*, иначе перенос в хранилище останется ручным.'
+    $line = '- Конфигурация теперь дорабатывается в ветках: её исходники выгружены в проект.'
+    $line += $(if (Test-ItlDirectBaseWorkplace -State (Read-ItlBaseWorkplace)) {
+        ' Рабочую базу workflow не меняет, поэтому в хранилище 1С результат переносится вручную. Чтобы переносил workflow, укажите в `.dev.env` основного каталога отдельную базу, подключённую к хранилищу: SOURCE_INFOBASE_PATH, SOURCE_USES_REPOSITORY=true и REPOSITORY_*.'
+    } else {
+        ' Если она хранится в хранилище 1С, укажите в `.dev.env` основного каталога SOURCE_USES_REPOSITORY=true и данные REPOSITORY_*, иначе перенос в хранилище останется ручным.'
+    })
     Write-Host $line
     if ($script:RunUserReport) { Set-RunUserReport -Report "$script:RunUserReport`n$line" }
 }

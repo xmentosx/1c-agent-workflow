@@ -745,7 +745,9 @@ function Set-ItlConfigurationSourceMode {
     if ($null -ne $primary) {
         $owner = @($config.components | Where-Object { (Get-ItlComponentDeclaration -Component $_).componentId -ceq $primary.componentId })[0]
     }
-    # Absence means edit, so an ordinary project keeps its former file.
+    # Absence means edit, so an ordinary project keeps its former file. The mode
+    # of a project that got components later has only one place.
+    $config.PSObject.Properties.Remove('sourceMode')
     if ($Mode -ceq 'edit') { $owner.PSObject.Properties.Remove('sourceMode') }
     else { $owner | Add-Member -NotePropertyName 'sourceMode' -NotePropertyValue $Mode -Force }
     Write-Utf8TextAtomic -Path $script:ConfigPath -Value (($config | ConvertTo-Json -Depth 64) + [Environment]::NewLine)

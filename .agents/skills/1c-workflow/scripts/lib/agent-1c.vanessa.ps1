@@ -5784,7 +5784,7 @@ function Get-VerificationFingerprintScopePaths {
 
 function Get-VerificationFingerprintBaseScopePaths {
     return @(
-        (Get-ExportPath),
+        $(if (-not (Test-ItlWorkplaceIgnoresConfigurationSource)) { Get-ExportPath }),
         (Get-ExtensionsPath),
         (Get-VanessaVerificationFeaturesPath),
         (Get-YAxUnitTestsPath),

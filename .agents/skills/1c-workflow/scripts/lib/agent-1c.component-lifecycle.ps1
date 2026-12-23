@@ -146,11 +146,13 @@ function Get-ItlComponentSelection {
             if (-not $tests -and (Test-ItlComponentOwnsPath -Component $component -ProjectPath (Get-ExportPath))) { $tests = Get-VanessaFeaturesPath }
             [pscustomobject]@{ id = $component.componentId; prefixes = @(Get-ItlProjectPathPrefixes -Paths (@($component.paths) + @($tests))) }
         })
+        $ignored = $(if (Test-ItlWorkplaceIgnoresConfigurationSource) { @(Get-ItlProjectPathPrefixes -Paths @(Get-ExportPath))[0] } else { '' })
         # A separate repository inside the project folder is compared by its own commit below.
         $external = @(Get-ItlProjectPathPrefixes -Paths @($components | Where-Object { $_.sourceProvider -eq 'git' -and $_.repositoryPath } | ForEach-Object { $_.repositoryPath }))
         foreach ($path in @([Collections.Generic.HashSet[string]]::new([string[]]$changed))) {
             # 1C rewrites this index while loading; source fingerprints ignore it too.
             if ([IO.Path]::GetFileName($path) -ieq 'ConfigDumpInfo.xml') { continue }
+            if ($ignored -and $path.StartsWith($ignored, [StringComparison]::OrdinalIgnoreCase)) { continue }
             $candidate = $path.TrimEnd('/') + '/'
             $owned = $false
             foreach ($scope in $scopes) {
@@ -168,8 +170,8 @@ function Get-ItlComponentSelection {
         foreach ($raw in @(Get-ConfigValue -Path 'components' -Default @())) {
             $component = ConvertTo-ItlProjectComponent -Component $raw
             $id = $component.componentId
-            # Nothing is loaded from a base-only declaration; its tests and extension are compared as files.
-            if ($component.sourceMode -ceq 'base-only') { continue }
+            # Nothing is loaded for this declaration; its tests and extension are compared as files.
+            if ($component.sourceMode -ceq 'base-only' -or ($ignored -and (Test-ItlComponentOwnsPath -Component $component -ProjectPath (Get-ExportPath)))) { continue }
             if (-not $declared.ContainsKey($id)) { $reasons[$id] += 'added' }
             elseif ($declared[$id] -cne ($raw | ConvertTo-Json -Depth 32 -Compress)) { $reasons[$id] += 'declaration' }
         }
