@@ -8508,14 +8508,7 @@ function Stop-DevBranchTestClients {
 function Read-CurrentDevBranchStateForVanessaMcp {
     param([string]$Operation)
 
-    $currentBranch = Get-CurrentBranch
-    if ($currentBranch -notlike "itldev/*") {
-        throw "$Operation must be run from an active itldev/* development branch worktree. Current branch: $(if ($currentBranch) { $currentBranch } else { '<none>' })"
-    }
-
-    $state = Read-DevBranchState -Name ""
-    Assert-CurrentProjectRootMatchesDevBranchState -State $state -Operation $Operation
-    return $state
+    return (Read-ItlCurrentWorkplace -Operation $Operation)
 }
 
 function Get-GitHubReleaseAssetInfo {

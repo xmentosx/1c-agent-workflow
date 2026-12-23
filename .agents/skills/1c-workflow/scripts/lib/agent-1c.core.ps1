@@ -8535,6 +8535,7 @@ function Invoke-DesignerAttempt {
     if ($null -ne $RestorationDuty) {
         Assert-OneCDatabaseRestoreRequest -Duty $RestorationDuty -InfoBaseKind $InfoBaseKind -InfoBasePath $InfoBasePath -DesignerArgs $DesignerArgs
     }
+    Assert-ItlDirectBaseDesignerOperation -InfoBaseKind $InfoBaseKind -InfoBasePath $InfoBasePath -DesignerArgs $DesignerArgs
     $platformPath = Get-PlatformPath
     if (-not (Test-Path -LiteralPath $platformPath)) {
         throw "1cv8.exe was not found: $platformPath"

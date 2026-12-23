@@ -3972,6 +3972,9 @@ function Get-DevBranchApplicationTitle {
 
 function Test-DevBranchEnterpriseNormalizationProved {
     param([object]$State)
+    # The user's own base already runs its configuration: an extension load
+    # leaves no application update that the workflow would have to finish.
+    if (Test-ItlDirectBaseWorkplace -State $State) { return $true }
     return ([string](Get-StateValue -State $State -Name "enterpriseNormalizationStatus" -Default "") -eq "passed" -and
         [int](Get-StateValue -State $State -Name "enterpriseNormalizationProofVersion" -Default 0) -eq 1)
 }
@@ -3983,6 +3986,7 @@ function Invoke-DevBranchEnterpriseAutoUpdateIfLoaded {
         [hashtable]$Updates
     )
 
+    if (Test-ItlDirectBaseWorkplace -State $State) { return }
     $normalizationRequired = $LoadResult.PSObject.Properties.Match("normalizationRequired").Count -gt 0 -and [bool]$LoadResult.normalizationRequired
     if (-not $LoadResult.loaded -and -not $normalizationRequired) {
         return
@@ -4138,9 +4142,13 @@ function Assert-DevBranchApplicationReady {
         [Parameter(Mandatory = $true)][object]$State,
         [string]$Operation = "managed 1C application start"
     )
+    # A working base has no configuration sources to compare, and without an
+    # extension nothing was loaded that an Enterprise start would have to finish.
+    $baseWorkplace = Test-ItlBaseWorkplace -State $State
+    if ($baseWorkplace -and (Get-DevBranchKind -State $State) -ne "extension") { return $State }
     $problems = [System.Collections.Generic.List[string]]::new()
     foreach ($content in @(
-        [pscustomobject]@{ kind = "configuration"; path = (Get-ExportPath) }
+        $(if (-not $baseWorkplace) { [pscustomobject]@{ kind = "configuration"; path = (Get-ExportPath) } })
         $(if ((Get-DevBranchKind -State $State) -eq "extension") {
             [pscustomobject]@{ kind = "extension"; path = (Get-DevBranchExtensionExportPath -State $State) }
         })
@@ -4165,7 +4173,7 @@ function Assert-DevBranchApplicationReady {
         throw "ITL_INFOBASE_APPLICATION_NOT_READY: operation='$Operation' reasons='$($problems -join ',')' requiredAction=update-dev-branch-base retryAction=repeat-original-operation-once."
     }
 
-    if ([string](Get-StateValue -State $State -Name "enterpriseNormalizationStatus" -Default "") -ne "passed") {
+    if ([string](Get-StateValue -State $State -Name "enterpriseNormalizationStatus" -Default "") -ne "passed" -and -not (Test-ItlDirectBaseWorkplace -State $State)) {
         $State = Ensure-DevBranchEnterpriseNormalized -State $State -Reason "legacy-preflight"
     }
     if (-not (Test-DevBranchEnterpriseNormalizationProved -State $State)) {
@@ -8875,6 +8883,11 @@ function Assert-DevelopmentBranchWorktreeContext {
         [string]$Operation
     )
 
+    if (Test-ItlBaseWorkplace -State $State) {
+        Assert-ItlBaseWorkplaceOperation -State $State -Operation $Operation
+        return
+    }
+
     $currentBranch = ""
     try {
         $currentBranch = Get-CurrentBranch
@@ -8883,6 +8896,13 @@ function Assert-DevelopmentBranchWorktreeContext {
     }
 
     if ($currentBranch -notlike "itldev/*") {
+        if ($null -eq $State) {
+            $workplace = Read-ItlBaseWorkplace
+            if ($null -ne $workplace) {
+                Assert-ItlBaseWorkplaceOperation -State $workplace -Operation $Operation
+                return
+            }
+        }
         $worktreePath = ""
         if ($State) {
             $worktreePath = Get-StateValue -State $State -Name "worktreePath" -Default ""
@@ -8964,7 +8984,7 @@ function Get-WorkflowActiveDevBranchStates {
     foreach ($file in Get-DevBranchStateFiles) {
         try {
             $state = Read-DevBranchStateFile -Path $file.FullName
-            if (-not (Get-StateValue -State $state -Name "closedAt")) {
+            if (-not (Get-StateValue -State $state -Name "closedAt") -and -not (Test-ItlBaseWorkplace -State $state)) {
                 $states += $state
             }
         } catch {
@@ -13822,6 +13842,9 @@ function Read-DevBranchState {
         $currentBranch = (Get-GitOutput @("branch", "--show-current")).Trim()
         if ($currentBranch -like "itldev/*") {
             $Name = $currentBranch.Substring("itldev/".Length)
+        } else {
+            $workplace = Read-ItlBaseWorkplace
+            if ($null -ne $workplace) { return $workplace }
         }
     }
 
@@ -18447,6 +18470,7 @@ function Get-DevWorkspacePlan {
 
     $safe = ConvertTo-SafeName $DevBranchName
     $branch = if ($DevBranch) { $DevBranch } else { "itldev/$safe" }
+    Assert-ItlBaseWorkplaceNameAvailable -SafeName $safe
     if ($branch -ne "itldev/$safe") {
         throw "OpenCode native workspaces require the exact development branch 'itldev/$safe'."
     }
@@ -19728,6 +19752,7 @@ function Fork-DevBranch {
     if ($sourceGitBranch -notlike "itldev/*") {
         throw "fork-dev-branch must be run from the development branch that should be copied."
     }
+    Assert-ItlBaseWorkplaceNameAvailable -SafeName (ConvertTo-SafeName $DevBranchName)
     $sourceBranchName = $sourceGitBranch.Substring("itldev/".Length)
     $sourceState = Read-DevBranchState -Name $sourceBranchName
     Assert-DevelopmentBranchWorktreeContext -State $sourceState -Operation "fork-dev-branch"
@@ -19896,6 +19921,7 @@ function New-DevBranchCore {
 
     Require-Value "DevBranchName" $DevBranchName | Out-Null
     $safe = ConvertTo-SafeName $DevBranchName
+    Assert-ItlBaseWorkplaceNameAvailable -SafeName $safe
     if (-not $DevBranch) {
         $DevBranch = "itldev/$safe"
     }
@@ -20275,7 +20301,8 @@ function Init-DevBranchExtension {
     Write-Section "Initialize development branch extension"
     $state = Read-DevBranchState -Name $DevBranchName
     Assert-DevelopmentBranchWorktreeContext -State $state -Operation "init-dev-branch-extension"
-    Assert-DevBranchKind -State $state -Expected "extension"
+    $baseWorkplace = Test-ItlBaseWorkplace -State $state
+    if (-not $baseWorkplace) { Assert-DevBranchKind -State $state -Expected "extension" }
     if ($ExtensionInitMode -notin @("Empty", "Cfe")) {
         throw "ExtensionInitMode must be Empty or Cfe."
     }
@@ -20324,6 +20351,8 @@ function Init-DevBranchExtension {
     $snapshotPath = ""
     $snapshotCreated = $false
     $snapshotDuty = $null
+    $enclosingSnapshot = $null
+    $extensionLoaded = $false
     $snapshotCompletionAttempted = $false
     $snapshotCleanupError = ""
     $roctupWasRunning = $false
@@ -20347,46 +20376,54 @@ function Init-DevBranchExtension {
         Stop-DevBranchRuntimeBeforeInfobaseMutation -State $state -Reason "extension initialization"
         $state = Read-DevBranchState -Name (Get-StateValue -State $state -Name "devBranchName" -Default "")
 
-        Set-RunStage -Stage "extension-init.snapshot" -Detail "Creating a rollback snapshot before extension initialization."
-        New-Item -ItemType Directory -Force -Path $snapshotDir | Out-Null
-        Invoke-Designer -InfoBasePath $state.devBranchInfoBasePath -InfoBaseKind $state.infoBaseKind -DesignerArgs @("/DumpIB", $snapshotPath) | Out-Null
-        if (-not (Test-Path -LiteralPath $snapshotPath -PathType Leaf)) {
-            throw "1C snapshot was not created: $snapshotPath"
+        # A working base is never restored as a whole: other people may be
+        # changing its data. Its rollback point is the absence of this extension.
+        if (-not $baseWorkplace) {
+            Set-RunStage -Stage "extension-init.snapshot" -Detail "Creating a rollback snapshot before extension initialization."
+            New-Item -ItemType Directory -Force -Path $snapshotDir | Out-Null
+            Invoke-Designer -InfoBasePath $state.devBranchInfoBasePath -InfoBaseKind $state.infoBaseKind -DesignerArgs @("/DumpIB", $snapshotPath) | Out-Null
+            if (-not (Test-Path -LiteralPath $snapshotPath -PathType Leaf)) {
+                throw "1C snapshot was not created: $snapshotPath"
+            }
+            $snapshotDuty = Register-OneCDatabaseRestorationDuty -State $state -SnapshotPath $snapshotPath -Policy on-failure
+            $snapshotCreated = $true
+            $enclosingSnapshot = [pscustomobject]@{
+                path=$snapshotPath; sha256=(Get-FileHash -LiteralPath $snapshotPath -Algorithm SHA256).Hash.ToLowerInvariant()
+                infoBaseKind=$state.infoBaseKind; infoBasePath=$state.devBranchInfoBasePath; duty=$snapshotDuty
+            }
         }
-        $snapshotDuty = Register-OneCDatabaseRestorationDuty -State $state -SnapshotPath $snapshotPath -Policy on-failure
-        $snapshotCreated = $true
-        $enclosingSnapshot = [pscustomobject]@{
-            path=$snapshotPath; sha256=(Get-FileHash -LiteralPath $snapshotPath -Algorithm SHA256).Hash.ToLowerInvariant()
-            infoBaseKind=$state.infoBaseKind; infoBasePath=$state.devBranchInfoBasePath; duty=$snapshotDuty
-        }
+        $extensionPresence = $(if ($baseWorkplace) { 'absent' } else { '' })
 
         if ($ExtensionInitMode -eq "Empty") {
             Set-RunStage -Stage "extension-init.scaffold" -Detail "Creating and validating the Empty extension scaffold."
             $scaffoldPath = Join-Path $stagingRoot "scaffold"
+            $configurationPath = if ($baseWorkplace) { Export-ItlConfigurationRoot -State $state -OutputPath (Join-Path $stagingRoot "configuration") }
+                else { Assert-ExportPathInsideProject -ExportPath (Get-ExportPath) }
             Invoke-ExtensionLifecycleTool -ScriptPath $tools.init -Arguments @(
                 "-Name", $ExtensionName,
                 "-OutputDir", $scaffoldPath,
                 "-Purpose", "Customization",
                 "-NamePrefix", ($ExtensionName + "_"),
-                "-ConfigPath", (Assert-ExportPathInsideProject -ExportPath (Get-ExportPath)),
+                "-ConfigPath", $configurationPath,
                 "-NoRole"
             )
             Invoke-ExtensionLifecycleTool -ScriptPath $tools.validate -Arguments @("-ExtensionPath", $scaffoldPath)
             Set-RunStage -Stage "extension-init.load" -Detail "Loading the extension scaffold into the branch infobase."
             $scaffoldIdentity = Get-ConfigSourceFingerprint -ExportPath $scaffoldPath
             $gate6Evidence = Invoke-ConfigLoadDesignerAttempt -CheckProfile (Get-PlatformCheckProfile) -InfoBasePath $state.devBranchInfoBasePath -InfoBaseKind $state.infoBaseKind `
-                -ExtensionName $ExtensionName -SourceFingerprint $scaffoldIdentity.fingerprint -EnclosingSnapshot $enclosingSnapshot -DesignerArgs @(
+                -ExtensionName $ExtensionName -SourceFingerprint $scaffoldIdentity.fingerprint -EnclosingSnapshot $enclosingSnapshot -ExtensionPresence $extensionPresence -DesignerArgs @(
                     "/LoadConfigFromFiles", $scaffoldPath, "-Extension", $ExtensionName, "-Format", "Hierarchical", "/UpdateDBCfg"
                 )
         } else {
             Set-RunStage -Stage "extension-init.load" -Detail "Loading the supplied CFE into the branch infobase."
             $cfeIdentity = (Get-FileHash -LiteralPath $sourceCfe -Algorithm SHA256).Hash.ToLowerInvariant()
             $gate6Evidence = Invoke-ConfigLoadDesignerAttempt -CheckProfile (Get-PlatformCheckProfile) -InfoBasePath $state.devBranchInfoBasePath -InfoBaseKind $state.infoBaseKind `
-                -ExtensionName $ExtensionName -SourceFingerprint ("sha256:" + $cfeIdentity) -EnclosingSnapshot $enclosingSnapshot -DesignerArgs @(
+                -ExtensionName $ExtensionName -SourceFingerprint ("sha256:" + $cfeIdentity) -EnclosingSnapshot $enclosingSnapshot -ExtensionPresence $extensionPresence -DesignerArgs @(
                     "/LoadCfg", $sourceCfe, "-Extension", $ExtensionName, "/UpdateDBCfg"
                 )
         }
 
+        $extensionLoaded = $true
         Set-RunStage -Stage "extension-init.dump" -Detail "Dumping and validating the canonical extension source tree."
         New-Item -ItemType Directory -Force -Path $absoluteDumpPath | Out-Null
         Invoke-Designer -InfoBasePath $state.devBranchInfoBasePath -InfoBaseKind $state.infoBaseKind -DesignerArgs @(
@@ -20400,6 +20437,7 @@ function Init-DevBranchExtension {
         $state = Read-DevBranchState -Name (Get-StateValue -State $state -Name "devBranchName" -Default "")
         $now = (Get-Date).ToString("o")
         $updates = @{
+            devBranchKind = "extension"
             extensionName = $ExtensionName
             safeExtensionName = ConvertTo-SafeName $ExtensionName
             extensionInitMode = $ExtensionInitMode
@@ -20435,13 +20473,15 @@ function Init-DevBranchExtension {
         $state = Read-DevBranchState -Name (Get-StateValue -State $state -Name "devBranchName" -Default "")
         Sync-DevBranchContextToDotEnv -State $state
 
-        $snapshotCompletionAttempted = $true
-        Complete-OneCDatabaseRestorationDuty -Duty $snapshotDuty -Resolution committed
-        try {
-            Remove-CompletedInfobaseSnapshot -SnapshotPath $snapshotPath
-        } catch {
-            $snapshotCleanupError = $_.Exception.Message
-            Write-Warning "Extension initialized, but rollback snapshot cleanup failed. Snapshot retained: $snapshotPath Detail: $snapshotCleanupError"
+        if ($snapshotCreated) {
+            $snapshotCompletionAttempted = $true
+            Complete-OneCDatabaseRestorationDuty -Duty $snapshotDuty -Resolution committed
+            try {
+                Remove-CompletedInfobaseSnapshot -SnapshotPath $snapshotPath
+            } catch {
+                $snapshotCleanupError = $_.Exception.Message
+                Write-Warning "Extension initialized, but rollback snapshot cleanup failed. Snapshot retained: $snapshotPath Detail: $snapshotCleanupError"
+            }
         }
 
         Write-Host "Extension initialized: $ExtensionName ($ExtensionInitMode)"
@@ -20455,6 +20495,17 @@ function Init-DevBranchExtension {
             throw "EXTENSION_INIT_COMPLETION_UNCONFIRMED: $originalError Snapshot retained: $snapshotPath"
         }
         $rollbackError = ""
+        if ($baseWorkplace -and $extensionLoaded) {
+            try {
+                Set-RunStage -Stage "extension-init.rollback" -Detail "Removing the extension that this initialization added to the working base."
+                Invoke-CheckedLoadNativeRollback -Point ([pscustomobject]@{ kind = 'absent-extension'; extensionName = $ExtensionName }) `
+                    -InfoBasePath $state.devBranchInfoBasePath -InfoBaseKind $state.infoBaseKind `
+                    -User (Get-EnvValue -Name "IB_USER") -Password (Get-EnvValue -Name "IB_PASSWORD") | Out-Null
+                Update-DevBranchState -State $state -Updates @{ devBranchKind = "base"; extensionName = ""; lastExtensionDesignerFingerprint = ""; lastExtensionDesignerTreeObjectId = "" }
+            } catch {
+                $rollbackError = $_.Exception.Message
+            }
+        }
         if ($snapshotCreated) {
             try {
                 Set-RunStage -Stage "extension-init.rollback" -Detail "Restoring the branch infobase snapshot after extension initialization failure."
@@ -20508,7 +20559,10 @@ function Init-DevBranchExtension {
                 }
             }
         }
-        $failureMessage = if ($rollbackError) {
+        $failureMessage = if ($baseWorkplace) {
+            if ($rollbackError) { "Extension initialization failed: $originalError The new extension '$ExtensionName' could not be removed from the working base: $rollbackError Remove it in Designer, then repeat the same command." }
+            else { "Extension initialization failed; the working base has no extension '$ExtensionName'. Repeat the same command after correcting the cause: $originalError" }
+        } elseif ($rollbackError) {
             "Extension initialization failed: $originalError Rollback also failed: $rollbackError Snapshot retained: $snapshotPath"
         } elseif ($snapshotCleanupError) {
             "Extension initialization failed and the infobase snapshot was restored, but snapshot cleanup failed: $originalError Cleanup: $snapshotCleanupError Snapshot retained: $snapshotPath"
@@ -20643,6 +20697,10 @@ function Update-DevBranchBase {
     $state = Ensure-DevBranchEventLogBaseline -State $state
     Ensure-DevBranchEventLogPendingCursor -State $state -Reason "update-dev-branch-base" | Out-Null
     $state = Read-DevBranchState -Name $DevBranchName
+    if ((Test-ItlBaseWorkplace -State $state) -and (Get-DevBranchKind -State $state) -ne "extension") {
+        Write-Host "Working base: no configuration or extension sources to load."
+        return
+    }
 
     if ((Get-DevBranchKind -State $state) -eq "extension") {
         $extensionName = Require-DevBranchExtensionName -State $state
@@ -23144,6 +23202,7 @@ function Get-ActiveReadyDevBranchTargets {
         try {
             $state = Read-DevBranchStateFile -Path $file.FullName
             if (Get-StateValue -State $state -Name "closedAt" -Default "") { continue }
+            if (Test-ItlBaseWorkplace -State $state) { continue }
             $branch = [string](Get-StateValue -State $state -Name "devBranch" -Default "")
             $worktreePath = [string](Get-StateValue -State $state -Name "worktreePath" -Default "")
             $status = Get-DevBranchInitializationStatus -State $state
@@ -23983,11 +24042,12 @@ function Show-WorkflowStatus {
     if ($currentBranch -notlike "itldev/*") {
         Write-Vibecoding1cMcpStatusLines
         Write-Host "Current development branch: none"
+        Write-ItlBaseWorkplaceStatusLines
         $worktreeStates = @()
         foreach ($file in Get-DevBranchStateFiles) {
             try {
                 $state = Read-DevBranchStateFile -Path $file.FullName
-                if (-not (Get-StateValue -State $state -Name "closedAt")) {
+                if (-not (Get-StateValue -State $state -Name "closedAt") -and -not (Test-ItlBaseWorkplace -State $state)) {
                     $worktreeStates += $state
                 }
             } catch {
@@ -24688,7 +24748,7 @@ function List-DevBranches {
     foreach ($file in Get-DevBranchStateFiles) {
         try {
             $state = Read-DevBranchStateFile -Path $file.FullName
-            if (-not (Get-StateValue -State $state -Name "closedAt")) {
+            if (-not (Get-StateValue -State $state -Name "closedAt") -and -not (Test-ItlBaseWorkplace -State $state)) {
                 $states += $state
             }
         } catch {

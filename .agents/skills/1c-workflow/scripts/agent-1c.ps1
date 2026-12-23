@@ -571,6 +571,7 @@ $script:Agent1cModuleFiles = @(
     "agent-1c.review-scope.ps1",
     "agent-1c.repository-transfer.ps1",
     "agent-1c.verification-modes.ps1",
+    "agent-1c.workplace.ps1",
     "agent-1c.legacy-bridges.ps1",
     "agent-1c.ai-rules-migration.ps1"
 )
@@ -583,7 +584,8 @@ $onDemandPlanModules = @(
     "agent-1c.roctup-mcp.ps1",
     "agent-1c.lifecycle.ps1",
     "agent-1c.ondemand-mcp.ps1",
-    "agent-1c.auxiliary.ps1"
+    "agent-1c.auxiliary.ps1",
+    "agent-1c.workplace.ps1"
 )
 foreach ($moduleFile in $script:Agent1cModuleFiles) {
     if ($onDemandPlanOnly -and $moduleFile -notin $onDemandPlanModules) { continue }

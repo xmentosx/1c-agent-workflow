@@ -522,14 +522,7 @@ function Wait-RoctupMcpPort {
 function Read-CurrentDevBranchStateForRoctupMcp {
     param([string]$Operation)
 
-    $currentBranch = Get-CurrentBranch
-    if ($currentBranch -notlike "itldev/*") {
-        throw "$Operation must be run from an active itldev/* development branch worktree. Current branch: $(if ($currentBranch) { $currentBranch } else { '<none>' })"
-    }
-
-    $state = Read-DevBranchState -Name ($currentBranch.Substring('itldev/'.Length))
-    Assert-CurrentProjectRootMatchesDevBranchState -State $state -Operation $Operation
-    return $state
+    return (Read-ItlCurrentWorkplace -Operation $Operation)
 }
 
 function Start-RoctupMcpEnterprise {
