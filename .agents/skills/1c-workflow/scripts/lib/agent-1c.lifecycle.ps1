@@ -14467,7 +14467,16 @@ function Write-InitRunUserReport {
     Add-ItlClientMcpEnablementRunUserReportLines -McpLines $lines -AdviceLines $advice
     Add-KiloBrowserRunUserReportLines -McpLines $lines -AdviceLines $advice -ProjectRoot $script:ProjectRoot
 
-    if (Get-RunUserReportObservedValue -Read { Test-ItlGitPrimarySource } -Default $false) {
+    if (Get-RunUserReportObservedValue -Read { Test-ItlBaseOnlyProject } -Default $false) {
+        $workplace = Get-RunUserReportObservedValue -Read { Read-ItlBaseWorkplace } -Default $null
+        if ($null -ne $workplace) {
+            Add-RunUserReportLine -Lines $lines -Label "Рабочая база" -Value ([string]$workplace.devBranchInfoBasePath)
+            $advice.Add($(if (Test-ItlDirectBaseWorkplace -State $workplace) {
+                "- Работа идёт прямо в выбранной базе, копии нет. Изменения данных от тестов и расширений отменить нельзя."
+            } else { "- Работа идёт в отдельной копии, исходная база не меняется. Снять копию заново: ``sync-master``." }))
+        }
+        $advice.Add("- Ветка не нужна: запросы, тесты, расширения, обработки и отчёты доступны прямо в этой папке. Для изменения самой конфигурации создайте ветку.")
+    } elseif (Get-RunUserReportObservedValue -Read { Test-ItlGitPrimarySource } -Default $false) {
         $advice.Add("- Исходники master взяты из Git, коммит $(Get-CurrentCommit); исходная информационная база даёт веткам только данные, её конфигурация не выгружалась.")
     } elseif (-not $usesRepository) {
         $advice.Add("- Обновление из хранилища не выполнялось; выгрузка master использует текущее состояние исходной информационной базы.")
@@ -14698,6 +14707,12 @@ function Write-VerificationClassificationRunUserReport {
 }
 
 function Clear-DevBranchContext {
+    # The main folder with a working base returns to that base, not to nothing.
+    $workplace = Read-ItlBaseWorkplace
+    if ($null -ne $workplace) {
+        Sync-DevBranchContextToDotEnv -State $workplace
+        return
+    }
     Set-DotEnvValues -Values @{
         INFOBASE_PATH = ""
         INFOBASE_PUBLISH_URL = ""
@@ -14738,6 +14753,7 @@ function Get-DevBranchContextDotEnvValues {
         ROCTUP_MCP_HEALTH_URL = (Get-StateValue -State $State -Name "roctupMcpHealthUrl" -Default "")
     }
 
+    if ((Test-ItlBaseWorkplace -State $State) -and $kind -ne "extension") { $values["EXPORT_PATH"] = "" }
     if ($kind -eq "extension") {
         $extensionName = Get-StateValue -State $State -Name "extensionName" -Default ""
         if (-not $extensionName) {
@@ -15948,6 +15964,7 @@ function Test-InitStageAtLeast {
         "init.commit-dump",
         "init.install-ai-rules",
         "init.guidance",
+        "init.base",
         "init.vibecoding1c-mcp",
         "init.final-git-clean",
         "init.complete"
@@ -16029,6 +16046,9 @@ function Initialize-ProjectCore {
     # settings/Git phase and reacquire only lifecycle ownership; each later
     # native call obtains its own exact execution guard.
     $script:InitDatabaseSettingsReady = $true
+    # Work with a base needs neither configuration sources nor a branch seed.
+    $baseOnly = Test-ItlBaseOnlyProject
+    if ($baseOnly) { Assert-ItlWorkBaseReady }
     Enter-ItlInitializationNativePhase -Operation 'init-project'
     $dumpWasCompleted = ($InitMode -eq "resume" -and (Test-InitStageAtLeast -Stage $resumeStage -Expected "init.commit-dump") -and (Test-InitDumpArtifactsReady))
     $unsafeActionProtectionWasCompleted = ($InitMode -eq "resume" -and (Test-InitStageAtLeast -Stage $resumeStage -Expected "init.unsafe-action-protection-complete"))
@@ -16080,7 +16100,9 @@ function Initialize-ProjectCore {
     Ensure-ItlPinnedOpenSpecGitAttributes | Out-Null
 
     $sourceRepositoryUpdated = $false
-    if ($gitOwnsSource) {
+    if ($baseOnly) {
+        Write-Host "The configuration is only a base for this project: its sources are not dumped and no branch seed is created."
+    } elseif ($gitOwnsSource) {
         Set-RunStage -Stage "init.seed" -Detail "Preparing the branch data seed; Git owns the configuration source"
         Initialize-ItlGitDataSeed | Out-Null
     } elseif (-not $dumpWasCompleted) {
@@ -16136,7 +16158,7 @@ function Initialize-ProjectCore {
             }
         }
     }
-    if (-not $gitOwnsSource) {
+    if (-not $gitOwnsSource -and -not $baseOnly) {
         $dumpMessage = if ($sourceRepositoryUpdated) { "sync: export 1C configuration from repository" } else { "sync: export current 1C configuration from source infobase" }
         Set-RunStage -Stage "init.commit-dump" -Detail "Committing baseline 1C configuration dump"
         Invoke-WithRunStatusHeartbeat { Commit-AuthoritativeExportPathIfChanged -Message $dumpMessage -ExportPath $dumpResult.exportPath } | Out-Null
@@ -16169,6 +16191,10 @@ function Initialize-ProjectCore {
         }
     }
     Commit-IfChanged "chore: install 1C agent workflow"
+    if ($baseOnly) {
+        Set-RunStage -Stage "init.base" -Detail "Connecting the working base"
+        Initialize-ItlBaseWorkplace | Out-Null
+    }
     if ($vibecodingRequested -and -not $vibecodingAlreadyCompleted) {
         Set-RunStage -Stage "init.vibecoding1c-mcp" -Detail "Setting up vibecoding1c MCP"
         Setup-Vibecoding1cMcp -AllowPrompt:$false
@@ -16217,6 +16243,12 @@ function Sync-Master {
                 return
             }
         }
+    }
+
+    if (Test-ItlBaseOnlyProject) {
+        Set-RunStage -Stage "sync-master.base" -Detail "Refreshing the working base"
+        Sync-ItlBaseWorkplace
+        return
     }
 
     $gitMasterSource = Get-ItlGitMasterSource
@@ -18076,6 +18108,80 @@ function Assert-DevBranchLifecycleMergePostMerge {
     return (Get-PendingDevBranchMergeTransaction -State (Read-DevBranchState -Name $DevBranchName))
 }
 
+function Set-DevBranchStateDefaults {
+    # Every owner of a working infobase starts from the same complete record.
+    param([hashtable]$State, [string]$DevBranchKind, [string]$PublicationStatus, [string]$PublicationMode, [string]$Now)
+
+    foreach ($default in @(
+        @{ name = "launcherInfoBaseName"; value = "" },
+        @{ name = "launcherFolder"; value = "" },
+        @{ name = "launcherInfoBaseId"; value = "" },
+        @{ name = "launcherListPath"; value = "" },
+        @{ name = "publicationUrl"; value = "" },
+        @{ name = "publicationName"; value = "" },
+        @{ name = "publicationDir"; value = "" },
+        @{ name = "publicationStatus"; value = $PublicationStatus },
+        @{ name = "publicationMode"; value = $PublicationMode },
+        @{ name = "publicationError"; value = "" },
+        @{ name = "publicationUpdatedAt"; value = $Now },
+        @{ name = "roctupMcpPort"; value = 0 },
+        @{ name = "roctupMcpUrl"; value = "" },
+        @{ name = "roctupMcpHealthUrl"; value = "" },
+        @{ name = "roctupMcpPid"; value = "" },
+        @{ name = "roctupMcpStatus"; value = "pending" },
+        @{ name = "roctupMcpError"; value = "" },
+        @{ name = "roctupMcpLogPath"; value = "" },
+        @{ name = "roctupMcpEpfPath"; value = "" },
+        @{ name = "vanessaMcpPort"; value = 0 },
+        @{ name = "vanessaMcpUrl"; value = "" },
+        @{ name = "vanessaMcpPid"; value = "" },
+        @{ name = "vanessaMcpStatus"; value = "pending" },
+        @{ name = "vanessaMcpError"; value = "" },
+        @{ name = "vanessaMcpLogPath"; value = "" },
+        @{ name = "unsafeActionProtectionSetupMode"; value = "" },
+        @{ name = "unsafeActionProtectionResolution"; value = "" },
+        @{ name = "unsafeActionProtectionConfirmed"; value = $false },
+        @{ name = "unsafeActionProtectionConfirmedAt"; value = "" },
+        @{ name = "unsafeActionProtectionUser"; value = "" },
+        @{ name = "unsafeActionProtectionSourceKey"; value = "" },
+        @{ name = "createdAt"; value = $Now },
+        @{ name = "lastLogPath"; value = "" },
+        @{ name = "enterpriseNormalizationStatus"; value = "pending" },
+        @{ name = "enterpriseNormalizationProofVersion"; value = 0 },
+        @{ name = "enterpriseNormalizationReason"; value = "branch-copy" },
+        @{ name = "enterpriseNormalizationError"; value = "" },
+        @{ name = "enterpriseNormalizedAt"; value = "" },
+        @{ name = "configLoadStatus"; value = "" },
+        @{ name = "lastConfigLoadMode"; value = "" },
+        @{ name = "lastConfigPartialLogPath"; value = "" },
+        @{ name = "lastConfigFullFallbackLogPath"; value = "" },
+        @{ name = "lastConfigPartialError"; value = "" },
+        @{ name = "lastConfigFullFallbackError"; value = "" },
+        @{ name = "lastDesignerMemoryLimitExceeded"; value = $false },
+        @{ name = "lastDesignerPeakWorkingSetMb"; value = 0 },
+        @{ name = "lastDesignerWorkingSetLimitMb"; value = 0 },
+        @{ name = "lastDesignerMemoryGuardError"; value = "" },
+        @{ name = "lastDesignerMemoryGuardFailedAt"; value = "" },
+        @{ name = "lastConfigDesignerFingerprint"; value = "" },
+        @{ name = "lastConfigDesignerTreeObjectId"; value = "" },
+        @{ name = "lastConfigDesignerLoadedAt"; value = "" },
+        @{ name = "lastExtensionDesignerFingerprint"; value = "" },
+        @{ name = "lastExtensionDesignerTreeObjectId"; value = "" },
+        @{ name = "lastExtensionDesignerLoadedAt"; value = "" },
+        @{ name = "extensionInitializationStatus"; value = $(if ($DevBranchKind -eq "extension") { "pending" } else { "not-required" }) },
+        @{ name = "extensionInitializationError"; value = "" },
+        @{ name = "extensionInitializationUpdatedAt"; value = $Now },
+        @{ name = "sourceFingerprint"; value = "" },
+        @{ name = "loadReason"; value = "" },
+        @{ name = "designerInvoked"; value = $false },
+        @{ name = "enterpriseInvoked"; value = $false }
+    )) {
+        if (-not $State.ContainsKey($default.name)) {
+            $State[$default.name] = $default.value
+        }
+    }
+}
+
 function Initialize-DevBranchRuntime {
     param(
         [ValidateSet("configuration", "extension")]
@@ -18174,74 +18280,7 @@ function Initialize-DevBranchRuntime {
     if (-not $stateHash.ContainsKey("launcherRegistered")) {
         $stateHash["launcherRegistered"] = $false
     }
-    foreach ($default in @(
-        @{ name = "launcherInfoBaseName"; value = "" },
-        @{ name = "launcherFolder"; value = "" },
-        @{ name = "launcherInfoBaseId"; value = "" },
-        @{ name = "launcherListPath"; value = "" },
-        @{ name = "publicationUrl"; value = "" },
-        @{ name = "publicationName"; value = "" },
-        @{ name = "publicationDir"; value = "" },
-        @{ name = "publicationStatus"; value = $publicationStatus },
-        @{ name = "publicationMode"; value = $publicationMode },
-        @{ name = "publicationError"; value = "" },
-        @{ name = "publicationUpdatedAt"; value = $now },
-        @{ name = "roctupMcpPort"; value = 0 },
-        @{ name = "roctupMcpUrl"; value = "" },
-        @{ name = "roctupMcpHealthUrl"; value = "" },
-        @{ name = "roctupMcpPid"; value = "" },
-        @{ name = "roctupMcpStatus"; value = "pending" },
-        @{ name = "roctupMcpError"; value = "" },
-        @{ name = "roctupMcpLogPath"; value = "" },
-        @{ name = "roctupMcpEpfPath"; value = "" },
-        @{ name = "vanessaMcpPort"; value = 0 },
-        @{ name = "vanessaMcpUrl"; value = "" },
-        @{ name = "vanessaMcpPid"; value = "" },
-        @{ name = "vanessaMcpStatus"; value = "pending" },
-        @{ name = "vanessaMcpError"; value = "" },
-        @{ name = "vanessaMcpLogPath"; value = "" },
-        @{ name = "unsafeActionProtectionSetupMode"; value = "" },
-        @{ name = "unsafeActionProtectionResolution"; value = "" },
-        @{ name = "unsafeActionProtectionConfirmed"; value = $false },
-        @{ name = "unsafeActionProtectionConfirmedAt"; value = "" },
-        @{ name = "unsafeActionProtectionUser"; value = "" },
-        @{ name = "unsafeActionProtectionSourceKey"; value = "" },
-        @{ name = "createdAt"; value = $now },
-        @{ name = "lastLogPath"; value = "" },
-        @{ name = "enterpriseNormalizationStatus"; value = "pending" },
-        @{ name = "enterpriseNormalizationProofVersion"; value = 0 },
-        @{ name = "enterpriseNormalizationReason"; value = "branch-copy" },
-        @{ name = "enterpriseNormalizationError"; value = "" },
-        @{ name = "enterpriseNormalizedAt"; value = "" },
-        @{ name = "configLoadStatus"; value = "" },
-        @{ name = "lastConfigLoadMode"; value = "" },
-        @{ name = "lastConfigPartialLogPath"; value = "" },
-        @{ name = "lastConfigFullFallbackLogPath"; value = "" },
-        @{ name = "lastConfigPartialError"; value = "" },
-        @{ name = "lastConfigFullFallbackError"; value = "" },
-        @{ name = "lastDesignerMemoryLimitExceeded"; value = $false },
-        @{ name = "lastDesignerPeakWorkingSetMb"; value = 0 },
-        @{ name = "lastDesignerWorkingSetLimitMb"; value = 0 },
-        @{ name = "lastDesignerMemoryGuardError"; value = "" },
-        @{ name = "lastDesignerMemoryGuardFailedAt"; value = "" },
-        @{ name = "lastConfigDesignerFingerprint"; value = "" },
-        @{ name = "lastConfigDesignerTreeObjectId"; value = "" },
-        @{ name = "lastConfigDesignerLoadedAt"; value = "" },
-        @{ name = "lastExtensionDesignerFingerprint"; value = "" },
-        @{ name = "lastExtensionDesignerTreeObjectId"; value = "" },
-        @{ name = "lastExtensionDesignerLoadedAt"; value = "" },
-        @{ name = "extensionInitializationStatus"; value = $(if ($DevBranchKind -eq "extension") { "pending" } else { "not-required" }) },
-        @{ name = "extensionInitializationError"; value = "" },
-        @{ name = "extensionInitializationUpdatedAt"; value = $now },
-        @{ name = "sourceFingerprint"; value = "" },
-        @{ name = "loadReason"; value = "" },
-        @{ name = "designerInvoked"; value = $false },
-        @{ name = "enterpriseInvoked"; value = $false }
-    )) {
-        if (-not $stateHash.ContainsKey($default.name)) {
-            $stateHash[$default.name] = $default.value
-        }
-    }
+    Set-DevBranchStateDefaults -State $stateHash -DevBranchKind $DevBranchKind -PublicationStatus $publicationStatus -PublicationMode $publicationMode -Now $now
 
     $currentStatus = if ($existingState) { Get-DevBranchInitializationStatus -State $existingState } else { "initializing" }
     if ($currentStatus -eq "failed") {

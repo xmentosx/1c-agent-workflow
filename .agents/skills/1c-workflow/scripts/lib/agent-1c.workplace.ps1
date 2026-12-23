@@ -94,6 +94,228 @@ function Read-ItlCurrentWorkplace {
     return $state
 }
 
+function ConvertTo-ItlWorkBaseMode {
+    param([AllowEmptyString()][string]$Value)
+    $mode = $Value.Trim().ToLowerInvariant()
+    if ($mode -in @('', 'branches')) { return '' }
+    if ($mode -notin @('direct', 'copy')) {
+        throw "ITL_WORK_BASE_INVALID: workBase '$Value' is unknown. Use direct (work in the base itself), copy (one separate copy) or branches."
+    }
+    return $mode
+}
+
+function Test-ItlBaseOnlyProject { return ((Get-ItlConfigurationSourceMode) -ceq 'base-only') }
+
+function Get-ItlWorkBaseMode {
+    $mode = ConvertTo-ItlWorkBaseMode -Value ([string](Get-EnvValue -Name 'WORK_BASE' -Default ''))
+    if (-not $mode) {
+        throw "ITL_WORK_BASE_REQUIRED: this project works with a base without its sources. Set WORK_BASE in .dev.env to direct (the base itself; its data changes cannot be undone) or copy (one separate copy) and repeat init-project."
+    }
+    return $mode
+}
+
+function Get-ItlWorkBaseTarget {
+    # Where the work happens: the chosen base or the place of its only copy.
+    $kind = Get-InfoBaseKind
+    $source = $(if ($kind -eq 'file') { Resolve-InfoBasePath (Get-SourceInfoBasePath) } else { Get-SourceInfoBasePath })
+    $mode = Get-ItlWorkBaseMode
+    $path = $source
+    if ($mode -ceq 'copy') {
+        $path = [string](Get-EnvValue -Name 'WORK_BASE_PATH' -Default '')
+        if ($kind -eq 'file') {
+            $path = Resolve-ProjectPath $(if ($path) { $path } else { Join-Path (Get-DevBranchInfoBaseRoot) (Get-ItlBaseWorkplaceName) })
+        } elseif (-not $path) {
+            throw 'ITL_WORK_BASE_PATH_REQUIRED: a copy of a server base needs its own address. Set WORK_BASE_PATH in .dev.env (workBasePath in the answers) and repeat init-project.'
+        }
+        $sourceIdentity = Get-OneCInfoBaseIdentity -InfoBaseKind $kind -InfoBasePath $source
+        if ([string]$sourceIdentity.key -ceq [string](Get-OneCInfoBaseIdentity -InfoBaseKind $kind -InfoBasePath $path).key) {
+            throw "ITL_WORK_BASE_COPY_IS_SOURCE: '$path' is the source base itself. Choose another WORK_BASE_PATH, or WORK_BASE=direct to work in this base."
+        }
+    }
+    return [pscustomobject]@{ mode = $mode; kind = $kind; source = $source; path = $path }
+}
+
+function Assert-ItlWorkBaseReady {
+    # Fails before the long part of the setup, not after it.
+    $target = Get-ItlWorkBaseTarget
+    if ($target.kind -ne 'file') {
+        if ($target.mode -ceq 'copy') {
+            try { Get-BranchSeedServerProviderCapabilities | Out-Null } catch {
+                throw "ITL_BASE_COPY_PROVIDER_MISSING: this project cannot copy a server base: $($_.Exception.Message) Either prepare a copy yourself and give its address as the base with WORK_BASE=direct, or work directly in the chosen base."
+            }
+        }
+        return
+    }
+    $file = Join-Path $target.source '1Cv8.1CD'
+    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
+        throw "ITL_WORK_BASE_MISSING: '$($target.source)' has no file infobase (1Cv8.1CD). Correct SOURCE_INFOBASE_PATH and repeat init-project."
+    }
+    if ($target.mode -cne 'copy') { return }
+    $copied = Test-Path -LiteralPath (Join-Path $target.path '1Cv8.1CD') -PathType Leaf
+    $workplace = Read-ItlBaseWorkplace
+    if ($copied -and ($null -eq $workplace -or (Get-FullPathNormalized ([string]$workplace.devBranchInfoBasePath)) -ne (Get-FullPathNormalized $target.path))) {
+        throw "ITL_WORK_BASE_COPY_OCCUPIED: '$($target.path)' already holds a base that this project did not create. It is not changed. Choose an empty folder in WORK_BASE_PATH and repeat init-project."
+    }
+    if (-not $copied) {
+        $size = (Get-Item -LiteralPath $file).Length
+        $drive = [IO.Path]::GetPathRoot($target.path)
+        if ($drive -match '^[A-Za-z]:') {
+            $free = [IO.DriveInfo]::new($drive).AvailableFreeSpace
+            if ($free -lt $size + 256MB) {
+                throw "ITL_WORK_BASE_DISK_SPACE: the copy needs $([math]::Ceiling($size / 1MB)) MB, and $drive has $([math]::Floor($free / 1MB)) MB free. Set WORK_BASE_PATH to another drive, or WORK_BASE=direct to work without a copy, and repeat init-project."
+            }
+        }
+    }
+}
+
+function Copy-ItlWorkBase {
+    param([Parameter(Mandatory)][object]$Target)
+
+    if ($Target.kind -ne 'file') {
+        # The provider restores from a dump; the dump itself is not kept.
+        $provider = Get-BranchSeedServerProviderCapabilities
+        $dump = Join-Path $script:ProjectRoot ".agent-1c\base-copy\$([guid]::NewGuid().ToString('N')).dt"
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dump) | Out-Null
+        try {
+            Invoke-Designer -InfoBasePath $Target.source -InfoBaseKind 'server' -DesignerArgs @('/DumpIB', $dump) | Out-Null
+            & powershell -NoProfile -ExecutionPolicy Bypass -File $provider.path -Operation 'restore-seed' -ProjectRoot $script:ProjectRoot `
+                -DevBranchName (Get-ItlBaseWorkplaceName) -SeedArtifactPath $dump -DevBranchInfoBasePath $Target.path
+            if ($LASTEXITCODE -ne 0) { throw "ITL_WORK_BASE_COPY_FAILED: the server copy provider ended with code $LASTEXITCODE. Repeat the same command after correcting the cause." }
+        } finally {
+            Remove-Item -LiteralPath $dump -Force -ErrorAction SilentlyContinue
+        }
+        return
+    }
+    # An interrupted copy never looks finished: the base gets its name last.
+    New-Item -ItemType Directory -Force -Path $Target.path | Out-Null
+    $partial = Join-Path $Target.path '1Cv8.1CD.partial'
+    $final = Join-Path $Target.path '1Cv8.1CD'
+    try {
+        Copy-Item -LiteralPath (Join-Path $Target.source '1Cv8.1CD') -Destination $partial -Force
+    } catch {
+        Remove-Item -LiteralPath $partial -Force -ErrorAction SilentlyContinue
+        throw "ITL_WORK_BASE_COPY_FAILED: '$($Target.source)' could not be copied: $($_.Exception.Message) If somebody holds the base exclusively, close that session and repeat the same command."
+    }
+    if (Test-Path -LiteralPath $final) { Remove-Item -LiteralPath $final -Force }
+    Remove-BranchSeedFileRuntimeSidecars -ArtifactPath $final
+    Move-Item -LiteralPath $partial -Destination $final
+    Copy-BranchSeedFileDoNotCopyMarker -SourceInfoBasePath $Target.source -DestinationInfoBasePath $Target.path
+}
+
+function Save-ItlBaseWorkplaceStep {
+    param([hashtable]$State, [string]$Status)
+    [void](Save-DevBranchInitializationState -SafeDevBranchName (Get-ItlBaseWorkplaceName) -State $State -Status $Status)
+}
+
+function Initialize-ItlBaseWorkplace {
+    # Repeating the command continues from the last finished step.
+    param([switch]$RenewCopy)
+
+    Assert-ItlWorkBaseReady
+    $target = Get-ItlWorkBaseTarget
+    $name = Get-ItlBaseWorkplaceName
+    $existing = Read-ItlBaseWorkplace
+    $ownership = $(if ($target.mode -ceq 'copy') { 'copy' } else { 'direct' })
+    $sameBase = $false
+    if ($null -ne $existing) {
+        $before = Get-OneCInfoBaseIdentity -InfoBaseKind ([string]$existing.infoBaseKind) -InfoBasePath ([string]$existing.devBranchInfoBasePath)
+        $after = Get-OneCInfoBaseIdentity -InfoBaseKind $target.kind -InfoBasePath $target.path
+        $sameBase = [string]$before.key -ceq [string]$after.key -and [string]$existing.infoBaseOwnership -ceq $ownership
+        if (-not $sameBase -or $RenewCopy) { Stop-DevBranchRuntimeBeforeInfobaseMutation -State $existing -Reason 'working base change' }
+    }
+    $state = @{}
+    if ($null -ne $existing) {
+        $saved = ConvertTo-Agent1cHashtable $existing
+        foreach ($key in $saved.Keys) { if ($key -notin @('statePath', 'stateProjectRoot')) { $state[$key] = $saved[$key] } }
+    }
+    $status = $(if ($sameBase -and -not $RenewCopy) { Get-DevBranchInitializationStatus -State $existing } else { 'initializing' })
+    $commit = Get-CurrentCommit
+    $now = (Get-Date).ToString('o')
+    $state['workplaceKind'] = 'base'
+    $state['infoBaseOwnership'] = $ownership
+    $state['devBranchName'] = $name
+    $state['safeDevBranchName'] = $name
+    $state['devBranch'] = Get-MasterBranch
+    if (-not $state.ContainsKey('devBranchKind')) { $state['devBranchKind'] = 'base' }
+    $state['createdWithWorktree'] = $false
+    $state['worktreePath'] = $script:ProjectRoot
+    $state['mainWorktreePath'] = $script:ProjectRoot
+    $state['infoBaseKind'] = $target.kind
+    $state['devBranchInfoBasePath'] = $target.path
+    $state['sourceUsesRepository'] = $false
+    if (-not $state.ContainsKey('memoryCycle')) { $state['memoryCycle'] = @{ current = [guid]::NewGuid().ToString('N'); reserved = '' } }
+    if (-not $state.ContainsKey('createdFromCommit')) {
+        $state['createdFromCommit'] = $commit
+        $state['lastConfigBaseUpdatedCommit'] = $commit
+        $state['yaxunitApplicabilityBaseline'] = [ordered]@{ schemaVersion = 1; commit = $commit; legacy = $false; recordedAt = $now }
+    }
+    Set-DevBranchStateDefaults -State $state -DevBranchKind ([string]$state['devBranchKind']) -PublicationStatus 'disabled' -PublicationMode 'none' -Now $now
+    if ($status -ceq 'initializing') {
+        # Another or renewed base holds nothing that was loaded or proved before.
+        foreach ($field in @('lastExtensionDesignerFingerprint', 'lastExtensionDesignerTreeObjectId', 'lastExtensionDesignerLoadedAt', 'configLoadStatus',
+            'unsafeActionProtectionResolution', 'eventLogBaselinePath', 'enterpriseNormalizedAt')) { $state[$field] = '' }
+        $state['enterpriseNormalizationStatus'] = 'pending'
+        $state['enterpriseNormalizationProofVersion'] = 0
+        $state['repositoryUnbound'] = $false
+        # The record precedes the copy: an interrupted copy is recognized as ours.
+        Save-ItlBaseWorkplaceStep -State $state -Status 'initializing'
+        if ($ownership -ceq 'copy') {
+            Write-Host "Copying the base: $($target.source) -> $($target.path)"
+            Copy-ItlWorkBase -Target $target
+        }
+        $status = 'infobase-copied'
+        Save-ItlBaseWorkplaceStep -State $state -Status $status
+    }
+    if ($status -ceq 'infobase-copied') {
+        if ($ownership -ceq 'copy') {
+            # Harmless for a base without storage, so nobody has to know about it.
+            Invoke-Designer -InfoBasePath $target.path -InfoBaseKind $target.kind -DesignerArgs @('/ConfigurationRepositoryUnbindCfg', '-force') | Out-Null
+            $state['repositoryUnbound'] = $true
+            $launcher = Register-DevBranchInLauncher -InfoBaseKind $target.kind -InfoBasePath $target.path -SafeDevBranchName $name -ExistingLauncherId ([string]$state['launcherInfoBaseId'])
+            $state['launcherRegistered'] = $launcher.registered
+            $state['launcherInfoBaseName'] = $launcher.name
+            $state['launcherFolder'] = $launcher.folder
+            $state['launcherInfoBaseId'] = $launcher.id
+            $state['launcherListPath'] = $launcher.listPath
+        }
+        # The setup has already asked about this very base; a deferred answer
+        # stays deferred instead of becoming a second question.
+        if ($null -eq (Get-ValidSourceInfoBaseUnsafeActionProtectionConfirmation)) { $state['unsafeActionProtectionResolution'] = 'skip' }
+        else { $state = Resolve-DevBranchUnsafeActionProtectionState -State $state -InfoBaseKind $target.kind -InfoBasePath $target.path -BranchName $name -MainProjectRoot $script:ProjectRoot }
+        $status = 'launcher-registered'
+        Save-ItlBaseWorkplaceStep -State $state -Status $status
+    }
+    $record = Invoke-DevBranchDefaultMcpSetup -State (Read-ItlBaseWorkplace)
+    if ($status -cne 'ready') {
+        $baseline = Join-Path $script:ProjectRoot '.agent-1c\event-log-baselines\base-workplace-source.json'
+        Write-Utf8Text -Path $baseline -Value ((Get-SourceEventLogSeedBaseline | ConvertTo-Json -Depth 8) + [Environment]::NewLine)
+        $record = Initialize-DevBranchEventLogBaseline -State $record -SeedBaselinePath $baseline
+        Ensure-DevBranchEventLogPendingCursor -State $record -Reason 'branch-copy' | Out-Null
+        # A copied base asks about its new place at the first start. The base
+        # itself has already been started by its users.
+        if ($ownership -ceq 'copy') { Ensure-DevBranchEnterpriseNormalized -State (Read-ItlBaseWorkplace) -Reason 'branch-copy' | Out-Null }
+        Update-DevBranchState -State (Read-ItlBaseWorkplace) -Updates @{ initializationStatus = 'ready'; initializationError = ''; initializationUpdatedAt = (Get-Date).ToString('o') }
+    }
+    $record = Read-ItlBaseWorkplace
+    Sync-DevBranchContextToDotEnv -State $record
+    Sync-KiloItlCommandSurface
+    Write-ItlBaseWorkplaceStatusLines
+    return $record
+}
+
+function Sync-ItlBaseWorkplace {
+    # The base-only counterpart of a master refresh: there are no sources to dump.
+    Write-Section 'Refresh the working base'
+    $target = Get-ItlWorkBaseTarget
+    if ($target.mode -ceq 'copy') { $record = Initialize-ItlBaseWorkplace -RenewCopy }
+    else { $record = Initialize-ItlBaseWorkplace }
+    $report = [Collections.Generic.List[string]]::new()
+    $report.Add('## Обновление рабочей базы')
+    Add-RunUserReportLine -Lines $report -Label 'Рабочая база' -Value ([string]$record.devBranchInfoBasePath)
+    Add-RunUserReportLine -Lines $report -Label 'Результат' -Value $(if ($target.mode -ceq 'copy') { 'копия снята заново; расширение загрузит следующая проверка' } else { 'работа идёт прямо в базе, обновлять нечего' })
+    Write-AndSetRunUserReport -Lines $report
+}
+
 function Export-ItlConfigurationRoot {
     # An extension scaffold needs only the root and the main language of its
     # configuration. Both come from the base itself, without a full dump.

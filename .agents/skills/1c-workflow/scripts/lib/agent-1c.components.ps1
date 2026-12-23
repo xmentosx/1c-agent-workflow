@@ -38,6 +38,15 @@ function Get-ItlComponentSourceProvider {
     return 'local'
 }
 
+function ConvertTo-ItlConfigurationSourceMode {
+    param([AllowEmptyString()][string]$Value, [string]$Owner = 'project')
+    if (-not $Value) { return 'edit' }
+    if ($Value -cnotin @('edit', 'reference', 'base-only')) {
+        throw "ITL_CONFIGURATION_SOURCE_MODE: '$Value' of $Owner is not a configuration mode. Use edit (change it), reference (read its sources) or base-only (no sources, only its infobase)."
+    }
+    return $Value
+}
+
 function New-ItlLegacyComponent {
     $sourceUsesRepository = ConvertTo-BoolSetting -Value (Get-ConfigValue -Path 'sourceUsesRepository' -Default $false) -Default $false
     $paths = @(
@@ -63,6 +72,7 @@ function New-ItlLegacyComponent {
         mcpServerId = [string](Get-ConfigValue -Path 'mcpServerId' -Default '')
         dependencies = @()
         contour = ''
+        sourceMode = ConvertTo-ItlConfigurationSourceMode -Value ([string](Get-ConfigValue -Path 'sourceMode' -Default ''))
         legacy = $true
     }
 }
@@ -230,11 +240,18 @@ function ConvertTo-ItlProjectComponent {
     $declaration = Get-ItlComponentDeclaration -Component $Component
     $componentId = $declaration.componentId
     $paths = @($declaration.paths)
+    $sourceMode = [string](Get-ConfigValueFromObject -Object $Component -Path 'sourceMode' -Default '')
+    if ($declaration.kind -ceq 'onec-configuration') {
+        $sourceMode = ConvertTo-ItlConfigurationSourceMode -Value $sourceMode -Owner "component '$componentId'"
+    } elseif ($sourceMode) {
+        throw "ITL_CONFIGURATION_SOURCE_MODE: component '$componentId' of kind '$($declaration.kind)' has sourceMode. Only onec-configuration components have it."
+    }
 
     return [pscustomobject][ordered]@{
         componentId = $componentId
         displayName = [string](Get-ConfigValueFromObject -Object $Component -Path 'displayName' -Default $componentId)
         kind = $declaration.kind
+        sourceMode = $sourceMode
         sourceProvider = Get-ItlComponentSourceProvider -Component $Component
         paths = @($paths)
         path = $paths[0]
@@ -701,6 +718,30 @@ function Get-ItlPrimaryComponent {
     }
     if ($matches.Count -eq 0) { return $null }
     return $matches[0]
+}
+
+function Get-ItlConfigurationSourceMode {
+    # The mode of the configuration in src/cf, the only one a branch can load.
+    $primary = $(if (Test-ItlDeclaredComponents) { Get-ItlPrimaryComponent })
+    if ($null -ne $primary) { return [string]$primary.sourceMode }
+    return (ConvertTo-ItlConfigurationSourceMode -Value ([string](Get-ConfigValue -Path 'sourceMode' -Default '')))
+}
+
+function Set-ItlConfigurationSourceMode {
+    param([Parameter(Mandatory)][ValidateSet('edit', 'reference', 'base-only')][string]$Mode)
+
+    if ((Get-ItlConfigurationSourceMode) -ceq $Mode) { return }
+    $config = Read-Utf8Text -Path $script:ConfigPath | ConvertFrom-Json
+    $owner = $config
+    $primary = $(if (Test-ItlDeclaredComponents) { Get-ItlPrimaryComponent })
+    if ($null -ne $primary) {
+        $owner = @($config.components | Where-Object { (Get-ItlComponentDeclaration -Component $_).componentId -ceq $primary.componentId })[0]
+    }
+    # Absence means edit, so an ordinary project keeps its former file.
+    if ($Mode -ceq 'edit') { $owner.PSObject.Properties.Remove('sourceMode') }
+    else { $owner | Add-Member -NotePropertyName 'sourceMode' -NotePropertyValue $Mode -Force }
+    Write-Utf8TextAtomic -Path $script:ConfigPath -Value (($config | ConvertTo-Json -Depth 64) + [Environment]::NewLine)
+    Read-ProjectConfig
 }
 
 function Get-ItlStorageRouteProblem {

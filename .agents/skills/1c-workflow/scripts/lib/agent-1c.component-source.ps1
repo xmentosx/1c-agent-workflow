@@ -23,7 +23,7 @@ function Test-ItlGitPrimarySource {
         }
         if (-not (Test-ItlDeclaredComponents)) { return $false }
         $primary = Get-ItlPrimaryComponent
-        return ($null -ne $primary -and $primary.sourceProvider -eq 'git')
+        return ($null -ne $primary -and $primary.sourceProvider -eq 'git' -and $primary.sourceMode -cne 'base-only')
     } finally {
         $script:Config = $previousConfig
     }

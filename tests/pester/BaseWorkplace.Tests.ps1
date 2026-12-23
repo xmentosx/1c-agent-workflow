@@ -169,4 +169,131 @@
             $state.extensionExportPath | Should -Be 'src/cfe/НовоеРасширение'
         }
     }
+
+    Context 'project creation' {
+        BeforeAll {
+            function Initialize-CreationMocks {
+                # Native 1C and client configuration are replaced; records, copies and settings are real.
+                $script:Native = [Collections.Generic.List[string]]::new()
+                $script:Normalized = 0
+                $script:FailNormalization = $false
+                function Invoke-Designer { param($InfoBasePath, $InfoBaseKind, $DesignerArgs) $script:Native.Add("$($DesignerArgs[0]) $InfoBasePath") }
+                function Register-DevBranchInLauncher { return [pscustomobject]@{ registered = $true; name = 'копия'; folder = '/'; id = 'id'; listPath = 'list' } }
+                function Invoke-DevBranchDefaultMcpSetup { param($State) return $State }
+                function Stop-DevBranchRuntimeBeforeInfobaseMutation {}
+                function Get-SourceEventLogSeedBaseline { return [ordered]@{ signatures = @(); errorCount = 0; reader = 'test'; durationMs = 0; cache = @{ path = ''; sourceKey = ''; segmentCount = 0 } } }
+                function Ensure-DevBranchEventLogPendingCursor {}
+                function Sync-KiloItlCommandSurface {}
+                function Ensure-DevBranchEnterpriseNormalized {
+                    param($State, $Reason)
+                    if ($script:FailNormalization) { throw 'сбой запуска' }
+                    $script:Normalized++
+                    Update-DevBranchState -State $State -Updates @{ enterpriseNormalizationStatus = 'passed'; enterpriseNormalizationProofVersion = 1 }
+                }
+            }
+            function Set-WorkBase([string]$Mode, [string]$Path = '') {
+                [IO.File]::WriteAllText((Join-Path $Root '.dev.env'), "INFOBASE_KIND=file`nSOURCE_INFOBASE_PATH=$(Join-Path $Root 'база пользователя')`nWORK_BASE=$Mode`nWORK_BASE_PATH=$Path`n")
+                [IO.File]::WriteAllText((Join-Path $Root '.agent-1c\project.json'), '{"aiRules":{"tools":["kilocode"]},"catalogMode":"local","sourceMode":"base-only"}')
+            }
+        }
+
+        AfterEach { foreach ($name in @('WORK_BASE', 'WORK_BASE_PATH', 'INFOBASE_KIND', 'SOURCE_INFOBASE_PATH', 'INFOBASE_PATH')) { [Environment]::SetEnvironmentVariable($name, $null) } }
+
+        It 'works in the base itself without a copy, a seed or a 1C start' {
+            $Root = New-WorkplaceProject -NoRecord
+            Set-WorkBase direct
+            . $HelperPath -ProjectRoot $Root -Action help *> $null
+            . Initialize-CreationMocks
+            $record = Initialize-ItlBaseWorkplace 6> $null
+            $record.devBranchInfoBasePath | Should -Be (Join-Path $Root 'база пользователя')
+            $record.infoBaseOwnership | Should -Be 'direct'
+            $record.initializationStatus | Should -Be 'ready'
+            $record.unsafeActionProtectionResolution | Should -Be 'skip'
+            $record.createdFromCommit | Should -Be (& git -C $Root rev-parse HEAD)
+            $script:Native | Should -HaveCount 0
+            $script:Normalized | Should -Be 0
+            @(Get-ChildItem -LiteralPath $Root -Recurse -Force -Filter '1Cv8.1CD') | Should -HaveCount 1
+            [IO.File]::ReadAllText((Join-Path $Root '.dev.env')) | Should -Match 'INFOBASE_PATH=.*база пользователя'
+            # Returning to the main folder restores this base, not an empty context.
+            Clear-DevBranchContext 6> $null
+            Get-EnvValue -Name 'INFOBASE_PATH' | Should -Be (Join-Path $Root 'база пользователя')
+        }
+
+        It 'makes exactly one copy, disconnects it from storage and resumes without copying again' {
+            $Root = New-WorkplaceProject -NoRecord
+            Set-WorkBase copy
+            . $HelperPath -ProjectRoot $Root -Action help *> $null
+            . Initialize-CreationMocks
+            $copy = Join-Path $Root '.agent-1c\infobases\dev-branches\base-workplace'
+            $script:FailNormalization = $true
+            { Initialize-ItlBaseWorkplace 6> $null } | Should -Throw 'сбой запуска'
+            [IO.File]::WriteAllBytes((Join-Path $copy '1Cv8.1CD'), [byte[]](9, 9))
+            $script:FailNormalization = $false
+            $record = Initialize-ItlBaseWorkplace 6> $null
+            $record.initializationStatus | Should -Be 'ready'
+            $record.infoBaseOwnership | Should -Be 'copy'
+            [IO.File]::ReadAllBytes((Join-Path $copy '1Cv8.1CD')) | Should -Be ([byte[]](9, 9)) -Because 'the finished copy is continued, not taken again'
+            @($script:Native) | Should -Be @("/ConfigurationRepositoryUnbindCfg $copy")
+            @(Get-ChildItem -LiteralPath $Root -Recurse -Force -Filter '1Cv8.1CD') | Should -HaveCount 2
+            Initialize-ItlBaseWorkplace 6> $null | Out-Null
+            $script:Normalized | Should -Be 1
+            # sync-master takes the copy again and forgets what was loaded into the old one.
+            Update-DevBranchState -State (Read-ItlBaseWorkplace) -Updates @{ lastExtensionDesignerFingerprint = 'old' }
+            Sync-ItlBaseWorkplace 6> $null
+            [IO.File]::ReadAllBytes((Join-Path $copy '1Cv8.1CD')) | Should -Be ([byte[]](1, 2, 3))
+            (Read-ItlBaseWorkplace).lastExtensionDesignerFingerprint | Should -BeNullOrEmpty
+        }
+
+        It 'stops before the long setup and names the continuation' {
+            $Root = New-WorkplaceProject -NoRecord
+            $foreign = Join-Path $Root 'чужая база'
+            New-Item -ItemType Directory -Path $foreign | Out-Null
+            [IO.File]::WriteAllBytes((Join-Path $foreign '1Cv8.1CD'), [byte[]](7))
+            Set-WorkBase copy $foreign
+            . $HelperPath -ProjectRoot $Root -Action help *> $null
+            { Assert-ItlWorkBaseReady } | Should -Throw 'ITL_WORK_BASE_COPY_OCCUPIED*WORK_BASE_PATH*'
+            [IO.File]::ReadAllBytes((Join-Path $foreign '1Cv8.1CD')) | Should -Be ([byte[]](7))
+            Set-WorkBase copy (Join-Path $Root 'БАЗА пользователя')
+            Import-DotEnv -Path (Join-Path $Root '.dev.env') -Overwrite
+            { Assert-ItlWorkBaseReady } | Should -Throw 'ITL_WORK_BASE_COPY_IS_SOURCE*WORK_BASE=direct*'
+            Set-WorkBase ''
+            Import-DotEnv -Path (Join-Path $Root '.dev.env') -Overwrite
+            { Assert-ItlWorkBaseReady } | Should -Throw 'ITL_WORK_BASE_REQUIRED*'
+            [Environment]::SetEnvironmentVariable('INFOBASE_KIND', 'server')
+            [Environment]::SetEnvironmentVariable('SOURCE_INFOBASE_PATH', 'Srvr="s";Ref="b";')
+            [Environment]::SetEnvironmentVariable('WORK_BASE', 'copy')
+            [Environment]::SetEnvironmentVariable('WORK_BASE_PATH', 'Srvr="s";Ref="b_copy";')
+            { Assert-ItlWorkBaseReady } | Should -Throw 'ITL_BASE_COPY_PROVIDER_MISSING*WORK_BASE=direct*'
+            [Environment]::SetEnvironmentVariable('WORK_BASE', 'direct')
+            { Assert-ItlWorkBaseReady } | Should -Not -Throw
+        }
+
+        It 'does not ask for storage and records the choice for the next run' {
+            $Root = New-WorkplaceProject -NoRecord
+            . $HelperPath -ProjectRoot $Root -Action help *> $null
+            $answers = Normalize-InitAnswers ([pscustomobject]@{ agentTarget = 'kilocode'; platformPath = 'p'; catalogMode = 'local'; sourceInfoBasePath = 'b'; workBase = 'Direct'; sourceInfoBaseUnsafeActionProtectionMode = 'confirmed' })
+            $answers.workBase | Should -BeExactly 'direct'
+            $answers.sourceUsesRepository | Should -BeFalse
+            { Assert-InitAnswers -Answers $answers } | Should -Not -Throw
+            Save-InitAnswers -Answers $answers 6> $null
+            Test-ItlBaseOnlyProject | Should -BeTrue
+            Get-ItlWorkBaseMode | Should -Be 'direct'
+            { Normalize-InitAnswers ([pscustomobject]@{ catalogMode = 'local'; workBase = 'somewhere' }) } | Should -Throw 'ITL_WORK_BASE_INVALID*'
+            Set-ItlConfigurationSourceMode -Mode edit
+            [IO.File]::ReadAllText((Join-Path $Root '.agent-1c\project.json')) | Should -Not -Match 'sourceMode'
+        }
+
+        It 'keeps the configuration mode in its component' {
+            $Root = New-WorkplaceProject -NoRecord
+            $project = @{ components = @(@{ componentId = 'erp'; kind = 'onec-configuration'; path = 'src/cf' }, @{ componentId = 'ext'; kind = 'onec-extension'; path = 'src/cfe/A'; appliesTo = @('erp') }) }
+            [IO.File]::WriteAllText((Join-Path $Root '.agent-1c\project.json'), ($project | ConvertTo-Json -Depth 6))
+            . $HelperPath -ProjectRoot $Root -Action help *> $null
+            Get-ItlConfigurationSourceMode | Should -Be 'edit'
+            Set-ItlConfigurationSourceMode -Mode base-only
+            (Resolve-ItlProjectComponent -ComponentId erp).sourceMode | Should -Be 'base-only'
+            (Resolve-ItlProjectComponent -ComponentId ext).sourceMode | Should -BeNullOrEmpty
+            { ConvertTo-ItlProjectComponent ([pscustomobject]@{ componentId = 'w'; kind = 'web'; path = 'w'; sourceMode = 'reference' }) } | Should -Throw 'ITL_CONFIGURATION_SOURCE_MODE*'
+            { ConvertTo-ItlProjectComponent ([pscustomobject]@{ componentId = 'c'; kind = 'onec-configuration'; path = 'c'; sourceMode = 'readonly' }) } | Should -Throw 'ITL_CONFIGURATION_SOURCE_MODE*'
+        }
+    }
 }
