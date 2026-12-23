@@ -18,7 +18,7 @@ function Get-ItlSetupCatalog {
     $result = [ordered]@{ projects = @(); message = '' }
     try {
         . Import-ItlProductProjectSetup
-        $snapshot = Read-ItlProductProjectSnapshot
+        $snapshot = Invoke-Vibecoding1cMcpRegistryOperation -Operation { Read-ItlProductProjectSnapshot }
         $result.projects = @(Get-ItlProductProjectChoices -Snapshot $snapshot | Where-Object { $_.family } | Select-Object id, name, productName)
         if ([bool](Get-ItlCatalogField $snapshot 'stale' $false)) { $result.message = 'Каталог сейчас недоступен. Показан последний сохранённый список.' }
     } catch {
@@ -237,7 +237,7 @@ function Read-ItlSetupPageAnswers {
                     SOURCE_SERVER_NAME = $answers.sourceServerName; SOURCE_INFOBASE_NAME = $answers.sourceInfoBaseName; WORK_BASE = $answers.workBase; WORK_BASE_PATH = $answers.workBasePath
                 } -Body { Assert-ItlWorkBaseReady }
             } elseif ($answers.infoBaseKind -ceq 'file') { Assert-InfoBaseAvailable -Kind 'file' -Path $answers.sourceInfoBasePath }
-            Assert-InitAnswers -Answers (Normalize-InitAnswers -Answers $answers)
+            Invoke-Vibecoding1cMcpRegistryOperation -Operation { Assert-InitAnswers -Answers (Normalize-InitAnswers -Answers $answers) }
             $Session.value = $answers
             $Session.outcome = 'saved'
             [ordered]@{ ok = $true } }

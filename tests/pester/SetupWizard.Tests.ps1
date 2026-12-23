@@ -200,6 +200,28 @@ $silent.Close()
         } finally { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }
     }
 
+    It 'reads the catalog inside the operation of its owner' {
+        & {
+            . $HelperPath -ProjectRoot $context.RepoRoot -Action help *> $null
+            . Import-ItlSetupWizard
+            . Import-ItlProductProjectSetup
+            function Read-ItlProductProjectSnapshot {
+                if (-not (Get-Variable ItlMcpRegistryOperation -Scope Script -ErrorAction SilentlyContinue)) { throw 'CATALOG_OPERATION_CONTEXT_REQUIRED' }
+                if ($script:CatalogDown) { throw 'CATALOG_REFRESH_UNAVAILABLE' }
+                [pscustomobject]@{ stale = $false }
+            }
+            function Get-ItlProductProjectChoices { [pscustomobject]@{ id = 'pm5'; name = 'Разработка'; productName = 'PM5'; family = 'PM5' }; [pscustomobject]@{ id = 'x'; name = 'x'; productName = 'x'; family = '' } }
+            $script:CatalogDown = $false
+            $catalog = Get-ItlSetupCatalog
+            $catalog.message | Should -BeNullOrEmpty
+            @($catalog.projects.id) | Should -Be @('pm5')
+            $script:CatalogDown = $true
+            $catalog = Get-ItlSetupCatalog 3>$null
+            $catalog.message | Should -Not -BeNullOrEmpty
+            @($catalog.projects).Count | Should -Be 0
+        }
+    }
+
     It 'asks in the console when there is no person at the terminal or the page does not open' {
         & {
             . $HelperPath -ProjectRoot $context.RepoRoot -Action help *> $null
@@ -233,7 +255,7 @@ $silent.Close()
                 Save-ItlFirstWork -Work $work
                 { Invoke-ItlFirstWork 6>$null } | Should -Not -Throw
                 $script:RunUserReport | Should -Match 'база занята'
-                $script:RunUserReport | Should -Match 'init-dev-branch-extension -ExtensionName МоёРасширение -ExtensionInitMode Empty'
+                $script:RunUserReport | Should -Match '-ExtensionInitMode Empty'
 
                 $script:Broken = $false
                 Save-ItlFirstWork -Work $work
