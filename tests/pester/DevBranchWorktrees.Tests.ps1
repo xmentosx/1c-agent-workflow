@@ -474,6 +474,100 @@
         }
     }
 
+    It "derives stable branch names and keeps every previously usable result" {
+        . $HelperPath -ProjectRoot $RepoRoot -Action help *> $null
+
+        foreach ($case in @(
+            @{ name = "Fixture Branch"; safe = "fixture-branch" },
+            @{ name = " Task_1.2 "; safe = "task_1.2" },
+            @{ name = "task-задача"; safe = "task" },
+            @{ name = "задача 15"; safe = "15" },
+            @{ name = "dev-branch-20261222-101500"; safe = "dev-branch-20261222-101500" }
+        )) {
+            ConvertTo-SafeName $case.name | Should -BeExactly $case.safe
+        }
+
+        # Pinned bytes: existing branches are found by this value in later versions.
+        ConvertTo-SafeName "задача" | Should -BeExactly "dev-26de1b4a"
+        ConvertTo-SafeName " Задача " | Should -BeExactly (ConvertTo-SafeName "задача")
+        ConvertTo-SafeName ("Мой".Normalize([Text.NormalizationForm]::FormD)) | Should -BeExactly (ConvertTo-SafeName "мой")
+
+        $names = @("задача", "задачи", "моя задача", "другая задача", "исправление-печати") | ForEach-Object { ConvertTo-SafeName $_ }
+        @($names | Sort-Object -Unique).Count | Should -Be 5
+        # The branch part of itldev/<name> is resolved again and must stay itself.
+        foreach ($name in $names) {
+            $name | Should -Match '^dev-[0-9a-f]{8}$'
+            ConvertTo-SafeName $name | Should -BeExactly $name
+        }
+    }
+
+    It "creates a branch named in Cyrillic with a space and finds it again by the same name" {
+        $tempRoot = New-ShortWorkflowProjectRoot
+        $sourceBase = Join-Path $tempRoot "source-base"
+        $branchName = "моя задача"
+        # A short explicit path keeps the path budget from hiding a name mismatch.
+        $worktreePath = "$tempRoot-w"
+        $oldAppData = $env:APPDATA
+        try {
+            New-Item -ItemType Directory -Force -Path (Join-Path $sourceBase "1Cv8Log") | Out-Null
+            Set-Content -LiteralPath (Join-Path $sourceBase "1Cv8.1CD") -Value "stub" -Encoding ASCII
+            Set-Content -LiteralPath (Join-Path $sourceBase "1Cv8Log\1Cv8.lgf") -Value "" -Encoding ASCII
+            Set-Content -LiteralPath (Join-Path $tempRoot ".gitignore") -Value ".dev.env`nsource-base/`nappdata/`n.agent-1c/`n.kilo/`n" -Encoding ASCII
+            Set-Content -LiteralPath (Join-Path $tempRoot ".ai-rules.json") -Value '{"tools":["kilocode"],"files":{}}' -Encoding UTF8
+            $templateTarget = Join-Path $tempRoot ".agents\skills\1c-workflow\kilo-command-templates"
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $templateTarget) | Out-Null
+            Copy-Item -LiteralPath (Join-Path $RepoRoot ".agents\skills\1c-workflow\kilo-command-templates") -Destination $templateTarget -Recurse
+            $fakePlatform = Copy-AutoUpdateToolFixture -TargetRoot $tempRoot
+            Set-Content -LiteralPath (Join-Path $tempRoot ".dev.env") -Encoding UTF8 -Value (@(
+                "PLATFORM_PATH=$fakePlatform",
+                "INFOBASE_KIND=file",
+                "SOURCE_USES_REPOSITORY=false",
+                "SOURCE_INFOBASE_PATH=$sourceBase",
+                "DEV_BRANCH_UNSAFE_ACTION_PROTECTION_SETUP=skip",
+                "WEB_PUBLISH_BY_DEFAULT=false",
+                "ROCTUP_MCP_AUTO_START=false",
+                "VANESSA_MCP_AUTO_START=false",
+                "AGENT_TOOLS=kilocode"
+            ) -join [Environment]::NewLine)
+            & git -C $tempRoot init | Out-Null
+            & git -C $tempRoot config user.email "test@example.com"
+            & git -C $tempRoot config user.name "Test User"
+            & git -C $tempRoot add .gitignore .ai-rules.json .agents
+            & git -C $tempRoot commit -m init | Out-Null
+            & git -C $tempRoot branch -M master
+            New-TestBranchSeedFixture -ProjectRoot $tempRoot -SourceInfoBasePath $sourceBase
+            $env:APPDATA = Join-Path $tempRoot "appdata"
+
+            $createResult = Invoke-TestPowerShellFile -FilePath $HelperPath -Arguments @("-ProjectRoot", $tempRoot, "-Action", "new-dev-branch", "-DevBranchName", $branchName, "-DevBranchWorktreePath", $worktreePath, "-AgentTarget", "kilocode")
+            $createResult.exitCode | Should -Be 0 -Because $createResult.combinedText
+
+            $branches = @(& git -C $tempRoot for-each-ref '--format=%(refname:short)' refs/heads/itldev)
+            $branches.Count | Should -Be 1
+            $branches[0] | Should -Match '^itldev/dev-[0-9a-f]{8}$'
+            $safeName = $branches[0].Substring("itldev/".Length)
+            $statePath = Join-Path $worktreePath ".agent-1c\dev-branches\$safeName.json"
+            $state = Get-Content -Encoding UTF8 -Raw -LiteralPath $statePath | ConvertFrom-Json
+            $state.devBranchName | Should -BeExactly $branchName
+            $state.safeDevBranchName | Should -BeExactly $safeName
+            $state.devBranch | Should -BeExactly $branches[0]
+            $state.initializationStatus | Should -Be "ready"
+
+            $switchResult = Invoke-TestPowerShellFile -FilePath $HelperPath -Arguments @("-ProjectRoot", $tempRoot, "-Action", "switch-dev-branch", "-DevBranchName", $branchName)
+            $switchResult.exitCode | Should -Be 0 -Because $switchResult.combinedText
+            $switchResult.combinedText | Should -Match ([regex]::Escape($worktreePath))
+
+            $duplicateResult = Invoke-TestPowerShellFile -FilePath $HelperPath -Arguments @("-ProjectRoot", $tempRoot, "-Action", "new-dev-branch", "-DevBranchName", $branchName, "-DevBranchWorktreePath", $worktreePath, "-AgentTarget", "kilocode")
+            $duplicateResult.exitCode | Should -Not -Be 0
+            $duplicateResult.combinedText | Should -Match ([regex]::Escape("Development branch already exists: $($branches[0])"))
+            @(& git -C $tempRoot for-each-ref '--format=%(refname:short)' refs/heads/itldev) | Should -Be $branches
+        } finally {
+            $env:APPDATA = $oldAppData
+            foreach ($path in @($worktreePath, $tempRoot)) {
+                Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+
     It "resumes worktree branch initialization after the early protection resolution fails" {
         $tempRoot = New-ShortWorkflowProjectRoot
         $worktreeRoot = "$tempRoot-worktrees"

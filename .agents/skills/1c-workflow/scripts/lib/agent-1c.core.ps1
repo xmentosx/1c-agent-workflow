@@ -2605,7 +2605,16 @@ function ConvertTo-SafeName {
     param([string]$Name)
     $safe = ($Name.Trim() -replace "[^a-zA-Z0-9_.-]+", "-").Trim("-").ToLowerInvariant()
     if (-not $safe) {
-        $safe = "dev-branch-" + (Get-Date -Format "yyyyMMdd-HHmmss")
+        # Every caller derives the name again, so it must depend on the input only.
+        # It stays short because it is part of the budgeted worktree path.
+        $identity = $Name.Trim().Normalize([Text.NormalizationForm]::FormC).ToLowerInvariant()
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try {
+            $hash = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($identity)))
+        } finally {
+            $sha.Dispose()
+        }
+        $safe = "dev-" + $hash.Replace("-", "").Substring(0, 8).ToLowerInvariant()
     }
     return $safe
 }
