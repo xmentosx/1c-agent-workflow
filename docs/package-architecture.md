@@ -980,7 +980,9 @@ the listed task objects without `-keepLocked`, and then dump that infobase into
 `master` without another repository update during the dump. A root load uses a
 temporary hierarchy containing only the reviewed files. Before completing that
 commit the transfer owner records the created version, receives unlocked objects
-and checks the result again. A retry reconciles that same version. On 8.3.27.2342
+and checks the result again. A retry reconciles that same version and releases
+captures of the committed objects that an interrupted commit left behind; other
+captures stay. On 8.3.27.2342
 the PM5 stand received 8,263 unrelated objects after a full-tree root load and
 zero after isolation. The extra receive and comparisons apply to structural
 transfers even when Designer reports equal content. `/MergeCfg` is not used. Before the load the

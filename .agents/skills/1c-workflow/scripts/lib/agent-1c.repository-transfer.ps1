@@ -1997,6 +1997,35 @@ function Find-RepositoryTransferCommittedVersion {
     return @($candidates)
 }
 
+function Write-RepositoryTransferCommitList {
+    param([Collections.IDictionary]$Record, [string]$WorkRoot)
+    $full = if ($Record.Contains('commitFullObjects')) { @($Record['commitFullObjects']) } else { @($Record['fullObjects']) }
+    return (Write-RepositoryTransferObjectList -Objects @($Record['objects']) -FullObjects $full -IncludeRoot ([bool]$Record['rootRequired']) -Path (Join-Path $WorkRoot 'commit-objects.xml'))
+}
+
+function Unlock-RepositoryTransferCommittedObjects {
+    # An interrupted commit can create the version and keep the author's captures.
+    # The caller has proved that this version equals the main configuration, so
+    # -force, required for changed objects, replaces them with the same content.
+    param([Collections.IDictionary]$Record, [int]$Version, [string]$WorkRoot)
+    $newer = @(Get-RepositoryTransferVersions -From $Version -WorkRoot $WorkRoot | Where-Object version -gt $Version |
+        ForEach-Object { @($_.added) + @($_.changed) + @($_.deleted) } | Where-Object {
+            $name = if (-not ([string]$_).Contains('.') -or $_ -like 'Конфигурация.*') { 'Конфигурация' } else { [string]$_ }
+            Test-RepositoryTransferObjectInScope -Name $name -Scope $Record
+        })
+    # A newer version of these objects proves that the captures are already released;
+    # -force would then receive that version into the reviewed configuration.
+    if ($newer.Count) { return }
+    Set-RunStage -Stage 'repository-transfer.release-captures' -Detail 'Releasing captures left by the interrupted commit.'
+    $listPath = Write-RepositoryTransferCommitList -Record $Record -WorkRoot $WorkRoot
+    try {
+        Invoke-RepositoryTransferDesigner -Repository -DesignerArgs @('/ConfigurationRepositoryUnLock', '-Objects', $listPath, '-force') | Out-Null
+    } catch {
+        Set-RunFailureContext -Category 'source-integrity' -RequiredAction "Версия $Version уже создана, захваты её объектов могли остаться. Устраните ошибку Конфигуратора и повторите шаг commit: он снимет захваты без повторного помещения."
+        throw "REPOSITORY_TRANSFER_CAPTURE_NOT_RELEASED: версия $Version создана, снятие захватов не подтверждено. $($_.Exception.Message)"
+    }
+}
+
 function Invoke-RepositoryTransferCommit {
     param([object]$State, [object]$Existing)
     $record = ConvertTo-RepositoryTransferHashtable -Value $Existing
@@ -2049,8 +2078,7 @@ function Invoke-RepositoryTransferCommit {
     }
     Set-RepositoryTransferStage -State $State -Record $record -Stage 'committing'
     Set-RunStage -Stage 'repository-transfer.commit' -Detail 'Committing the reviewed objects to the configuration repository.'
-    $commitFullObjects = if ($record.Contains('commitFullObjects')) { @($record['commitFullObjects']) } else { @($record['fullObjects']) }
-    $listPath = Write-RepositoryTransferObjectList -Objects @($record['objects']) -FullObjects $commitFullObjects -IncludeRoot ([bool]$record['rootRequired']) -Path (Join-Path $workRoot 'commit-objects.xml')
+    $listPath = Write-RepositoryTransferCommitList -Record $record -WorkRoot $workRoot
     Invoke-RepositoryTransferDesigner -Repository -DesignerArgs @('/ConfigurationRepositoryCommit', '-Objects', $listPath, '-comment', [string]$record['commitComment']) | Out-Null
     $found = @(Find-RepositoryTransferCommittedVersion -Record $record -WorkRoot $workRoot)
     if ($found.Count -ne 1) {
@@ -2096,6 +2124,14 @@ function Complete-RepositoryTransferCommit {
             Set-RunFailureContext -Category 'source-integrity' -RequiredAction ((Format-RepositoryTransferDecisionOptions -Situation 'commit-ambiguous') -join "`n")
             throw "REPOSITORY_TRANSFER_COMMIT_INCOMPLETE: version $($Version.version) exists; the source infobase is not verified. Report: $($after.path)"
         }
+    }
+    if ($Reconcile) {
+        # Releasing with -force receives the same content again and leaves the
+        # database configuration to be updated, as after any other receive.
+        $Record['committedVersion'] = [int]$Version.version
+        $Record['postCommitUpdatePending'] = $true
+        Save-RepositoryTransferRecord -State $State -Record $Record
+        Unlock-RepositoryTransferCommittedObjects -Record $Record -Version $Version.version -WorkRoot $WorkRoot
     }
     if ($Record['postCommitUpdatePending']) {
         Invoke-RepositoryTransferDesigner -DesignerArgs @('/UpdateDBCfg') | Out-Null
