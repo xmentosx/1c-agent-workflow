@@ -21,6 +21,8 @@ Describe 'Product catalog validation consumers' {
             '.agents/skills/1c-workflow/scripts/lib/agent-1c.product-catalog.ps1:Resolve-ItlProductContext:Assert-ItlProductCatalog',
             '.agents/skills/1c-workflow/scripts/lib/agent-1c.product-catalog.ps1:Resolve-ItlProductKnowledge:Assert-ItlProductCatalog',
             '.agents/skills/1c-workflow/scripts/lib/agent-1c.product-project-context.ps1:Get-ItlProductProjectEffectiveSnapshot:Assert-ItlProductCatalog',
+            # Reached only by an explicit component binding or component context request.
+            '.agents/skills/1c-workflow/scripts/lib/agent-1c.product-project-context.ps1:Read-ItlLocalProductCatalog:Read-ItlProductCatalogSnapshot',
             '.agents/skills/1c-workflow/scripts/lib/agent-1c.product-project-context.ps1:Read-ItlProductProjectSnapshot:Read-ItlProductCatalogSnapshot',
             '.agents/skills/1c-workflow/scripts/lib/agent-1c.product-project-context.ps1:Resolve-ItlProductProjectRuntimeContext:Resolve-ItlProductContext',
             '.agents/skills/1c-workflow/scripts/lib/agent-1c.product-project-context.ps1:Set-ItlProductProjectAppliedContext:Read-ItlProductCatalogSnapshot',
