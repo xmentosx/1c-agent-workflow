@@ -1020,6 +1020,17 @@ authority for recognizing an already created version. This uses the existing
 branch record, project lock and per-infobase admission. The unchanged-version
 apply path adds one history read after loading to detect a concurrent commit.
 
+On 2026-12-23 the user approved [the transfer of an extension into its own repository](../openspec/changes/add-extension-repository-transfer/design.md#migration-plan);
+it is planned, not implemented. Invariant: a component's repository receives
+only the reviewed composition of that component's result. The existing transfer
+owner gains writes to the extension's repository and working infobase, and
+receipt of the committed version in the other `appliesTo` source infobases.
+State is one stage record per component in the existing branch state. A failure
+leaves the original task completable by a retry, a new review, a component
+choice or a manual Designer commit. Rollback restores the current refusal with
+its Designer hint; repository versions stay. No installed migration,
+cross-branch coordinator, queue, service or elevation is added.
+
 ## 1C source byte-preservation policy
 
 Git is transport for platform-generated `src/cf/**`, `src/cfe/**`, and optional auxiliary `src/configs/**` files, not their line-ending formatter. Installed projects carry a managed `.gitattributes` block with `-text` for these trees, so checkout, worktree creation, branch transfer, and result assembly preserve the bytes emitted by 1C even when global `core.autocrlf=true`.
