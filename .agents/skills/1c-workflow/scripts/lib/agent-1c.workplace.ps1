@@ -42,19 +42,20 @@ function Read-ItlBaseWorkplace {
 
 function Test-ItlProtectedInfoBase {
     # The user's own base of this project. Branch worktrees reach it as well: it
-    # is the source base of the project.
-    param([string]$InfoBaseKind, [string]$InfoBasePath)
+    # is the source base of the project, and the one meant without an address.
+    param([string]$InfoBaseKind = '', [string]$InfoBasePath = '')
 
     $state = Read-ItlBaseWorkplace
     if ($null -eq $state) { $state = Read-ItlBaseWorkplace -ProjectRoot (Get-MainWorktreePath) }
     if (-not (Test-ItlDirectBaseWorkplace -State $state)) { return $false }
+    if (-not $InfoBasePath) { $InfoBaseKind = Get-InfoBaseKind; $InfoBasePath = Get-SourceInfoBasePath }
     $own = Get-OneCInfoBaseIdentity -InfoBaseKind ([string]$state.infoBaseKind) -InfoBasePath ([string]$state.devBranchInfoBasePath)
     return ([string]$own.key -ceq [string](Get-OneCInfoBaseIdentity -InfoBaseKind $InfoBaseKind -InfoBasePath $InfoBasePath).key)
 }
 
 function Assert-ItlSourceBaseTransferAllowed {
     # Refuses before the first lock in the 1C repository, not halfway.
-    if (-not (Test-ItlProtectedInfoBase -InfoBaseKind (Get-InfoBaseKind) -InfoBasePath (Get-SourceInfoBasePath))) { return }
+    if (-not (Test-ItlProtectedInfoBase)) { return }
     throw "ITL_BASE_WORKPLACE_PROTECTED: the source base '$(Get-SourceInfoBasePath)' is the user's own working base, and a transfer to the 1C repository would replace its configuration. Nothing was started. Export the result with export-dev-branch-result and transfer it by hand, or set SOURCE_INFOBASE_PATH in .dev.env of the main folder to a separate base connected to the repository and run sync-master."
 }
 

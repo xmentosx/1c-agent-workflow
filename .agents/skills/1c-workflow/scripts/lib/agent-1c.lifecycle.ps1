@@ -23,7 +23,7 @@ function Update-BaseFromRepository {
         Write-Host "ITL will not run /ConfigurationRepositoryUpdateCfg or /UpdateDBCfg against the source infobase."
         return $false
     }
-    if (Test-ItlProtectedInfoBase -InfoBaseKind (Get-InfoBaseKind) -InfoBasePath (Get-SourceInfoBasePath)) {
+    if (Test-ItlProtectedInfoBase) {
         Write-Host "Source repository update skipped: the source infobase is the user's own working base. The dump uses its current configuration."
         return $false
     }
