@@ -205,6 +205,58 @@ $silent.Close()
         } finally { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }
     }
 
+    It 'edits the composition of a ready project without holding its lock' {
+        $root = Join-Path ([IO.Path]::GetTempPath()) ('itl состав ' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Force -Path (Join-Path $root '.agent-1c') | Out-Null
+        [IO.File]::WriteAllText((Join-Path $root '.agent-1c/project.json'), '{ "schemaVersion": 1, "components": [ { "componentId": "main", "kind": "onec-configuration", "path": "src/cf" }, { "componentId": "sales", "displayName": "Продажи", "kind": "onec-extension", "path": "src/cfe/Продажи", "appliesTo": ["main"], "sourceProvider": "onec-storage", "version": "3" } ] }')
+        [IO.File]::WriteAllText((Join-Path $root '.dev.env'), "COMPONENT_SALES_REPOSITORY_PATH=tcp://сервер/продажи`nCOMPONENT_SALES_REPOSITORY_USER=агент`nCOMPONENT_SALES_REPOSITORY_PASSWORD=слово 5`n")
+        try {
+            & {
+                . $HelperPath -ProjectRoot $root -Action help *> $null
+                . Import-ItlSetupWizard
+                . (Join-Path $LibRoot 'agent-1c.components-page.ps1')
+                Import-DotEnv -Path (Join-Path $root '.dev.env') -Overwrite
+                Read-ProjectConfig
+                Test-Agent1cActionRequiresLifecycleLock 'component-page' | Should -BeFalse
+                # The real helper is another process of the same action.
+                function Invoke-ItlComponentHelper {
+                    param($HelperAction, $Arguments, $Completed)
+                    $HelperAction | Should -BeExactly 'component-set'
+                    try { $null = Set-ItlProjectComponentDeclarations -Path $Arguments[1]; [pscustomobject]@{ succeeded = $true; error = '' } }
+                    catch { [pscustomobject]@{ succeeded = $false; error = $_.Exception.Message } }
+                }
+                $state = Get-ItlComponentsPageState
+                @($state.parts | ForEach-Object { "$($_.id)|$($_.name)|$($_.main)" }) | Should -Be @('main|main|True', 'sales|Продажи|False')
+                $state.parts[1].more.version | Should -BeExactly '3'
+                $state.parts[1].storage.saved | Should -BeTrue
+                (ConvertTo-Json -InputObject $state -Depth 32) | Should -Not -Match 'слово'
+
+                $page = [pscustomobject]@{
+                    request = [pscustomobject]@{ components = @([pscustomobject]@{ componentId = 'core'; kind = 'service'; path = 'ядро' }); remove = @(); expected = $state.revision }
+                    repositories = @([pscustomobject]@{ componentId = 'sales'; repositoryPath = 'tcp://сервер/новое'; repositoryUser = 'агент'; repositoryPassword = ''; keepPassword = $true })
+                }
+                @((Invoke-ItlComponentsPageRequest -Page $page -Preview).changes | ForEach-Object { "$($_.componentId):$($_.change)" }) | Should -Be @('core:added')
+                (Get-ItlComponentsPageState).revision | Should -BeExactly $state.revision
+
+                (Invoke-ItlComponentsPageRequest -Page $page).saved | Should -BeTrue
+                @(Get-ItlProjectComponents).componentId | Should -Be @('main', 'sales', 'core')
+                Get-EnvValue -Name 'COMPONENT_SALES_REPOSITORY_PATH' | Should -BeExactly 'tcp://сервер/новое'
+                Get-EnvValue -Name 'COMPONENT_SALES_REPOSITORY_PASSWORD' | Should -BeExactly 'слово 5'
+
+                # The page was opened before the previous save.
+                $before = [IO.File]::ReadAllText($script:ConfigPath)
+                $page.request.remove = @('core'); $page.request.components = @()
+                { Invoke-ItlComponentsPageRequest -Page $page } | Should -Throw '*ITL_COMPONENT_SET_STALE*'
+                [IO.File]::ReadAllText($script:ConfigPath) | Should -BeExactly $before
+                @(Get-ChildItem -LiteralPath (Join-Path $root '.agent-1c/runtime') -Filter '*.json').Count | Should -Be 0
+                foreach ($asset in @('setup-wizard.html', 'components-page.html')) { Read-ItlLocalPageAsset -Name $asset | Should -Not -Match '\{\{(style|common)' }
+            }
+        } finally {
+            foreach ($name in @('PATH', 'USER', 'PASSWORD')) { [Environment]::SetEnvironmentVariable("COMPONENT_SALES_REPOSITORY_$name", $null, 'Process') }
+            Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+
     It 'offers the login saved beside the base without sending its password to the page' {
         $root = Join-Path ([IO.Path]::GetTempPath()) ('itl мастер ' + [guid]::NewGuid().ToString('N'))
         New-Item -ItemType Directory -Force -Path $root | Out-Null

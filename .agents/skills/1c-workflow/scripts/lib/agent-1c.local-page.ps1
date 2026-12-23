@@ -107,6 +107,15 @@ function Get-ItlLocalPageAnswer {
     return [pscustomobject]@{ status = $status; type = 'application/json'; body = (ConvertTo-Json -InputObject $value -Depth 32 -Compress); headers = @() }
 }
 
+function Read-ItlLocalPageAsset {
+    # Pages share their look and the way they call the script.
+    param([Parameter(Mandatory)][string]$Name)
+
+    $assets = Join-Path $script:Agent1cCoreRoot '..\..\assets'
+    $html = Read-Utf8Text -Path (Join-Path $assets $Name)
+    return $html.Replace('{{style}}', (Read-Utf8Text -Path (Join-Path $assets 'local-page.css'))).Replace('{{common}}', (Read-Utf8Text -Path (Join-Path $assets 'local-page.js')))
+}
+
 function Invoke-ItlLocalPage {
     # Routes finish the page by setting $Session.outcome. Every other end leaves
     # the project as it was: 'cancelled', 'idle' or 'not-opened'.

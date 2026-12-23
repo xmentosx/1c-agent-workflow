@@ -28,6 +28,8 @@ Run `list-components -ComponentPath <file>` before editing when ownership is unc
 
 - Processors, reports and configurations without sources: [work without branches](base-work.md).
 
+When the user wants to see or edit the composition themselves, run `component-page` in the background: it opens a page in their browser and ends when they save or close it, or after 30 minutes without use. Do not open it unasked.
+
 Add or change components with `component-set`, not by editing the file: it checks paths, dependencies, contours and registry projects before it writes.
 
 ```powershell

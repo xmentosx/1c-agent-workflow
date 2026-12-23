@@ -848,6 +848,8 @@ function Test-Agent1cActionRequiresLifecycleLock {
         "vibecoding1c-mcp-status",
         "status-vanessa-profile",
         "list-components",
+        # Waits for a person; component-set takes the lock when it saves.
+        "component-page",
         "component-delivery-plan",
         "component-delivery-report",
         "component-status",

@@ -82,6 +82,7 @@ component-delivery-prepare
 component-delivery-report
 component-pin
 component-set
+component-page
 component-publish
 component-status
 component-inputs

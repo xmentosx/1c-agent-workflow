@@ -290,7 +290,7 @@ function Invoke-ItlFirstWork {
 
 function Read-ItlSetupPageAnswers {
     # Returns $null when the person prefers the console or the page did not open.
-    param([string]$PagePath = (Join-Path $script:Agent1cCoreRoot '..\..\assets\setup-wizard.html'))
+    param([string]$Page = 'setup-wizard.html')
 
     $routes = @{
         '/api/state' = { param($Body, $Session)
@@ -328,7 +328,7 @@ function Read-ItlSetupPageAnswers {
     }
     Write-Section 'Мастер проекта'
     try {
-        $result = Invoke-ItlLocalPage -Html (Read-Utf8Text -Path $PagePath) -Routes $routes -Open {
+        $result = Invoke-ItlLocalPage -Html (Read-ItlLocalPageAsset -Name $Page) -Routes $routes -Open {
             param($Url)
             Write-Host 'Мастер открывается в браузере. Чтобы ответить на вопросы здесь, нажмите K.'
             Write-Host "Если страница не появилась, откройте ссылку: $Url"

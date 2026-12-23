@@ -974,10 +974,11 @@ function Read-ItlRequestedComponents {
     catch { throw "ITL_COMPONENTS_FILE: '$full' is not valid JSON: $($_.Exception.Message)" }
     $components = @(Get-ConfigValueFromObject -Object $document -Path 'components' -Default @())
     $removed = @(@(Get-ConfigValueFromObject -Object $document -Path 'remove' -Default @()) | Where-Object { $_ } | ForEach-Object { [string]$_ })
-    if ($WithRemoved -and $removed.Count) { return [pscustomobject]@{ components = $components; removed = $removed } }
+    $expected = [string](Get-ConfigValueFromObject -Object $document -Path 'expected' -Default '')
+    if ($WithRemoved -and $removed.Count) { return [pscustomobject]@{ components = $components; removed = $removed; expected = $expected } }
     if ($removed.Count) { throw "ITL_COMPONENTS_FILE: 'remove' in '$full' is accepted only by component-set." }
     if ($components.Count -eq 0) { throw "ITL_COMPONENTS_FILE: '$full' must be an object with a non-empty 'components' array. See references/project-components.md." }
-    if ($WithRemoved) { return [pscustomobject]@{ components = $components; removed = @() } }
+    if ($WithRemoved) { return [pscustomobject]@{ components = $components; removed = @(); expected = $expected } }
     return $components
 }
 
@@ -1172,6 +1173,11 @@ function Set-ItlProjectComponentDeclarations {
     }
 
     $bytes = [IO.File]::ReadAllBytes($script:ConfigPath)
+    if ($request.expected) {
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try { $current = [BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-', '') } finally { $sha.Dispose() }
+        if ($current -ine $request.expected) { throw "ITL_COMPONENT_SET_STALE: '$($script:ConfigPath)' changed after this request was prepared. Nothing was changed. Read the components again and repeat the change." }
+    }
     $hasBom = $bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF
     $text = Read-Utf8Text -Path $script:ConfigPath
     $entries = [Collections.Generic.List[object]]::new()
