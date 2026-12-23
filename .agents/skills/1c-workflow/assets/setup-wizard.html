@@ -53,7 +53,7 @@ const TASKS={
  report:['Внешний отчёт','Отдельный файл .erf, его открывают в 1С'],
  base:['Поработать с базой','Воспроизвести ошибку, проверить запрос, прогнать тест'],
  configuration:['Саму конфигурацию','Полный проект: исходники программы и отдельная база для каждой задачи']};
-const a={task:'',projectId:null,agentTarget:'',platformPath:'',infoBaseKind:'file',sourceInfoBasePath:'',sourceServerName:'',sourceInfoBaseName:'',ibUser:'',ibPassword:'',sourceUsesRepository:false,repositoryPath:'',repositoryUser:'',repositoryPassword:'',saveSourceConnectionSettings:false,workBase:'',workBasePath:'',protection:false,workMode:'new',workName:'',workFile:'',workId:'',components:[],repos:{}};
+const a={task:'',projectId:null,agentTarget:'',platformPath:'',infoBaseKind:'file',sourceInfoBasePath:'',sourceServerName:'',sourceInfoBaseName:'',ibUser:'',ibPassword:'',sourceUsesRepository:false,repositoryPath:'',repositoryUser:'',repositoryPassword:'',saveSourceConnectionSettings:false,workBase:'',workBasePath:'',protection:false,workMode:'new',workName:'',workFile:'',workId:'',components:[],repos:{},moreAgents:[]};
 let st,step=0,info=null,found=null,errors={},note='',busy='';
 const short=()=>a.task&&a.task!=='configuration',file=()=>a.infoBaseKind==='file',hasWork=()=>['extension','processor','report'].includes(a.task);
 const parts=()=>{const p=a.task==='configuration'&&st.catalog.projects.find(x=>x.id===a.projectId);return p&&p.parts.length>1?p.parts:[]};
@@ -86,7 +86,8 @@ const check=(k,t,d)=>`<label class="opt"><input type="checkbox" data-c="${k}" ${
 const V={
  task:()=>`<h1>Что будете делать?</h1><div class="big">${Object.entries(TASKS).map(([k,[t,d]])=>`<button data-task="${k}" aria-pressed="${a.task===k}"><b>${t}</b><small>${d}</small></button>`).join('')}</div>`,
  program:()=>`<h1>С какой программой работаете?</h1><div class="sec">${st.catalog.projects.length?select('projectId','Проект из каталога',[['','Без каталога: только эта база'],...st.catalog.projects.map(p=>[p.id,p.name+(p.productName&&p.productName!==p.name?' — '+p.productName:'')])],'Каталог подключает справочники и подсказки по программе.'):''}${st.catalog.message?`<p class="note">${esc(st.catalog.message)}</p>`:''}</div>
- <div class="sec two">${select('agentTarget','Где работаете с агентом',st.clients.map(c=>[c.id,CLIENTS[c.id]||c.id]))}${st.platforms.length?select('platformPath','Версия платформы 1С',[...(st.platforms.length>1?[['','Выберите']]:[]),...st.platforms.map(p=>[p.path,p.version])],'Та, в которой эту базу открывают обычно. Более новая может изменить базу.'):field('platformPath','Путь к 1cv8.exe')}</div>`,
+ <div class="sec two">${select('agentTarget','Где работаете с агентом',st.clients.map(c=>[c.id,CLIENTS[c.id]||c.id]))}${st.platforms.length?select('platformPath','Версия платформы 1С',[...(st.platforms.length>1?[['','Выберите']]:[]),...st.platforms.map(p=>[p.path,p.version])],'Та, в которой эту базу открывают обычно. Более новая может изменить базу.'):field('platformPath','Путь к 1cv8.exe')}</div>
+ <details class="sec" ${a.moreAgents.length?'open':''}><summary>Работаю и в других агентах</summary><div class="big">${st.clients.filter(c=>c.id!==a.agentTarget).map(c=>`<label class="opt"><input type="checkbox" data-agent="${esc(c.id)}" ${a.moreAgents.includes(c.id)?'checked':''}><span><b>${esc(CLIENTS[c.id]||c.id)}</b></span></label>`).join('')}</div></details>`,
  parts:()=>{const by=needs();return `<h1>Что взять в проект?</h1><div class="sec"><div class="big">${parts().map(p=>{const need=p.id in by,why=p.unavailable||(need?'Нужна для: '+by[p.id]:'');return `<label class="opt"><input type="checkbox" data-part="${esc(p.id)}" ${need||a.components.includes(p.id)?'checked':''} ${p.unavailable||need?'disabled':''}><span><b>${esc(p.name)}</b><small>${esc(why||KINDS[p.kind]||'Модуль')}</small></span></label>`}).join('')}</div><span class="err">${esc(errors.components)}</span></div>${ownRepo().map(p=>`<div class="sec"><h2>${esc(p.name)}</h2>${repoView(p.id)}</div>`).join('')}`},
  base:()=>`<h1>Какая база?</h1><div class="sec">${radios('infoBaseKind',[['file','Файловая','Папка с файлом 1Cv8.1CD'],['server','На сервере 1С','']])}
  ${file()?field('sourceInfoBasePath','Папка базы',{list:'bases',ph:'D:\\Базы\\Моя база'}):`<div class="two">${field('sourceServerName','Сервер')}${field('sourceInfoBaseName','Имя базы')}</div>`}
@@ -140,6 +141,8 @@ document.addEventListener('input',e=>{if(e.target.dataset.repo&&e.target.dataset
  if(k==='workId')a.idTouched=true;
  if(before!==baseKey()){found=null;if(a.protection){a.protection=false;const c=$('[data-c=protection]');if(c)c.checked=false}}});
 document.addEventListener('change',async e=>{const d=e.target.dataset;
+ if(d.agent)a.moreAgents=e.target.checked?[...a.moreAgents,d.agent]:a.moreAgents.filter(x=>x!==d.agent);
+ if(d.k==='agentTarget'){a.moreAgents=a.moreAgents.filter(x=>x!==a.agentTarget);draw()}
  if(d.f==='on'){repo(d.repo).on=e.target.checked;draw()}
  if(d.part){a.components=e.target.checked?[...a.components,d.part]:a.components.filter(x=>x!==d.part);draw()}
  if(d.k==='projectId'){a.components=parts().filter(p=>!p.unavailable).map(p=>p.id);draw()}

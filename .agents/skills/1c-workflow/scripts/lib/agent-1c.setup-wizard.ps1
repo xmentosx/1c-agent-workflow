@@ -131,7 +131,7 @@ function ConvertTo-ItlSetupAnswers {
     $storage = $task -ceq 'configuration' -and [bool](Get-StateValue -State $Page -Name 'sourceUsesRepository' -Default $false)
     $repository = $(if ($null -ne $connection.saved -and $connection.saved.repositoryPath) { $connection.saved } else { $Page })
     $answers = [ordered]@{
-        agentTarget = [string]$Page.agentTarget; agentTargets = @([string]$Page.agentTarget); agentModel = $AgentModel.Trim().ToLowerInvariant()
+        agentTarget = [string]$Page.agentTarget; agentTargets = @(@([string]$Page.agentTarget) + @(Get-StateValue -State $Page -Name 'moreAgents' -Default @()) | Select-Object -Unique | ForEach-Object { [string]$_ }); agentModel = $AgentModel.Trim().ToLowerInvariant()
         platformPath = $connection.platform
         catalogMode = $(if ($project) { 'catalog' } else { 'local' }); projectId = $project
         infoBaseKind = $connection.kind; sourceUsesRepository = $storage

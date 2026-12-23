@@ -117,6 +117,8 @@ $silent.Close()
 
                 $answers = ConvertTo-ItlSetupAnswers -Page (New-PageAnswers)
                 $answers.workBase | Should -BeExactly 'direct'
+                @($answers.agentTargets) | Should -Be @('kilocode')
+                @((ConvertTo-ItlSetupAnswers -Page (New-PageAnswers @{ moreAgents = @('codex', 'kilocode') })).agentTargets) | Should -Be @('kilocode', 'codex')
                 $answers.catalogMode | Should -BeExactly 'local'
                 $answers.sourceUsesRepository | Should -BeFalse
                 $answers.ibPassword | Should -BeExactly 'слово 1'
