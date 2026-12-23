@@ -516,6 +516,7 @@ $script:ToolsManifestLoaded = $false
 $script:InitVibecoding1cMcpSetupRequested = $false
 $script:InitCancelledByDeveloper = $false
 $script:InitWizardProjectRootConfirmed = $false
+$script:InitPageAnswers = $null
 $script:ItlSkipEventLogForVerification = $false
 $script:DependencyLockPath = Join-Path $script:ProjectRoot ".agent-1c\dependency-lock.json"
 $script:Agent1cScriptPath = Resolve-Agent1cFullPath -Path $PSCommandPath
@@ -627,7 +628,8 @@ try {
         if($CatalogAction -eq 'cancel'){Invoke-ItlProductProjectRecovery cancel;return}
     }
     if ($Action -eq "init-project" -and $InitMode -eq "wizard") {
-        Confirm-InitWizardProjectRoot
+        # The page shows the project root and can cancel, so it asks nothing here.
+        if (-not (Start-ItlSetupPage)) { Confirm-InitWizardProjectRoot }
     }
     if ($Action -eq "adopt-dev-worktree" -and $MainWorktreePath) {
         $sourceDotEnv = Join-Path ([System.IO.Path]::GetFullPath($MainWorktreePath)) ".dev.env"

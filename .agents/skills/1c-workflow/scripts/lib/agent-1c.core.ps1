@@ -5156,6 +5156,34 @@ function ConvertTo-SourceInfoBaseUnsafeActionProtectionMode {
     return $mode
 }
 
+function Import-ItlSetupWizard {
+    if (-not (Test-Path -LiteralPath 'Function:\Invoke-ItlLocalPage')) { . (Join-Path $script:Agent1cCoreRoot 'agent-1c.local-page.ps1') }
+    if (-not (Test-Path -LiteralPath 'Function:\Read-ItlSetupPageAnswers')) { . (Join-Path $script:Agent1cCoreRoot 'agent-1c.setup-wizard.ps1') }
+}
+
+function Start-ItlSetupPage {
+    # The questions move to the browser. The console wizard stays for a session
+    # without one and for a person who prefers it.
+    if (-not (Test-InteractiveInputAvailable)) { return $false }
+    . Import-ItlSetupWizard
+    $script:InitPageAnswers = Read-ItlSetupPageAnswers
+    $script:InitWizardProjectRootConfirmed = $null -ne $script:InitPageAnswers
+    return $script:InitWizardProjectRootConfirmed
+}
+
+function Save-InitSourceConnectionSettings {
+    param([Parameter(Mandatory = $true)][object]$Answers)
+
+    $requested = ConvertTo-YesNoBool -Value (Get-AnswerValue -Answers $Answers -Names @("saveSourceConnectionSettings") -Default $false) -Default $false
+    if ($Answers.infoBaseKind -ne "file" -or -not $requested) { return }
+    try {
+        $savedPath = Save-SourceInfoBaseConnectionSettings -InfoBasePath $Answers.sourceInfoBasePath -Answers $Answers
+        Write-Host ((Get-Agent1cUtf8Text "0J/QsNGA0LDQvNC10YLRgNGLINC/0L7QtNC60LvRjtGH0LXQvdC40Y8g0YHQvtGF0YDQsNC90LXQvdGLINCyINC+0YLQutGA0YvRgtC+0Lwg0LLQuNC00LU6IA==") + $savedPath)
+    } catch {
+        Write-Warning ((Get-Agent1cUtf8Text "0J3QtSDRg9C00LDQu9C+0YHRjCDRgdC+0YXRgNCw0L3QuNGC0Ywg0L/QsNGA0LDQvNC10YLRgNGLINC/0L7QtNC60LvRjtGH0LXQvdC40Y87INC40L3QuNGG0LjQsNC70LjQt9Cw0YbQuNGPINC/0YDQvtC00L7Qu9C20LjRgtGB0Y8g0LHQtdC3INC+0LHRidC10LPQviDRhNCw0LnQu9CwLg==") + " $($_.Exception.Message)")
+    }
+}
+
 function Confirm-InitWizardProjectRoot {
     Write-Section (Get-Agent1cUtf8Text "0JzQsNGB0YLQtdGAINC40L3QuNGG0LjQsNC70LjQt9Cw0YbQuNC4")
     Write-Host ((Get-Agent1cUtf8Text "0JrQvtGA0LXQvdGMINC/0YDQvtC10LrRgtCwOiA=") + $script:ProjectRoot)
@@ -5369,6 +5397,10 @@ function Confirm-InitWizardAnswers {
 }
 
 function Read-InitAnswersFromWizard {
+    if ($null -ne $script:InitPageAnswers) {
+        Save-InitSourceConnectionSettings -Answers $script:InitPageAnswers
+        return $script:InitPageAnswers
+    }
     if (-not (Test-InteractiveInputAvailable)) {
         throw "Interactive init wizard needs terminal input. Run this command from an interactive terminal or pass -InitMode json -InitAnswersPath <file>."
     }
@@ -5381,15 +5413,7 @@ function Read-InitAnswersFromWizard {
         $answers = Read-InitWizardAnswersOnce
         Write-InitWizardAnswersSummary -Answers $answers
         if (Confirm-InitWizardAnswers) {
-            $saveSourceConnectionSettings = ConvertTo-YesNoBool -Value (Get-AnswerValue -Answers $answers -Names @("saveSourceConnectionSettings") -Default $false) -Default $false
-            if ($answers.infoBaseKind -eq "file" -and $saveSourceConnectionSettings) {
-                try {
-                    $savedPath = Save-SourceInfoBaseConnectionSettings -InfoBasePath $answers.sourceInfoBasePath -Answers $answers
-                    Write-Host ((Get-Agent1cUtf8Text "0J/QsNGA0LDQvNC10YLRgNGLINC/0L7QtNC60LvRjtGH0LXQvdC40Y8g0YHQvtGF0YDQsNC90LXQvdGLINCyINC+0YLQutGA0YvRgtC+0Lwg0LLQuNC00LU6IA==") + $savedPath)
-                } catch {
-                    Write-Warning ((Get-Agent1cUtf8Text "0J3QtSDRg9C00LDQu9C+0YHRjCDRgdC+0YXRgNCw0L3QuNGC0Ywg0L/QsNGA0LDQvNC10YLRgNGLINC/0L7QtNC60LvRjtGH0LXQvdC40Y87INC40L3QuNGG0LjQsNC70LjQt9Cw0YbQuNGPINC/0YDQvtC00L7Qu9C20LjRgtGB0Y8g0LHQtdC3INC+0LHRidC10LPQviDRhNCw0LnQu9CwLg==") + " $($_.Exception.Message)")
-                }
-            }
+            Save-InitSourceConnectionSettings -Answers $answers
             return [pscustomobject]$answers
         }
 
@@ -5450,6 +5474,7 @@ function Normalize-InitAnswers {
         sourceInfoBaseUnsafeActionProtectionMode = ConvertTo-SourceInfoBaseUnsafeActionProtectionMode (Get-AnswerValue -Answers $Answers -Names @("sourceInfoBaseUnsafeActionProtectionMode", "SOURCE_INFOBASE_UNSAFE_ACTION_PROTECTION_MODE") -Default "")
         vibecoding1cMcpSetupDuringInit = -not $localProject
         installVanessaIfMissing = (ConvertTo-YesNoBool -Value (Get-AnswerValue -Answers $Answers -Names @("installVanessaIfMissing", "INSTALL_VANESSA_IF_MISSING") -Default $false) -Default $false)
+        firstWork = Get-AnswerValue -Answers $Answers -Names @("firstWork") -Default $null
     }
 }
 
@@ -5558,7 +5583,13 @@ function Prepare-InitProjectSettings {
     }
     $answers = Normalize-InitAnswers -Answers ([pscustomobject]$rawAnswers)
     Assert-InitAnswers -Answers $answers
+    if ($answers.firstWork) {
+        . Import-ItlSetupWizard
+        if (-not $answers.workBase) { throw 'ITL_FIRST_WORK_INVALID: firstWork needs a project that works with a base; set workBase to direct or copy.' }
+        Assert-ItlFirstWork -Work $answers.firstWork
+    }
     Save-InitAnswers -Answers $answers
+    if ($answers.firstWork) { Save-ItlFirstWork -Work $answers.firstWork }
     $script:PreparedInitProjectAnswers = $answers
 }
 

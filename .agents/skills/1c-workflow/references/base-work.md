@@ -12,6 +12,9 @@ Ask one extra question: work in the base itself or in one copy of it. Add the an
 | --- | --- |
 | `workBase` | `direct`: the base itself, no copy. `copy`: one separate copy of a file base. For a server base prepare a copy with server tools, give its address as the base and use `direct` |
 | `workBasePath` | An empty folder for the copy; empty places it inside the project |
+| `firstWork` | Optional first extension, processor or report, started as soon as the project is ready: `{"kind":"extension\|processor\|report","mode":"new\|file\|existing","name":"...","filePath":"...","componentId":"..."}`. `existing` takes an extension that is already in the base; `componentId` is needed for a processor or report |
+
+If the first work fails, the project stays ready and the report names the action that finishes it.
 
 Recommend `copy` when other people use the base or its data matters: changes made in `direct` cannot be undone. A copy is disconnected from the 1C repository without its password. Repeat the same command after an interruption.
 

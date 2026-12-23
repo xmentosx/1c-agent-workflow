@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Новый проект 1С</title>
+<style nonce="{{nonce}}">
+:root{color-scheme:light;--ink:#192f45;--bg:#f4f6fa;--mute:#55697e;--line:#d5dee8;--a:#066962;--tint:#e2f5ef;--bad:#a8251b;--badbg:#fdecea;--warnbg:#fff4dc}
+*{box-sizing:border-box;min-width:0}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 'Segoe UI',system-ui,sans-serif}
+h1,h2,p,ul,dl,dd{margin:0;padding:0}h1{font-size:28px;line-height:1.2;font-weight:600}h2{font-size:18px;font-weight:600}
+small{font-size:14px;color:var(--mute);display:block}
+button,input,select{font:inherit;color:inherit}
+button{min-height:44px;padding:8px 16px;border:1px solid #c3d0dc;border-radius:7px;background:#fff;cursor:pointer}
+button:hover{border-color:var(--a);color:var(--a)}button:disabled{opacity:.5;cursor:default}
+button.main{background:var(--a);border-color:var(--a);color:#fff;font-weight:600}
+button.link{border:0;background:none;color:var(--a);text-decoration:underline;padding:8px 4px}
+:focus-visible{outline:3px solid #13837d;outline-offset:2px}
+input:not([type=radio]):not([type=checkbox]),select{width:100%;min-height:44px;padding:8px 11px;border:1px solid #9db2c5;border-radius:7px;background:#fff}
+input[type=radio],input[type=checkbox]{width:19px;height:19px;margin:3px 0 0;flex:none;accent-color:var(--a)}
+header{background:#10293e;color:#fff;padding:14px 20px;display:flex;flex-wrap:wrap;gap:2px 20px;align-items:baseline}header b{font-size:18px}header small{color:#c5d6e5;overflow-wrap:anywhere}
+main{max-width:760px;margin:0 auto;padding:28px 16px 48px;display:grid;gap:22px}
+.steps{margin:0;padding:0;display:flex;flex-wrap:wrap;gap:6px 22px;list-style:none;color:var(--mute)}.steps li{padding-bottom:4px;border-bottom:3px solid transparent}
+.steps .on{color:var(--a);font-weight:600;border-color:var(--a)}.steps .past{color:var(--ink);border-color:#8fd0c2}
+#view{display:grid;gap:22px}
+.sec{background:#fff;border:1px solid var(--line);border-radius:10px;padding:20px 22px;display:grid;gap:18px}
+.f{display:grid;gap:5px;align-content:start}.f>label{font-weight:600}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:18px}
+.big{display:grid;gap:10px}.big button{text-align:left;padding:14px 18px}.big b{display:block;font-size:18px;font-weight:600}
+.big [aria-pressed=true]{border:2px solid var(--a);background:var(--tint);padding:13px 17px;color:var(--ink)}
+.opt{display:flex;gap:11px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;cursor:pointer}.opt:has(:checked){border-color:var(--a);background:#f1faf7}.opt b{font-weight:600}
+.err{color:var(--bad);font-size:14px;font-weight:600}.err:empty{display:none}
+.note{border-radius:8px;padding:11px 14px;background:var(--warnbg);color:#573700}.note.ok{background:var(--tint);color:#00443e}.note.bad{background:var(--badbg);color:#7d1a12}
+.acts{display:flex;flex-wrap:wrap;gap:10px;align-items:center}.acts .push{margin-left:auto}
+dl{display:grid;grid-template-columns:minmax(120px,200px) minmax(0,1fr);gap:10px 18px}dt{color:var(--mute)}dd{font-weight:600;overflow-wrap:anywhere}
+ol:not(.steps){margin:0;padding-left:22px}details summary{cursor:pointer;color:var(--a)}details>div{margin-top:14px}
+@media(max-width:560px){dl{grid-template-columns:1fr;gap:2px}dd{margin-bottom:10px}.sec{padding:16px}}
+</style>
+</head>
+<body>
+<header><b>Новый проект 1С</b><small id="root"></small></header>
+<main>
+<ol class="steps" id="steps" aria-label="Шаги"></ol>
+<section id="view" tabindex="-1" aria-live="polite"><p>Загрузка…</p></section>
+</main>
+<datalist id="bases"></datalist>
+<script nonce="{{nonce}}">
+{
+const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt()+';');
+const TASKS={
+ extension:['Расширение','Изменить поведение программы, не меняя её саму'],
+ processor:['Внешнюю обработку','Отдельный файл .epf, его открывают в 1С'],
+ report:['Внешний отчёт','Отдельный файл .erf, его открывают в 1С'],
+ base:['Поработать с базой','Воспроизвести ошибку, проверить запрос, прогнать тест'],
+ configuration:['Саму конфигурацию','Полный проект: исходники программы и отдельная база для каждой задачи']};
+const a={task:'',projectId:null,agentTarget:'',platformPath:'',infoBaseKind:'file',sourceInfoBasePath:'',sourceServerName:'',sourceInfoBaseName:'',ibUser:'',ibPassword:'',sourceUsesRepository:false,repositoryPath:'',repositoryUser:'',repositoryPassword:'',saveSourceConnectionSettings:false,workBase:'',workBasePath:'',protection:false,workMode:'new',workName:'',workFile:'',workId:''};
+let st,step=0,info=null,found=null,errors={},note='',busy='';
+const short=()=>a.task&&a.task!=='configuration',file=()=>a.infoBaseKind==='file',hasWork=()=>['extension','processor','report'].includes(a.task);
+const STEPS=()=>[['task','Задача'],['program','Программа'],['base','База'],...(hasWork()?[['work',a.task==='extension'?'Расширение':a.task==='report'?'Отчёт':'Обработка']]:[]),['review','Проверка']];
+const baseKey=()=>[a.infoBaseKind,file()?a.sourceInfoBasePath:a.sourceServerName+'\\'+a.sourceInfoBaseName,a.ibUser].join('|').toLowerCase();
+const CLIENTS={codex:'Codex',kilocode:'Kilo Code','claude-code':'Claude Code',cursor:'Cursor',opencode:'OpenCode',kimi:'Kimi',qwen:'Qwen','command-code':'Command Code',cline:'Cline',zcode:'ZCode',mimocode:'MiMo Code',pi:'Pi'};
+const LAT='a,b,v,g,d,e,zh,z,i,y,k,l,m,n,o,p,r,s,t,u,f,h,c,ch,sh,sch,,y,,e,yu,ya'.split(',');
+const slug=s=>s.replace(/([a-zа-яё\d])([A-ZА-ЯЁ])/g,'$1-$2').toLowerCase().replace(/ё/g,'e').replace(/[а-я]/g,c=>LAT[c.charCodeAt()-1072]).replace(/[^a-z\d]+/g,'-').replace(/^-+|-+$/g,'').slice(0,40);
+async function call(path,body={}){
+ let r;try{r=await fetch('/api/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})}
+ catch{throw Error('Мастер уже закрыт. Запустите установку ещё раз.')}
+ const text=await r.text(),v=text?JSON.parse(text):{};if(!r.ok)throw Error(v.error||'Мастер не ответил.');return v}
+async function wait(title,job){busy=title;draw();try{await job()}catch(e){note=e.message}finally{busy='';draw()}}
+const connection=()=>({infoBaseKind:a.infoBaseKind,sourceInfoBasePath:a.sourceInfoBasePath,sourceServerName:a.sourceServerName,sourceInfoBaseName:a.sourceInfoBaseName,ibUser:a.ibUser,ibPassword:a.ibPassword,platformPath:a.platformPath,useSaved:!!(info&&info.saved&&a.useSaved)});
+const field=(k,label,o={})=>`<div class="f"><label for="${k}">${label}</label><input id="${k}" data-k="${k}" type="${o.type||'text'}" value="${esc(a[k])}" ${o.list?`list="${o.list}"`:''} ${o.ph?`placeholder="${esc(o.ph)}"`:''} autocomplete="off" spellcheck="false" ${errors[k]?'aria-invalid="true"':''} aria-describedby="${k}-e">${o.hint?`<small>${o.hint}</small>`:''}<span class="err" id="${k}-e">${esc(errors[k])}</span></div>`;
+const radios=(k,items)=>`<div class="big" role="radiogroup">${items.map(([v,t,d])=>`<label class="opt"><input type="radio" name="${k}" data-r="${k}" value="${v}" ${String(a[k])===String(v)?'checked':''}><span><b>${t}</b>${d?`<small>${d}</small>`:''}</span></label>`).join('')}<span class="err">${esc(errors[k])}</span></div>`;
+const select=(k,label,items,hint)=>`<div class="f"><label for="${k}">${label}</label><select id="${k}" data-k="${k}">${items.map(([v,t])=>`<option value="${esc(v)}" ${a[k]===v?'selected':''}>${esc(t)}</option>`).join('')}</select>${hint?`<small>${hint}</small>`:''}<span class="err">${esc(errors[k])}</span></div>`;
+const check=(k,t,d)=>`<label class="opt"><input type="checkbox" data-c="${k}" ${a[k]?'checked':''}><span><b>${t}</b>${d?`<small>${d}</small>`:''}</span></label>`;
+const V={
+ task:()=>`<h1>Что будете делать?</h1><div class="big">${Object.entries(TASKS).map(([k,[t,d]])=>`<button data-task="${k}" aria-pressed="${a.task===k}"><b>${t}</b><small>${d}</small></button>`).join('')}</div>`,
+ program:()=>`<h1>С какой программой работаете?</h1><div class="sec">${st.catalog.projects.length?select('projectId','Проект из каталога',[['','Без каталога: только эта база'],...st.catalog.projects.map(p=>[p.id,p.name+(p.productName&&p.productName!==p.name?' — '+p.productName:'')])],'Каталог подключает справочники и подсказки по программе.'):''}${st.catalog.message?`<p class="note">${esc(st.catalog.message)}</p>`:''}</div>
+ <div class="sec two">${select('agentTarget','Где работаете с агентом',st.clients.map(c=>[c.id,CLIENTS[c.id]||c.id]))}${st.platforms.length?select('platformPath','Версия платформы 1С',[...(st.platforms.length>1?[['','Выберите']]:[]),...st.platforms.map(p=>[p.path,p.version])],'Та, в которой эту базу открывают обычно. Более новая может изменить базу.'):field('platformPath','Путь к 1cv8.exe')}</div>`,
+ base:()=>`<h1>Какая база?</h1><div class="sec">${radios('infoBaseKind',[['file','Файловая','Папка с файлом 1Cv8.1CD'],['server','На сервере 1С','']])}
+ ${file()?field('sourceInfoBasePath','Папка базы',{list:'bases',ph:'D:\\Базы\\Моя база'}):`<div class="two">${field('sourceServerName','Сервер')}${field('sourceInfoBaseName','Имя базы')}</div>`}
+ ${info&&info.saved&&file()?check('useSaved','Взять вход, сохранённый рядом с базой',`Пользователь: ${esc(info.saved.ibUser||'не указан')}, пароль ${info.saved.hasPassword?'сохранён':'пустой'}`):''}
+ ${info&&info.warning?`<p class="note">${esc(info.warning)}</p>`:''}
+ ${a.useSaved?'':`<div class="two">${field('ibUser','Пользователь базы',{hint:'Пусто, если вход без пользователя'})}${field('ibPassword','Пароль',{type:'password'})}</div>${file()?check('saveSourceConnectionSettings','Сохранить вход рядом с базой','Пароль увидят все, кому доступна эта папка'):''}`}</div>
+ ${short()?`<div class="sec"><h2>Где работать?</h2>${radios('workBase',[['direct','Прямо в этой базе','Быстрее всего и без лишнего места. Изменения данных отменить нельзя.'],...(file()?[['copy','В отдельной копии',`Исходная база не изменится.${info&&info.sizeMb?` Нужно ${info.sizeMb} МБ, свободно ${info.freeMb} МБ.`:''}`]]:[])])}${file()?'':'<small>Копию серверной базы подготовьте средствами сервера и укажите её здесь.</small>'}${a.workBase==='copy'?field('workBasePath','Папка для копии',{hint:'Пусто — внутри проекта'}):''}</div>`
+ :`<div class="sec"><h2>Хранилище 1С</h2>${check('sourceUsesRepository','База подключена к хранилищу конфигурации','')}${a.sourceUsesRepository&&!(a.useSaved&&info.saved.repositoryPath)?field('repositoryPath','Адрес хранилища')+`<div class="two">${field('repositoryUser','Пользователь хранилища')}${field('repositoryPassword','Пароль хранилища',{type:'password'})}</div>`:''}</div>`}
+ <div class="sec"><h2>Защита от опасных действий</h2><p>Агент запускает в базе свои обработки. Если защита включена, 1С будет каждый раз останавливать их вопросом.</p>
+ <div class="acts"><button data-a="protection">Отключить в Конфигураторе</button></div>
+ <ol><li>Администрирование → Пользователи → ${esc((a.useSaved?info.saved.ibUser:a.ibUser)||'ваш пользователь')}.</li><li>Снимите «Защита от опасных действий» и сохраните.</li><li>Закройте Конфигуратор.</li></ol>
+ ${check('protection','Защита отключена','')}<span class="err">${esc(errors.protection)}</span></div>`,
+ work:()=>{const e=a.task==='extension',n=e?'расширение':a.task==='report'?'отчёт':'обработку';return `<h1>${e?'Какое расширение?':a.task==='report'?'Какой отчёт?':'Какая обработка?'}</h1><div class="sec">${radios('workMode',[['new','Создать '+(a.task==='report'?'новый':e?'новое':'новую'),''],...(e?[['existing','Взять из этой базы','Расширение, которое уже в ней есть']]:[]),['file','Взять из файла',e?'.cfe':a.task==='report'?'.erf, сам файл не изменится':'.epf, сам файл не изменится']])}
+ ${a.workMode==='existing'?(found?found.length?select('workName','Расширение',[['','Выберите'],...found.map(x=>[x,x])]):'<p class="note">В этой базе нет расширений.</p>':'<div class="acts"><button data-a="list">Показать расширения базы</button></div>')+`<span class="err">${esc(!found&&errors.workName||'')}</span>`:''}
+ ${a.workMode==='file'?field('workFile','Файл',{ph:'D:\\Файлы\\'+(e?'Доработки.cfe':a.task==='report'?'Отчёт.erf':'Обработка.epf')}):''}
+ ${a.workMode==='new'||e&&a.workMode==='file'?field('workName','Имя',{ph:e?'ДоработкиСклада':'ОтчетПоДолгам',hint:'Как в 1С: буквы и цифры без пробелов'}):''}
+ ${e?'':field('workId','Короткий код в проекте',{hint:'Латиницей. Так называется папка с исходниками'})}</div>`},
+ review:()=>{const p=st.catalog.projects.find(x=>x.id===a.projectId),w=hasWork();return `<h1>Проверьте и создайте</h1><div class="sec"><dl><dt>Задача</dt><dd>${TASKS[a.task][0]}</dd><dt>Программа</dt><dd>${esc(p?p.name:'Без каталога')}</dd><dt>База</dt><dd>${esc(file()?a.sourceInfoBasePath:a.sourceServerName+'\\'+a.sourceInfoBaseName)}</dd>${short()?`<dt>Где работать</dt><dd>${a.workBase==='copy'?'В отдельной копии':'Прямо в этой базе'}</dd>`:`<dt>Хранилище</dt><dd>${a.sourceUsesRepository?'Подключено':'Нет'}</dd>`}${w?`<dt>${a.task==='extension'?'Расширение':a.task==='report'?'Отчёт':'Обработка'}</dt><dd>${esc(a.workName||a.workFile)}</dd>`:''}<dt>Папка проекта</dt><dd>${esc(st.projectRoot)}</dd></dl></div>
+ ${short()?`<p class="note ok">Исходники программы не выгружаются, ветки не создаются. Если позже решите менять саму программу, они появятся с первой веткой.</p>`:'<p class="note">Сейчас будут выгружены исходники программы. Для большой конфигурации это может занять больше часа.</p>'}
+ ${a.workBase==='direct'?'<p class="note">Работа пойдёт прямо в базе. Изменения данных от тестов и расширений отменить нельзя.</p>':''}`}};
+function draw(){
+ const s=STEPS(),id=s[step][0];
+ $('#steps').innerHTML=s.map(([,t],i)=>`<li class="${i===step?'on':i<step?'past':''}" ${i===step?'aria-current="step"':''}>${t}</li>`).join('');
+ $('#view').innerHTML=V[id]()+(note?`<p class="note bad" role="alert">${esc(note)}</p>`:'')+(busy?`<p class="note ok" role="status">${esc(busy)}</p>`:'')+`<div class="acts">${step?'<button data-a="back">Назад</button>':''}${id==='review'?'<button class="main" data-a="finish">Создать проект</button>':id==='task'?'':'<button class="main" data-a="next">Дальше</button>'}<button class="link push" data-a="cancel">Отменить</button></div>`;
+ if(busy)document.querySelectorAll('#view button,#view input,#view select').forEach(x=>x.disabled=true)}
+function go(n){step=n;errors={};note='';draw();$('#view').focus()}
+const NAME=/^[A-Za-zА-Яа-яЁё_][\wА-Яа-яЁё]*$/;
+async function next(){
+ errors={};note='';const id=STEPS()[step][0];
+ if(id==='program'&&!a.platformPath)errors.platformPath='Укажите версию платформы';
+ if(id==='base'){
+  if(file()&&!a.sourceInfoBasePath)errors.sourceInfoBasePath='Укажите папку базы';
+  else if(file()){await wait('Проверяю базу…',inspect);if(note)return;if(info.error)errors.sourceInfoBasePath=info.error}
+  if(!file()&&!a.sourceServerName)errors.sourceServerName='Укажите сервер';if(!file()&&!a.sourceInfoBaseName)errors.sourceInfoBaseName='Укажите имя базы';
+  if(short()&&!a.workBase)errors.workBase='Выберите, где работать';
+  if(!short()&&a.sourceUsesRepository&&!(a.useSaved&&info.saved.repositoryPath)){if(!a.repositoryPath)errors.repositoryPath='Укажите адрес';if(!a.repositoryUser)errors.repositoryUser='Укажите пользователя'}
+  if(!a.protection)errors.protection='Отключите защиту и поставьте отметку'}
+ if(id==='work'){
+  if(a.workMode==='file'&&!a.workFile)errors.workFile='Укажите файл';
+  if((a.workMode==='new'||a.task==='extension')&&!NAME.test(a.workName))errors.workName=a.workMode==='existing'?'Выберите расширение':'Начните с буквы, без пробелов и знаков';
+  if(a.task!=='extension'&&!/^[a-z\d][a-z\d-]*$/.test(a.workId))errors.workId='Латинские буквы, цифры и дефис'}
+ if(Object.keys(errors).length){draw();const f=$('[aria-invalid],.err:not(:empty)');if(f)f.focus?.();return}
+ go(step+1)}
+let inspected='';
+async function inspect(){const key=a.infoBaseKind+a.sourceInfoBasePath+a.workBasePath;if(key===inspected&&info)return;info=await call('base',{...connection(),workBasePath:a.workBasePath});inspected=info.error?'':key;if(info.saved){a.useSaved=true;a.sourceUsesRepository=!!info.saved.repositoryPath}else a.useSaved=false}
+document.addEventListener('input',e=>{const k=e.target.dataset.k;if(!k)return;const before=baseKey();a[k]=e.target.value;
+ if(k==='workName'&&a.task!=='extension'||k==='workFile'&&a.task!=='extension'){const auto=slug(k==='workFile'?a.workFile.split(/[\\/]/).pop().replace(/\.[^.]*$/,''):a.workName);if(!a.idTouched){a.workId=auto;const f=$('#workId');if(f)f.value=auto}}
+ if(k==='workId')a.idTouched=true;
+ if(before!==baseKey()){found=null;if(a.protection){a.protection=false;const c=$('[data-c=protection]');if(c)c.checked=false}}});
+document.addEventListener('change',async e=>{const d=e.target.dataset;
+ if(d.r){a[d.r]=e.target.value;if(d.r==='infoBaseKind'){a.useSaved=false;info=null;inspected='';a.protection=false;found=null;if(a.infoBaseKind==='server'&&a.workBase==='copy')a.workBase=''}if(d.r==='workMode')a.workName='';draw()}
+ if(d.c){a[d.c]=e.target.checked;if(d.c==='useSaved'){a.protection=false;found=null}if(d.c!=='protection')draw()}
+ if(d.k==='sourceInfoBasePath'&&a.sourceInfoBasePath&&file()){a.sourceInfoBasePath=a.sourceInfoBasePath.trim().replace(/^"|"$/g,'').replace(/[\\/]1Cv8\.1CD$/i,'');await wait('Смотрю базу…',async()=>{errors={};note='';await inspect();if(info.error)errors.sourceInfoBasePath=info.error})}});
+document.addEventListener('click',async e=>{const b=e.target.closest('button');if(!b)return;const x=b.dataset;
+ if(x.task){if(a.task!==x.task){a.task=x.task;a.workMode='new';a.workName=a.workFile=a.workId='';a.idTouched=false;a.workBase=short()?a.workBase||(x.task==='extension'?'':'direct'):''}go(1)}
+ if(x.a==='back')go(step-1);if(x.a==='next')next();
+ if(x.a==='protection'){errors={};note='';await wait('Открываю Конфигуратор. Страница продолжит, когда вы его закроете.',()=>call('protection',connection()))}
+ if(x.a==='list'){note='';await wait('Спрашиваю базу о расширениях…',async()=>{found=(await call('extensions',connection())).names})}
+ if(x.a==='cancel'&&confirm('Закрыть мастер? Проект не будет создан.')){try{await call('cancel')}catch{}end('Мастер закрыт. Проект не изменён.')}
+ if(x.a==='finish'){note='';busy='Проверяю ответы…';draw();try{await call('finish',a);end('Готово, проект создаётся. Эту вкладку можно закрыть. Ход работы виден в окне, из которого открылся мастер.')}catch(err){busy='';note=err.message;draw()}}});
+function end(t){$('#steps').innerHTML='';$('#view').innerHTML=`<h1>${esc(t)}</h1>`}
+(async()=>{try{st=await call('state');$('#root').textContent=st.projectRoot;$('#bases').innerHTML=st.bases.map(b=>`<option value="${esc(b.path)}">${esc(b.name)}</option>`).join('');a.agentTarget=st.agentTarget;a.platformPath=st.platforms.length===1?st.platforms[0].path:'';a.projectId=st.projectId||'';draw()}catch(e){end(e.message)}})();
+}
+</script>
+</body>
+</html>
