@@ -14,7 +14,7 @@ Before any OpenSpec write, resolve the workspace with the ITL `openspec-context`
 
 For product logic, architecture, workflows, permissions, reports, integrations, acceptance tests, or OpenSpec, activate `.agents/skills/product-docs/SKILL.md`. For the same OpenSpec scope, reuse current/proposal `Context Sources`; otherwise search `BookStack-product-docs-mcp` before broad repository traversal. Use sufficient non-duplicative current evidence; never repeat native discovery after sufficient code/graph MCP results. Cite sources and surface conflicts.
 
-Use sibling `itldev/*` worktrees and only the state-proven copied branch infobase. Never load/dump/test against the source infobase. `/update1cbase`, `/loadfrom1cbase`, `/getconfigfiles`, and `/deploy-and-test` are ITL bridges that reconcile branch state. On `master` or outside managed `itldev/*`, they stop without mutation.
+Use sibling `itldev/*` worktrees and only the state-proven copied branch infobase. Never load/dump/test against the source infobase. `/update1cbase`, `/loadfrom1cbase`, `/getconfigfiles`, and `/deploy-and-test` are ITL bridges that reconcile branch state. On `master` or outside managed `itldev/*`, they stop without mutation. Exception: with `sourceMode: base-only` in `.agent-1c/project.json` read `.agents/skills/1c-workflow/references/base-work.md`; the main folder works in its recorded base.
 
 Source `REPOSITORY_PATH` never requires source lock/commit for local edits or verification in ready unbound branch copies. This overrides generic repository activation. Explicit source operations retain repository discipline; see [repository capture](.agents/skills/1c-workflow/references/branch-lifecycle.md#repository-capture).
 

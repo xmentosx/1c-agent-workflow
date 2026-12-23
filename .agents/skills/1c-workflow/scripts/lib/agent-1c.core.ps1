@@ -8686,7 +8686,7 @@ function Invoke-DesignerAttempt {
                 $DesignerArgs.Count -eq 4 -and $DesignerArgs[2] -eq "-Extension" -and
                 -not [string]::IsNullOrWhiteSpace([string]$DesignerArgs[3])
             )
-        )
+        ) -or ($externalProcessorIndex -eq 0 -and $DesignerArgs.Count -eq 3)
         $targetIndex = if ($dumpCfgIndex -ge 0) { $dumpCfgIndex + 1 } elseif ($dumpIbIndex -ge 0) { $dumpIbIndex + 1 } else { $externalProcessorIndex + 2 }
         $operationTarget = [string]$DesignerArgs[$targetIndex]
         $completionTimeoutSeconds = Get-DesignerOperationTimeoutSeconds

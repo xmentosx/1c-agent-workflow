@@ -5358,6 +5358,10 @@ function New-DevBranchResultTransferBaseline {
 function Get-DevBranchResultTransferBaseline {
     param([AllowNull()][object]$State = $null, [switch]$RecordedOnly)
 
+    if ($null -eq $State -or (Test-ItlBaseWorkplace -State $State)) {
+        $workplaceBase = Get-ItlBaseWorkplaceBaseline
+        if ($workplaceBase) { return [pscustomobject]@{ commit = $workplaceBase; provenance = 'base-connection'; completedAt = '' } }
+    }
     if ($null -ne $State) {
         $stateObject = if ($State -is [Collections.IDictionary]) { [pscustomobject]$State } else { $State }
         Assert-DevelopmentBranchWorktreeContext -State $stateObject -Operation 'configuration repository transfer baseline'
@@ -14353,7 +14357,10 @@ function Write-DevBranchVerificationRunUserReport {
     $lines.Add('## Проверка доработок')
     $edtNote = Get-Variable ItlEdtObservation -Scope Script -ValueOnly -ErrorAction SilentlyContinue
     if ($edtNote -and (Test-ItlIntermediateCheck)) { Add-RunUserReportLine -Lines $lines -Label 'Ранняя диагностика BSL' -Value $edtNote }
-    Add-RunUserReportLine -Lines $lines -Label 'Ветка' -Value (Get-StateValue -State $State -Name 'devBranch' -Default '')
+    if (Test-ItlBaseWorkplace -State $State) {
+        Add-RunUserReportLine -Lines $lines -Label 'Рабочая база' -Value ([string]$State.devBranchInfoBasePath)
+        if (Test-ItlDirectBaseWorkplace -State $State) { $lines.Add('- Проверка шла прямо в базе: её данные в это время могли менять другие пользователи.') }
+    } else { Add-RunUserReportLine -Lines $lines -Label 'Ветка' -Value (Get-StateValue -State $State -Name 'devBranch' -Default '') }
     $status = if ($null -ne $Failure) { 'failed' } elseif ([bool](Get-StateValue -State $verification -Name 'isFreshPassed' -Default $false)) { 'fresh passed' } else {
         [string](Get-StateValue -State $verification -Name 'effectiveStatus' -Default (Get-StateValue -State $verification -Name 'status' -Default 'unknown'))
     }
@@ -16102,6 +16109,8 @@ function Initialize-ProjectCore {
     $sourceRepositoryUpdated = $false
     if ($baseOnly) {
         Write-Host "The configuration is only a base for this project: its sources are not dumped and no branch seed is created."
+        # Extension sources are committed before any dump, so their bytes are fixed now.
+        Ensure-OneCSourceGitAttributes | Out-Null
     } elseif ($gitOwnsSource) {
         Set-RunStage -Stage "init.seed" -Detail "Preparing the branch data seed; Git owns the configuration source"
         Initialize-ItlGitDataSeed | Out-Null
@@ -19971,6 +19980,7 @@ function New-DevBranchCore {
     $gitMasterSource = Get-ItlGitMasterSource
     Checkout-Master -NoPull:($null -ne $gitMasterSource)
 
+    if (Test-ItlBaseOnlyProject) { Start-ItlConfigurationDevelopment }
     $seedManifest = Read-BranchSeedManifest -AllowMissing
     if ($null -ne $gitMasterSource) {
         # The branch is created from the exact local commit, also when offline.
@@ -20060,6 +20070,7 @@ function New-DevBranch {
     Set-RunDevBranchState -State $state
     Write-KiloBrowserAutomationSummary -ProjectRoot $advisoryRoot
     Write-DevBranchRunUserReport -State $state -AdvisoryRoot $advisoryRoot
+    Write-ItlConfigurationDevelopmentNotice
 }
 
 function Resolve-NewExtensionProvisioningInput {
@@ -20738,6 +20749,7 @@ function Update-DevBranchBase {
     $state = Read-DevBranchState -Name $DevBranchName
     if ((Test-ItlBaseWorkplace -State $state) -and (Get-DevBranchKind -State $state) -ne "extension") {
         Write-Host "Working base: no configuration or extension sources to load."
+        if ($PassThruPlatformPreparation) { return [pscustomobject]@{ purpose = 'development'; status = 'not-required-no-load'; receiptPath = $null; receiptSha256 = $null; equivalentCompilationReused = $false } }
         return
     }
 
@@ -20753,6 +20765,9 @@ function Update-DevBranchBase {
         $platformPreparation = Confirm-DevBranchProductionPreparation -State $updatedState -ExportPath $extensionExportPath -ContentKind extension -LoadResult $loadResult
         Write-BaseUpdateResult -State $updatedState -LoadResult $loadResult -Label "Development branch extension"
     } else {
+        if ((Get-ItlConfigurationSourceMode) -cne 'edit' -and @(Get-VerificationWorkingTreeChangePaths -PathSpec @(Get-ExportPath)).Count + @(Get-GitPathList -Arguments @('diff', '--name-only', '-z', (Get-DevBranchResultTransferBaseCommit -State $state), 'HEAD', '--', (Get-ExportPath))).Count -gt 0) {
+            Assert-ItlConfigurationWritable -Operation 'update-dev-branch-base'
+        }
         $loadResult = Load-ConfigFromFiles -InfoBasePath $state.devBranchInfoBasePath -InfoBaseKind $state.infoBaseKind -State $state -ExportPath (Get-ExportPath) -ContentKind "configuration" -Mode $ConfigLoadMode
         $updates = New-LoadStateUpdates -LoadResult $loadResult -ContentKind "configuration"
         Invoke-DevBranchEnterpriseAutoUpdateIfLoaded -State $state -LoadResult $loadResult -Updates $updates
@@ -24224,7 +24239,10 @@ function Invoke-DevBranchCheck {
         throw 'ITL_FAST_TARGET_INVALID: a ready isolated file branch without a pending merge is required. Repeat /itl-check without -Fast.'
     }
     $checkExportPath = if ((Get-DevBranchKind -State $state) -eq "extension") { Assert-ExtensionFilesReady -State $state } else { Get-ExportPath }
-    $dumpInfoSnapshot = New-ConfigDumpInfoLoadSnapshot -AbsoluteExportPath (Assert-ExportPathInsideProject -ExportPath $checkExportPath)
+    # A working base without an extension has no sources that a load could rewrite.
+    if (-not (Test-ItlBaseWorkplace -State $state) -or (Get-DevBranchKind -State $state) -eq 'extension') {
+        $dumpInfoSnapshot = New-ConfigDumpInfoLoadSnapshot -AbsoluteExportPath (Assert-ExportPathInsideProject -ExportPath $checkExportPath)
+    }
     try {
     if (-not $script:ActiveAuxiliaryVanessaContext) {
         $classificationYaxunit = Get-ItlVerificationExecutionDecision -Component 'yaxunit' -Trigger $trigger -ExplicitComponents $explicit
@@ -24468,6 +24486,10 @@ function Export-DevBranchResult {
     $state = Read-DevBranchState -Name $DevBranchName
     Assert-ItlNoPendingCompilation $state
     Assert-DevelopmentBranchWorktreeContext -State $state -Operation "export-dev-branch-result"
+    if ((Test-ItlBaseWorkplace -State $state) -and (Get-DevBranchKind -State $state) -ne 'extension') {
+        throw "ITL_BASE_WORKPLACE_NO_RESULT: this folder has nothing to hand over: queries and tests leave no file. Add an extension with init-dev-branch-extension or an external processor or report with init-external-file; to change the configuration itself create a branch with new-dev-branch."
+    }
+    if ((Get-DevBranchKind -State $state) -eq 'configuration') { Assert-ItlConfigurationWritable -Operation 'export-dev-branch-result' }
     Assert-DevBranchExtensionInitialized -State $state -Operation "export-dev-branch-result"
     Assert-SingleManagedExtensionArtifact -State $state
     # Reject an unusable component pin before the long 1C export. The manifest
@@ -24586,10 +24608,10 @@ function Export-DevBranchResult {
     Update-DevBranchState -State $state -Updates $updates
     Set-RunResultArtifacts -ResultPath $resultPath -ResultManifestPath $manifestPath
     $reportLines = [System.Collections.Generic.List[string]]::new()
-    $reportLines.Add("## Результат ветки")
+    $reportLines.Add($(if (Test-ItlBaseWorkplace -State $state) { "## Результат" } else { "## Результат ветки" }))
     Add-RunUserReportLine -Lines $reportLines -Label "Файл" -Value $resultPath
     Add-RunUserReportLine -Lines $reportLines -Label "Манифест" -Value $manifestPath
-    Add-RunUserReportLine -Lines $reportLines -Label "Ветка" -Value $state.devBranch
+    if (-not (Test-ItlBaseWorkplace -State $state)) { Add-RunUserReportLine -Lines $reportLines -Label "Ветка" -Value $state.devBranch }
     Add-RunUserReportLine -Lines $reportLines -Label "Проверка" -Value $(if ($RepositoryTransferAsIs) { "Помещение как есть по решению пользователя. Статус проверок ветки: $($verificationAfterExport.effectiveStatus)" } elseif ($scopedExport) { "Проверен состав переноса. Открытые пункты задачи: $($verificationAfterExport.acceptanceRemaining -join ', ')" } elseif ($verificationDecision -eq "warn-unverified") { "ВНИМАНИЕ: fresh passed отсутствует; выгружено по политике warn" } else { "fresh passed" })
     Add-RunUserReportLine -Lines $reportLines -Label 'Назначение' -Value $(if ($platformPreparation.purpose -eq 'production') { 'Подготовка к рабочей ИБ' } else { 'Промежуточный результат' })
     if ($verificationDecision -eq 'warn-unverified') {
@@ -24622,7 +24644,8 @@ function Export-DevBranchResult {
         $acknowledgedReasons = @($acknowledgedEventLog | ForEach-Object { [string](Get-StateValue -State $_ -Name 'reason' -Default '') } | Where-Object { $_ } | Select-Object -Unique)
         Add-RunUserReportLine -Lines $reportLines -Label 'Ошибки журнала регистрации, признанные агентом' -Value "$($acknowledgedEventLog.Count); решения: $($acknowledgedReasons -join '; ')"
     }
-    Add-ConfigRepositoryTransferPlanRunUserReportLines -Lines $reportLines -Plan $repositoryTransferPlan
+    # The list guides a manual transfer into the main configuration storage.
+    if (-not (Test-ItlBaseWorkplace -State $state)) { Add-ConfigRepositoryTransferPlanRunUserReportLines -Lines $reportLines -Plan $repositoryTransferPlan }
     Write-AndSetRunUserReport -Lines $reportLines -PlatformPreparation $platformPreparation
     Write-Host "Branch: $($state.devBranch)"
     Write-Host "Development branch commit: $devBranchCommit"

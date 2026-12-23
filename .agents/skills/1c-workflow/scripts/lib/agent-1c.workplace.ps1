@@ -9,6 +9,16 @@ function Test-ItlBaseWorkplace {
     return ($null -ne $State -and [string](Get-StateValue -State $State -Name 'workplaceKind' -Default '') -ceq 'base')
 }
 
+function Get-ItlBaseWorkplaceBaseline {
+    # Work without a branch is compared with the commit that connected the base:
+    # against master itself the main folder would never have a change.
+    $state = Read-ItlBaseWorkplace
+    if ($null -eq $state -or (Get-CurrentBranch) -like 'itldev/*') { return '' }
+    $commit = [string](Get-StateValue -State $state -Name 'createdFromCommit' -Default '')
+    if (-not (Test-GitCommitExists $commit)) { throw "ITL_BASE_WORKPLACE_BASELINE_MISSING: commit '$commit' of the working base record is absent from this repository. Restore it from the shared repository and repeat the command." }
+    return $commit
+}
+
 function Test-ItlDirectBaseWorkplace {
     # The infobase itself belongs to the user: it is never loaded with a
     # configuration, reset, restored or deleted by the workflow.
@@ -262,6 +272,7 @@ function Initialize-ItlBaseWorkplace {
         if ($ownership -ceq 'copy') {
             Write-Host "Copying the base: $($target.source) -> $($target.path)"
             Copy-ItlWorkBase -Target $target
+            $state['infoBaseCopiedAt'] = (Get-Date).ToString('o')
         }
         $status = 'infobase-copied'
         Save-ItlBaseWorkplaceStep -State $state -Status $status
@@ -337,6 +348,25 @@ function Export-ItlConfigurationRoot {
     $language = [regex]::Match((Read-Utf8Text -Path $rootPath), '<DefaultLanguage>(Language\.[^<]+)</DefaultLanguage>').Groups[1].Value
     if ($language) { & $dump $language }
     return $OutputPath
+}
+
+function Start-ItlConfigurationDevelopment {
+    # The first branch of a project without configuration sources asks for them.
+    # Everything made so far is committed in master, so the branch receives it.
+    # An interrupted dump is continued by repeating the same branch command.
+    Write-Host 'The first development branch: the configuration sources are dumped now and stay in the project.'
+    Set-ItlConfigurationSourceMode -Mode 'edit'
+    $relative = ConvertTo-ProjectRelativePath -Path $script:ConfigPath
+    Invoke-Git @('add', '--', $relative)
+    Invoke-Git @('commit', '-m', 'chore: develop the configuration in branches', '--', $relative)
+    $script:ItlConfigurationDevelopmentStarted = $true
+}
+
+function Write-ItlConfigurationDevelopmentNotice {
+    if (-not (Get-Variable -Name ItlConfigurationDevelopmentStarted -Scope Script -ValueOnly -ErrorAction SilentlyContinue)) { return }
+    $line = '- Конфигурация теперь дорабатывается в ветках: её исходники выгружены в проект. Если она хранится в хранилище 1С, укажите в `.dev.env` основного каталога SOURCE_USES_REPOSITORY=true и данные REPOSITORY_*, иначе перенос в хранилище останется ручным.'
+    Write-Host $line
+    if ($script:RunUserReport) { Set-RunUserReport -Report "$script:RunUserReport`n$line" }
 }
 
 function Write-ItlBaseWorkplaceStatusLines {

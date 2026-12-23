@@ -79,6 +79,58 @@
         { Assert-DevelopmentBranchWorktreeContext -State $null -Operation 'get-review-scope' } | Should -Not -Throw
     }
 
+    It 'compares work without a branch with the commit that connected the base' {
+        $Root = New-WorkplaceProject
+        $start = & git -C $Root rev-parse HEAD
+        New-Item -ItemType Directory -Force -Path (Join-Path $Root 'tests\features') | Out-Null
+        [IO.File]::WriteAllText((Join-Path $Root 'tests\features\ошибка.feature'), 'Функционал: ошибка')
+        & git -C $Root add tests
+        & git -C $Root commit -q -m 'test'
+        . $HelperPath -ProjectRoot $Root -Action help *> $null
+        # Master itself already holds the commit, so a merge base would hide it.
+        @(Get-VanessaChangedFeatureFiles).Count | Should -Be 1
+        (Get-ItlComponentChangeBase).commit | Should -Be $start
+        (Get-DevBranchResultTransferBaseline -State (Read-ItlBaseWorkplace)).commit | Should -Be $start
+        (Get-VerificationAcceptedMasterInput -CurrentTree (& git -C $Root rev-parse 'HEAD^{tree}')).acceptedCommit | Should -Be $start
+        & git -C $Root switch -q -c itldev/task1
+        Get-ItlBaseWorkplaceBaseline | Should -Be ''
+    }
+
+    It 'checks a base without sources and explains that queries leave no result' {
+        $Root = New-WorkplaceProject
+        . $HelperPath -ProjectRoot $Root -Action help *> $null
+        function Sync-DevBranchContextToDotEnv { }
+        function Ensure-DevBranchEventLogBaseline { param($State) return $State }
+        function Ensure-DevBranchEventLogPendingCursor { }
+        function Load-ConfigFromFiles { throw 'nothing may be loaded' }
+        (Update-DevBranchBase -PassThruPlatformPreparation 6> $null).status | Should -Be 'not-required-no-load'
+        { Export-DevBranchResult } | Should -Throw 'ITL_BASE_WORKPLACE_NO_RESULT*init-external-file*new-dev-branch*'
+    }
+
+    It 'switches to development with the first branch and protects a read-only configuration' {
+        $Root = New-WorkplaceProject
+        . $HelperPath -ProjectRoot $Root -Action help *> $null
+        Set-ItlConfigurationSourceMode -Mode 'base-only'
+        & git -C $Root commit -q -am 'base-only'
+        { Assert-ItlStorageComponentRoute } | Should -Throw 'ITL_CONFIGURATION_READ_ONLY*new-dev-branch*'
+        Start-ItlConfigurationDevelopment *> $null
+        Get-ItlConfigurationSourceMode | Should -Be 'edit'
+        & git -C $Root status --porcelain -- .agent-1c/project.json | Should -BeNullOrEmpty
+        { Assert-ItlConfigurationWritable -Operation 'test' } | Should -Not -Throw
+
+        New-Item -ItemType Directory -Force -Path (Join-Path $Root 'build') | Out-Null
+        $request = Join-Path $Root 'build\режим.json'
+        $set = { param($Mode) [IO.File]::WriteAllText($request, "{`"components`":[{`"componentId`":`"onec-main`",`"sourceMode`":$Mode}]}"); Set-ItlProjectComponentDeclarations -Path $request | Out-Null }
+        New-Item -ItemType Directory -Force -Path (Join-Path $Root 'src\cf') | Out-Null
+        [IO.File]::WriteAllText((Join-Path $Root 'src\cf\Configuration.xml'), '<MetaDataObject/>')
+        & $set '"reference"'
+        { Assert-ItlStorageComponentRoute } | Should -Throw 'ITL_CONFIGURATION_READ_ONLY*component-set*'
+        { & $set '"base-only"' } | Should -Throw 'ITL_CONFIGURATION_SOURCE_MODE*'
+        # The continuation named by the refusal.
+        & $set 'null'
+        { Assert-ItlConfigurationWritable -Operation 'test' } | Should -Not -Throw
+    }
+
     It 'never starts Designer to replace the configuration or data of the user base' {
         $Root = New-WorkplaceProject
         . $HelperPath -ProjectRoot $Root -Action help *> $null
