@@ -280,7 +280,8 @@ Start-Sleep -Seconds 120
         $foreign = Start-TestBranchHolder -ProjectRoot (Join-Path $TestDrive 'Другая копия') -HolderState 'cleanup-unconfirmed' -Bases @([pscustomobject]@{kind='file';path=(Resolve-Agent1cFullPath -Path (Join-Path $TestDrive 'Чужая база'))})
         $script:holders += $foreign
         $admissions = @([pscustomobject]@{infoBaseKind='file';infoBasePath=$basePath})
-        { Invoke-WithOneCExecutionGuard -Admissions $admissions -Purpose 'check-dev-branch' -WaitTimeoutSeconds 7 -ScriptBlock { 'must not run' } } |
+        # The wait repeats a 5 s holder lookup; one that succeeds is enough, so leave room for several.
+        { Invoke-WithOneCExecutionGuard -Admissions $admissions -Purpose 'check-dev-branch' -WaitTimeoutSeconds 20 -ScriptBlock { 'must not run' } } |
             Should -Throw '*EXECUTION_GUARD_BRANCH_HOLDER_RETAINED*repair-dev-branch-tooling*active-native-call*'
         Get-Process -Id $holder.supervisor -ErrorAction SilentlyContinue | Should -Not -BeNullOrEmpty
         $script:RunErrorCategory = ''; $script:RunRequiredAction = ''
