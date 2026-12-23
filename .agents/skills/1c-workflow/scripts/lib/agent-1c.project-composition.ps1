@@ -81,6 +81,8 @@ function Get-ItlProjectComposition {
             version=$version;baseProductId=$baseId;catalogMode=$(if ($binding) {'registry'}else{'local'});productProject=$binding;bindingSource=$product.source
             appliesTo=@($product.appliesTo | ForEach-Object { $_.Replace('/','.') })}
     }
+    # Chosen through the configuration they work with.
+    $dependent = @('extension', 'onec-processor', 'onec-report')
     $links = [ordered]@{}
     foreach ($envLink in $Environments) {
         $name = [string](Get-ItlCatalogField $envLink 'id')
@@ -91,7 +93,7 @@ function Get-ItlProjectComposition {
         }
         $links[$name] = [ordered]@{id=$name;components=$ids}
     }
-    $matches = @($byId.Values | Where-Object { $_.kind -cne 'extension' })
+    $matches = @($byId.Values | Where-Object { $_.kind -cnotin $dependent })
     if ($SourcePath) {
         $source = Get-ItlProjectRelativeRoot $SourcePath
         $depth = @{}
@@ -103,7 +105,7 @@ function Get-ItlProjectComposition {
         $deepest = ($depth.Values | Measure-Object -Maximum).Maximum
         $matches = @($byId.Values | Where-Object { $depth.ContainsKey($_.id) -and $depth[$_.id] -eq $deepest })
     }
-    $choices = @(foreach ($match in $matches) { if ($match.kind -ceq 'extension' -and $match.appliesTo.Count) { $match.appliesTo } else { $match.id } })
+    $choices = @(foreach ($match in $matches) { if ($match.kind -cin $dependent -and $match.appliesTo.Count) { $match.appliesTo } else { $match.id } })
     $choices = @(Get-ItlCatalogSortedUnique $choices)
     if ($Selected -and $Selected -cnotin $choices) { throw 'ITL_COMPONENT_SCOPE: select a component applicable to this source.' }
     if (!$Selected -and $choices.Count -eq 1) { $Selected = $choices[0] }

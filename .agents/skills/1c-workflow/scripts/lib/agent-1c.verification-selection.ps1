@@ -1093,14 +1093,15 @@ function Get-VerificationAcceptedMasterInput {
     try {
         if ($CurrentTree -notmatch '^[a-f0-9]{40}$') { throw 'Invalid effective tree.' }
         $branch = ([string](Get-GitOutput @('branch', '--show-current'))).Trim()
-        if ($branch -notlike 'itldev/*') { throw 'Accepted master input requires a managed development branch.' }
+        $workplaceBase = $(if (Get-Command Get-ItlBaseWorkplaceBaseline -ErrorAction SilentlyContinue) { Get-ItlBaseWorkplaceBaseline } else { '' })
+        if ($branch -notlike 'itldev/*' -and -not $workplaceBase) { throw 'Accepted master input requires a managed development branch.' }
         $masterRef = "refs/heads/$(Get-MasterBranch)"
         $masterTip = ([string](Get-GitOutput @('rev-parse', '--verify', "$masterRef^{commit}"))).Trim()
         $branchHead = ([string](Get-GitOutput @('rev-parse', '--verify', 'HEAD^{commit}'))).Trim()
         if ($masterTip -notmatch '^[a-f0-9]{40}$' -or $branchHead -notmatch '^[a-f0-9]{40}$') { throw 'Invalid master or branch commit.' }
         # Freeze both tips before finding ancestry. A newer master tip is not
         # necessarily accepted; multiple merge bases do not establish one source.
-        $acceptedCommit = ([string](Get-GitOutput @('merge-base', '--all', $masterTip, $branchHead))).Trim()
+        $acceptedCommit = $(if ($workplaceBase) { $workplaceBase } else { ([string](Get-GitOutput @('merge-base', '--all', $masterTip, $branchHead))).Trim() })
         if ($acceptedCommit -notmatch '^[a-f0-9]{40}$') { throw 'No unique accepted master ancestor.' }
         $roots = @((Get-ExportPath), (Get-ExtensionsPath) | ForEach-Object {
             (Get-VerificationRepoRelativePath -Path (Resolve-ProjectPath $_)).TrimEnd('/')
@@ -1891,9 +1892,12 @@ function Get-VerificationCumulativeProofAssessment {
         Assert-ItlNoPendingCompilation $State
         $currentTree = Get-VerificationSelectionEffectiveTree
         # Pure assessment: never initialize a baseline, load an infobase or start a runner.
+        # A working base brings its own configuration: only an extension is loaded there.
+        $workplace = Test-ItlBaseWorkplace -State $State
+        $isExtension = (Get-DevBranchKind -State $State) -eq 'extension'
         foreach ($content in @(
-            [pscustomobject]@{ kind = 'configuration'; path = Get-ExportPath }
-            $(if ((Get-DevBranchKind -State $State) -eq 'extension') {
+            $(if (-not $workplace) { [pscustomobject]@{ kind = 'configuration'; path = Get-ExportPath } })
+            $(if ($isExtension) {
                 [pscustomobject]@{ kind = 'extension'; path = Get-DevBranchExtensionExportPath -State $State }
             })
         )) {
@@ -1903,8 +1907,9 @@ function Get-VerificationCumulativeProofAssessment {
                 throw "VERIFICATION_LOADED_INPUT_STALE: '$($content.kind)' does not match the current source. Repeat the normal authorized update before assessment."
             }
         }
-        if ([string](Get-StateValue -State $State -Name 'configLoadStatus' -Default '') -notin @('passed', 'fallback-succeeded') -or
-            -not (Test-DevBranchEnterpriseNormalizationProved -State $State)) {
+        $loadProved = [string](Get-StateValue -State $State -Name 'configLoadStatus' -Default '') -in @('passed', 'fallback-succeeded') -or ($workplace -and -not $isExtension)
+        # The base itself was started by its users long before this project.
+        if (-not $loadProved -or -not ((Test-ItlDirectBaseWorkplace -State $State) -or (Test-DevBranchEnterpriseNormalizationProved -State $State))) {
             throw 'VERIFICATION_LOADED_INPUT_UNVERIFIED: the existing application readiness proof is incomplete.'
         }
         $files = @(Get-VanessaApplicationFeatureFiles -FeaturePath (Get-VanessaVerificationFeaturesPath))

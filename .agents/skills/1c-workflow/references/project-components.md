@@ -26,6 +26,8 @@ Run `list-components -ComponentPath <file>` before editing when ownership is unc
 - Commands, artifacts and projects without 1C: [standalone projects](standalone-projects.md). Boundaries between HTML, Native API, services and 1C: [mixed components](mixed-components.md).
 - `integration` marks a check that runs whenever one of its dependencies changes.
 
+- Processors, reports and configurations without sources: [work without branches](base-work.md).
+
 Add or change components with `component-set`, not by editing the file: it checks paths, dependencies, contours and registry projects before it writes.
 
 ```powershell
@@ -38,7 +40,7 @@ The file has the form shown above and lists only what changes. A listed field re
 
 - The project `productProject` belongs to the main configuration (`src/cf`), its extensions and the parts without 1C. Another configuration starts without a product, so sources of two products never mix.
 - Bind that configuration with `"productProject": { "projectId": "<id>" }`. Use `"catalogMode": "registry"` when it belongs to the project's product, `"local"` to detach any component. Published ids: `vibecoding1c-mcp-status -CatalogAction list`.
-- An extension follows its configuration. Name it in `appliesTo` when the paths do not show it.
+- An extension, external processor or report belongs to at least one configuration and may name several in `appliesTo`. An extension is matched by path when the field is absent.
 - Before using Mantis or SPPR run `vibecoding1c-mcp-status -CatalogAction context -ComponentId <id>`. At `local` or `registry-unavailable` do not borrow the project of another component.
 - MCP targets are named `component/<id>`, with `.` instead of `/`. Run `sync-client-mcp` after a change.
 

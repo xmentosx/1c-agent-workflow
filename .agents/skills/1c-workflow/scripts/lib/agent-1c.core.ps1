@@ -5410,7 +5410,9 @@ function Normalize-InitAnswers {
         if($localProject){$catalogMode='local'}
         if($candidate){$baseConfigurationVersion=$candidate.context.baseConfigurationVersion;$catalogMode='catalog';$catalogProjectId=$candidate.binding.projectId;$catalogProfileId=[string](Get-ItlCatalogField $candidate.binding 'profileId' '')}
     }
-    $sourceUsesRepository = ConvertTo-YesNoBool -Value (Get-AnswerValue -Answers $Answers -Names @("sourceUsesRepository", "SOURCE_USES_REPOSITORY") -Default $true) -Default $true
+    # A working base needs no storage: a copy is disconnected without its password.
+    $workBase = ConvertTo-ItlWorkBaseMode -Value ([string](Get-AnswerValue -Answers $Answers -Names @("workBase", "WORK_BASE") -Default ""))
+    $sourceUsesRepository = -not $workBase -and (ConvertTo-YesNoBool -Value (Get-AnswerValue -Answers $Answers -Names @("sourceUsesRepository", "SOURCE_USES_REPOSITORY") -Default $true) -Default $true)
     $dependencyModeValue = Get-AnswerValue -Answers $Answers -Names @("dependencyMode", "DEPENDENCY_MODE") -Default ""
     if (-not $dependencyModeValue) {
         $useLatestDependencies = ConvertTo-YesNoBool -Value (Get-AnswerValue -Answers $Answers -Names @("useLatestDependencies", "USE_LATEST_DEPENDENCIES") -Default $true) -Default $true
@@ -5432,6 +5434,8 @@ function Normalize-InitAnswers {
         catalogProfileId=$catalogProfileId
         infoBaseKind = ([string](Get-AnswerValue -Answers $Answers -Names @("infoBaseKind", "INFOBASE_KIND") -Default "file")).Trim().ToLowerInvariant()
         sourceUsesRepository = $sourceUsesRepository
+        workBase = $workBase
+        workBasePath = [string](Get-AnswerValue -Answers $Answers -Names @("workBasePath", "WORK_BASE_PATH") -Default "")
         sourceInfoBasePath = [string](Get-AnswerValue -Answers $Answers -Names @("sourceInfoBasePath", "SOURCE_INFOBASE_PATH") -Default "")
         sourceServerName = [string](Get-AnswerValue -Answers $Answers -Names @("sourceServerName", "SOURCE_SERVER_NAME") -Default "")
         sourceInfoBaseName = [string](Get-AnswerValue -Answers $Answers -Names @("sourceInfoBaseName", "SOURCE_INFOBASE_NAME") -Default "")
@@ -5488,6 +5492,8 @@ function Save-InitAnswers {
         AGENT_MODEL = $Answers.agentModel
         INFOBASE_KIND = $Answers.infoBaseKind
         SOURCE_USES_REPOSITORY = $(if ($Answers.sourceUsesRepository) { "true" } else { "false" })
+        WORK_BASE = [string](Get-AnswerValue -Answers $Answers -Names @("workBase") -Default "")
+        WORK_BASE_PATH = [string](Get-AnswerValue -Answers $Answers -Names @("workBasePath") -Default "")
         SOURCE_INFOBASE_PATH = $(if ($Answers.infoBaseKind -eq "file") { $Answers.sourceInfoBasePath } else { "" })
         SOURCE_SERVER_NAME = $(if ($Answers.infoBaseKind -eq "server") { $Answers.sourceServerName } else { "" })
         SOURCE_INFOBASE_NAME = $(if ($Answers.infoBaseKind -eq "server") { $Answers.sourceInfoBaseName } else { "" })
@@ -5509,6 +5515,10 @@ function Save-InitAnswers {
     # terminal where executor detection has no client marker.
     $script:AgentTarget = $Answers.agentTarget
     Set-ProjectBaseConfigurationVersion -Version $Answers.baseConfigurationVersion -LocalProject:((Get-AnswerValue -Answers $Answers -Names @('catalogMode')) -eq 'local')
+    # Sources that were already dumped for branches stay in development.
+    $sourcesDumped = Test-Path -LiteralPath (Join-Path (Resolve-ProjectPath (Get-ExportPath)) 'Configuration.xml') -PathType Leaf
+    Set-ItlConfigurationSourceMode -Mode $(if (-not $sourcesDumped -and (Get-AnswerValue -Answers $Answers -Names @("workBase") -Default "")) { 'base-only' }
+        elseif ((Get-ItlConfigurationSourceMode) -ceq 'base-only') { 'edit' } else { Get-ItlConfigurationSourceMode })
     Set-DependencyLockMode -Mode $Answers.dependencyMode
     Import-DotEnv -Path (Join-Path $script:ProjectRoot ".dev.env") -Overwrite
     $script:InitVibecoding1cMcpSetupRequested = [bool]$Answers.vibecoding1cMcpSetupDuringInit
@@ -8535,6 +8545,7 @@ function Invoke-DesignerAttempt {
     if ($null -ne $RestorationDuty) {
         Assert-OneCDatabaseRestoreRequest -Duty $RestorationDuty -InfoBaseKind $InfoBaseKind -InfoBasePath $InfoBasePath -DesignerArgs $DesignerArgs
     }
+    Assert-ItlDirectBaseDesignerOperation -InfoBaseKind $InfoBaseKind -InfoBasePath $InfoBasePath -DesignerArgs $DesignerArgs
     $platformPath = Get-PlatformPath
     if (-not (Test-Path -LiteralPath $platformPath)) {
         throw "1cv8.exe was not found: $platformPath"
@@ -8677,7 +8688,7 @@ function Invoke-DesignerAttempt {
                 $DesignerArgs.Count -eq 4 -and $DesignerArgs[2] -eq "-Extension" -and
                 -not [string]::IsNullOrWhiteSpace([string]$DesignerArgs[3])
             )
-        )
+        ) -or ($externalProcessorIndex -eq 0 -and $DesignerArgs.Count -eq 3)
         $targetIndex = if ($dumpCfgIndex -ge 0) { $dumpCfgIndex + 1 } elseif ($dumpIbIndex -ge 0) { $dumpIbIndex + 1 } else { $externalProcessorIndex + 2 }
         $operationTarget = [string]$DesignerArgs[$targetIndex]
         $completionTimeoutSeconds = Get-DesignerOperationTimeoutSeconds

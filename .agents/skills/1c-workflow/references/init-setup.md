@@ -73,6 +73,7 @@ Ask only for values the helper cannot collect or infer:
 
 - One mandatory active client: `codex`, `kilocode`, `claude-code`, `cursor`, or `opencode`.
 - Project/source infobase kind and path/server/name.
+- Only a base is needed, without developing its configuration: add `workBase` and use [work without branches](base-work.md).
 - For a file source, read `.itl-source-credentials.json` beside `1Cv8.1CD` when the developer accepts reuse (`yes` by default); otherwise collect values and offer to save them there (`yes` by default). The unencrypted JSON contains only `ibUser`, `ibPassword`, `repositoryPath`, `repositoryUser`, and `repositoryPassword`; an empty repository path means storage is disabled. Never use this shared-file behavior for a server infobase.
 - Local project: answer yes to local work before registry access, or add `"catalogMode":"local"` to the normal JSON answers. Omit project/profile IDs and omit `baseConfigurationVersion` for an unknown family. This keeps only Vanessa Core and skips automatic remote MCP setup. An explicit PM4/PM5 family in local JSON selects its library. The source IB, access, platform, local Git, safety and runtime prerequisites still apply. Without network, prepare the required package inputs locally.
 - Catalog project: choose a published `projectId` to derive product, family and MCP roles. Missing ID alone does not request local mode. Preserve existing bindings. See [association and recovery](advanced-actions.md) and [optional references](mcp.md#product-and-mcp-source-context).

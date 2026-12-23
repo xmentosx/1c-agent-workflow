@@ -83,6 +83,8 @@ function Get-ItlComponentRoutes {
 
     $routes = @()
     if (Test-ItlComponentHasBuildRoute -Component $Component) { $routes += [pscustomobject]@{ kind = 'build'; contour = $null } }
+    # An external file is opened in the base of every configuration it serves.
+    if (Test-ItlExternalFileKind -Kind $Component.kind) { return @($routes) }
     if ($Component.contour -ceq '@branch' -or (-not $Component.contour -and $Component.kind -like 'onec-*' -and
         (Test-ItlComponentOwnsPath -Component $Component -ProjectPath (Get-ItlBranchContourPath -State $State)))) {
         $routes += [pscustomobject]@{ kind = 'branch'; contour = $null }
@@ -105,6 +107,8 @@ function Get-ItlComponentChangeBase {
     # The base of the current branch. Without one nothing proves that a component is unchanged.
     $result = [pscustomobject]@{ commit = ''; basis = 'all-without-branch-base' }
     if (-not (Test-GitHasAnyCommit)) { return $result }
+    $workplaceBase = Get-ItlBaseWorkplaceBaseline
+    if ($workplaceBase) { return [pscustomobject]@{ commit = $workplaceBase; basis = 'changes-since-base-connected' } }
     $master = Get-MasterBranch
     if ((Get-CurrentBranch) -ceq $master -or -not (Test-GitBranchExists -Branch $master)) { return $result }
     $base = Invoke-ItlNativeProcessCapture -FilePath 'git.exe' -Arguments @('-C', $script:ProjectRoot, 'merge-base', 'HEAD', "refs/heads/$master") -WorkingDirectory $script:ProjectRoot
@@ -142,11 +146,13 @@ function Get-ItlComponentSelection {
             if (-not $tests -and (Test-ItlComponentOwnsPath -Component $component -ProjectPath (Get-ExportPath))) { $tests = Get-VanessaFeaturesPath }
             [pscustomobject]@{ id = $component.componentId; prefixes = @(Get-ItlProjectPathPrefixes -Paths (@($component.paths) + @($tests))) }
         })
+        $ignored = $(if (Test-ItlWorkplaceIgnoresConfigurationSource) { @(Get-ItlProjectPathPrefixes -Paths @(Get-ExportPath))[0] } else { '' })
         # A separate repository inside the project folder is compared by its own commit below.
         $external = @(Get-ItlProjectPathPrefixes -Paths @($components | Where-Object { $_.sourceProvider -eq 'git' -and $_.repositoryPath } | ForEach-Object { $_.repositoryPath }))
         foreach ($path in @([Collections.Generic.HashSet[string]]::new([string[]]$changed))) {
             # 1C rewrites this index while loading; source fingerprints ignore it too.
             if ([IO.Path]::GetFileName($path) -ieq 'ConfigDumpInfo.xml') { continue }
+            if ($ignored -and $path.StartsWith($ignored, [StringComparison]::OrdinalIgnoreCase)) { continue }
             $candidate = $path.TrimEnd('/') + '/'
             $owned = $false
             foreach ($scope in $scopes) {
@@ -162,7 +168,10 @@ function Get-ItlComponentSelection {
         }
         $declared = Get-ItlComponentDeclarationsAt -Commit $base.commit
         foreach ($raw in @(Get-ConfigValue -Path 'components' -Default @())) {
-            $id = (ConvertTo-ItlProjectComponent -Component $raw).componentId
+            $component = ConvertTo-ItlProjectComponent -Component $raw
+            $id = $component.componentId
+            # Nothing is loaded for this declaration; its tests and extension are compared as files.
+            if ($component.sourceMode -ceq 'base-only' -or ($ignored -and (Test-ItlComponentOwnsPath -Component $component -ProjectPath (Get-ExportPath)))) { continue }
             if (-not $declared.ContainsKey($id)) { $reasons[$id] += 'added' }
             elseif ($declared[$id] -cne ($raw | ConvertTo-Json -Depth 32 -Compress)) { $reasons[$id] += 'declaration' }
         }
@@ -203,8 +212,8 @@ function Get-ItlComponentSelection {
             affectedBy = @($affectedBy[$id])
         }
     })
-    # Producers first, 1C consumers next, integration last.
-    $rank = { if ($_.component.kind -eq 'integration') { 2 } elseif ($_.component.kind -like 'onec-*') { 1 } else { 0 } }
+    # Producers first, 1C consumers next, files opened in their loaded bases, integration last.
+    $rank = { if ($_.component.kind -eq 'integration') { 3 } elseif (Test-ItlExternalFileKind -Kind $_.component.kind) { 2 } elseif ($_.component.kind -like 'onec-*') { 1 } else { 0 } }
     [pscustomobject][ordered]@{
         baseCommit = $base.commit
         basis = $(if ($requested.Count -gt 0) { 'requested' } else { $base.basis })
@@ -490,8 +499,11 @@ function Export-ItlComponentResults {
         $component = $entry.component
         $id = [string]$component.componentId
         $result = [ordered]@{ componentId = $id; status = 'not-included'; selection = $(if ($entry.selected) { $(if ($ComponentId) { 'requested' } else { 'changed' }) } elseif ($entry.changed) { 'changed-not-requested' } else { 'unchanged' }); checkStatus = 'not-claimed'; reason = ''; resultPaths = @(); manifests = @() }
-        # An integration check delivers nothing of its own.
-        if ($entry.selected -and $component.kind -ne 'integration') {
+        # An integration check delivers nothing of its own, and neither does a
+        # configuration whose base is only used for queries, tests and files.
+        $deliversNothing = $component.kind -eq 'integration' -or ($component.kind -ceq 'onec-configuration' -and $component.sourceMode -ceq 'base-only' -and
+            ($null -eq $state -or (Get-DevBranchKind -State $state) -ne 'extension'))
+        if ($entry.selected -and -not $deliversNothing) {
             try {
                 $routes = @(Get-ItlComponentRoutes -Component $component -State $state)
                 if ($routes.Count -eq 0) { throw (Get-ItlComponentRouteHint -Component $component) }

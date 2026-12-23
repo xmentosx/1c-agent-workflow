@@ -4,6 +4,7 @@ param([string]$ProjectRoot='', [string]$DevBranchName='', [ValidateSet('Create',
 $lib=Join-Path (Split-Path -Parent $PSScriptRoot) '.agents/skills/1c-workflow/scripts/lib'
 . (Join-Path $lib 'agent-1c.core.ps1')
 . (Join-Path $lib 'agent-1c.lifecycle.ps1')
+. (Join-Path $lib 'agent-1c.workplace.ps1')
 . (Join-Path $lib 'agent-1c.ports.ps1')
 . (Join-Path $lib 'agent-1c.sessions.ps1')
 . (Join-Path $lib 'agent-1c.seed.ps1')

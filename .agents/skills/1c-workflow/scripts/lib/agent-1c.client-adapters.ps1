@@ -2554,16 +2554,19 @@ function Get-ItlExpectedSurfaceFiles {
         $surface = Get-ItlCommandSurface
         $sourceDirs = @((Join-Path $templateRoot "common"))
         if ($surface -in @("master", "dev")) { $sourceDirs += (Join-Path $templateRoot $surface) }
-        foreach ($sourceDir in $sourceDirs) {
-            foreach ($source in @(Get-ChildItem -LiteralPath $sourceDir -File -Filter "itl*.md.template" -ErrorAction Stop)) {
-                $name = $source.Name.Substring(0, $source.Name.Length - ".template".Length)
-                $relative = Get-ItlCommandRelativePath -Adapter $adapter -FileName $name
-                $files[$relative] = Convert-ItlCommandForClient -Text (Read-Utf8Text -Path $source.FullName) -Client $Client -FileName $name
-                if ($Client -eq "codex") {
-                    $skillRoot = $relative.Substring(0, $relative.Length - "/SKILL.md".Length)
-                    $displayName = [IO.Path]::GetFileNameWithoutExtension($name)
-                    $files["$skillRoot/agents/openai.yaml"] = "interface:`n  display_name: `"$displayName`"`npolicy:`n  allow_implicit_invocation: false`n"
-                }
+        $sources = @($sourceDirs | ForEach-Object { Get-ChildItem -LiteralPath $_ -File -Filter "itl*.md.template" -ErrorAction Stop })
+        # A main folder with a working base checks and hands over its work itself.
+        if ($surface -eq "master" -and $null -ne (Read-ItlBaseWorkplace)) {
+            $sources += @("itl-check", "itl-verify-fix", "itl-result" | ForEach-Object { Get-Item -LiteralPath (Join-Path $templateRoot "dev\$_.md.template") })
+        }
+        foreach ($source in $sources) {
+            $name = $source.Name.Substring(0, $source.Name.Length - ".template".Length)
+            $relative = Get-ItlCommandRelativePath -Adapter $adapter -FileName $name
+            $files[$relative] = Convert-ItlCommandForClient -Text (Read-Utf8Text -Path $source.FullName) -Client $Client -FileName $name
+            if ($Client -eq "codex") {
+                $skillRoot = $relative.Substring(0, $relative.Length - "/SKILL.md".Length)
+                $displayName = [IO.Path]::GetFileNameWithoutExtension($name)
+                $files["$skillRoot/agents/openai.yaml"] = "interface:`n  display_name: `"$displayName`"`npolicy:`n  allow_implicit_invocation: false`n"
             }
         }
     }
@@ -3504,7 +3507,7 @@ function Show-ItlDoctor {
         $checks.Add([pscustomobject]@{ status = "FAIL"; name = "ondemand-mcp"; detail = $_.Exception.Message })
     }
     $surface = Get-ItlCommandSurface
-    if ($surface -eq "dev") {
+    if ($surface -eq "dev" -or ($surface -eq "master" -and $null -ne (Read-ItlBaseWorkplace))) {
         try {
             $state = Read-DevBranchState -Name ""
             Assert-DevelopmentBranchWorktreeContext -State $state -Operation "doctor"

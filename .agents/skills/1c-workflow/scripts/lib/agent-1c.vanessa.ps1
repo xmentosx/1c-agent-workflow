@@ -1319,7 +1319,8 @@ function Get-VanessaChangedFeatureFiles {
     try {
         $ErrorActionPreference = "Continue"
         $master = Get-MasterBranch
-        $base = (& git -C $script:ProjectRoot merge-base HEAD $master 2>$null | Select-Object -First 1)
+        $base = Get-ItlBaseWorkplaceBaseline
+        if (-not $base) { $base = (& git -C $script:ProjectRoot merge-base HEAD $master 2>$null | Select-Object -First 1) }
         if (-not $base) { $base = "HEAD" }
         $names = @(& git -C $script:ProjectRoot -c core.quotepath=false -c core.safecrlf=false diff --name-only --diff-filter=ACMR $base -- 2>$null)
         $names += @(& git -C $script:ProjectRoot -c core.quotepath=false ls-files --others --exclude-standard 2>$null)
@@ -3966,7 +3967,8 @@ function Get-DevBranchEventLogErrorRelations {
     param([object[]]$Errors = @(), [Nullable[datetime]]$CheckStartedAt = $null)
 
     $skew = Get-VanessaEventLogClockSkewSeconds
-    $base = ([string](Get-GitOutput @('merge-base', '--all', "refs/heads/$(Get-MasterBranch)", 'HEAD') | Out-String)).Trim()
+    $base = Get-ItlBaseWorkplaceBaseline
+    if (-not $base) { $base = ([string](Get-GitOutput @('merge-base', '--all', "refs/heads/$(Get-MasterBranch)", 'HEAD') | Out-String)).Trim() }
     if ($base -notmatch '^[a-f0-9]{40}$') { throw 'the branch has no unique accepted master ancestor.' }
     $roots = @((Get-ExportPath), (Get-ExtensionsPath) | ForEach-Object { ":(literal)$(([string]$_).Replace('\', '/').TrimEnd('/'))" } | Sort-Object -Unique)
     $objects = @{}
@@ -5782,7 +5784,7 @@ function Get-VerificationFingerprintScopePaths {
 
 function Get-VerificationFingerprintBaseScopePaths {
     return @(
-        (Get-ExportPath),
+        $(if (-not (Test-ItlWorkplaceIgnoresConfigurationSource)) { Get-ExportPath }),
         (Get-ExtensionsPath),
         (Get-VanessaVerificationFeaturesPath),
         (Get-YAxUnitTestsPath),
@@ -8508,14 +8510,7 @@ function Stop-DevBranchTestClients {
 function Read-CurrentDevBranchStateForVanessaMcp {
     param([string]$Operation)
 
-    $currentBranch = Get-CurrentBranch
-    if ($currentBranch -notlike "itldev/*") {
-        throw "$Operation must be run from an active itldev/* development branch worktree. Current branch: $(if ($currentBranch) { $currentBranch } else { '<none>' })"
-    }
-
-    $state = Read-DevBranchState -Name ""
-    Assert-CurrentProjectRootMatchesDevBranchState -State $state -Operation $Operation
-    return $state
+    return (Read-ItlCurrentWorkplace -Operation $Operation)
 }
 
 function Get-GitHubReleaseAssetInfo {
@@ -9664,7 +9659,7 @@ function Get-VanessaTargetProbeScope {
 
     # Used only within one preparation. The loaded identity binds both
     # generations, branch base and checked configuration/extension content.
-    if ([string](Get-StateValue $State 'enterpriseNormalizationStatus' '') -cne 'passed' -or
+    if (([string](Get-StateValue $State 'enterpriseNormalizationStatus' '') -cne 'passed' -and -not (Test-ItlDirectBaseWorkplace -State $State)) -or
         -not [string](Get-StateValue $State 'vanessaServiceInfoBaseGeneration' '') -or
         -not (Test-VanessaMcpSafeModeProofMatchesState -State $State)) { return '' }
     $scope = [ordered]@{

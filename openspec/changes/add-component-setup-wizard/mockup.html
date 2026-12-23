@@ -1,0 +1,424 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Мастер компонентов проекта</title>
+<meta name="claude:search" content="Кликабельный макет страницы, с которой начинается работа над проектом 1С. В простом режиме человек выбирает готовый проект из каталога и свою базу, в подробном видит части проекта, связи и команды сборки. Данные вымышленные. Другие названия: мастер настройки, мастер инициализации, component wizard, mockup.">
+<style>
+:root,:root[data-theme]{color-scheme:only light}:root{--ink:#192f45;--bg:#f4f6fa;--mute:#55697e;--line:#d5dee8;--a:#066962;--tint:#e2f5ef;--bad:#a8251b;--badbg:#fdecea;--warn:#7a4b00;--warnbg:#fff4dc;--mono:Consolas,monospace}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 'Segoe UI',system-ui,sans-serif;display:flex;flex-direction:column}
+h1,h2,h3,p{margin:0}h1{font-size:28px;line-height:1.15;font-weight:600}h2{font-size:18px;font-weight:600}h3{font-size:16px;font-weight:600}
+small,.mute{color:var(--mute)}small{font-size:14px}code{font:14px var(--mono);overflow-wrap:anywhere}
+button,input,select,textarea{font:inherit;color:inherit}
+button,select{cursor:pointer}
+button{min-height:44px;padding:8px 16px;border:1px solid #c3d0dc;border-radius:7px;background:#fff}
+button:hover{border-color:var(--a);color:var(--a)}
+button.main{background:var(--a);border-color:var(--a);color:#fff;font-weight:600}button.main:hover{background:#05534d;color:#fff}
+button.link{border:0;background:none;padding:8px 4px;color:var(--a);text-decoration:underline;text-underline-offset:3px}
+button.link.bad{color:var(--bad)}
+button:disabled{opacity:.45;pointer-events:none}
+:focus-visible{outline:3px solid #13837d;outline-offset:2px}
+input[type=text],input[type=password],select,textarea{width:100%;min-height:44px;padding:9px 11px;border:1px solid #aebdcb;border-radius:7px;background:#fff}
+input:disabled,select:disabled{background:#edf1f5;color:var(--mute)}
+.seg{display:flex}.seg button{min-height:40px;padding:5px 14px;background:transparent;color:#dce7f0;border-color:#5d7891}.seg button:first-child{border-radius:7px 0 0 7px}.seg button:last-child{border-radius:0 7px 7px 0;border-left:0}
+.seg button:hover{color:#fff;border-color:#5d7891;background:#203e56}.seg [aria-pressed=true],.seg [aria-pressed=true]:hover{background:#fff;color:#10293e;font-weight:600}
+main.solo{display:block;overflow:auto}main.solo aside{display:none}main.solo .work{overflow:visible}main.solo .col{max-width:760px;margin-inline:auto}
+.big{display:grid;gap:10px}.big>button{display:flex;align-items:center;gap:16px;text-align:left;padding:15px 18px;width:100%}.big>button.sel{border:2px solid var(--a);background:var(--tint);padding:14px 17px;color:var(--ink)}
+.big button>span:first-child{flex:1}.big b{display:block;font-size:18px;font-weight:600}.big small{display:block}
+.pair{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:10px}
+.parts{display:grid;gap:0;margin:0;padding:0;list-style:none}.parts li{display:flex;flex-wrap:wrap;gap:4px 14px;align-items:center;padding:13px 0;border-top:1px solid var(--line)}.parts li:first-child{border:0}.parts li>span:first-child{flex:1 1 260px}.parts small{display:block}
+dl{margin:0;display:grid;grid-template-columns:minmax(120px,200px) minmax(0,1fr);gap:10px 18px}dt{color:var(--mute)}dd{margin:0;font-weight:600;overflow-wrap:anywhere}dd small{display:block;font-weight:400}
+.plus{border:2px solid var(--a);color:var(--a);font-weight:600}.plus:hover{background:var(--tint)}.head{display:flex;flex-wrap:wrap;gap:12px 20px;align-items:flex-start}.head>div{flex:1 1 300px}
+.demo{background:#ffe08a;color:#3a2c00;padding:6px 20px;display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;font-size:14px}
+.demo select{width:auto;min-height:34px;padding:3px 8px;font-size:14px;border-color:#b99525}
+header{background:#10293e;color:#fff;padding:14px 20px;display:flex;flex-wrap:wrap;gap:4px 24px;align-items:center}
+header b{font-size:18px;font-weight:600}header small{color:#c5d6e5}
+header .right{margin-left:auto}
+nav{background:#fff;border-bottom:1px solid var(--line);padding:0 14px;display:flex;flex-wrap:wrap}nav[hidden]{display:none}nav button{border:0;border-bottom:3px solid transparent;border-radius:0;background:none;min-height:48px;padding:8px 12px}nav [aria-current]{border-color:var(--a);color:var(--a);font-weight:600}.br{border-top:1px solid var(--line);padding:14px 0;display:grid;gap:12px}.br:first-child{border:0;padding-top:0}.br:last-child{padding-bottom:0}.br .head{align-items:center}.br .head>div{flex:1 1 220px}.br small{display:block}.set{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,260px);gap:6px 20px;align-items:center;padding:12px 0;border-top:1px solid var(--line)}.set:first-of-type{border:0}.set small,.set code{display:block}@media(max-width:620px){.set{grid-template-columns:1fr}}
+main{flex:1;display:grid;grid-template-columns:minmax(230px,280px) minmax(0,1fr);min-height:0}
+aside{background:#fff;border-right:1px solid var(--line);padding:18px 14px;overflow:auto}
+aside h2{font-size:14px;color:var(--mute);margin:18px 8px 6px}aside h2:first-child{margin-top:0}
+.item{display:block;width:100%;text-align:left;border:1px solid transparent;background:none;padding:9px 10px;margin-bottom:2px}
+.item:hover{background:#f2f6f9}.item.sel{background:var(--tint);border-color:#8fd0c2;color:#00524b}
+.item span{display:flex;gap:8px;align-items:baseline;justify-content:space-between;font-weight:600}
+.item small{display:block;overflow-wrap:anywhere}
+.tag{font-size:13px;font-weight:600;border-radius:5px;padding:1px 7px;background:var(--tint);color:#00524b;white-space:nowrap}
+.tag.warn{background:var(--warnbg);color:var(--warn)}.tag.bad{background:var(--badbg);color:var(--bad)}
+aside .add{width:100%;margin-top:10px}
+.work{overflow:auto;padding:28px clamp(16px,4vw,48px) 40px}
+.col{max-width:820px;display:grid;gap:22px}.wide{max-width:1100px}
+.lead{max-width:66ch;color:var(--mute);margin-top:8px}
+.map{position:relative;background:#fff;border:1px solid var(--line);border-radius:10px;padding:22px 22px 40px;overflow-x:auto}
+.levels{display:flex;gap:36px;min-width:max-content;position:relative}
+.level{display:flex;flex-direction:column;justify-content:center;gap:18px;width:150px}
+.map svg{position:absolute;inset:0;pointer-events:none}
+.node{text-align:left;padding:10px 12px;line-height:1.3;border:1.5px solid #9db2c5;background:#fff;position:relative}
+.node.c1{border-color:#c99b1c;background:#fffaea}.node b{display:block;font-weight:600}.node small{overflow-wrap:anywhere}
+.node.new{border-style:dashed;border-color:var(--a)}
+.found{display:grid;gap:8px}.found div{display:flex;flex-wrap:wrap;gap:6px 16px;align-items:center;background:#fff;border:1px solid var(--line);border-radius:8px;padding:8px 14px}
+.found div>span{flex:1 1 240px}.found small{display:block}
+.steps[hidden]{display:none!important}.steps{display:flex;flex-wrap:wrap;gap:6px 22px;list-style:none;margin:0;padding:0;color:var(--mute)}
+.steps li{padding-bottom:4px;border-bottom:3px solid transparent}.steps .on{color:var(--a);font-weight:600;border-color:var(--a)}.steps .past{color:var(--ink);border-color:#8fd0c2}
+.kinds{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px}
+.kinds button{text-align:left;padding:14px 16px;min-height:112px;display:flex;flex-direction:column;justify-content:flex-start;gap:4px}
+.kinds button.sel{border:2px solid var(--a);background:var(--tint);padding:13px 15px}.kinds small{line-height:1.35}
+fieldset{border:0;padding:0;margin:0;display:grid;gap:18px}
+.sec{background:#fff;border:1px solid var(--line);border-radius:10px;padding:20px 22px;display:grid;gap:18px}
+.f{display:grid;gap:5px}.f>label,.f>b{font-weight:600}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:18px;align-items:end}
+.opt{display:flex;gap:11px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;cursor:pointer}
+.opt:has(:checked){border-color:var(--a);background:#f1faf7}.opt:has(:disabled){opacity:.6;cursor:default}
+input[type=radio],input[type=checkbox]{appearance:none;width:20px;height:20px;margin:3px 0 0;flex:none;border:2px solid #7d92a6;border-radius:5px;background:#fff center/14px no-repeat;cursor:pointer}input[type=radio]{border-radius:50%}input[type=radio]:checked{border:6px solid var(--a)}input[type=checkbox]:checked{border-color:var(--a);background-color:var(--a);background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14'%3E%3Cpath d='M2 7.5l3.2 3L12 3.5' fill='none' stroke='white' stroke-width='2.4'/%3E%3C/svg%3E")}.opt b{font-weight:600}.opt small{display:block;line-height:1.4}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.row>input{flex:1 1 180px;width:auto}
+.err{color:var(--bad);font-size:14px;font-weight:600}.err:empty,.hint:empty{display:none}.hint{color:var(--warn);font-size:14px}
+.note{border-radius:8px;padding:11px 14px;background:var(--warnbg);color:#573700;font-size:15px}.note.bad{background:var(--badbg);color:#7d1a12}.note.ok{background:var(--tint);color:#00443e}
+.acts{display:flex;flex-wrap:wrap;gap:10px;align-items:center}.acts .push{margin-left:auto}
+.lines{margin:0;padding:0;list-style:none;display:grid;gap:0}.lines li{padding:11px 0;border-top:1px solid var(--line);display:flex;gap:12px;align-items:baseline;flex-wrap:wrap}.lines li:first-child{border:0}
+.lines li>span:last-child{flex:1 1 260px}
+details summary{cursor:pointer;color:var(--a);min-height:32px}pre{background:#10293e;color:#e3edf5;border-radius:8px;padding:14px 16px;overflow:auto;font:14px/1.45 var(--mono);margin:8px 0 0}
+footer{background:#fff;border-top:1px solid var(--line);padding:10px 20px;display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center}footer .push{margin-left:auto}
+@media(max-width:760px){aside .plus,main.busy aside{display:none}html,body{height:auto}main{display:block}aside{border-right:0;border-bottom:1px solid var(--line)}.work{padding:22px 16px 32px}header .right{margin-left:0}footer{position:sticky;bottom:0}.sec{padding:16px}}
+</style>
+</head>
+<body>
+<div class="demo"><span>Макет, данные вымышленные. Ничего не записывается, настоящие пароли не вводите.</span><label for="demo">Показать пример:</label>
+<select id="demo"><option value="fresh">Новый проект</option><option value="offline">Новый проект, каталог недоступен</option><option value="panel">Панель готового проекта</option><option value="light">Панель проекта без веток</option><option value="part">Настроенный проект, взята только конфигурация</option><option value="many">Настроенный проект из нескольких частей</option><option value="conflict">Файл изменили, пока страница открыта</option></select></div>
+<header><b id="ttl"></b><small id="proj"></small><div class="seg right" role="group" aria-label="Режим"><button data-a="mode" data-v="easy">Простой</button><button data-a="mode" data-v="full">Подробный</button></div></header>
+<nav id="tabs" aria-label="Разделы проекта"></nav>
+<main><aside id="side" aria-label="Компоненты"></aside><section class="work" id="work" tabindex="-1"></section></main>
+<footer id="foot"></footer>
+<datalist id="dirs"></datalist>
+<script>
+{
+const $=(s,r=document)=>r.querySelector(s),esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt()+';'),copy=x=>JSON.parse(JSON.stringify(x));
+const KINDS={
+ 'onec-configuration':['Конфигурация 1С','Ещё одна конфигурация со своей базой','База'],
+ 'onec-extension':['Расширение 1С','Дополняет одну или несколько конфигураций','Конфигурации'],
+ 'onec-processor':['Внешняя обработка','Отдельный файл .epf, его открывают в 1С','Конфигурации'],
+ 'onec-report':['Внешний отчёт','Отдельный файл .erf, его открывают в 1С','Конфигурации'],
+ web:['Веб-страница','HTML и JavaScript, например редактор внутри формы 1С','Сборка'],
+ native:['Программный модуль','Rust, C++ или .NET: внешняя компонента, утилита','Сборка'],
+ service:['Сервис','Отдельная программа, к которой обращается 1С','Сборка'],
+ integration:['Проверка связки','Тесты, которым нужны сразу несколько частей','Проверка']};
+const onec=k=>k.startsWith('onec-'),hang=k=>['onec-extension','onec-processor','onec-report'].includes(k),stor=k=>onec(k)&&!['onec-processor','onec-report'].includes(k);
+const SRC={'onec-storage':['С хранилищем 1С','Чужие изменения приходят из хранилища, готовое уходит туда же'],git:['С отдельным репозиторием Git','Чужие изменения приходят из этого репозитория, готовое уходит туда же'],local:['Ни с чем отдельно','Часть живёт вместе с проектом. Если сам проект отправляется в Git, она уйдёт с ним']};
+const USE={edit:['Дорабатывать','Исходники будут в проекте, агент сможет их менять'],read:['Только читать','Исходники будут в проекте, но менять и передавать их агент не станет'],none:['Взять только как основу','Для расширений, внешних обработок и отчётов. Исходники не скачиваются, нужна только база']};
+const EXTS={'onec-extension':'.cfe','onec-processor':'.epf','onec-report':'.erf'},WORD={'onec-extension':'расширение','onec-processor':'обработку','onec-report':'отчёт'},DIR={'onec-extension':'src/cfe/','onec-processor':'src/epf/','onec-report':'src/erf/',integration:'tests/'};
+const FROM=k=>({...(k==='onec-extension'?{base:['Доработать то, что уже есть в базе','Исходники расширения выгрузятся из неё']}:{}),cfe:['Доработать готовый файл '+EXTS[k],'Укажу, где он лежит'],create:['Создать с нуля','Начнём с пустой заготовки']});
+const BASE={managed:['Создать отдельную базу','Обычный выбор. Базу создаст и обновит сам workflow'],disposable:['Подключить тестовую базу','Workflow сможет загружать в неё конфигурацию и запускать тесты'],readonly:['Подключить базу только для просмотра','Загрузка и автоматические тесты в ней запрещены'],later:['Решить позже','Компонент сохранится, но загрузить и проверить его пока нельзя']};
+const PRODUCTS={'':'Без проекта Mantis и СППР',project:'Тот же, что у проекта: PM5 КОРП',exchange:'Обмен с порталом',portal:'Портал поставщиков'};
+const c=(id,name,kind,paths,x={})=>({id,name,kind,paths:[].concat(paths),src:'local',repo:'',commit:'',base:'later',addr:'',product:'',target:[],from:'',cfe:'',store:'',user:'',pw:'',build:'',test:'',artifacts:'',deps:[],use:kind==='onec-configuration'?'edit':'',...x});
+const GIT={src:'git',repo:'https://git.example.com/pm5/plan-editor.git'};
+// Состав проекта из каталога. needs: без этой части выбранная не соберётся.
+const pm5=()=>[c('main','Конфигурация PM5 КОРП','onec-configuration','src/cf',{src:'onec-storage',base:'branch',product:'project',deps:['engine','planner'],say:'Сама программа: формы, документы, отчёты'}),
+ c('planner','Редактор плана','web','page',{...GIT,build:'npm run build',test:'npm test',artifacts:'page/dist',deps:['engine'],needs:['engine'],say:'Окно с диаграммой плана внутри 1С'}),
+ c('engine','Расчётный модуль','native','engine',{...GIT,build:'cargo build --release',test:'cargo test',artifacts:'engine/target/release/engine.dll',say:'Быстрые расчёты для редактора плана'})];
+const one=n=>()=>[c('main','Конфигурация '+n,'onec-configuration','src/cf',{src:'onec-storage',base:'branch',product:'project',say:'Сама программа: формы, документы, отчёты'})];
+const CAT=[['pm5-core','PM5 КОРП',pm5],...[['pm5-prof','PM5 ПРОФ'],['unfpm5','УНФ+PM5'],['erppm5','ERP+PM5'],['pm4-corp','PM4 КОРП'],['pm4-prof','PM4 ПРОФ'],['unfpm4','УНФ+PM4'],['erppm4','ERP+PM4']].map(([i,n])=>[i,n,one(n)])];
+const cat=id=>CAT.find(x=>x[0]===id);
+const BASES=[['PM5 разработка','C:\\Bases\\pm5-dev','4,2 ГБ',{user:'Администратор',pw:1,repo:'\\\\srv-files\\storage\\pm5',ruser:'developer',rpw:1}],['PM5 проверка','srv-1c\\pm5_test',''],['Бухгалтерия','C:\\Bases\\accounting','1,1 ГБ']];
+const DATA={
+ fresh:{name:'pm5',fresh:1,folders:[],list:[],found:[]},
+ offline:{name:'pm5',fresh:1,off:1,folders:[],list:[],found:[]},
+ part:{name:'pm5',legacy:1,cat:'pm5-core',folders:['src/cf','src/cfe/Labels','tools/report'],
+  list:[{...pm5()[0],id:'onec-main',paths:['src/cf','src/cfe'],deps:[],auto:1}],found:[['tools/report','native','Печать отчётов','Cargo.toml','cargo build --release','cargo test']]},
+ many:{name:'pm5',cat:'pm5-core',folders:['src/cf','src/cfe/Labels','src/configs/exchange/cf','services/api'],
+  list:[...pm5().map(x=>({...x,commit:x.src==='git'?'4f1c2a9be07d35186c0f7be2d94a1355c8e6f012':''})),
+   c('exchange','Обмен с порталом','onec-configuration','src/configs/exchange/cf',{base:'managed',product:'exchange'}),
+   c('labels','Печать этикеток','onec-extension','src/cfe/Labels',{target:['main','exchange']}),
+   c('contract','Проверка обмена','integration','tests/contract',{test:'python -m pytest',deps:['exchange','main']})],
+  found:[['services/api','service','Служба портала','package.json','npm run build','npm test']]}};
+const lite=()=>['ext','epf','base'].includes(w.goal);
+const quick0=()=>({kind:'onec-extension',from:'',name:'',file:'',own:false,store:'',user:'',pw:''});
+DATA.panel={...DATA.many,panel:1};
+DATA.light={name:'pm5-errors',panel:1,light:1,cat:'pm5-core',folders:['tests'],found:[],list:[{...pm5()[0],deps:[],use:'none',src:'local'}]};
+const KB={cfg:'Конфигурация',ext:'Расширение'};
+const ENV=[['База 1С',[['IB_USER','Пользователь','','Администратор'],['IB_PASSWORD','Пароль','Показывать не будем, можно только заменить','','pw'],['SOURCE_INFOBASE_PATH','Исходная база','Меняется через мастер: нужна новая копия','C:\\Bases\\pm5-dev','off']]],
+ ['Проверки',[['ITL_VANESSA_TESTING','Тесты интерфейса','Vanessa','auto',{auto:'Когда нужны',manual:'Только по просьбе',off:'Выключены'}],['ITL_YAXUNIT_TESTING','Тесты кода','YAxUnit','auto',{auto:'Когда нужны',manual:'Только по просьбе',off:'Выключены'}],['VERIFICATION_POLICY','Непроверенный результат','','warn',{warn:'Предупреждать',block:'Не выдавать'}]]],
+ ['Окна и нагрузка',[['ONEC_WINDOW_MODE','Окна 1С, которые открывает агент','','hidden',{hidden:'Скрывать',visible:'Показывать'}],['ONEC_MAX_CONCURRENT_SESSIONS','Сеансов 1С на одну базу','0 снимает ограничение','3']]],
+ ['Место на диске',[['DEV_BRANCH_INFOBASE_ROOT','Папка для копий баз','Пусто: внутри проекта',''],['ITL_RESULT_ARTIFACT_KEEP_COUNT','Сколько результатов хранить','Для каждой ветки','3']]]];
+let p,timer;
+const panel0=()=>({tab:'work',open:'',form:0,ask:null,run:null,msg:null,br:P.light?[]:[{n:'otchet-prodazh',k:'cfg',st:'Проверена сегодня',ok:1,gb:'4,2 ГБ',old:0},{n:'pechat-etiketok',k:'ext',st:'Изменена после проверки',gb:'4,2 ГБ',old:3},{n:'obmen',k:'cfg',st:'Ещё не проверялась',gb:'4,3 ГБ',old:12}],nn:'',nk:'cfg',ch:'master',cur:'master',ver:'a41c09e2 от 2 декабря',env:Object.fromEntries(ENV.flatMap(g=>g[1].map(q=>[q[0],q[3]]))),dirty:{},where:''});
+let P,orig,list,removed,view,d,step,editing,conflict,LV={},mode='easy',w,from;
+const load=k=>{from='';conflict=k==='conflict';P=copy(DATA[conflict?'many':k]);orig=copy(P.list);list=P.list;removed=[];view='map';
+ if(conflict){list.find(x=>x.id==='planner').test='npm run test:all';view='review'}
+ w={step:0,pick:'',whole:true,base:null,addr:'',user:'',pw:'',repoOn:false,repo:'',ruser:'',rpw:'',keep:true,edit:false,prot:'',opened:0,goal:'',q:quick0(),spot:''};p=panel0();clearTimeout(timer);mode=k==='many'?'full':'easy';if(P.panel)view='work';if(P.fresh&&mode==='easy')view='first';$('#proj').textContent='Папка C:\\W\\'+P.name;$('#ttl').textContent=P.fresh?'Новый проект':'Проект 1С';dirs();draw()};
+const dirs=()=>$('#dirs').innerHTML=P.folders.map(f=>`<option value="${esc(f)}">`).join('');
+const offer=()=>P.cat&&!P.off?cat(P.cat)[2]().filter(x=>!list.some(o=>o.id===x.id||x.paths[0]==='src/cf'&&o.paths.includes('src/cf'))):[];
+const was=x=>orig.find(o=>o.id===x.id),same=x=>JSON.stringify(was(x))===JSON.stringify(x);
+const pth=x=>x.use==='none'?'без исходников':x.paths.join(', '),ext=x=>x.src==='git'&&x.repo,uses=id=>o=>o.needs?.includes(id)||o.target.includes(id);
+// Основа без расширений никому не нужна.
+const idle=()=>w.goal!=='base'&&P.fresh&&list.find(x=>x.use==='none'&&!list.some(o=>o.target.includes(x.id)));
+const added=()=>list.filter(x=>!was(x)),changed=()=>list.filter(x=>was(x)&&!same(x)),total=()=>added().length+changed().length+removed.length;
+const nm=id=>(list.find(x=>x.id===id)||{name:id}).name;
+const norm=p=>p.trim().replace(/\\/g,'/').replace(/^\.\//,'').replace(/\/+$/,'');
+const inside=(a,b)=>(b+'/').toLowerCase().startsWith(a.toLowerCase()+'/');
+const TR=Object.fromEntries([...'абвгдеёжзийклмнопрстуфхцчшщъыьэюя'].map((ch,i)=>[ch,'a b v g d e e zh z i y k l m n o p r s t u f h c ch sh sch _ y _ e yu ya'.split(' ')[i].replace('_','')]));
+const slug=s=>s.toLowerCase().replace(/[а-яё]/g,x=>TR[x]).replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'').slice(0,40);
+const tag=x=>removed.includes(x)?'<span class="tag bad">уберётся</span>':!was(x)?'<span class="tag">новый</span>':!same(x)?'<span class="tag">изменён</span>':todo(x).length?'<span class="tag warn">не готов</span>':'';
+
+// Те же проверки, что делает component-set перед записью.
+const protOk=o=>o.prot==='off'||o.prot==='done';
+function problems(x){const e={},rest=list.filter(o=>o.id!==editing);
+ if(!x.name.trim())e.name='Введите название.';
+ if(!/^[A-Za-z0-9][A-Za-z0-9._/-]{0,89}$/.test(x.id))e.id='Только латинские буквы, цифры и знаки . _ / -, начиная с буквы или цифры.';
+ else if(rest.some(o=>o.id===x.id))e.id=`Код ${x.id} уже занят компонентом «${nm(x.id)}».`;
+ const ps=x.paths.map(norm).filter(Boolean);
+ if(x.use==='none')ps.length=0;else if(!ps.length)e.paths='Укажите папку с исходниками.';
+ for(const p of ps){if(/^([a-z]:|\/)/i.test(p)||p.split('/').includes('..'))e.paths='Нужна папка внутри проекта, например web/planner.';
+  else for(const o of rest.filter(o=>o.use!=='none'&&(ext(x)?o.repo===x.repo:!ext(o))))for(const q of o.paths)if((inside(q,p)||inside(p,q))&&!(o.auto&&q==='src/cfe'))e.paths=`Папка ${p} пересекается с папкой ${q} компонента «${o.name}». У каждого файла может быть только один владелец.`}
+ if(x.src==='git'){if(!x.repo.trim())e.repo='Укажите адрес репозитория.';if(x.commit.trim()&&!/^[0-9a-f]{40}$/i.test(x.commit.trim()))e.commit='Нужен полный номер коммита, 40 знаков, или пустое поле.'}
+ if(hang(x.kind)&&!x.target.length)e.target='Выберите хотя бы одну конфигурацию: без базы с ней это не запустить.';
+ if(x.from==='cfe'&&!x.cfe.trim())e.cfe='Укажите файл.';
+ if(x.src==='onec-storage'&&x.base!=='branch'&&!was({id:editing})&&x.use!=='none'&&!x.store.trim())e.store='Укажите адрес хранилища.';
+ if(x.base==='disposable'&&x.kind==='onec-configuration'&&!protOk(x))e.prot='Отметьте, что защита отключена.';
+ if(['disposable','readonly'].includes(x.base)&&x.kind==='onec-configuration'&&!x.addr.trim())e.addr='Укажите адрес базы.';
+ const all=[...rest,x],reach=(id,seen=[])=>{const n=all.find(o=>o.id===id);return !n||seen.includes(id)?seen:n.deps.reduce((s,q)=>reach(q,s),[...seen,id])};
+ const loop=x.deps.find(q=>reach(q).includes(x.id));if(loop)e.deps=`Получается круг: «${nm(loop)}» уже зависит от этого компонента. Уберите одну из связей.`;
+ return e}
+function todo(x){if(P.fresh||x.use==='none')return [];const r=[],miss=x.from||x.src==='onec-storage'?[]:x.paths.map(norm).filter(p=>p&&x.src!=='git'&&!P.folders.some(f=>inside(p,f))&&p!=='tests/contract');
+ if(miss.length)r.push(`Добавить исходники: папки ${miss.join(', ')} пока нет.`);
+ if(x.src==='git'&&(x.touched||!same(x)))r.push('Скачать исходники из репозитория: агент сделает это сам.');
+ if(x.kind==='onec-configuration'&&x.base==='later')r.push('Настроить информационную базу.');
+ if(!onec(x.kind)&&!x.build.trim()&&!x.test.trim())r.push('Добавить команду сборки или проверки. Без неё результат останется непроверенным.');
+ return r}
+
+const field=(f,label,hint='',x={})=>`<div class="f"><label for="f-${f}">${label}</label>${hint?`<small>${hint}</small>`:''}<input type="${x.pw?'password':'text'}" id="f-${f}" data-f="${f}" value="${esc(d[f])}" placeholder="${esc(x.ph||'')}" ${x.off?'disabled':''} autocomplete="off" spellcheck="false"><span class="err" data-e="${f}" role="alert"></span></div>`;
+const radios=(f,o,off=()=>false)=>Object.entries(o).map(([k,[t,h]])=>`<label class="opt"><input type="radio" name="${f}" data-r="${f}" value="${k}" ${d[f]===k?'checked':''} ${off(k)?'disabled':''}><span><b>${t}</b><small>${h}</small></span></label>`).join('');
+// Одно и то же подтверждение для исходной и для подключаемой тестовой базы.
+const prot=(o,k)=>`<div class="f"><b>Защита от опасных действий 1С</b><small>Пока она включена, 1С останавливает агента вопросами. Отключается один раз у пользователя базы, копии базы получат это сами</small>
+  <label class="opt"><input type="radio" name="prot" data-pr="${k}" value="off" ${o.prot==='off'?'checked':''}><span><b>Уже отключена</b></span></label>
+  <label class="opt"><input type="radio" name="prot" data-pr="${k}" value="now" ${['now','done'].includes(o.prot)?'checked':''}><span><b>Отключить сейчас</b><small>Откроем Конфигуратор с этой базой и подскажем, что нажать</small></span></label>
+  ${['now','done'].includes(o.prot)?`<div class="note ok"><ol style="margin:0;padding-left:20px"><li>В Конфигураторе откройте «Администрирование», «Пользователи».</li><li>Откройте пользователя ${o.user?'«'+esc(o.user)+'»':'этой базы'} и снимите флажок «Защита от опасных действий».</li><li>Нажмите «ОК» и закройте Конфигуратор.</li></ol><div class="acts" style="margin-top:10px"><button data-a="designer" data-v="${k}">Открыть Конфигуратор</button>${o.opened?`<label class="row"><input type="checkbox" data-pd="${k}" ${o.prot==='done'?'checked':''}> Готово, защита отключена</label>`:''}</div>${o.opened?'<small>В макете Конфигуратор не запускается.</small>':''}</div>`:''}<span class="err" data-e="prot" role="alert"></span></div>`;
+const S={
+ where(){const old=was({id:editing}),src=Object.fromEntries(Object.entries(SRC).filter(([k])=>k!=='onec-storage'||stor(d.kind))),main=d.base==='branch';
+  return `<div class="sec"><div class="two">${field('name','Название','Как эту часть видят люди',{ph:onec(d.kind)?'Печать этикеток':'Редактор плана'})}${field('id','Код',old?'После сохранения не меняется':'Латиницей, подставляется из названия',{off:old})}</div>
+  ${d.use==='none'?'<p class="mute">Исходники этой конфигурации не скачиваются, поэтому папка и синхронизация не нужны.</p>':`<div class="f"><b>С чем синхронизировать</b><small>${old?'Здесь это не меняется. Попросите агента в чате: сначала он проверит, что ничего не потеряется.':'Исходники в любом случае лежат в папке проекта. Выберите, где ими обменивается команда'}</small>${radios('src',src,()=>!!old)}</div>
+  ${d.src==='git'?`<div class="two">${field('repo','Адрес репозитория','',{ph:'https://git.example.com/team/engine.git',off:old})}${mode==='full'?field('commit','Коммит','Пусто: возьмём последнюю версию и запомним её номер',{off:old}):''}</div>`:''}
+  ${d.src==='onec-storage'&&!main?`${old?'':field('store','Адрес хранилища','',{ph:'\\\\srv-files\\storage\\exchange'})+`<div class="two">${field('user','Пользователь хранилища')}${field('pw','Пароль хранилища','',{pw:1})}</div>`}<p class="note">Пока агент сам переносит изменения только в хранилище основной конфигурации. Эту часть нужно будет переносить через Конфигуратор.</p>`:''}
+  <div class="f"><label for="p-0">${ext(d)?'Папка внутри репозитория':'Папка в проекте'}</label><small>${ext(d)?'Точка, если нужен весь репозиторий':'Подставляется сама, менять обычно не нужно'}</small>${d.paths.map((p,i)=>`<div class="row"><input type="text" id="p-${i}" data-p="${i}" list="${ext(d)?'':'dirs'}" value="${esc(p)}" aria-label="Папка ${i+1}" spellcheck="false">${i?`<button data-a="delpath" data-v="${i}">Убрать</button>`:''}</div>`).join('')}<span class="err" data-e="paths" role="alert"></span><span class="hint" id="miss"></span>${mode==='full'?'<div><button class="link" data-a="addpath">Добавить ещё папку</button></div>':''}</div>`}</div>`},
+ detail(){
+  if(d.kind==='onec-configuration')return `<div class="sec"><div class="f"><b>Что делать с конфигурацией</b>${radios('use',USE)}${d.use==='none'?`<span class="hint">${d.product?'Код конфигурации агент посмотрит через поиск по каталогу.':'Кода конфигурации агент не увидит. Если доработка на него опирается, лучше выбрать «Только читать».'}</span>`:''}</div>${d.base==='branch'?'<p>Работает в базе ветки. Отдельная база не нужна.</p>':`<div class="f"><b>Информационная база</b><small>Две конфигурации не могут жить в одной базе</small>${radios('base',BASE)}</div>${['disposable','readonly'].includes(d.base)?field('addr','Адрес базы','',{ph:'server\\exchange-test или C:\\Bases\\exchange'})+(d.src==='onec-storage'?'':`<div class="two">${field('user','Пользователь базы','Пусто, если 1С не спрашивает имя')}${field('pw','Пароль базы','',{pw:1})}</div>`)+(d.base==='disposable'?prot(d,'d'):''):''}`}
+   <div class="f"><label for="f-product">Проект в Mantis и СППР</label><small>Нужен, чтобы агент искал задачи и требования в правильном месте</small><select id="f-product" data-s="product">${Object.entries(PRODUCTS).map(([k,v])=>`<option value="${k}" ${d.product===k?'selected':''}>${v}</option>`).join('')}</select></div></div>`;
+  if(hang(d.kind)){const cf=list.filter(x=>x.kind==='onec-configuration');return `<div class="sec">${cf.length?`<div class="f"><b>Для каких конфигураций</b><small>Можно несколько: проверка пройдёт в базе каждой из них</small>${cf.map(x=>`<label class="opt"><input type="checkbox" data-g="${esc(x.id)}" ${d.target.includes(x.id)?'checked':''}><span><b>${esc(x.name)}</b><small>${USE[x.use][0]}</small></span></label>`).join('')}<span class="err" data-e="target" role="alert"></span></div>`:
+   `<div class="f"><b>Для какой конфигурации</b><small>Нужна база с этой конфигурацией. Скачивать её исходники не обязательно</small>${P.off?'':`<ul class="parts">${CAT.map(q=>`<li><span><b>${esc(q[1])}</b></span><button data-a="host" data-v="${q[0]}">Выбрать</button></li>`).join('')}</ul>`}<div><button data-a="host" data-v="">Другая конфигурация</button></div><span class="err" data-e="target" role="alert"></span></div>`}
+   ${was({id:editing})||!cf.length?'':`<div class="f"><b>С чего начать</b>${radios('from',FROM(d.kind))}</div>${d.from==='cfe'?field('cfe','Файл '+EXTS[d.kind],'',{ph:'C:\\Work\\Labels'+EXTS[d.kind]}):''}`}</div>`}
+  return `<div class="sec">${d.kind==='integration'?'':field('build','Команда сборки','Запускается в папке компонента. Можно оставить пустой',{ph:'npm run build'})}${field('test','Команда проверки','Без проверки результат не считается проверенным',{ph:'npm test'})}${d.kind==='integration'?'':field('artifacts','Что получается на выходе','Файл или папка, которую передают дальше',{ph:'web/planner/dist'})}<p class="mute">Команды запустятся только при проверке. Сохранение на этой странице ничего не собирает.</p></div>`},
+ links(){const o=list.filter(x=>x.id!==editing&&!d.target.includes(x.id));return `<div class="sec"><div class="f"><b>Что ещё нужно этому компоненту для работы</b><small>Если изменится выбранная часть, агент напомнит проверить и этот компонент</small>${o.length?o.map(x=>`<label class="opt"><input type="checkbox" data-d="${esc(x.id)}" ${d.deps.includes(x.id)?'checked':''}><span><b>${esc(x.name)}</b><small>${KINDS[x.kind][0]}, ${esc(pth(x))}</small></span></label>`).join(''):'<p>Других компонентов пока нет.</p>'}<span class="err" data-e="deps" role="alert"></span></div></div>`}};
+const FIELDS=[[],['name','id','paths','repo','commit','store'],['target','addr','cfe','prot'],['deps']];
+// У расширения, обработки и отчёта сначала выбирают конфигурацию.
+const ord=()=>hang(d.kind)?[0,2,1,3]:[0,1,2,3];
+
+const TABS={work:'Работа',map:'Части',env:'Настройки',ver:'Версия workflow'},NEW={master:'c7730b1d от 18 декабря',develop:'5768c677 от 21 декабря'};
+const busy=()=>p.run?'disabled':'';
+const banner=()=>p.run?`<div class="note" role="status"><b>${esc(p.run)}</b><br>Идёт работа. Страницу можно закрыть, операция не прервётся.</div>`:p.msg?`<div class="note ${p.msg.bad?'':'ok'}" role="status"><b>${esc(p.msg.t)}</b><br>${esc(p.msg.x)}${p.msg.say?`<pre>${esc(p.msg.say)}</pre>`:''}</div>`:'';
+const V={
+ work(){const total=p.br.reduce((a,b)=>a+parseFloat(b.gb.replace(',','.')),P.light?0:4.2).toFixed(1).replace('.',',');
+  return `<div class="col">${banner()}<div class="head"><div><h1>${P.light?'Работа с базой':'Ветки'}</h1><p class="lead">${P.light?'Веток нет, агент работает прямо в папке проекта.':`У каждой ветки своя папка и копия базы. Все копии занимают ${total} ГБ.`}</p></div>${P.light?'':`<button class="plus" data-a="newbr" ${busy()}>Создать ветку</button>`}</div>
+  ${p.form?`<div class="sec"><h2>Новая ветка</h2><div class="f"><label for="nb">Название</label><small>Латиница, цифры и дефис</small><input type="text" id="nb" value="${esc(p.nn)}" placeholder="ostatki-na-sklade" autocomplete="off" spellcheck="false"><span class="err" id="nberr" role="alert"></span></div><div class="f"><b>Что будете менять</b>${Object.entries(KB).map(([k,t])=>`<label class="opt"><input type="radio" name="nk" data-nk="${k}" ${p.nk===k?'checked':''}><span><b>${t}</b></span></label>`).join('')}</div><p class="mute">${P.light?'Для первой ветки выгрузятся исходники конфигурации и снимутся две копии базы.':'Снимется ещё одна копия базы, 4,2 ГБ.'}</p><div class="acts"><button class="main" data-a="mkbr">Создать</button><button data-a="nobr">Отменить</button></div></div>`:''}
+  ${p.ask?`<div class="note bad" role="alertdialog"><b>${p.ask.k==='del'?'Удалить':'Сбросить'} ветку ${esc(p.ask.n)}?</b><br>${p.ask.k==='del'?'Удалятся папка ветки вместе с незавершёнными изменениями, копия базы и её архивы. Вернуть их не получится.':'Исходники и база станут такими же, как в основной версии. Прежнее состояние останется в архиве.'}<div class="acts" style="margin-top:10px"><button data-a="sure">${p.ask.k==='del'?'Удалить':'Сбросить'}</button><button data-a="unask">Не трогать</button></div></div>`:''}
+  ${P.light?`<div class="sec"><div class="br"><div class="head"><div><b>PM5 разработка</b><small>C:\\Bases\\pm5-dev. Работаем прямо в базе</small></div><span class="tag">готова</span></div><div class="acts"><button data-a="op" data-v="open|">Открыть 1С</button><button data-a="op" data-v="tests|" ${busy()}>Прогнать тесты</button><button data-a="op" data-v="copy|" ${busy()}>Перейти в отдельную копию</button></div></div></div>
+   <div class="sec"><div><h2>Понадобилось что-то ещё?</h2><p class="mute">Готовую работу переносить не придётся.</p></div><div class="acts"><button data-a="tab" data-v="add">Добавить расширение, обработку или отчёт</button><button data-a="newbr" ${busy()}>Менять саму конфигурацию</button></div></div>`:
+  `<div class="sec">${p.br.map(b=>`<div class="br"><div class="head"><div><b>${esc(b.n)}</b><small>${KB[b.k]}, ${b.gb}${b.old?`. В основной версии ${b.old} новых изменений`:''}</small></div><span class="tag ${b.ok?'':'warn'}">${b.st}</span><button data-a="openbr" data-v="${b.n}" aria-expanded="${p.open===b.n}">${p.open===b.n?'Свернуть':'Действия'}</button></div>
+   ${p.open===b.n?`<div class="acts"><button data-a="op" data-v="open|${b.n}">Открыть 1С</button><button data-a="op" data-v="refresh|${b.n}" ${busy()}>Обновить</button><button data-a="op" data-v="check|${b.n}" ${busy()}>Проверить</button><button class="main" data-a="op" data-v="result|${b.n}" ${busy()}>Получить результат</button></div><div class="acts"><button class="link" data-a="ask" data-v="reset|${b.n}" ${busy()}>Сбросить</button><button class="link bad" data-a="ask" data-v="del|${b.n}" ${busy()}>Удалить ветку</button></div>`:''}</div>`).join('')||'<p>Веток пока нет.</p>'}</div>
+  <div class="acts"><button data-a="op" data-v="sync|" ${busy()}>Обновить основную версию</button><button data-a="op" data-v="all|" ${busy()}>Обновить все ветки</button></div>`}</div>`},
+ env(){const n=Object.keys(p.dirty).length,full=mode==='full';return `<div class="col"><div><h1>Настройки</h1><p class="lead">Хранятся в файле .dev.env на этом компьютере и в Git не попадают.</p></div>
+  ${P.light?'':`<div class="f"><label for="where">Чьи настройки</label><select id="where"><option value="">Основная папка, для новых веток</option>${p.br.map(b=>`<option ${p.where===b.n?'selected':''}>${b.n}</option>`).join('')}</select></div>`}
+  ${ENV.map(([t,q])=>`<div class="sec" style="gap:0"><h2>${t}</h2>${q.map(([k,l,h,,o])=>`<div class="set"><label for="e-${k}"><b>${l}</b>${h?`<small>${h}</small>`:''}${full?`<code>${k}</code>`:''}</label>${typeof o==='object'?`<select id="e-${k}" data-env="${k}">${Object.entries(o).map(([v,x])=>`<option value="${v}" ${p.env[k]===v?'selected':''}>${x}</option>`).join('')}</select>`:`<input type="${o==='pw'?'password':'text'}" id="e-${k}" data-env="${k}" value="${esc(p.env[k])}" ${o==='off'?'disabled':''} placeholder="${o==='pw'?'Сохранён':''}" autocomplete="new-password">`}</div>`).join('')}</div>`).join('')}
+  ${full?'<div class="sec"><h2>Служебные</h2><p class="mute">Их ведёт сам workflow, поэтому здесь они только для просмотра.</p><pre>ITL_ACTIVE_DEV_BRANCH=\nVANESSA_TEST_PORT=48123\nVANESSA_AUTOMATION_VERSION=1.2.043.42</pre></div>':'<p class="mute">Остальные параметры есть в подробном режиме.</p>'}
+  <div class="acts"><button class="main" data-a="saveenv" ${n?'':'disabled'}>Сохранить</button><span id="envn" class="mute">${n?'Изменено: '+n:''}</span></div>${p.saved?'<p class="note ok" role="status">Настройки сохранены. Они подействуют со следующей операции.</p>':''}</div>`},
+ ver(){const same=p.ver===NEW[p.ch];return `<div class="col">${banner()}<div><h1>Версия workflow</h1></div><div class="sec"><dl><dt>Установлена</dt><dd>${p.ver}<small>${p.cur==='master'?'Стабильная':'Предварительная'}</small></dd><dt>Опубликована</dt><dd>${NEW[p.ch]}<small>${p.ch==='master'?'Стабильная':'Предварительная'}</small></dd></dl>
+  <div class="f"><b>Какие версии получать</b><label class="opt"><input type="radio" name="ch" data-ch="master" ${p.ch==='master'?'checked':''}><span><b>Стабильные</b><small>Обычный выбор${mode==='full'?', ветка master':''}</small></span></label><label class="opt"><input type="radio" name="ch" data-ch="develop" ${p.ch==='develop'?'checked':''}><span><b>Предварительные</b><small>Новое появляется раньше, но возможны ошибки${mode==='full'?', ветка develop':''}</small></span></label></div>
+  ${p.cur==='develop'&&p.ch==='master'?'<p class="note">Стабильная версия старше установленной. Вернуться можно, только если проект не использует новые возможности. Это проверится до начала.</p>':''}
+  <div class="acts"><button class="main" data-a="op" data-v="update|" ${same||p.run?'disabled':''}>${same?'Обновлять нечего':p.ch!==p.cur?'Перейти на эту версию':'Обновить'}</button></div>${same?'':`<p class="mute">Обновится основная папка${P.light?'':` и ${p.br.length} ветки`}. Если где-то есть незавершённые изменения, сначала покажем их.</p>`}</div></div>`},
+ map(){const lv={},level=(x,s=[])=>lv[x.id]??=s.includes(x.id)?0:Math.max(0,...x.deps.concat(x.target||[]).map(q=>{const o=list.find(z=>z.id===q);return o?level(o,[...s,x.id])+1:0}));
+  list.forEach(x=>level(x));
+  // Часть стоит рядом с тем, кто ею пользуется, поэтому большинство стрелок короткие.
+  [...list].sort((a,b)=>lv[b.id]-lv[a.id]).forEach(x=>{const u=list.filter(o=>o.deps.includes(x.id)||o.target.includes(x.id)).map(o=>lv[o.id]-1);if(u.length)lv[x.id]=Math.max(lv[x.id],Math.min(...u))});LV=lv;const cols=[];list.forEach(x=>(cols[lv[x.id]]??=[]).push(x));
+  const found=P.found.filter(f=>!list.some(x=>x.paths.some(p=>inside(norm(p),f[0]))));
+  if(mode==='easy')return V.home();
+  if(!list.length)return `<div class="col"><div><h1>Проект пока пустой</h1><p class="lead">Возьмите готовый проект из каталога или соберите его из отдельных частей.</p></div>${V.catalog()}<div><button class="plus" data-a="add">Добавить часть</button></div></div>`;
+  return `<div class="col wide"><div class="head"><div><h1>${P.legacy&&!added().length?'В проекте одна конфигурация 1С':'Из чего состоит проект'}</h1><p class="lead">${P.legacy&&!added().length?'Если других частей нет, ничего настраивать не нужно. При добавлении первой части эта конфигурация будет описана автоматически.':'Стрелка идёт от части к тому, кто ею пользуется. Нажмите на часть, чтобы изменить её.'}</p></div><button class="plus" data-a="add">Добавить часть</button></div>
+  <div class="map" id="map"><svg aria-hidden="true"></svg><div class="levels">${cols.map(k=>`<div class="level">${(k||[]).map(x=>`<button class="node ${onec(x.kind)?'c1':''} ${was(x)?'':'new'}" data-a="edit" data-v="${esc(x.id)}" data-n="${esc(x.id)}"><b>${esc(x.name)}</b><small>${KINDS[x.kind][0]}</small></button>`).join('')}</div>`).join('')}</div></div>
+  ${offer().length?`<div class="found"><h2>Есть в каталоге для ${esc(cat(P.cat)[1])}, но не взято</h2>${offer().map(x=>`<div><span><b>${esc(x.name)}</b><small>${esc(x.say)}</small></span><button data-a="grab" data-v="${x.id}">Добавить</button></div>`).join('')}</div>`:''}
+  ${found.length?`<div class="found"><h2>Похоже на части проекта, но не описаны</h2>${found.map(f=>`<div><span><b>${esc(f[0])}</b><small>Найден ${f[3]}. ${KINDS[f[1]][0]}?</small></span><button data-a="take" data-v="${esc(f[0])}">Добавить</button></div>`).join('')}</div>`:''}</div>`},
+ add(){const names=['Что добавить','Исходники',KINDS[d.kind]?.[2]||'Настройка','Связи'],body=[()=>{const mine=offer(),row=(x,n,own)=>`<li><span><b>${esc(x.name)}</b><small>${esc(x.say)}</small></span><button data-a="addcat" data-v="${n}|${x.id}">Добавить</button></li>`,
+   others=P.off?[]:CAT.filter(q=>q[0]!==P.cat).map(q=>[q,q[2]().filter(x=>onec(x.kind)?!list.some(o=>o.name===x.name):!has(x.id))]).filter(q=>q[1].length).sort((x,y)=>y[1].length-x[1].length),
+   found=P.found.filter(f=>!list.some(x=>x.paths.some(p=>inside(norm(p),f[0]))));
+   return `${mine.length?`<div class="sec"><h2>Из вашего проекта ${esc(cat(P.cat)[1])}</h2><ul class="parts">${mine.map(x=>row(x,P.cat)).join('')}</ul></div>`:''}
+   ${found.length?`<div class="sec"><h2>Найдено в папке проекта</h2><ul class="parts">${found.map(f=>`<li><span><b>${esc(f[2])}</b><small>${esc(f[0])}</small></span><button data-a="take" data-v="${esc(f[0])}">Добавить</button></li>`).join('')}</ul></div>`:''}
+   ${others.length?`<div class="sec"><div class="f"><label for="from"><h2>Готовая часть из каталога</h2></label><small>Из какого проекта взять</small><select id="from">${others.map(([q])=>`<option value="${q[0]}" ${q[0]===from?'selected':''}>${esc(q[1])}</option>`).join('')}</select></div><ul class="parts">${(others.find(q=>q[0][0]===from)||others[0])[1].map(x=>row(x,(others.find(q=>q[0][0]===from)||others[0])[0][0])).join('')}</ul></div>`:P.off?'<p class="note">Каталог сейчас недоступен, готовые части из него взять нельзя.</p>':''}
+   <div class="sec"><div><h2>Своя часть, которой нет в каталоге</h2><p class="mute">Понадобится папка с исходниками. Что это?</p></div><div class="kinds">${Object.entries(KINDS).map(([k,v])=>`<button data-a="kind" data-v="${k}"><b>${v[0]}</b><small>${v[1]}</small></button>`).join('')}</div></div>`},S.where,S.detail,S.links];
+  return `<div class="col"><h1>${step?esc(KINDS[d.kind][0]):'Что добавить в проект?'}</h1><ol class="steps" ${step?'':'hidden'}>${names.map((n,i)=>`<li class="${i===step?'on':i<step?'past':''}" ${i===step?'aria-current="step"':''}>${names[ord()[i]]}</li>`).join('')}</ol><fieldset>${body[ord()[step]]()}</fieldset>
+  <div class="acts">${step?'<button data-a="back">Назад</button>':''}${step?`<button class="main" data-a="next">${step<3?'Дальше':'Добавить в проект'}</button>`:''}<button class="link ${step?'push':''}" data-a="cancel">Отменить</button></div></div>`},
+ edit(){const x=list.find(o=>o.id===editing),need=list.filter(o=>o.id!==editing&&(o.deps.includes(editing)||o.target.includes(editing)));
+  return `<div class="col"><div><h1>${esc(x.name)}</h1><p class="lead">${KINDS[x.kind][0]}</p></div>${todo(x).map(t=>`<p class="note">${esc(t)}</p>`).join('')}<fieldset><h2>Исходники</h2>${S.where()}<h2>${KINDS[d.kind][2]}</h2>${S.detail()}<h2>Связи</h2>${S.links()}</fieldset>
+  <div class="acts"><button class="main" data-a="apply">Готово</button><button data-a="cancel">Отменить</button>${was(x)&&!same(x)?'<button class="link" data-a="reset">Вернуть как было</button>':''}
+  <button class="link bad push" data-a="remove" ${need.length||x.paths.includes('src/cf')?'disabled':''}>Убрать из проекта</button></div>
+  ${x.paths.includes('src/cf')?'<small>Основную конфигурацию убрать нельзя: с ней работает база ветки.</small>':need.length?`<small>Убрать пока нельзя: от него зависят ${need.map(o=>'«'+esc(o.name)+'»').join(', ')}.</small>`:'<small>Файлы останутся на диске, исчезнет только описание компонента.</small>'}</div>`},
+ catalog(){return P.off?`<div class="note"><b>Каталог проектов сейчас недоступен.</b><br>Проверьте, что подключена рабочая сеть, и повторите. Начать можно и без каталога: проект выберете позже.<div class="acts" style="margin-top:10px"><button data-a="retry">Повторить</button></div></div>`:
+  `<div class="pair big">${CAT.map(([id,n,f])=>{const k=f().length;return `<button data-a="pick" data-v="${id}" class="${w.pick===id?'sel':''}" aria-pressed="${w.pick===id}"><span><b>${esc(n)}</b><small>${k>1&&!(mode==='easy'&&lite())?'Частей: '+k:'Конфигурация 1С'}</small></span></button>`}).join('')}</div>`},
+ first(){const local=w.pick==='local',mini=mode==='easy'&&lite(),names=['Задача',mini?'Программа':'Проект',mini?(w.goal==='ext'?'Расширение':'Обработка или отчёт'):'Что взять','База 1С','Проверка'],main=list.find(x=>x.paths.includes('src/cf')&&x.kind==='onec-configuration'),conf=!!main,cur=w.step;
+  const goals=[['ext','Расширение 1С','Дополнить программу, не меняя её саму'],['epf','Внешнюю обработку или отчёт','Отдельный файл .epf или .erf'],['base','Поработать с базой','Воспроизвести ошибку, проверить запрос, написать и прогнать тест'],['cfg','Конфигурацию или проект целиком','Изменить саму программу и связанные с ней части']];
+  const body=[()=>`<div><h1>Что будете делать?</h1><p class="lead">От этого зависит, сколько всего нужно подготовить. Потом можно добавить остальное.</p></div><div class="big">${goals.map(([k,t,h])=>`<button data-a="goal" data-v="${k}" class="${w.goal===k?'sel':''}" aria-pressed="${w.goal===k}"><span><b>${t}</b><small>${h}</small></span></button>`).join('')}</div>`,
+   ()=>`<div><h1>${mini?'Для какой программы?':'Над чем будете работать?'}</h1><p class="lead">${mini?'Исходники самой программы скачивать не нужно: её код агент найдёт через каталог.':'Выберите проект. Из каких частей он состоит, покажем дальше.'}</p></div>${V.catalog()}
+    <div class="big"><button data-a="pick" data-v="local" class="${local?'sel':''}" aria-pressed="${local}"><span><b>Моего проекта здесь нет</b><small>Подойдёт любая база 1С</small></span></button></div>`,
+   ()=>{if(mini)return V.quick(main,local);const all=local?[]:cat(w.pick)[2](),many=all.length>1,rest=list.filter(x=>!many||!all.some(o=>o.id===x.id));return `<div><h1>${many?`Что взять из ${esc(cat(w.pick)[1])}?`:'Что будет в проекте'}</h1><p class="lead">${many?'Если не уверены, берите проект целиком.':'Одной конфигурации достаточно, чтобы начать. Другие части можно добавить сейчас или потом.'}</p></div>
+    ${many?`<div class="f"><label class="opt"><input type="radio" name="whole" data-w="1" ${w.whole?'checked':''}><span><b>Весь проект</b><small>${all.map(x=>esc(x.name)).join(', ')}</small></span></label>
+    <label class="opt"><input type="radio" name="whole" data-w="" ${w.whole?'':'checked'}><span><b>Только нужные части</b><small>Остальное можно добавить потом</small></span></label></div>`:''}
+    ${!many||w.whole?'':`<div class="sec"><div class="f">${all.map(x=>{const by=list.find(uses(x.id));return `<label class="opt"><input type="checkbox" data-t="${x.id}" ${has(x.id)?'checked':''} ${by?'disabled':''}><span><b>${esc(x.name)}</b><small>${esc(x.say)}${by?`. Используется частью «${esc(by.name)}»`:''}</small></span></label>`}).join('')}</div><span class="err" role="alert">${list.length?'':'Выберите хотя бы одну часть.'}</span></div>`}
+    ${rest.length?`<div class="sec">${many?'<h2>Добавлено дополнительно</h2>':''}<ul class="parts">${rest.map(x=>{const by=list.find(uses(x.id));return `<li><span><b>${esc(x.name)}</b><small>${esc(x.say||KINDS[x.kind][1])}${by?`. Используется частью «${esc(by.name)}»`:''}</small></span>${x.paths.includes('src/cf')||by?'':`<button data-a="drop" data-v="${esc(x.id)}">Убрать</button>`}</li>`}).join('')}</ul></div>`:''}
+    <div><button class="plus" data-a="add">Добавить ещё часть</button></div>`},
+   ()=>{const plain=main?.use==='none',sv=BASES[w.base]?.[3],gb=BASES[w.base]?.[2],srv=w.base!==null&&!/^[a-z]:|^\\\\/i.test(w.base==='other'?w.addr:BASES[w.base][1]),inp=(k,t,h='',pw=0,ph='')=>`<div class="f"><label for="w-${k}">${t}</label>${h?`<small>${h}</small>`:''}<input type="${pw?'password':'text'}" id="w-${k}" data-x="${k}" value="${esc(w[k])}" placeholder="${esc(ph)}" autocomplete="${pw?'new-password':'off'}" spellcheck="false"></div>`;
+    return `<div><h1>С какой базой 1С работать?</h1><p class="lead">${mini?(plain?'Исходники конфигурации не выгружаются.':''):'Для каждой ветки снимается своя копия, работать агент будет в ней. Если база подключена к хранилищу 1С, сначала она получит из него обновления.'}</p></div>
+    <div class="sec"><div class="f"><b>Ваши базы</b><small>Тот же список, что в окне запуска 1С</small>
+    ${BASES.map(([n,a],i)=>`<label class="opt"><input type="radio" name="b" data-b="${i}" ${w.base===i?'checked':''}><span><b>${esc(n)}</b><small>${esc(a)}</small></span></label>`).join('')}
+    <label class="opt"><input type="radio" name="b" data-b="other" ${w.base==='other'?'checked':''}><span><b>Моей базы нет в списке</b><small>Укажу, где она лежит</small></span></label></div>
+    ${w.base==='other'?inp('addr','Где лежит база','В окне запуска 1С выделите базу: адрес написан внизу',0,'C:\\Bases\\pm5 или сервер\\имя базы'):''}</div>
+    ${w.base===null?'':`<div class="sec"><h2>Вход</h2>${sv&&!w.edit?`<p class="note ok">Всё взято из файла с настройками рядом с базой, вводить ничего не нужно.</p><dl><dt>Пользователь базы</dt><dd>${esc(sv.user)}<small>Пароль сохранён</small></dd>${plain?'':`<dt>Хранилище</dt><dd>${esc(sv.repo)}<small>Пользователь ${esc(sv.ruser)}, пароль сохранён</small></dd>`}</dl><div><button data-a="creds">Изменить</button></div>`:
+    `<div class="two">${inp('user','Пользователь базы','Пусто, если 1С не спрашивает имя')}${inp('pw','Пароль базы','Пусто, если пароля нет',1)}</div>
+    ${plain?'':`<label class="opt"><input type="checkbox" data-c="repoOn" ${w.repoOn?'checked':''}><span><b>База подключена к хранилищу 1С</b><small>Так работают команды, где изменения собирают в общем хранилище</small></span></label>`}
+    ${w.repoOn&&!plain?`${inp('repo','Адрес хранилища','',0,'\\\\srv-files\\storage\\pm5')}<div class="two">${inp('ruser','Пользователь хранилища')}${inp('rpw','Пароль хранилища','Пусто, если пароля нет',1)}</div>`:''}
+    ${srv?'':`<label class="opt"><input type="checkbox" data-c="keep" ${w.keep?'checked':''}><span><b>Запомнить рядом с базой</b><small>В следующий раз вводить не придётся. Пароли увидят все, у кого есть доступ к папке базы</small></span></label>`}`}</div>
+    ${mini?`<div class="sec"><div class="f"><b>Где работать</b>
+      <label class="opt"><input type="radio" name="spot" data-sp="direct" ${w.spot==='direct'?'checked':''}><span><b>Прямо в этой базе</b><small>Готово сразу, место не занимает. Агент и тесты могут менять данные, отменить это нельзя${w.goal==='ext'?'. Расширение тоже загрузится сюда, его увидят все, кто работает с базой':''}</small></span></label>
+      <label class="opt"><input type="radio" name="spot" data-sp="copy" ${w.spot==='copy'?'checked':''}><span><b>В отдельной копии</b><small>${srv?'Копию серверной базы нужно создать заранее вместе с администратором':'Исходная база не изменится. Копия одна'+(gb?', займёт '+gb:'')}</small></span></label></div></div>`:gb?`<p class="note">Понадобится ещё примерно ${(parseFloat(gb.replace(',','.'))*2).toFixed(1).replace('.',',')} ГБ: запасная копия базы и копия для первой ветки.</p>`:''}
+    <div class="sec">${prot(sv&&!w.edit?{...w,user:sv.user}:w,'w')}</div>`}<span class="err" id="werr" role="alert"></span>`},
+   ()=>`<div><h1>Всё готово к запуску</h1></div><div class="sec"><dl><dt>Проект</dt><dd>${local?'Без каталога':esc(cat(w.pick)?.[1]||'Свой состав')}</dd><dt>Части</dt><dd>${list.map(x=>esc(x.name)+(x.use==='none'?' <small>только как основа, без исходников</small>':x.use==='read'?' <small>только для чтения</small>':'')).join('<br>')}</dd>${conf?`<dt>База 1С</dt><dd>${esc(w.base==='other'?w.addr:BASES[w.base]?.[0])}<small>${mini&&w.spot==='direct'?'Работаем прямо в ней':mini?'Работаем в отдельной копии':'У каждой ветки будет своя копия'}. Защита от опасных действий отключена</small></dd>`:''}<dt>Папка проекта</dt><dd>C:\\W\\${esc(P.name)}</dd>${conf?'<dt>Платформа 1С</dt><dd>8.3.27.2342<small>Найдена на этом компьютере</small></dd>':''}<dt>Помощник</dt><dd>Codex<small>Из него открыта эта страница</small></dd></dl></div>
+    ${mode==='full'?`<details><summary>Показать технический запрос</summary><pre>${esc(json())}</pre></details>`:''}${main?.use==='none'?`<p class="note ok">${mini?'Веток не будет, работать можно прямо в папке проекта. ':''}Исходники конфигурации не выгружаются.</p>`:conf?'<p class="note">Большая база готовится долго. Не выключайте компьютер и не выходите из сеанса Windows. Ход работы будет виден в чате.</p>':''}`];
+  const skip=i=>i===2&&!w.pick&&!mini||i===2&&w.goal==='base'&&mini||i===3&&!conf&&list.length>0;w.skip=skip;
+  // Сначала база, потом расширение: тогда его можно выбрать из списка в базе.
+  w.seq=w.goal==='base'&&mini?[0,1,3,4]:mini?[0,1,3,2,4]:[0,1,2,3,4];const at=w.seq.indexOf(cur),shown=w.seq.map(i=>[names[i],w.seq.indexOf(i),i]).filter(([,,i])=>!skip(i));
+  return `<div class="col">${mode==='easy'?`<ol class="steps">${shown.map(([n,i])=>`<li class="${i===at?'on':i<at?'past':''}" ${i===at?'aria-current="step"':''}>${n}</li>`).join('')}</ol>`:''}${body[cur]()}
+  <div class="acts">${cur||mode==='full'?'<button data-a="wback">Назад</button>':''}<button class="main" data-a="wnext" ${cur===0&&!w.goal||cur===1&&!w.pick||cur===2&&!mini&&(!list.length||idle())?'disabled':''}>${cur===4?'Начать':'Дальше'}</button></div></div>`},
+ quick(main,local){const q=w.q,k=q.kind,have=['Печать этикеток','Складские отчёты'],inp=(f,t,h='',ph='',pw=0)=>`<div class="f"><label for="q-${f}">${t}</label>${h?`<small>${h}</small>`:''}<input type="${pw?'password':'text'}" id="q-${f}" data-q="${f}" value="${esc(q[f])}" placeholder="${esc(ph)}" autocomplete="off" spellcheck="false"></div>`,opt=(f,v,t,h)=>`<label class="opt"><input type="radio" name="q${f}" data-qr="${f}" value="${esc(v)}" ${q[f]===v?'checked':''}><span><b>${esc(t)}</b>${h?`<small>${h}</small>`:''}</span></label>`;
+  return `<div><h1>${w.goal==='ext'?'Какое расширение?':'Какая обработка или отчёт?'}</h1></div><div class="sec">
+  ${w.goal==='epf'?`<div class="f"><b>Что это</b><div class="two">${opt('kind','onec-processor','Обработка','')}${opt('kind','onec-report','Отчёт','')}</div></div>`:''}
+  <div class="f"><b>С чего начать</b>${Object.entries(FROM(k)).map(([v,[t,h]])=>opt('from',v,t,h)).join('')}</div>
+  ${q.from==='base'?`<div class="f"><b>Расширения в выбранной базе</b>${have.map(n=>opt('name',n,n,'')).join('')}</div>`:''}
+  ${q.from==='cfe'?inp('file','Файл '+EXTS[k],'','C:\\Work\\Labels'+EXTS[k]):''}${['cfe','create'].includes(q.from)?inp('name','Название','Как '+WORD[k]+' видят люди','Печать этикеток'):''}</div>
+  ${w.goal==='ext'?`<div class="f"><label class="opt"><input type="checkbox" data-qc="own" ${q.own?'checked':''}><span><b>У расширения есть своё хранилище 1С</b><small>Отметьте, если команда собирает его изменения там</small></span></label></div>${q.own?`<div class="sec">${inp('store','Адрес хранилища','','\\\\srv-files\\storage\\labels')}<div class="two">${inp('user','Пользователь хранилища')}${inp('pw','Пароль хранилища','','',1)}</div><p class="note">Пока агент сам не переносит расширения в хранилище. Готовое нужно будет поместить через Конфигуратор.</p></div>`:''}`:''}
+  <div class="f"><label class="opt"><input type="checkbox" data-read="1" ${main.use==='read'?'checked':''}><span><b>Скачать ещё и исходники программы</b><small>${local?'Программы нет в каталоге, поэтому без исходников агент не увидит её код':'Обычно не нужно. На большой программе это долго'}</small></span></label></div>
+  <span class="err" id="qerr" role="alert"></span>`},
+ started(){return `<div class="col"><div><h1>Подготовка началась</h1><p class="lead">Вернитесь в чат: там видно, что происходит, и там же появится сообщение, когда всё будет готово. Эту страницу можно закрыть.</p></div></div>`},
+ home(){const st=x=>removed.includes(x)?'<span class="tag bad">уберётся</span>':!was(x)?'<span class="tag">добавится</span>':todo(x).length?'<span class="tag warn">не готово</span>':'<span class="tag">готово</span>',found=P.found.filter(f=>!list.some(x=>x.paths.some(p=>inside(norm(p),f[0]))));
+  return `<div class="col"><div><h1>${esc(P.cat?cat(P.cat)[1]:P.name)}</h1><p class="lead">Части, с которыми сейчас работает агент.</p></div>
+  <div class="sec"><ul class="parts">${[...list,...removed].map(x=>`<li><span><b>${esc(x.name)}</b><small>${esc(x.say||KINDS[x.kind][1])}</small></span>${st(x)}${removed.includes(x)?`<button data-a="unremove" data-v="${esc(x.id)}">Вернуть</button>`:x.paths.includes('src/cf')||list.some(o=>(was(x)?o.deps:o.needs||[]).includes(x.id)||o.target.includes(x.id))?'':`<button data-a="drop" data-v="${esc(x.id)}">Убрать</button>`}</li>`).join('')}</ul></div>
+  ${offer().length||found.length?`<div class="sec"><h2>Можно добавить</h2><ul class="parts">${offer().map(x=>`<li><span><b>${esc(x.name)}</b><small>${esc(x.say)}. Есть в каталоге</small></span><button data-a="grab" data-v="${x.id}">Добавить</button></li>`).join('')}${found.map(f=>`<li><span><b>${esc(f[2])}</b><small>Найдено в папке ${esc(f[0])}</small></span><button data-a="quick" data-v="${esc(f[0])}">Добавить</button></li>`).join('')}</ul></div>`:''}
+  <div><button class="plus" data-a="add">Добавить другую часть</button></div></div>`},
+ review(){const L=(t,x,s)=>`<li><span class="tag ${t==='Уберётся'?'bad':''}">${t}</span><span><b>${esc(x.name)}</b><br><small>${s}</small></span></li>`;
+  const names={name:'название',paths:'папки',base:'база',addr:'адрес базы',product:'проект Mantis и СППР',target:'конфигурации',use:'работа с конфигурацией',src:'синхронизация',build:'команда сборки',test:'команда проверки',artifacts:'результат сборки',deps:'связи'};
+  const rows=[...(P.legacy&&added().length?list.filter(x=>x.auto&&same(x)).map(x=>L('Опишется',x,'Уже есть в проекте. Её работа не меняется')):[]),...added().map(x=>L('Новый',x,KINDS[x.kind][0]+', '+esc(pth(x)))),...changed().map(x=>L('Изменён',x,'Изменилось: '+Object.keys(names).filter(k=>JSON.stringify(x[k])!==JSON.stringify(was(x)[k])).map(k=>names[k]).join(', '))),...removed.map(x=>L('Уберётся',x,'Файлы в '+esc(x.paths.join(', '))+' останутся на диске'))];
+  const left=[...added(),...changed()].flatMap(x=>todo(x).map(t=>[x,t]));
+  return `<div class="col"><div><h1>Проверьте перед сохранением</h1></div>
+  ${conflict?'<div class="note bad"><b>Файл проекта изменился, пока страница была открыта.</b><br>Сохранение остановлено, чтобы не потерять чужую правку. Обновите данные: ваши изменения останутся на странице, и вы проверите их ещё раз.<div class="acts" style="margin-top:10px"><button data-a="refresh">Обновить данные</button></div></div>':'<p class="note ok">Проверка пройдена: папки не пересекаются, связи без кругов.</p>'}
+  <div class="sec"><h2>Что изменится</h2><ul class="lines">${rows.join('')}</ul></div>
+  ${left.length?`<div class="sec"><h2>Что останется сделать</h2><ul class="lines">${left.map(([x,t])=>`<li><span><b>${esc(x.name)}</b></span><span>${esc(t)}</span></li>`).join('')}</ul><small>Сохранить можно и сейчас. Агент продолжит с этого места.</small></div>`:''}
+  <details><summary>Показать технический запрос</summary><pre>${esc(json())}</pre></details>
+  <div class="acts"><button class="main" data-a="save" ${conflict?'disabled':''}>Сохранить</button><button data-a="map">Вернуться</button></div>
+  <small>Запишутся только настройки проекта. Сборка и загрузка в 1С не запускаются.</small></div>`},
+ done(){const left=list.filter(x=>x.touched).flatMap(x=>todo(x).map(t=>[x,t]));return `<div class="col"><div><h1>Настройки сохранены</h1><p class="lead">Вернитесь в чат: агент увидит результат и продолжит. Эту страницу можно закрыть, ссылка больше не действует.</p></div>
+  <div class="sec"><h2>Дальше</h2><ul class="lines">${left.map(([x,t])=>`<li><span><b>${esc(x.name)}</b></span><span>${esc(t)}</span></li>`).join('')}<li><span><b>Подключения агента</b></span><span>Обновить список инструментов для новых частей.</span></li><li><span><b>Коммит</b></span><span>Посмотреть изменения в project.json и сохранить их в Git.</span></li></ul></div></div>`}};
+const cmd=s=>{const a=(s.match(/"[^"]*"|\S+/g)||[]).map(q=>q.replace(/^"|"$/g,''));return a.length?[{command:a[0],args:a.slice(1)}]:undefined};
+const has=q=>list.some(o=>o.id===q);
+function json(){const out=x=>({componentId:x.id,displayName:x.name,kind:x.kind,sourceProvider:x.src,...(x.use==='none'?{}:x.paths.length>1?{paths:x.paths.map(norm)}:{path:norm(x.paths[0])}),repository:x.repo||undefined,repositoryPath:x.src==='git'?'external/'+x.repo.split('/').pop().replace(/\.git$/,''):undefined,commit:x.commit||undefined,contour:x.kind==='onec-configuration'&&!['branch','later'].includes(x.base)?slug(x.id):undefined,appliesTo:x.target.length?x.target:undefined,sourceMode:x.use==='read'?'reference':x.use==='none'?'base-only':undefined,productProject:x.product&&x.product!=='project'?{projectId:x.product}:undefined,catalogMode:x.product==='project'&&x.base!=='branch'?'registry':undefined,build:cmd(x.build),test:cmd(x.test),artifacts:x.artifacts?[x.artifacts]:undefined,dependencies:x.deps.some(has)?x.deps.filter(has):undefined});
+ return JSON.stringify({components:[...added(),...changed()].map(out)},null,2)}
+
+function check(all){if(!d)return true;const e=problems(d);let ok=true;document.querySelectorAll('[data-e]').forEach(n=>{const f=n.dataset.e,show=e[f]&&(all||d.seen?.[f]);n.textContent=show?e[f]:'';if(e[f])ok=false;const i=$('#f-'+f)||(f==='paths'&&$('#p-0'));if(i)i.setAttribute('aria-invalid',!!show)});
+ const m=$('#miss');if(m)m.textContent=e.paths?'':todo({...d,build:'x',base:''}).filter(t=>t.startsWith('Добавить исходники')).map(()=>'Такой папки пока нет. Сохранить можно, файлы добавите позже.').join('');
+ return ok}
+function draw(){const open=['add','edit'].includes(view),g=(t,a)=>a.length?`<h2>${t}</h2>`+a.map(x=>`<button class="item ${view==='edit'&&editing===x.id?'sel':''}" data-a="edit" data-v="${esc(x.id)}" ${view==='done'||removed.includes(x)?'disabled':''}><span>${esc(x.name)}${tag(x)}</span><small>${esc(pth(x))}</small></button>`).join(''):'';
+ const all=[...list,...removed];$('#side').innerHTML=g('1С',all.filter(x=>onec(x.kind)))+g('Остальные части',all.filter(x=>!onec(x.kind)))+(view==='done'?'':`<button class="add plus" data-a="add">Добавить часть</button>${P.fresh?`<h2>Установка</h2><button class="item ${view==='first'?'sel':''}" data-a="tobase"><span>Исходная база 1С</span><small>${esc(w.base===null?'не выбрана':w.base==='other'?w.addr:BASES[w.base][0])}</small></button>`:''}`);
+ const pan=['work','env','ver'].includes(view),nav=$('#tabs');nav.hidden=!!P.fresh;nav.innerHTML=Object.entries(TABS).map(([k,t])=>`<button data-a="tab" data-v="${k}" ${(pan?view:'map')===k?'aria-current="page"':''}>${t}</button>`).join('');
+ $('#work').innerHTML=V[view]();
+ $('main').className=mode==='easy'||pan?'solo':open?'busy':'';document.querySelectorAll('.seg button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.v===mode));
+ const n=total();$('#foot').hidden=view!=='map';$('#foot').style.display=view==='map'?'':'none';$('#foot').innerHTML=P.fresh?`<span>${n?'Частей: '+n:'Части не выбраны'}</span>${idle()?'<span class="hint">Добавьте расширение, обработку или отчёт: конфигурация взята только как основа</span>':''}<button class="main push" data-a="tobase" ${n&&!idle()?'':'disabled'}>Дальше</button>`:`<span>${n?'Не сохранено изменений: '+n:'Изменений нет'}</span>${n?'<button class="link" data-a="undo">Отменить всё</button>':''}<button class="main push" data-a="review" ${n?'':'disabled'}>Проверить и сохранить</button>`;
+ if(open)check();if(view==='map')wires()}
+function wires(){const m=$('#map');if(!m)return;const s=$('svg',m),b=m.getBoundingClientRect(),pos=n=>{const r=n.getBoundingClientRect();return{l:r.left-b.left+m.scrollLeft-1,r:r.right-b.left+m.scrollLeft-1,y:r.top-b.top+r.height/2-1}};
+ s.setAttribute('width',m.scrollWidth);s.setAttribute('height',m.clientHeight);const N={};m.querySelectorAll('[data-n]').forEach(n=>N[n.dataset.n]=pos(n));
+ s.innerHTML='<defs><marker id="ar" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8z" fill="#4d6a84"/></marker></defs>'+list.flatMap(x=>x.deps.concat(x.target||[]).filter(q=>N[q]).map(q=>{const a=N[q],z=N[x.id],k=(z.l-a.r)/2,low=m.clientHeight-20,long=LV[x.id]-LV[q]>1;return `<path d="${long?`M${a.r} ${a.y}C${a.r+34} ${a.y} ${a.r} ${low} ${a.r+44} ${low}L${z.l-44} ${low}C${z.l} ${low} ${z.l-34} ${z.y} ${z.l-2} ${z.y}`:`M${a.r} ${a.y}C${a.r+k} ${a.y} ${z.l-k} ${z.y} ${z.l-2} ${z.y}`}" fill="none" stroke="#4d6a84" stroke-width="1.6" marker-end="url(#ar)"/>`})).join('')}
+const go=(v,top=1)=>{view=v;draw();if(top){$('#work').scrollTop=0;$('#work').focus({preventScroll:true})}};
+const base=()=>{d=null;go(P.fresh&&mode==='easy'?'first':'map')};
+const fresh=(x={})=>{d={...c('','','',''),base:'managed',use:x.kind==='onec-configuration'?'edit':'',ownp:!!x.paths,...x,seen:{}};editing=null};
+const take=(x,all=cat(w.pick||P.cat)[2]())=>{if(has(x.id))return;(x.needs||[]).forEach(q=>take(all.find(o=>o.id===q),all));list.push({...copy(x),touched:1})};
+const run=(t,f)=>{p.run=t;p.msg=null;draw();$('#work').scrollTop=0;timer=setTimeout(()=>{const [a,x,say]=f();p.run=null;p.msg={t:a,x,say,bad:say!==undefined};draw()},1200)};
+const A={
+ mode(v){mode=v;d=null;if(P.fresh&&v==='easy'&&w.pick&&!w.step){w.step=2;w.goal='cfg'}if(v==='easy'&&list.some(x=>hang(x.kind)&&!x.quick))w.goal='cfg';go(P.fresh&&v==='easy'?'first':['work','env','ver'].includes(view)?view:'map')},
+ goal(v){if(w.goal!==v){Object.assign(w,{goal:v,pick:'',q:quick0()});w.q.kind=v==='epf'?'onec-processor':'onec-extension';P.cat='';list.length=0}draw()},
+ tab(v){if(v==='add'){view='map';return A.add()}d=null;p.msg=null;p.saved=0;go(v)},
+ openbr(v){p.open=p.open===v?'':v;p.ask=null;draw()},
+ newbr(){p.form=1;p.msg=null;draw();$('#nb').focus()},nobr(){p.form=0;draw()},
+ mkbr(){const n=p.nn.trim(),m=!/^[a-z0-9][a-z0-9-]{0,39}$/.test(n)?'Только маленькие латинские буквы, цифры и дефис.':p.br.some(b=>b.n===n)?'Такая ветка уже есть.':'';if(m){$('#nberr').textContent=m;return}p.form=0;p.nn='';run('Создаём ветку '+n,()=>{if(P.light){P.light=0;list.forEach(x=>x.use='edit')}p.br.push({n,k:p.nk,st:'Ещё не проверялась',gb:'4,2 ГБ',old:0});return['Ветка '+n+' готова','Откройте её папку в своём агенте и продолжайте там.']})},
+ ask(v){const [k,n]=v.split('|');p.ask={k,n};p.msg=null;go('work')},unask(){p.ask=null;draw()},
+ sure(){const {k,n}=p.ask;p.ask=null;run((k==='del'?'Удаляем ветку ':'Сбрасываем ветку ')+n,()=>{const b=p.br.find(q=>q.n===n);if(k==='del'){p.br.splice(p.br.indexOf(b),1);return['Ветка '+n+' удалена','Место на диске освобождено.']}Object.assign(b,{old:0,ok:0,st:'Ещё не проверялась'});return['Ветка '+n+' сброшена','Прежнее состояние лежит в архиве.']})},
+ saveenv(){p.dirty={};p.env.IB_PASSWORD='';p.saved=1;draw()},
+ op(v){const [k,n]=v.split('|'),b=p.br.find(q=>q.n===n);if(k==='open'){p.msg={t:'Открываем 1С',x:'В макете программа не запускается.'};return draw()}
+  const T={refresh:'Обновляем ветку '+n,check:'Проверяем ветку '+n,result:'Готовим результат ветки '+n,sync:'Обновляем основную версию',all:'Обновляем все ветки',tests:'Прогоняем тесты',copy:'Снимаем копию базы',update:'Обновляем workflow'};
+  run(T[k],()=>{if(k==='refresh'&&b.old>10)return['Нужна помощь агента','В ветке и в основной версии изменили одно и то же. Ничего не потеряно. Отправьте агенту в папке этой ветки:','/itl-refresh'];
+   if(k==='refresh'){b.old=0;b.ok=0;b.st='Нужна проверка';return['Ветка '+n+' обновлена','Проверьте её перед получением результата.']}
+   if(k==='check'){b.ok=1;b.st='Проверена сегодня';return['Проверка пройдена','Можно получать результат.']}
+   if(k==='result')return b.ok?['Результат готов','C:\\W\\pm5\\build\\result\\'+n+(b.k==='ext'?'.cfe':'.cf')]:['Сначала нужна проверка','Ветка изменилась после последней проверки или ещё не проверялась.',''];
+   if(k==='update'){p.ver=NEW[p.ch];p.cur=p.ch;return['Workflow обновлён',P.light?'Проект готов к работе.':'Обновлены основная папка и все ветки.']}
+   if(k==='all'){p.br.forEach(q=>{if(q.old&&q.old<=10){q.old=0;q.ok=0;q.st='Нужна проверка'}});return['Обновились не все ветки','Ветке obmen нужна помощь агента. Отправьте ему в папке этой ветки:','/itl-refresh']}
+   if(k==='copy')return['Копия готова','Дальше агент работает в ней, исходная база не меняется.'];
+   return k==='tests'?['Тесты пройдены','Отчёт лежит в папке проекта.']:['Основная версия обновлена','Ветки можно обновить сейчас или позже.']})},
+ creds(){const v=BASES[w.base][3];Object.assign(w,{edit:true,user:v.user,pw:'********',repoOn:true,repo:v.repo,ruser:v.ruser,rpw:'********'});draw()},
+ designer(v){const o=v==='w'?w:d;o.opened=1;draw()},
+ host(v){const q=cat(v),x=q?q[2]()[0]:{...one('')()[0],name:'Моя конфигурация',src:'local',product:''};list.push({...x,deps:[],use:v?'none':'read',touched:1});d.target=['main'];d.seen.target=1;draw()},
+ retry(){P.off=0;draw()},
+ pick(v){if(w.pick!==v){w.pick=v;w.whole=true;list.length=0;if(v==='local')list.push({...one('')()[0],name:'Моя конфигурация',src:'local',product:'',touched:1});else cat(v)[2]().forEach(x=>take(x));P.cat=v==='local'?'':v;if(lite()&&mode==='easy'){list.splice(0,list.length,list.find(x=>x.paths.includes('src/cf')));Object.assign(list[0],{deps:[],use:v==='local'?'read':'none'})}}draw()},
+ addcat(v){const [n,id]=v.split('|'),all=cat(n)[2](),x=all.find(o=>o.id===id);if(n===P.cat&&!(onec(x.kind)&&list.some(o=>o.paths.includes('src/cf')))){A.grab(id);return base()}
+  if(onec(x.kind)&&list.some(o=>o.paths.includes('src/cf'))){fresh({kind:x.kind,name:x.name,id:n,own:1,paths:[`src/configs/${n}/cf`],product:''});step=1;return go('add')}
+  take(x,all);base()},
+ grab(v){const x=offer().find(o=>o.id===v);take(x);const m=list.find(o=>o.paths.includes('src/cf')),t=cat(P.cat)[2]()[0];if(m)list.forEach(o=>{if(t.deps.includes(o.id)&&!m.deps.includes(o.id)&&m.id!==o.id)m.deps.push(o.id)});draw()},
+ quick(v){const f=P.found.find(q=>q[0]===v);list.push(c(slug(v.split('/').pop()),f[2],f[1],v,{build:f[4],test:f[5],touched:1}));draw()},
+ drop(v){editing=v;A.remove()},
+ unremove(v){const i=removed.findIndex(x=>x.id===v);list.push(...removed.splice(i,1));draw()},
+ tobase(){w.step=3;if(!list.some(x=>x.paths.includes('src/cf')))w.step=4;go('first')},
+ wback(){if(mode==='full'&&w.step<4||mode==='full'&&w.skip(3))return go('map');let i=w.seq.indexOf(w.step);do i--;while(i&&w.skip(w.seq[i]));w.step=w.seq[i];go('first')},
+ wnext(){if(w.step===3){const m=w.base===null?'Выберите базу.':w.base==='other'&&!w.addr.trim()?'Укажите, где лежит база.':(!BASES[w.base]?.[3]||w.edit)&&w.repoOn&&list.find(x=>x.paths.includes('src/cf'))?.use!=='none'&&(!w.repo.trim()||!w.ruser.trim())?'Укажите адрес и пользователя хранилища.':mode==='easy'&&lite()&&!w.spot?'Выберите, где работать.':!protOk(w)?'Отметьте, что защита от опасных действий отключена.':'';if(m){$('#werr').textContent=m;$('#werr').scrollIntoView({block:'center'});return}}
+  if(w.step===2&&w.seq[2]===3){const q=w.q,m=!q.from?'Выберите, с чего начать.':q.from==='cfe'&&!q.file.trim()?'Укажите файл.':!q.name.trim()?(q.from==='base'?'Выберите расширение.':'Укажите название.'):q.own&&(!q.store.trim()||!q.user.trim())?'Укажите адрес и пользователя хранилища расширения.':'';if(m){$('#qerr').textContent=m;$('#qerr').scrollIntoView({block:'center'});return}
+   const id=slug(q.name)||'part';list.splice(0,list.length,...list.filter(x=>!x.quick),c(id,q.name.trim(),q.kind,DIR[q.kind]+id,{target:['main'],from:q.from,cfe:q.file,quick:1,touched:1,...(q.own?{src:'onec-storage',store:q.store,user:q.user}:{})}))}
+  if(w.step===4)return go('started');let i=w.seq.indexOf(w.step);do i++;while(w.skip(w.seq[i]));w.step=w.seq[i];go('first')},
+ add(){fresh();step=0;go('add')},
+ take(v){const f=P.found.find(q=>q[0]===v);fresh({kind:f[1],name:f[2],id:slug(v.split('/').pop()),own:1,paths:[v],build:f[4],test:f[5]});step=1;go('add')},
+ kind(v){d.kind=v;if(!stor(v)&&d.src==='onec-storage')d.src='local';const t=list.filter(x=>x.kind==='onec-configuration');d.target=hang(v)&&t.length===1?[t[0].id]:[];d.from=v==='onec-extension'?'base':hang(v)?'cfe':'';d.use=v==='onec-configuration'?'edit':'';step=1;go('add');$('#f-name')?.focus()},
+ back(){step--;go('add')},
+ next(){const F=FIELDS[ord()[step]];F.forEach(f=>d.seen[f]=1);const e=problems(d);if(F.some(f=>e[f])){check();$('[aria-invalid=true]')?.focus();return}
+  if(step<3){step++;go('add')}else{const x=copy(d);delete x.seen;delete x.own;delete x.ownp;x.paths=x.paths.map(norm).filter(Boolean);x.touched=1;list.push(x);base()}},
+ edit(v){editing=v;d={...copy(list.find(x=>x.id===v)),seen:{}};go('edit')},
+ apply(){if(!check(1)){$('[aria-invalid=true]')?.focus();return}const x=copy(d);delete x.seen;delete x.own;list[list.findIndex(o=>o.id===editing)]=x;d=null;go('map')},
+ reset(){list[list.findIndex(o=>o.id===editing)]=copy(was({id:editing}));A.edit(editing)},
+ remove(){const i=list.findIndex(o=>o.id===editing),[x]=list.splice(i,1);list.forEach(o=>{o.deps=o.deps.filter(q=>q!==x.id)});if(was(x))removed.push(x);base()},
+ cancel(){base()},map(){go('map')},review(){go('review')},
+ undo(){list=P.list=copy(orig);removed=[];go('map')},
+ refresh(){conflict=false;go('review')},
+ save(){const ids=[...added(),...changed()].map(x=>x.id);removed=[];list.forEach(x=>{if(ids.includes(x.id))x.touched=1});orig=copy(list);go('done')},
+ addpath(){d.paths.push('');draw();$('#p-'+(d.paths.length-1)).focus()},
+ delpath(v){d.paths.splice(+v,1);draw()}};
+document.addEventListener('click',e=>{const b=e.target.closest('[data-a]');if(b)A[b.dataset.a](b.dataset.v)});
+document.addEventListener('input',e=>{const t=e.target,s=t.dataset;if(t.id==='nb'){p.nn=t.value;$('#nberr').textContent='';return}if(s.env){p.env[s.env]=t.value;p.dirty[s.env]=1;p.saved=0;$('[data-a=saveenv]').disabled=false;$('#envn').textContent='Изменено: '+Object.keys(p.dirty).length;return}if(s.x){w[s.x]=t.value;$('#werr').textContent=''}else if(s.q){w.q[s.q]=t.value;$('#qerr').textContent=''}else if(s.f){d[s.f]=t.value;d.seen[s.f]=1;if(s.f==='id')d.own=1;if(s.f==='name'&&!editing&&!d.own){d.id=slug(t.value);$('#f-id').value=d.id}if(!editing&&!d.ownp&&(s.f==='name'||s.f==='id')&&$('#p-0')){d.paths[0]=ext(d)?'.':d.id&&(d.kind==='onec-configuration'?`src/configs/${d.id}/cf`:(DIR[d.kind]||'')+d.id);$('#p-0').value=d.paths[0]}if(s.f==='repo'&&!editing&&!d.ownp){d.paths[0]='.';$('#p-0').value='.'}check()}else if(s.p){d.paths[s.p]=t.value;d.ownp=1;d.seen.paths=1;check()}});
+document.addEventListener('change',e=>{const t=e.target,s=t.dataset;if(t.id==='demo'){load(t.value);return}
+ if(s.env)return;if(s.nk){p.nk=s.nk;return}if(s.ch){p.ch=s.ch;draw();$(`[data-ch="${s.ch}"]`).focus();return}if(t.id==='where'){p.where=t.value;p.dirty={};draw();return}
+ if(t.id==='from'){from=t.value;draw();$('#from').focus();return}
+ if('w' in s){w.whole=!!s.w;if(w.whole)cat(w.pick)[2]().forEach(x=>take(x));draw();$(`[data-w="${s.w}"]`).focus();return}
+ if(s.t){if(t.checked)take(cat(w.pick)[2]().find(x=>x.id===s.t));else list.splice(list.findIndex(x=>x.id===s.t),1);draw();$(`[data-t="${s.t}"]`).focus();return}
+ if(s.sp){w.spot=s.sp;draw();$(`[data-sp="${s.sp}"]`).focus();return}
+ if(s.pr){const o=s.pr==='w'?w:d;o.prot=t.value;o.opened=0;if(d)d.seen.prot=1;draw();$(`[data-pr][value=${t.value}]`).focus();return}
+ if(s.pd){(s.pd==='w'?w:d).prot=t.checked?'done':'now';draw();$('[data-pd]').focus();return}
+ if(s.c){w[s.c]=t.checked;draw();$(`[data-c="${s.c}"]`).focus();return}
+ if(s.read){list.find(x=>x.paths.includes('src/cf')).use=t.checked?'read':'none';draw();$('[data-read]').focus();return}
+ if(s.qr){w.q[s.qr]=t.value;if(s.qr==='from')w.q.name='';draw();$(`[data-qr="${s.qr}"]:checked`).focus();return}
+ if(s.qc){w.q[s.qc]=t.checked;draw();$('[data-qc]').focus();return}
+ if(s.g){d.target=t.checked?[...d.target,s.g]:d.target.filter(q=>q!==s.g);d.seen.target=1;check();return}
+ if(s.b){w.base=s.b==='other'?'other':+s.b;Object.assign(w,{edit:false,user:'',pw:'',repo:'',ruser:'',rpw:'',prot:'',opened:0,spot:mode==='easy'&&lite()?(w.goal==='ext'&&s.b!=='1'?'copy':'direct'):'',repoOn:list.some(x=>x.base==='branch'&&x.src==='onec-storage'&&x.use!=='none')});draw();$(s.b==='other'?'#w-addr':`[data-b="${s.b}"]`).focus();return}
+ if(s.r){d[s.r]=t.value;draw();$(`[data-r="${s.r}"]:checked`)?.focus()}else if(s.s){d[s.s]=t.value;d.seen[s.s]=1;check()}else if(s.d){d.deps=t.checked?[...d.deps,s.d]:d.deps.filter(q=>q!==s.d);d.seen.deps=1;check()}});
+addEventListener('resize',()=>view==='map'&&wires());
+load('fresh');
+}
+</script>
+</body>
+</html>

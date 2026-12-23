@@ -5,7 +5,7 @@ description: Use for token-bounded data exploration, probes and data preparation
 
 # ITL ROCTUP 1C Data Skill
 
-Use this skill when the agent needs to inspect data in the current `itldev/*` branch infobase through ROCTUP/1c-mcp-toolkit.
+Use this skill when the agent needs to inspect data in the current `itldev/*` branch infobase through ROCTUP/1c-mcp-toolkit. In a `base-only` project the same applies to the working base of the main folder; with `WORK_BASE=direct` that is the user's own base, so ask before every data change.
 
 ## Priority
 

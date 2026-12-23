@@ -24,8 +24,8 @@ function Ensure-DevBranchToolingGeneration {
 }
 
 function Ensure-ToolingProbeEpf {
-    param([object]$State, [string]$User, [string]$Password)
-    $source = Resolve-ProjectPath ".agents/skills/1c-workflow/tools/tooling-probe/ToolingProbe.xml"
+    param([object]$State, [string]$User, [string]$Password, [string]$Tool = 'tooling-probe/ToolingProbe')
+    $source = Resolve-ProjectPath ".agents/skills/1c-workflow/tools/$Tool.xml"
     $sourceDirectory = Split-Path -Parent $source
     $hashInput = foreach ($file in Get-ChildItem -LiteralPath $sourceDirectory -Recurse -File | Sort-Object FullName) {
         $file.FullName.Substring($sourceDirectory.Length) + ":" + (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
@@ -34,7 +34,7 @@ function Ensure-ToolingProbeEpf {
     try { $key = ([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes(($hashInput -join "`n"))))).Replace("-", "").ToLowerInvariant() } finally { $sha.Dispose() }
     # Use a long-standing runtime root: rollback can restore an older .gitignore.
     $root = Resolve-ProjectPath ".agent-1c/tmp/tooling-probe/$key"
-    $epf = Join-Path $root "ToolingProbe.epf"
+    $epf = Join-Path $root "$(Split-Path -Leaf $Tool).epf"
     if (-not (Test-Path -LiteralPath $epf -PathType Leaf)) {
         New-Item -ItemType Directory -Path $root -Force | Out-Null
         $temporary = Join-Path $root (([guid]::NewGuid().ToString("N")) + ".epf")
