@@ -190,7 +190,9 @@ function Test-DevelopColdCutoverConsumers {
         # execution-guard cutover. Bootstrap itself remains an exact input.
         # The user-guides revision only validates and copies packaged skill files.
         # gpt6/off only extend AgentModel validation. Forwarding to init still follows cutover.
-        'install-agent-1c-workflow.ps1'=@('1917f4163747d6c1c55e6b9bf69184c3d9d7553a27cde549ce758ad440fbce17','bd2b47285dffd7193c644abcb87af4ef46c401d7e1a192e33d53cc530d25729c','2574694ccdf4761e47e4a2fdff59076632b92ca7dddfc9fe29f69ea7b6502677','277ebed032bbef313786a9563c5135ab10bf6dfd22cbdb9a71eafebb6c620e09','5536e5174032b0973102e5a1fb10c93d1e8a5eac5f9733da1f3f0bdc60598a4e','e8d5d8d8ea59659876d3e8a7afc74db1fdac83e3f7ee6072b289848803652904')
+        # The component revision forwards one more init path after the same cutover
+        # and lifts only the path-length limit of roots without 1C sources.
+        'install-agent-1c-workflow.ps1'=@('1917f4163747d6c1c55e6b9bf69184c3d9d7553a27cde549ce758ad440fbce17','bd2b47285dffd7193c644abcb87af4ef46c401d7e1a192e33d53cc530d25729c','2574694ccdf4761e47e4a2fdff59076632b92ca7dddfc9fe29f69ea7b6502677','277ebed032bbef313786a9563c5135ab10bf6dfd22cbdb9a71eafebb6c620e09','5536e5174032b0973102e5a1fb10c93d1e8a5eac5f9733da1f3f0bdc60598a4e','e8d5d8d8ea59659876d3e8a7afc74db1fdac83e3f7ee6072b289848803652904','0189900278c7b4857f94817835474715d5027d8b062668f802341aa84b01d22a')
         # The reviewed technical catalog writes an empty local Git fixture
         # before bootstrap; it reads no retained on-demand runtime records.
         # Parameter discovery only reads the bootstrap declaration; it still
@@ -344,7 +346,9 @@ function Get-DevelopArtifactProtectionProjection {
     $commands=@($ast.FindAll({param($n)$n -is [Management.Automation.Language.CommandAst] -and $n.GetCommandName() -ceq 'Invoke-ItlArtifactCleanup' -and $n.Extent.Text -match '\-Automatic'},$true))
     if($commands.Count -ne 1) {return $null}
     $node=$commands[0].Parent;while($node -and $node -isnot [Management.Automation.Language.IfStatementAst]) {$node=$node.Parent}
-    if(-not $node -or (& $tokenHash $node.Extent.Text) -cne '683a9dcfc05acd3d3f246a6e82652cb9ea062eaba46594ebe8990e86f395648d') {return $null}
+    # The second form only adds the component orchestrator guard, which narrows
+    # when this optional cleanup runs: each component helper performs its own.
+    if(-not $node -or (& $tokenHash $node.Extent.Text) -cnotin @('683a9dcfc05acd3d3f246a6e82652cb9ea062eaba46594ebe8990e86f395648d','93d20e627533b01ab20d1c328168eb4829affdb32b0a24468ecbfbb42c9a595c')) {return $null}
     if($ProbeOnly) {return $true}
     $source=$Text.Replace("`r`n","`n");$bom=[string]$source.StartsWith([string][char]0xfeff,[StringComparison]::Ordinal);$source=$source.TrimStart([char]0xfeff)
     $ast=[Management.Automation.Language.Parser]::ParseInput($source,[ref]$t,[ref]$e)

@@ -55,6 +55,14 @@ Describe 'Develop additive artifact protection' {
             Test-DevelopScenarioEquivalentInput $f.root $prior $after $f.base @('verification') $f.catalog|Should -BeFalse -Because $case
             [IO.File]::WriteAllBytes($agent,$agentBytes);[IO.File]::WriteAllBytes($runner,$runnerBytes)
         }
+        # Both audited dispatcher forms are accepted; any other guard is not.
+        $agentText=[Text.Encoding]::UTF8.GetString($agentBytes);$guard='if (-not $script:ItlComponentOrchestration -and $Action -in'
+        $agentText.Contains($guard)|Should -BeTrue
+        foreach($form in @(@('if ($Action -in',$true),@('if ($script:ItlComponentOrchestration -and $Action -in',$false),@('if (-not $script:ItlComponentOrchestration -or $Action -in',$false))) {
+            [IO.File]::WriteAllText($agent,$agentText.Replace($guard,$form[0]),[Text.UTF8Encoding]::new($false))
+            [bool](Get-DevelopArtifactProtectionProjection '' $f.root -ProbeOnly)|Should -Be $form[1] -Because $form[0]
+        }
+        [IO.File]::WriteAllBytes($agent,$agentBytes)
     }
     It 'retains exact source when protection removes a previous guarantee or the journey is not eligible' {
         $source=[IO.File]::ReadAllText((Join-Path $RepoRoot '.agents/skills/1c-workflow/scripts/lib/agent-1c.artifact-retention.ps1'));$unsafe=$source.Replace('[void]$paths.Add($full)','[void]$paths.Remove($full)')
