@@ -49,6 +49,7 @@
                 [ordered]@{ baseCommit = 'base'; exportPath = (Join-Path $Root 'source'); objects = @($Native.objects)
                     fullObjects = @($Native.fullObjects); rootRequired = $false; candidates = $candidates }
             }
+            function Get-RepositoryTransferDeltaSha256 { if ($Native.deltaSha) { $Native.deltaSha } else { "delta-$($Native.head)-$($Native.cfSha)" } }
             function Get-RepositoryPath { $Native.repositoryPath }
             function Get-SourceInfoBasePath { Join-Path $Root 'Подключённая ИБ' }
             if ($Native.ContainsKey('historyReport')) {
@@ -118,6 +119,7 @@
                 if ($DesignerArgs[0] -ne '/DumpConfigToFiles') { return }
                 $files = switch ((Split-Path -Leaf $DesignerArgs[1])) {
                     'before' { $Native.baselineFiles }
+                    'version' { $Native.versionFiles }
                     'after' { $Native.diagnosticFiles }
                     'source' { if ($null -ne $Native.appliedFiles) { $Native.appliedFiles } else { $Native.diagnosticFiles } }
                 }
@@ -142,6 +144,7 @@
         $cfPath = Join-Path $root 'Ветка.cf'
         [IO.File]::WriteAllText($cfPath, 'branch configuration')
         return @{
+            deltaSha = ''; versionFiles = @{}
             root = $root
             state = [pscustomobject]@{ devBranch = 'itldev/задача'; safeDevBranchName = 'задача'; devBranchInfoBasePath = $root; infoBaseKind = 'file' }
             kind = 'configuration'; usesRepository = $true; cfPath = $cfPath; cfSha = (Get-FileHash -LiteralPath $cfPath).Hash; head = 'head-1'; latest = 7
@@ -1210,6 +1213,138 @@ Describe 'Repository transfer stages' {
         $native.state.repositoryTransfer.stage | Should -Be 'applied'
         @($native.calls) | Should -Not -Contain '/LoadConfigFromFiles'
         @($native.calls) | Should -Contain '/UpdateDBCfg'
+    }
+
+    It 'keeps the approval when only the repository moved and asks again when the own changes differ' {
+        $native = New-TransferNative 'одобрение сохранено'
+        $native.deltaSha = 'own-1'
+        Invoke-TransferStep -Root $native.root -Native $native -Parameters @{ RepositoryTransferStep = 'prepare'; RepositoryTransferMode = 'review' }
+        Invoke-TransferStep -Root $native.root -Native $native -Parameters @{ RepositoryTransferStep = 'approve'; RepositoryTransferDecidedBy = 'human' }
+        $approvedAt = $native.state.repositoryTransfer.approvedAt
+        $approvedAt | Should -Not -BeNullOrEmpty
+
+        # The refresh brought another branch: a new CF, version and foreign difference.
+        $native.cfSha = 'sha-2'; $native.head = 'head-2'; $native.latest = 8
+        $native.compare['file|attempt-1-total'] = @($script:FormObject, 'Справочник.ЧужаяВетка')
+        Invoke-TransferStep -Root $native.root -Native $native -Parameters @{ RepositoryTransferStep = 'prepare'; RepositoryTransferMode = 'review' }
+        $native.error | Should -BeNullOrEmpty
+        Get-TransferStage $native | Should -Be 'approved'
+        $native.state.repositoryTransfer.approvedAt | Should -Be $approvedAt
+        $native.report | Should -Match 'одобрение сохранено'
+
+        $native.deltaSha = 'own-2'
+        $native.compare['file|attempt-1-total'] = @($script:FormObject)
+        Invoke-TransferStep -Root $native.root -Native $native -Parameters @{ RepositoryTransferStep = 'prepare'; RepositoryTransferMode = 'review' }
+        Get-TransferStage $native | Should -Be 'prepared'
+        $native.state.repositoryTransfer.PSObject.Properties.Name | Should -Not -Contain 'approval'
+    }
+
+    It 'does not extend an agent approval to a human review or to more objects' {
+        foreach ($case in @(@{ mode = 'review'; objects = @($script:FormObject) }, @{ mode = 'auto'; objects = @($script:FormObject, 'ОбщийМодуль.Ещё') })) {
+            $native = New-TransferNative "одобрение $($case.mode)"
+            $native.deltaSha = 'own-1'
+            Invoke-TransferStep -Root $native.root -Native $native -Parameters @{ RepositoryTransferStep = 'prepare'; RepositoryTransferMode = 'auto' }
+            Invoke-TransferStep -Root $native.root -Native $native -Parameters @{ RepositoryTransferStep = 'approve'; RepositoryTransferDecidedBy = 'agent' }
+            $native.objects = $case.objects
+            $native.compare['file|attempt-1-total'] = $case.objects
+            Invoke-TransferStep -Root $native.root -Native $native -Parameters @{ RepositoryTransferStep = 'prepare'; RepositoryTransferMode = $case.mode }
+            $native.error | Should -BeNullOrEmpty
+            Get-TransferStage $native | Should -Be 'prepared'
+        }
+    }
+
+    It 'ignores line positions and other work in the branch delta but not the branch text' {
+        $root = Join-Path $TestDrive 'Правки ветки'
+        $module = Join-Path $root 'src/cf/CommonModules/Общий/Ext/Module.bsl'
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $module) | Out-Null
+        $save = { param([string[]]$Lines, [string]$Message) [IO.File]::WriteAllText($module, ($Lines -join "`r`n")); & git -C $root add -A; & git -C $root -c user.name=T -c user.email=t@example.com commit --quiet -m $Message; (& git -C $root rev-parse HEAD) }
+        & git init --quiet $root
+        & git -C $root config core.autocrlf false
+        $base = & $save @('А', 'Б', 'В', 'Г', 'Д', 'Е') 'base'
+        $task = & $save @('А', 'Б', 'В', 'Г', 'Моя строка', 'Е') 'task'
+        & git -C $root checkout --quiet --detach $base
+        $master = & $save @('Чужая', 'А', 'Б', 'В', 'Г', 'Д', 'Е') 'other branch'
+        $merged = & $save @('Чужая', 'А', 'Б', 'В', 'Г', 'Моя строка', 'Е') 'refresh'
+        $changed = & $save @('Чужая', 'А', 'Б', 'В', 'Г', 'Моя другая строка', 'Е') 'changed'
+        & {
+            . $script:TransferHelper -ProjectRoot $root -Action help *> $null
+            function Get-ExportPath { 'src/cf' }
+            $before = Get-RepositoryTransferDeltaSha256 -Scope @{ baseCommit = $base } -Head $task -WorkRoot $root
+            $before | Should -Match '^[a-f0-9]{64}$'
+            Get-RepositoryTransferDeltaSha256 -Scope @{ baseCommit = $master } -Head $merged -WorkRoot $root | Should -Be $before
+            Get-RepositoryTransferDeltaSha256 -Scope @{ baseCommit = $master } -Head $changed -WorkRoot $root | Should -Not -Be $before
+        }
+        @(Get-ChildItem -LiteralPath $root -Filter 'delta-*').Count | Should -Be 0
+    }
+
+    It 'applies an approved transfer after a disjoint version of the previous branch' {
+        $native = New-TransferNative 'после соседа'
+        foreach ($step in @(@{ RepositoryTransferStep = 'prepare'; RepositoryTransferMode = 'review' }, @{ RepositoryTransferStep = 'approve'; RepositoryTransferDecidedBy = 'human' })) {
+            Invoke-TransferStep -Root $native.root -Native $native -Parameters $step
+        }
+        # The infobase already holds version 8 with somebody else's module.
+        $native.latest = 8
+        $native.compare['7>8|repository-7-vs-8'] = @('ОбщийМодуль.Сосед')
+        $native.compare['7|apply-probe-repository'] = @('ОбщийМодуль.Сосед')
+        Invoke-TransferStep -Root $native.root -Native $native -Parameters @{ RepositoryTransferStep = 'apply' }
+        $native.error | Should -BeNullOrEmpty
+        Get-TransferStage $native | Should -Be 'applied'
+        $native.state.repositoryTransfer.sourceVersion | Should -Be 8
+        @($native.calls) | Should -Contain '/LoadConfigFromFiles'
+    }
+
+    It 'returns the infobase after a failed smoke, defers the branch and resumes an interrupted return' {
+        $native = New-TransferNative 'возврат'
+        foreach ($step in @(@{ RepositoryTransferStep = 'prepare'; RepositoryTransferMode = 'auto' }, @{ RepositoryTransferStep = 'approve'; RepositoryTransferDecidedBy = 'agent' }, @{ RepositoryTransferStep = 'apply' }, @{ RepositoryTransferStep = 'smoke'; RepositoryTransferSmoke = 'failed' })) {
+            Invoke-TransferStep -Root $native.root -Native $native -Parameters $step
+        }
+        $native.report | Should -Match 'release'
+        $native.versionFiles = @{ 'DataProcessors\Проверка\Forms\Основная.xml' = 'версия хранилища' }
+        $native.compare['7|release-before'] = @($script:FormObject)
+        $native.compare['7|release-after'] = @($script:FormObject)
+        $native.calls.Clear()
+        Invoke-TransferStep -Root $native.root -Native $native -Parameters @{ RepositoryTransferStep = 'release' }
+        $native.error | Should -Match '^REPOSITORY_TRANSFER_RELEASE_INCOMPLETE'
+        Get-TransferStage $native | Should -Be 'releasing'
+        $native.failureAction | Should -Match 'release'
+
+        $native.inspectLoad = $true
+        $native.compare.Remove('7|release-after')
+        Invoke-TransferStep -Root $native.root -Native $native -Parameters @{ RepositoryTransferStep = 'release'; RepositoryTransferComment = 'дымовой сценарий упал' }
+        $native.error | Should -BeNullOrEmpty
+        Get-TransferStage $native | Should -Be 'deferred'
+        $native.state.repositoryTransfer.applied | Should -BeNullOrEmpty
+        $native.state.repositoryTransfer.lastError | Should -Be 'дымовой сценарий упал'
+        $native.connectedLoad | Should -BeFalse
+        @($native.listedFiles | ForEach-Object { Split-Path -Leaf $_ }) | Should -Be @('Основная.xml')
+        @($native.calls) | Should -Contain '/UpdateDBCfg'
+        @($native.calls | Where-Object { $_ -match 'UnLock|RepositoryCommit' }).Count | Should -Be 0
+        @(Get-ChildItem -LiteralPath $native.root -Directory -Filter 'r-*').Count | Should -Be 0
+
+        Invoke-TransferStep -Root $native.root -Native $native -Parameters @{ RepositoryTransferStep = 'prepare'; RepositoryTransferMode = 'auto' }
+        $native.error | Should -BeNullOrEmpty
+        @($native.calls) | Should -Contain 'master-current'
+    }
+
+    It 'never returns foreign edits, a started commit or a transfer that is still moving' {
+        $native = New-TransferNative 'возврат отказ'
+        foreach ($step in @(@{ RepositoryTransferStep = 'prepare'; RepositoryTransferMode = 'auto' }, @{ RepositoryTransferStep = 'approve'; RepositoryTransferDecidedBy = 'agent' })) {
+            Invoke-TransferStep -Root $native.root -Native $native -Parameters $step
+        }
+        Invoke-TransferStep -Root $native.root -Native $native -Parameters @{ RepositoryTransferStep = 'release' }
+        $native.error | Should -Match '^REPOSITORY_TRANSFER_STAGE'
+        Invoke-TransferStep -Root $native.root -Native $native -Parameters @{ RepositoryTransferStep = 'apply' }
+        $native.calls.Clear()
+        Invoke-TransferStep -Root $native.root -Native $native -Parameters @{ RepositoryTransferStep = 'release'; RepositoryTransferStalled = $true }
+        $native.error | Should -Match '^REPOSITORY_TRANSFER_NOT_STALLED'
+        $native.compare['7|release-before'] = @($script:FormObject, 'Справочник.РучнаяПравка')
+        Invoke-TransferStep -Root $native.root -Native $native -Parameters @{ RepositoryTransferStep = 'release' }
+        $native.error | Should -Match '^REPOSITORY_TRANSFER_FOREIGN_CHANGES'
+        Get-TransferStage $native | Should -Be 'applied'
+        $native.state.repositoryTransfer.stage = 'committing'
+        Invoke-TransferStep -Root $native.root -Native $native -Parameters @{ RepositoryTransferStep = 'release' }
+        $native.error | Should -Match '^REPOSITORY_TRANSFER_RELEASE_COMMITTED'
+        @($native.calls | Where-Object { $_ -match 'LoadConfig|UpdateDBCfg|UpdateCfg' }).Count | Should -Be 0
     }
 
     It 'retries after a failed smoke and stops when a newer version touches the applied scope' {

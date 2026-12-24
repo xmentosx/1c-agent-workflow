@@ -881,6 +881,11 @@ function Test-Agent1cActionRequiresLifecycleLock {
     # same zero wait as the in-process rollout, so a busy branch is deferred.
     $workflowBranchChildActions = @("update-workflow-branch")
     if ($readOnlyActions -contains $RequestedAction) { return $false }
+    # The transfer status only reads branch records; it must answer while another
+    # branch is loading or committing.
+    if ($RequestedAction -eq 'repository-transfer' -and
+        (Get-Command Get-RepositoryTransferRequestedStep -CommandType Function -ErrorAction SilentlyContinue) -and
+        (Get-RepositoryTransferRequestedStep) -eq 'status') { return $false }
     if ($workflowBranchChildActions -contains $RequestedAction) { return $false }
     if ($branchScopeReadActions -contains $RequestedAction) { return $false }
     if ($windowHelperActions -contains $RequestedAction) { return $false }
@@ -1228,7 +1233,11 @@ function Wait-Agent1cLockSet {
     param(
         [string]$RequestedAction,
         [Parameter(Mandatory = $true)][scriptblock]$GetRequests,
-        [int]$TimeoutSeconds = -1
+        [int]$TimeoutSeconds = -1,
+        # Optional admission evaluated while every requested lock is held. It returns
+        # $null or { worktreePath, message }; a refusal releases the locks.
+        [scriptblock]$Admit,
+        [int]$AdmitPollSeconds = 5
     )
 
     if ($TimeoutSeconds -lt 0) { $TimeoutSeconds = Get-Agent1cLockWaitTimeoutSeconds }
@@ -1264,6 +1273,10 @@ function Wait-Agent1cLockSet {
                     break
                 }
             }
+            $turn = if ($null -eq $blocked -and $Admit) { & $Admit } else { $null }
+            if ($null -ne $turn) {
+                $blocked = [pscustomobject]@{ worktreePath = $turn.worktreePath; lockPath = ''; kind = 'repository-transfer-turn' }
+            }
             if ($null -eq $blocked) {
                 if (Test-Path -LiteralPath $cancelPath) {
                     $script:LifecycleWaitCancelled = $true
@@ -1281,8 +1294,12 @@ function Wait-Agent1cLockSet {
             }
             for ($index = $handles.Count - 1; $index -ge 0; $index--) { $handles[$index].stream.Dispose() }
             $handles = @()
-            $conflict = New-Agent1cLifecycleConflictMessage -RequestedAction $RequestedAction -WorktreePath $blocked.worktreePath
+            $conflict = if ($null -ne $turn) { [string]$turn.message } else { New-Agent1cLifecycleConflictMessage -RequestedAction $RequestedAction -WorktreePath $blocked.worktreePath }
             if ($timer.Elapsed.TotalSeconds -ge $TimeoutSeconds) {
+                if ($null -ne $turn) {
+                    Set-RunFailureContext -Category 'execution-conflict' -RequiredAction 'Повторите ту же команду. Место в очереди помещения сохраняется.'
+                    throw "REPOSITORY_TRANSFER_TURN_TIMEOUT timeoutSeconds='$TimeoutSeconds' $conflict"
+                }
                 throw "LIFECYCLE_LOCK_WAIT_TIMEOUT timeoutSeconds='$TimeoutSeconds' resource='$($blocked.kind)' $conflict"
             }
             if ($timer.ElapsedMilliseconds -ge $nextPublish) {
@@ -1307,6 +1324,12 @@ function Wait-Agent1cLockSet {
                 $nextPublish = $timer.ElapsedMilliseconds + 1000
             }
             Start-Sleep -Milliseconds 200
+            if ($null -ne $turn) {
+                # A turn changes in minutes. Polling it as often as a file lock would
+                # keep taking the locks its owner needs.
+                $pause = [Math]::Min($timer.Elapsed.TotalSeconds + $AdmitPollSeconds, $TimeoutSeconds)
+                while ($timer.Elapsed.TotalSeconds -lt $pause -and -not (Test-Path -LiteralPath $cancelPath)) { Start-Sleep -Milliseconds 200 }
+            }
         }
     } finally {
         if (-not $transferred) {
@@ -1383,17 +1406,31 @@ function Enter-Agent1cLifecycleOperation {
     }
 
     $preparedScopes = @{}
-    $lease = Wait-Agent1cLockSet -RequestedAction $RequestedAction -GetRequests {
-        $scopes = @(Get-Agent1cLifecycleOperationLockScopes -RequestedAction $RequestedAction)
-        foreach ($scope in $scopes) {
-            $lockPath = Get-Agent1cLifecycleLockPath -WorktreePath $scope
-            if (-not $preparedScopes.ContainsKey($scope)) {
-                Ensure-Agent1cLifecycleLocksIgnored -WorktreePath $scope
-                New-Item -ItemType Directory -Force -Path (Split-Path -Parent $lockPath) | Out-Null
-                $preparedScopes[$scope] = $true
+    $turnWait = @{}
+    $transferTicket = $null
+    if ((Get-Command Test-RepositoryTransferNeedsSourceTurn -CommandType Function -ErrorAction SilentlyContinue) -and
+        (Test-RepositoryTransferNeedsSourceTurn -RequestedAction $RequestedAction) -and (Get-SourceUsesRepository)) {
+        $transferTicket = Open-RepositoryTransferTicket -RequestedAction $RequestedAction
+        $limits = Get-RepositoryTransferQueueLimits
+        $turnWait = @{ Admit = { Get-RepositoryTransferTurnBlock -RequestedAction $RequestedAction -Ticket $transferTicket }; AdmitPollSeconds = $limits.pollSeconds }
+        if ($RequestedAction -eq 'repository-transfer') { $turnWait.TimeoutSeconds = $limits.turnSeconds }
+    }
+    try {
+        $lease = Wait-Agent1cLockSet @turnWait -RequestedAction $RequestedAction -GetRequests {
+            $scopes = @(Get-Agent1cLifecycleOperationLockScopes -RequestedAction $RequestedAction)
+            foreach ($scope in $scopes) {
+                $lockPath = Get-Agent1cLifecycleLockPath -WorktreePath $scope
+                if (-not $preparedScopes.ContainsKey($scope)) {
+                    Ensure-Agent1cLifecycleLocksIgnored -WorktreePath $scope
+                    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $lockPath) | Out-Null
+                    $preparedScopes[$scope] = $true
+                }
+                [pscustomobject]@{ worktreePath = $scope; lockPath = $lockPath; share = [IO.FileShare]::Read; kind = "lifecycle" }
             }
-            [pscustomobject]@{ worktreePath = $scope; lockPath = $lockPath; share = [IO.FileShare]::Read; kind = "lifecycle" }
         }
+    } finally {
+        # The admitted operation is visible through its locks and lifecycle record.
+        if ($null -ne $transferTicket) { $transferTicket.stream.Dispose() }
     }
     $handles = @($lease.handles)
     $scopes = @($handles | ForEach-Object { $_.worktreePath } | Select-Object -Unique)
