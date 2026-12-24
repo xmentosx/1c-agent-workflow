@@ -3286,6 +3286,9 @@ function Ensure-ItlProjectPanelShortcut {
     # A local file of the main folder: the Git exclude list of this clone keeps
     # it out of commits, and a moved project keeps working.
     if ((Get-MainWorktreePath) -ine $script:ProjectRoot) { return }
+    # The first init of an empty folder takes its lock before Git exists, so the
+    # exclude list is written here and not only at admission.
+    Ensure-Agent1cLifecycleLocksIgnored -WorktreePath $script:ProjectRoot
     $path = Join-Path $script:ProjectRoot $script:ItlProjectPanelShortcut
     $text = @(
         '@echo off'
