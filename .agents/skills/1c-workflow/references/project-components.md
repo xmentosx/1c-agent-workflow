@@ -65,6 +65,7 @@ powershell -ExecutionPolicy Bypass -File .\.agents\skills\1c-workflow\scripts\ru
 ## Sources and commits
 
 - Each component has one source owner: `git`, `onec-storage` or `local`. Storage commands never touch a Git component.
+- An extension with its own storage is transferred from its extension branch by the same `lock-config-repository-objects` and `repository-transfer` steps: [Extension transfer](verification-result.md#extension-transfer). A second configuration or a Designer-only object still goes through Designer.
 - In a separate repository commit there first, then run `component-pin` and commit `project.json`. `component-publish` shows what would be pushed and pushes only with `-ConfirmComponentPush`, after the user agrees.
 - `component-inputs` prints one identity for the project and all pinned commits. A build passes it back as `-ExpectedInputIdentity` to prove that it uses the same sources.
 - When Git owns `src/cf`, external parts must be restored in a fresh clone, or the owner changes between Git and storage: [Git components](component-git-source.md).

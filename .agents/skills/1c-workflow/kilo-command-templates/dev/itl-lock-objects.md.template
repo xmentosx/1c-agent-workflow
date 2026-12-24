@@ -3,7 +3,7 @@ description: Захватить в хранилище исходной базы 
 agent: code
 ---
 
-Use this command only from an active ready configuration `itldev/*` worktree whose source infobase uses a configuration repository.
+Use this command only from an active ready `itldev/*` worktree of a configuration or an extension with its own 1C repository.
 
 Run the helper directly from the current project directory:
 

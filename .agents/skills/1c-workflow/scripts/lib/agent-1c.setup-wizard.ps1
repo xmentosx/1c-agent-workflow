@@ -195,7 +195,7 @@ function Save-ItlInitRepositories {
 
     foreach ($item in @($Answers.componentRepositories)) {
         Save-ItlComponentRepository -ComponentId $item.componentId -Path $item.repositoryPath -User $item.repositoryUser -Password (ConvertFrom-OptionalPasswordAnswer ([string](Get-StateValue -State $item -Name 'repositoryPassword' -Default '')))
-        Write-Host "Хранилище для '$($item.componentId)' записано. Помещать в него изменения пока нужно через Конфигуратор."
+        Write-Host "Хранилище для '$($item.componentId)' записано. Изменения расширения помещаются из его ветки, второй конфигурации – через Конфигуратор."
     }
 }
 

@@ -9,16 +9,16 @@ Describe "Local quality gate contract" {
         . (Join-Path $RepoRoot 'scripts/quality-contracts.ps1')
         $catalog = Get-QualityContractCatalog $RepoRoot
         $transfer = '.agents/skills/1c-workflow/scripts/lib/agent-1c.repository-transfer.ps1'
-        $transferTests = 'tests/pester/RepositoryTransfer.Tests.ps1'
+        $transferTests = @('tests/pester/ExtensionRepositoryTransfer.Tests.ps1', 'tests/pester/RepositoryTransfer.Tests.ps1')
         $watchdog = 'tests/pester/CompactRunnerWatchdog.Tests.ps1'
-        $selection = Resolve-QualityContractsForPaths $catalog @($transfer, $transferTests)
+        $selection = Resolve-QualityContractsForPaths $catalog (@($transfer) + $transferTests)
 
         @($selection.contracts.id) | Should -Be @('repository-transfer')
-        @($selection.tests) | Should -Be @($transferTests)
+        @($selection.tests | Sort-Object) | Should -Be $transferTests
         @($selection.unknownPaths) | Should -BeNullOrEmpty
 
         $shared = Resolve-QualityContractsForPaths $catalog @('.agents/skills/1c-workflow/scripts/lib/agent-1c.core.ps1')
-        @($shared.tests) | Should -Contain $transferTests
+        foreach ($test in $transferTests) { @($shared.tests) | Should -Contain $test }
         @($shared.tests) | Should -Contain $watchdog
 
         foreach ($journey in @('upgrade', 'fresh')) {

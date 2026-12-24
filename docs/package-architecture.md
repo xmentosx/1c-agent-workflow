@@ -992,9 +992,9 @@ checked CF and all excluded objects must equal the verified repository version.
 Differences in the
 full branch CF outside the selection remain available for review. The branch
 transfer owner proves the same result before database update, commit and retry.
-State is one ignored per-branch stage record; no cross-branch coordinator,
-service, queue or elevation is added, because the user does not run concurrent
-transfers or a transfer alongside a repository refresh in another branch.
+State is one ignored per-branch stage record; no service or elevation is added.
+The original assumption that the user never overlaps transfers was replaced by
+the 2026-12-24 decision below.
 Rollback restores the manual CF route; repository versions and Mantis
 records stay. Evidence: the change's `evidence.md` stand on 8.3.27.2130 and
 8.5.4.1878.
@@ -1021,6 +1021,37 @@ requires a fresh smoke when the transfer requires smoke. History remains the
 authority for recognizing an already created version. This uses the existing
 branch record, project lock and per-infobase admission. The unchanged-version
 apply path adds one history read after loading to detect a concurrent commit.
+
+On 2026-12-23 the user approved [the transfer of an extension into its own repository](../openspec/changes/add-extension-repository-transfer/design.md#migration-plan);
+the target is computed once per command and passed explicitly. Invariant: a component's repository receives
+only the reviewed composition of that component's result. The existing transfer
+owner gains writes to the extension's repository and working infobase, and
+receipt of the committed version in the other `appliesTo` source infobases,
+each under its own repository user because 1C binds a user to one infobase.
+State is the existing stage record of the extension's own branch with its
+component id. A failure
+leaves the original task completable by a retry, a new review, a component
+choice or a manual Designer commit. Rollback restores the current refusal with
+its Designer hint; repository versions stay. No installed migration,
+cross-branch coordinator, service or elevation is added. The queue below reserves
+the working infobase of the extension, and `release` returns only its files.
+
+On 2026-12-24 the user approved [queueing repository transfers](../openspec/changes/queue-repository-transfers/design.md),
+because watching several branches and starting the next transfer by hand wasted
+nights. The transfer owner now reserves the connected infobase from `apply`
+until `update-master` or `release`. The branch records stay the only durable
+state: another branch's record at a holding stage closes the turn, and the
+existing lifecycle lock wait re-evaluates it while holding the locks, then
+releases them. No service, scheduler or second lock is added. `prepare` and
+`apply` of other branches, both source refreshes and `sync-master` wait. Order
+is approval time, published by a delete-on-close ticket that Windows removes
+with its process. A person's approval covers the branch's own delta and is kept
+while that delta is unchanged. `release` returns the infobase to the repository
+version by a reverse partial load, keeps the captures and is refused once a
+commit has started. Continuation of the new barrier: waiting ends by itself; an
+expired wait repeats the same command; a holder idle for an hour is named with
+its exact next step. Rollback: remove the admission and the `release` step;
+existing records remain readable.
 
 ## 1C source byte-preservation policy
 

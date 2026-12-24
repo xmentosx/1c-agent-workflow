@@ -423,6 +423,14 @@
             $expectedRendered[$key].maxBytes += 9200
         }
 
+        # The transfer queue adds two rules to both transfer commands: waiting for
+        # another branch is normal, and a transfer that cannot continue after apply
+        # is released at once (openspec queue-repository-transfers). Measured
+        # +208 bytes per command, +416 per client, loaded only when invoked.
+        foreach ($key in @($expectedRendered.Keys | Where-Object { $_ -like 'dev/*' })) {
+            $expectedRendered[$key].maxBytes += 416
+        }
+
         $rendered = & {
             . $HelperPath -ProjectRoot $RepoRoot -Action help *> $null
             foreach ($surface in @("master", "dev")) {

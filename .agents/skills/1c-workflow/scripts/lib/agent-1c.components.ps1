@@ -803,6 +803,9 @@ function Get-ItlStorageRouteProblem {
     }
     $primary = Get-ItlPrimaryComponent
     if ($null -eq $primary -or $primary.componentId -cne $id) {
+        if ($Component.kind -ceq 'onec-extension') {
+            return "ITL_COMPONENT_STORAGE_CONTOUR: extension component '$id' is transferred from its own extension branch, not from this one. Nothing was changed. Create or open that branch with new-extension-dev-branch, change the extension there and repeat the command."
+        }
         $own = [string](Get-EnvValue -Name (Get-ItlComponentRepositoryKeys -ComponentId $id).path -Default '')
         return "ITL_COMPONENT_STORAGE_CONTOUR: storage commands use '$(Get-ExportPath)' and the project repository, which do not belong to component '$id'. Deliver this component in Designer against its own repository$(if ($own) { " '$own'" }); the other components keep their routes."
     }
@@ -880,13 +883,22 @@ function Get-ItlGitComponentDeliveryReport {
 function Get-ItlStorageComponentDeliveryReport {
     param([Parameter(Mandatory)][object]$Component)
 
-    if (-not $Component.legacy) {
-        $problem = Get-ItlStorageRouteProblem -Component $Component
-        if ($problem) { return [ordered]@{ status = 'blocked'; nextAction = $problem } }
+    $state = $null
+    if ($Component.kind -ceq 'onec-extension') {
+        # The branch that develops this extension also transfers it.
+        try { $state = Read-DevBranchState -Name $DevBranchName } catch { $state = $null }
+        if ($null -ne $state -and ((Get-DevBranchKind -State $state) -cne 'extension' -or -not (Get-StateValue -State $state -Name 'extensionName' -Default '') -or
+            -not (Test-ItlComponentOwnsPath -Component $Component -ProjectPath (Get-DevBranchExtensionExportPath -State $state)))) { $state = $null }
     }
-    $state = Read-DevBranchState -Name $DevBranchName
-    if ((Get-DevBranchKind -State $state) -ne 'configuration') {
-        return [ordered]@{ status = 'manual'; nextAction = 'Extension branches use the manual storage route.' }
+    if ($null -eq $state) {
+        if (-not $Component.legacy) {
+            $problem = Get-ItlStorageRouteProblem -Component $Component
+            if ($problem) { return [ordered]@{ status = 'blocked'; nextAction = $problem } }
+        }
+        $state = Read-DevBranchState -Name $DevBranchName
+        if ((Get-DevBranchKind -State $state) -ne 'configuration') {
+            return [ordered]@{ status = 'other-branch'; nextAction = 'This extension branch transfers only its extension. Open a configuration branch for this component.' }
+        }
     }
     # The transfer record of the branch remains the only owner of this state.
     $record = Get-RepositoryTransferRecord -State $state

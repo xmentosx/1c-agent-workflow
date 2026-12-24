@@ -463,13 +463,21 @@ function Invoke-ItlComponentRestoreAction {
 
 function Get-ItlUnfinishedStorageTransfers {
     # The branch state remains the only owner of a transfer; this only reads it.
+    param([Parameter(Mandatory)][string]$ComponentId)
+
+    $primary = Get-ItlPrimaryComponent
     foreach ($path in @(Get-DevBranchStateFiles | ForEach-Object { $_.FullName })) {
         try { $state = Read-DevBranchStateFile -Path $path }
         catch {
             Write-Warning "ITL_COMPONENT_TRANSFER_STATE_UNREADABLE: '$path' was not checked for an unfinished storage transfer. $($_.Exception.Message)"
             continue
         }
-        $stage = [string](Get-RepositoryTransferValue -Record (Get-RepositoryTransferRecord -State $state) -Name 'stage' -Default '')
+        $record = Get-RepositoryTransferRecord -State $state
+        # Only an extension transfer names its component; the other records belong to the main configuration.
+        $owner = [string](Get-RepositoryTransferValue -Record $record -Name 'componentId' -Default '')
+        if (-not $owner -and $null -ne $primary) { $owner = [string]$primary.componentId }
+        if ($owner -cne $ComponentId) { continue }
+        $stage = [string](Get-RepositoryTransferValue -Record $record -Name 'stage' -Default '')
         if ($stage -and $stage -notin @('completed', 'cancelled')) {
             [pscustomobject]@{
                 branch = [string](Get-StateValue -State $state -Name 'devBranch' -Default '')
@@ -483,14 +491,14 @@ function Get-ItlUnfinishedStorageTransfers {
 function Get-ItlComponentProviderConflicts {
     # A provider edited by hand can contradict the recorded delivery state.
     if (-not (Test-ItlDeclaredComponents)) { return }
-    $primary = Get-ItlPrimaryComponent
-    if ($null -eq $primary -or $primary.sourceProvider -eq 'onec-storage') { return }
-    foreach ($transfer in @(Get-ItlUnfinishedStorageTransfers)) {
-        [pscustomobject][ordered]@{
-            componentId = [string]$primary.componentId
-            code = 'ITL_COMPONENT_TRANSFER_UNFINISHED'
-            detail = "Component '$($primary.componentId)' uses provider '$($primary.sourceProvider)', but branch '$($transfer.branch)' has a storage transfer at stage '$($transfer.stage)'."
-            nextAction = "In '$($transfer.worktreePath)' run component-provider-transition -ComponentId $($primary.componentId) -ComponentSourceProvider onec-storage, then finish the transfer (repository-transfer -RepositoryTransferStep status) or cancel it."
+    foreach ($component in @(Get-ItlProjectComponents | Where-Object { $_.sourceProvider -ne 'onec-storage' -and $_.kind -like 'onec-*' })) {
+        foreach ($transfer in @(Get-ItlUnfinishedStorageTransfers -ComponentId $component.componentId)) {
+            [pscustomobject][ordered]@{
+                componentId = [string]$component.componentId
+                code = 'ITL_COMPONENT_TRANSFER_UNFINISHED'
+                detail = "Component '$($component.componentId)' uses provider '$($component.sourceProvider)', but branch '$($transfer.branch)' has a storage transfer at stage '$($transfer.stage)'."
+                nextAction = "In '$($transfer.worktreePath)' run component-provider-transition -ComponentId $($component.componentId) -ComponentSourceProvider onec-storage, then finish the transfer (repository-transfer -RepositoryTransferStep status) or cancel it."
+            }
         }
     }
 }
@@ -543,8 +551,8 @@ function Set-ItlComponentSourceProvider {
     $primary = Get-ItlPrimaryComponent
     $isPrimary = $null -ne $primary -and $primary.componentId -ceq $ComponentId
     # Returning to storage stays possible: it is how such a transfer is finished.
-    if ($isPrimary -and $Provider -ne 'onec-storage') {
-        $transfers = @(Get-ItlUnfinishedStorageTransfers)
+    if ($Provider -ne 'onec-storage') {
+        $transfers = @(Get-ItlUnfinishedStorageTransfers -ComponentId $ComponentId)
         if ($transfers.Count) {
             $list = @($transfers | ForEach-Object { "'$($_.branch)' (stage $($_.stage), '$($_.worktreePath)')" }) -join ', '
             $return = $(if ($component.sourceProvider -ne 'onec-storage') { "first run component-provider-transition -ComponentId $ComponentId -ComponentSourceProvider onec-storage there, then " } else { '' })
