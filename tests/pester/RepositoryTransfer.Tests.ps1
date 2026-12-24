@@ -87,6 +87,10 @@
                     $Native.loadedHashes = @($Native.listedFiles | ForEach-Object { (Get-FileHash -LiteralPath $_).Hash })
                 }
                 if ($op -eq '/ConfigurationRepositoryUpdateCfg' -and $Native.receiveError) { throw $Native.receiveError }
+                if ($op -eq '/ConfigurationRepositoryUnLock') {
+                    if ($Native.unlockError) { throw $Native.unlockError }
+                    $Native.unlockedList = [IO.File]::ReadAllText($DesignerArgs[2])
+                }
                 if ($op -eq '/ConfigurationRepositoryReport') {
                     [IO.File]::WriteAllBytes($DesignerArgs[1], $Native.historyReport)
                 }
@@ -147,7 +151,7 @@
             firstFiles = [System.Collections.Generic.List[string]]::new(); repositoryPath = 'stand-repository'
             relativePaths = @{}; baselineFiles = @{}; diagnosticFiles = @{}; appliedFiles = $null; fullObjects = @()
             error = ''; report = ''; change = $null; runStage = ''; runDetail = ''; failureAction = ''
-            inspectLoad = $false; receiveError = ''
+            inspectLoad = $false; receiveError = ''; unlockError = ''; unlockedList = ''
         }
     }
 
@@ -1407,6 +1411,44 @@ Describe 'Repository transfer stages' {
         Invoke-TransferStep -Root $native.root -Native $native -Parameters @{ RepositoryTransferStep = 'commit' }
         $native.error | Should -BeNullOrEmpty
         $native.state.repositoryTransfer.committedVersion | Should -Be 8
+        @($native.calls) | Should -Not -Contain '/ConfigurationRepositoryCommit'
+        # The capture is released only after the version was compared with the infobase and the CF.
+        $native.arguments['/ConfigurationRepositoryUnLock'][-1] | Should -Be '-force'
+        @(([xml]$native.unlockedList).Objects.ChildNodes | ForEach-Object { $_.fullName }) | Should -Be @($script:FormObject)
+        $calls = @($native.calls)
+        $calls[-2..-1] | Should -Be @('/ConfigurationRepositoryUnLock', '/UpdateDBCfg')
+        $calls | Should -Contain 'compare:8|committed-vs-main'
+        $calls | Should -Contain 'compare:0|reconciled-vs-cf'
+    }
+
+    It 'handles captures of a version created by an interrupted commit: <Case>' -TestCases @(
+        @{ Case = 'different content keeps them'; Difference = $true; Newer = $false; UnlockError = ''; Expected = '^REPOSITORY_TRANSFER_COMMIT_INCOMPLETE'; Stage = 'committing'; Unlocks = 0 },
+        @{ Case = 'a newer version proves the release'; Difference = $false; Newer = $true; UnlockError = ''; Expected = '^$'; Stage = 'committed'; Unlocks = 0 },
+        @{ Case = 'a failed release resumes without a second commit'; Difference = $false; Newer = $false; UnlockError = 'Ошибка отмены захвата объектов в хранилище'; Expected = '^REPOSITORY_TRANSFER_CAPTURE_NOT_RELEASED'; Stage = 'committing'; Unlocks = 1 }
+    ) {
+        param($Case, $Difference, $Newer, $UnlockError, $Expected, $Stage, $Unlocks)
+        $native = New-TransferNative "захват $Stage $Unlocks $Newer"
+        foreach ($step in @(@{ RepositoryTransferStep = 'prepare'; RepositoryTransferMode = 'auto' }, @{ RepositoryTransferStep = 'approve'; RepositoryTransferDecidedBy = 'agent' }, @{ RepositoryTransferStep = 'apply' }, @{ RepositoryTransferStep = 'smoke'; RepositoryTransferSmoke = 'passed' })) {
+            Invoke-TransferStep -Root $native.root -Native $native -Parameters $step
+        }
+        $native.state.repositoryTransfer.stage = 'committing'
+        $native.state.repositoryTransfer | Add-Member -NotePropertyName commitComment -NotePropertyValue '1: Задача' -Force
+        $native.history = @([pscustomobject]@{ version = 8; user = 'Разработчик'; comment = '1: Задача'; added = @(); changed = @($script:FormObject); deleted = @() })
+        if ($Newer) { $native.history += [pscustomobject]@{ version = 9; user = 'Коллега'; comment = 'Позже'; added = @(); changed = @($script:FormObject); deleted = @() } }
+        if ($Difference) { $native.compare['8|committed-vs-main'] = @($script:FormObject) }
+        $native.unlockError = $UnlockError
+        $native.calls.Clear()
+        Invoke-TransferStep -Root $native.root -Native $native -Parameters @{ RepositoryTransferStep = 'commit' }
+        $native.error | Should -Match $Expected
+        Get-TransferStage $native | Should -Be $Stage
+        @($native.calls | Where-Object { $_ -eq '/ConfigurationRepositoryUnLock' }) | Should -HaveCount $Unlocks
+        if ($UnlockError) {
+            $native.failureAction | Should -Match 'Версия 8.*commit'
+            $native.unlockError = ''
+            Invoke-TransferStep -Root $native.root -Native $native -Parameters @{ RepositoryTransferStep = 'commit' }
+            $native.error | Should -BeNullOrEmpty
+            Get-TransferStage $native | Should -Be 'committed'
+        }
         @($native.calls) | Should -Not -Contain '/ConfigurationRepositoryCommit'
     }
 

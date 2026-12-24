@@ -21,6 +21,15 @@
       "regression": "tests/pester/RepositoryTransfer.Tests.ps1"
     },
     {
+      "incidentKey": "REPOSITORY_TRANSFER_CAPTURE_NOT_RELEASED@repository-transfer",
+      "generation": 1,
+      "affects": ["develop", "master"],
+      "codes": ["REPOSITORY_TRANSFER_CAPTURE_NOT_RELEASED"],
+      "symptom": "When Designer stops right after a repository commit creates the version, the resumed transfer reports it as committed while the author's captures remain and block other users.",
+      "fixedIn": "develop (commit: Release captures left by an interrupted repository commit)",
+      "regression": "tests/pester/RepositoryTransfer.Tests.ps1"
+    },
+    {
       "incidentKey": "REPOSITORY_TRANSFER_HISTORY_UNREADABLE@repository-transfer",
       "generation": 1,
       "affects": ["develop", "master"],
