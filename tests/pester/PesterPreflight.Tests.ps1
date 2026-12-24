@@ -122,16 +122,22 @@ Describe 'Memory admission remains inside the Pester scheduler' {
         @{Active=1;Free=1100MB;Expected=2},@{Active=2;Free=600MB;Expected=2},@{Active=2;Free=1300MB;Expected=3},@{Active=3;Free=8GB;Expected=3},@{Active=2;Free=200MB;Expected=0}
     ) {
         Get-PesterMemoryWorkerLimit -Requested 3 -AvailableBytes $Free -CommitHeadroomBytes 8GB -ActiveWorkers $Active | Should -Be $Expected
-        # Commit headroom remains a total cap and is not credited for running workers.
-        Get-PesterMemoryWorkerLimit -Requested 3 -AvailableBytes 8GB -CommitHeadroomBytes 3GB -ActiveWorkers $Active | Should -Be 1
+    }
+    It 'charges commit headroom once per worker: settled=<Settled> headroom=<Headroom>' -ForEach @(
+        # 2026-12-24: running workers were charged again, so 2.7 GiB admitted one worker out of 17 waiting files.
+        @{Settled=1;Headroom=2700MB;Expected=3},@{Settled=2;Headroom=1100MB;Expected=3},@{Settled=3;Headroom=900MB;Expected=3},@{Settled=0;Headroom=900MB;Expected=0},
+        # Four young workers have not reached their size yet and still occupy the headroom.
+        @{Settled=0;Headroom=2700MB;Expected=2},@{Settled=8;Headroom=64GB;Expected=8}
+    ) {
+        Get-PesterMemoryWorkerLimit -Requested 8 -AvailableBytes 16GB -CommitHeadroomBytes $Headroom -ActiveWorkers 4 -SettledWorkers $Settled | Should -Be $Expected
     }
     It 'defers new workers at critical commit pressure despite ample free physical RAM' {
         Get-PesterMemoryWorkerLimit -Requested 3 -AvailableBytes 8GB -CommitHeadroomBytes 0 | Should -Be 0
-        Get-PesterMemoryWorkerLimit -Requested 3 -AvailableBytes 8GB -CommitHeadroomBytes 3GB | Should -Be 1
+        Get-PesterMemoryWorkerLimit -Requested 3 -AvailableBytes 8GB -CommitHeadroomBytes 1500MB | Should -Be 1
         Get-PesterMemoryWorkerLimit -Requested 3 -AvailableBytes 8GB -CommitHeadroomBytes 8GB | Should -Be 3
         # The raised ceiling is still admitted per worker by both measurements.
         Get-PesterMemoryWorkerLimit -Requested 8 -AvailableBytes 7.5GB -CommitHeadroomBytes 24GB | Should -Be 7
-        Get-PesterMemoryWorkerLimit -Requested 8 -AvailableBytes 16GB -CommitHeadroomBytes 9GB | Should -Be 4
+        Get-PesterMemoryWorkerLimit -Requested 8 -AvailableBytes 16GB -CommitHeadroomBytes 4500MB | Should -Be 4
     }
     It 'reads commit headroom above Int32 without treating healthy metrics as unavailable' {
         Mock Get-CimInstance { [pscustomobject]@{AvailableBytes=8GB;CommitLimit=80GB;CommittedBytes=60GB} }
@@ -164,7 +170,7 @@ Describe 'Memory admission remains inside the Pester scheduler' {
         $green.failed | Should -Be 0
     }
     It 'completes native tasks with memory recovery=<Recovery> and reuses their proof' -ForEach @(
-        @{Recovery='physical';Expected=1;Initial=1},@{Recovery='physical-incremental';Expected=2;Initial=1},@{Recovery='physical-recovery';Expected=2;Initial=1},@{Recovery='commit-recovery';Expected=2;Initial=0},@{Recovery='commit-serial-recovery';Expected=1;Initial=0}
+        @{Recovery='physical';Expected=1;Initial=1},@{Recovery='physical-incremental';Expected=2;Initial=1},@{Recovery='physical-recovery';Expected=2;Initial=1},@{Recovery='commit-recovery';Expected=2;Initial=0},@{Recovery='commit-young-worker';Expected=1;Initial=1},@{Recovery='commit-serial-recovery';Expected=1;Initial=0}
     ) {
         $root=New-RuntimeProofFixture "Memory admission $Recovery"
         Copy-Item (Join-Path $root 'tests/pester/Runtime.Tests.ps1') (Join-Path $root 'tests/pester/Second.Tests.ps1')
@@ -191,6 +197,8 @@ Describe 'Memory admission remains inside the Pester scheduler' {
             'physical' {'function Get-PesterMemorySnapshot { param([int]$ActiveWorkers=0) return [pscustomobject]@{availableBytes=(1300MB-$ActiveWorkers*700MB);commitHeadroomBytes=8GB;activeWorkers=$ActiveWorkers} }'}
             'physical-incremental' {'function Get-PesterMemorySnapshot { param([int]$ActiveWorkers=0) return [pscustomobject]@{availableBytes=(1300MB-$ActiveWorkers*200MB);commitHeadroomBytes=8GB;activeWorkers=$ActiveWorkers} }'}
             'physical-recovery' {'function Get-PesterMemorySnapshot { param([int]$ActiveWorkers=0) if(-not (Get-Variable fixtureMemoryReads -Scope Script -ErrorAction SilentlyContinue)){$script:fixtureMemoryReads=0};$script:fixtureMemoryReads++;return [pscustomobject]@{availableBytes=$(if($script:fixtureMemoryReads -eq 1){1300MB}else{8GB});commitHeadroomBytes=8GB;activeWorkers=$ActiveWorkers} }'}
+            # The first worker is younger than ten seconds, so 1.5 GiB leaves no room beside it.
+            'commit-young-worker' {'function Get-PesterMemorySnapshot { param([int]$ActiveWorkers=0) return [pscustomobject]@{availableBytes=8GB;commitHeadroomBytes=1500MB;activeWorkers=$ActiveWorkers} }'}
             {$_ -in @('commit-recovery','commit-serial-recovery')} {'function Get-PesterMemorySnapshot { param([int]$ActiveWorkers=0) if(-not (Get-Variable fixtureMemoryReads -Scope Script -ErrorAction SilentlyContinue)){$script:fixtureMemoryReads=0};$script:fixtureMemoryReads++;return [pscustomobject]@{availableBytes=8GB;commitHeadroomBytes=$(if($script:fixtureMemoryReads -le 2){0}else{8GB});activeWorkers=$ActiveWorkers} }'}
         }
         $text=$text.Remove($memory.Extent.StartOffset,$memory.Extent.EndOffset-$memory.Extent.StartOffset).Insert($memory.Extent.StartOffset,$observation)

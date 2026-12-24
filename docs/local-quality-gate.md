@@ -274,8 +274,13 @@ Implicit Full/Develop/Release Pester uses the catalog's
 An explicit worker count remains authoritative; legacy catalogs retain their
 previous choice. Implicit admission also accounts for physical and commit memory:
 each new worker needs one available physical GiB beyond the workers already
-running when memory was observed (their memory is already counted), and the total
-needs 2 GiB commit headroom per worker below 90% host commit usage (the remote runner's hard guard remains 92%). This
+running when memory was observed (their memory is already counted), and 1 GiB
+commit headroom below 90% host commit usage (the remote runner's hard guard remains 92%).
+A worker that has run for ten seconds is already in the host commit charge; a
+younger one still occupies its 1 GiB, and every start takes a new observation.
+On 2026-12-24 45 worker trees peaked at 494 MiB (median), 1029 MiB (p90) and
+1724 MiB (maximum), reaching their working size in about ten seconds; the
+earlier 2 GiB per worker charged running workers twice. This
 only limits this scheduler's children, never other owners or their locks;
 an unavailable memory observation defers implicit admission. Plan uses the observed
 limit, while execution reduces admission under pressure and restores it, up to
@@ -568,7 +573,7 @@ deprecated alias для `Smoke`; в штатном процессе он не и
 Публичный `PesterWorkers` по умолчанию остаётся равен `3`, предел — `8`.
 Неявные `Targeted` и квалификационные режимы используют объявленное каталогом
 значение `8`, ограниченное числом логических процессоров; каждый новый worker
-дополнительно допускается только при 1 GiB свободной памяти и 2 GiB запаса
+дополнительно допускается только при 1 GiB свободной памяти и 1 GiB запаса
 commit. Явно переданное значение не изменяется. Оба summary сохраняют
 requested/explicit/effective worker count;
 `effective` означает разрешённый предел sharded runner, а не число фактически
