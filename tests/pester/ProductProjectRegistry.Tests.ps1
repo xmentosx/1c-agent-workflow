@@ -134,6 +134,43 @@
         { Assert-ItlProductCatalog $s.catalog $s.relations $s.registry } | Should -Throw '*CATALOG_INVALID*'
     }
 
+    It 'publishes a composition only when a project could be created from it' {
+        $corp = '[{"componentId":"pm5","kind":"onec-configuration","path":"src/cf","sourceProvider":"onec-storage"},{"componentId":"plan-core","kind":"service","path":"modules/plan-core","sourceProvider":"git","repository":"https://git.example.test/plan-core.git"},{"componentId":"plan-editor","kind":"web","path":"modules/plan-editor","dependencies":["plan-core"]},{"componentId":"bridge","kind":"onec-extension","path":"src/cfe/Bridge","appliesTo":["pm5"],"dependencies":["plan-editor"]},{"componentId":"later","kind":"service","path":"modules/later","unavailableReason":"репозиторий ещё не создан"}]'
+        $read = { param([string]$Json, [string]$Record = 'products')
+            $fixture = New-CatalogFixture
+            $fixture.catalog = ConvertTo-Json -InputObject $fixture.catalog -Depth 20 | ConvertFrom-Json
+            $list = ConvertFrom-Json $Json
+            $fixture.catalog.$Record[0] | Add-Member -NotePropertyName composition -NotePropertyValue ([object[]]$list)
+            $null = Assert-ItlProductCatalog $fixture.catalog $fixture.relations $fixture.registry
+            return $fixture.catalog
+        }
+        $catalog = & $read $corp
+        $parts = @(Get-ItlCatalogProjectParts -Catalog $catalog -ProjectId 'typical')
+        @($parts.componentId) | Should -Be @('pm5', 'plan-core', 'plan-editor', 'bridge', 'later')
+        @(Get-ItlCatalogProjectParts -Catalog $catalog -ProjectId 'prof-dev').Count | Should -Be 0
+        @(Get-ItlCatalogProjectParts -Catalog (New-CatalogFixture).catalog -ProjectId 'typical').Count | Should -Be 0
+
+        $request = Resolve-ItlCatalogPartsRequest -Parts $parts -Selected @('bridge')
+        @($request.components.componentId) | Should -Be @('pm5', 'plan-core', 'plan-editor', 'bridge')
+        @($request.added | ForEach-Object { "$($_.componentId)<$($_.neededBy)" }) | Should -Be @('plan-editor<bridge', 'pm5<bridge', 'plan-core<plan-editor')
+        { Resolve-ItlCatalogPartsRequest -Parts $parts -Selected @('later') } | Should -Throw '*CATALOG_PART_UNAVAILABLE*репозиторий*'
+        { Resolve-ItlCatalogPartsRequest -Parts $parts -Selected @('none') } | Should -Throw '*CATALOG_PART_UNKNOWN*'
+
+        # The list of the project replaces the one of its product as a whole.
+        $own = & $read '[{"componentId":"only","kind":"onec-configuration","path":"src/cf"}]' 'projects'
+        $own.products[0] | Add-Member -NotePropertyName composition -NotePropertyValue $parts
+        @((Get-ItlCatalogProjectParts -Catalog $own -ProjectId 'typical').componentId) | Should -Be @('only')
+
+        foreach ($wrong in @(
+            @('[{"componentId":"a","kind":"service","path":"a","dependencies":["b"]}]', 'ITL_COMPONENT_NOT_FOUND'),
+            @('[{"componentId":"a","kind":"service","path":"m"},{"componentId":"b","kind":"service","path":"m/b"}]', 'ITL_COMPONENT_AMBIGUOUS'),
+            @('[{"componentId":"a","kind":"onec-extension","path":"src/cfe/A"}]', 'ITL_COMPONENT_CONFIGURATION_REQUIRED'),
+            @('[{"componentId":"a","kind":"service","path":"a","sourceInfoBasePath":"C:/b"}]', 'sourceInfoBasePath')
+        )) {
+            { & $read $wrong[0] } | Should -Throw "*CATALOG_INVALID: products.corp.composition*$($wrong[1])*" -Because $wrong[1]
+        }
+    }
+
     It 'resolves independent roles with provenance and no automatic LTS substitution' {
         $s = New-CatalogFixture
         $s.catalog.projects[0].roles = @{ code = @{ mode = 'inherit' }; productDocs = @{ mode = 'own'; sourceId = 'docs' } }

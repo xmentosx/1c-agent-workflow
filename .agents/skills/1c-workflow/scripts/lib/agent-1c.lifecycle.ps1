@@ -16224,6 +16224,11 @@ function Initialize-ProjectCore {
     Write-PostInitClientReloadHandoff
     Write-KiloBrowserAutomationSummary -ProjectRoot $script:ProjectRoot
     Write-InitRunUserReport -VibecodingDeferred (-not $vibecodingRequested -and -not $vibecodingAlreadyCompleted)
+    if ($baseOnly) {
+        Set-RunStage -Stage "init.first-work" -Detail "Starting the extension, report or data processor chosen for this project"
+        . Import-ItlSetupWizard
+        Invoke-ItlFirstWork
+    }
     Set-RunStage -Stage "init.complete" -Detail "Initialization completed"
 }
 

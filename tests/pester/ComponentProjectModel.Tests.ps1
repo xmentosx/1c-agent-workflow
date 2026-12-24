@@ -680,6 +680,30 @@
             [IO.File]::ReadAllBytes($configPath) | Should -Be $saved
         }
 
+        It 'removes only the description of a component nobody needs' {
+            $Root = New-ComponentProjectFixture -Config ([ordered]@{ schemaVersion = 1; components = @(
+                [ordered]@{ componentId = 'main'; kind = 'onec-configuration'; path = 'src/cf' }
+                [ordered]@{ componentId = 'core'; kind = 'service'; path = 'ядро' }
+                [ordered]@{ componentId = 'page'; kind = 'web'; path = 'web'; dependencies = @('core') }) })
+            New-Item -ItemType Directory -Force -Path (Join-Path $Root 'ядро') | Out-Null
+            $configPath = Join-Path $Root '.agent-1c/project.json'
+            . $HelperPath -ProjectRoot $Root -Action help *> $null
+            Read-ProjectConfig
+            . Import-ItlProductProject
+            Mock Read-ItlLocalProductCatalog { $null }
+            $before = [IO.File]::ReadAllBytes($configPath)
+            foreach ($wrong in @(@('["core"]', 'ITL_COMPONENT_IN_USE*page'), @('["main"]', 'ITL_COMPONENT_REMOVE_MAIN'), @('["none"]', 'ITL_COMPONENT_NOT_FOUND'))) {
+                { Set-ComponentRequest -Json "{ `"remove`": $($wrong[0]) }" } | Should -Throw "*$($wrong[1])*" -Because $wrong[0]
+            }
+            { Set-ComponentRequest -Json '{ "components": [ { "componentId": "page", "version": "2" } ], "remove": ["page"] }' } | Should -Throw '*ITL_COMPONENT_REMOVE_CONFLICT*'
+            @((Set-ComponentRequest -Json '{ "remove": ["page"] }' -Preview).changes | ForEach-Object { "$($_.componentId):$($_.change)" }) | Should -Be @('page:removed')
+            [IO.File]::ReadAllBytes($configPath) | Should -Be $before
+
+            (Set-ComponentRequest -Json '{ "components": [ { "componentId": "main", "version": "5" } ], "remove": ["page", "core"] }').written | Should -BeTrue
+            @(Get-ItlProjectComponents).componentId | Should -Be @('main')
+            Join-Path $Root 'ядро' | Should -Exist
+        }
+
         It 'changes only the named fields and removes a field given as null' {
             $Root = New-ComponentProjectFixture -Config ([ordered]@{ schemaVersion = 1; components = @(
                 [ordered]@{ id = 'main'; kind = 'configuration'; root = 'src/cf' }

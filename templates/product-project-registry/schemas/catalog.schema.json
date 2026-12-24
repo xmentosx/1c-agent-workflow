@@ -31,6 +31,9 @@
           "roles": {
             "$ref": "#/definitions/roles"
           },
+          "composition": {
+            "$ref": "#/definitions/composition"
+          },
           "links": {
             "$ref": "#/definitions/links"
           }
@@ -73,6 +76,9 @@
           },
           "roles": {
             "$ref": "#/definitions/roles"
+          },
+          "composition": {
+            "$ref": "#/definitions/composition"
           },
           "links": {
             "$ref": "#/definitions/links"
@@ -278,6 +284,31 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "ITL product/project catalog v1",
   "definitions": {
+    "composition": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "componentId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "displayName": {
+            "type": "string",
+            "minLength": 1
+          },
+          "unavailableReason": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "componentId"
+        ],
+        "additionalProperties": true
+      },
+      "minItems": 1
+    },
     "role": {
       "type": "object",
       "properties": {

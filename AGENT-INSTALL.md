@@ -8,7 +8,9 @@ Initialize a 1C agent project using this file: https://raw.githubusercontent.com
 
 The agent must read this file, run the one-step bootstrap script for the target project, and wait for it to finish. The bootstrap script installs the shared workflow files and starts the monitored PowerShell helper wizard. The wizard collects missing inputs, writes local settings, writes run status/log files, and runs the project initialization lifecycle.
 
-If the developer answers no to the wizard's project-root confirmation, the helper and launcher write terminal `cancelled` status and exit. The confirmation runs before helper-side project mutation; the launcher removes its cancelled run artifacts, and the bootstrap installer restores every managed target path to its exact pre-copy state while preserving unrelated project files. This is a final user decision, not a recoverable initialization failure: do not restart bootstrap or the wizard unless the developer explicitly asks to initialize again.
+The wizard asks its questions on a temporary page that it opens in the developer's browser; it is reachable only from that computer and only once by its link. The developer answers there. Pressing K in the wizard window, or a page that does not open, moves the same questions to that window.
+
+If the developer cancels on the page or answers no to the console project-root confirmation, the helper and launcher write terminal `cancelled` status and exit. Both happen before helper-side project mutation; the launcher removes its cancelled run artifacts, and the bootstrap installer restores every managed target path to its exact pre-copy state while preserving unrelated project files. This is a final user decision, not a recoverable initialization failure: do not restart bootstrap or the wizard unless the developer explicitly asks to initialize again.
 
 Only when the developer explicitly asks for a project without 1C, pass `-InitMode standalone -ProjectComponentsPath <json>` to the same bootstrap script instead of the wizard. It needs no platform, infobase or questionnaire; the component format is in `.agents/skills/1c-workflow/references/standalone-projects.md`.
 

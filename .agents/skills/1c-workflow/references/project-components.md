@@ -28,13 +28,17 @@ Run `list-components -ComponentPath <file>` before editing when ownership is unc
 
 - Processors, reports and configurations without sources: [work without branches](base-work.md).
 
+When the user wants to see or edit the composition themselves, run `component-page` in the background: it opens a page in their browser and ends when they save or close it, or after 30 minutes without use. Do not open it unasked.
+
 Add or change components with `component-set`, not by editing the file: it checks paths, dependencies, contours and registry projects before it writes.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\.agents\skills\1c-workflow\scripts\agent-1c.ps1 -Action component-set -ProjectComponentsPath <file.json> -ComponentPreview
 ```
 
-The file has the form shown above and lists only what changes. A listed field replaces the declared one, `null` removes it, other components stay as they are. Show the preview to the user, then repeat without `-ComponentPreview`. The first request in an ordinary project also declares its existing configuration as `onec-main`. `preparation` in the answer names what is still missing, such as an infobase.
+The file has the form shown above and lists only what changes. A listed field replaces the declared one, `null` removes it, other components stay as they are. Show the preview to the user, then repeat without `-ComponentPreview`. The first request in an ordinary project also declares its existing configuration as `onec-main`. To take components out, list their ids: `{ "remove": [ "api" ] }`. Only the description is removed; files, infobases and settings stay. A component that others need, and the main configuration, are not removed.
+
+`preparation` in the answer names what is still missing, such as an infobase.
 
 ## Registry product, MCP, Mantis and SPPR
 
