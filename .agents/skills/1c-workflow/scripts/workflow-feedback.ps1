@@ -5,6 +5,7 @@ param(
     [string]$ReportPath,
     [string]$DataPath,
     [switch]$Cancel,
+    [ValidateSet('','once','always','never')][string]$Permission = '',
     [ValidatePattern('^[a-f0-9]{32}$')][string]$ReceiptId
 )
 $ErrorActionPreference = 'Stop'
@@ -19,7 +20,7 @@ foreach ($leaf in @('core','vanessa','lifecycle','incidents','feedback')) {
 }
 try {
     $context = Get-ItlFeedbackContext
-    $result = Invoke-ItlFeedback -Context $context -Action $Action -ReportPath $ReportPath -DataPath $DataPath -ReceiptId $ReceiptId -Cancel:$Cancel
+    $result = Invoke-ItlFeedback -Context $context -Action $Action -ReportPath $ReportPath -DataPath $DataPath -ReceiptId $ReceiptId -Cancel:$Cancel -Permission $Permission
 } catch {
     $message = [string]$_.Exception.Message
     $reason = if ($message -cmatch '^feedback:[a-zA-Z0-9.-]+$') { $message.Substring(9) } else { 'local-input-or-storage-error' }
