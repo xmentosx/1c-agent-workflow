@@ -24,28 +24,64 @@ function Test-ItlProductRecordRoot {
     return $false
 }
 
+function Get-ItlProductProjectRecordTextHash {
+    # Covers every character after the checksum line. A changed BOM, line ending
+    # or final newline does not change the content and does not count as damage.
+    param([string]$Text)
+    $sha=[Security.Cryptography.SHA256]::Create()
+    try { return ([BitConverter]::ToString($sha.ComputeHash([Text.UTF8Encoding]::new($false).GetBytes($Text.Replace("`r`n","`n").Trim())))).Replace('-','').ToLowerInvariant() }
+    finally { $sha.Dispose() }
+}
+
+function New-ItlProductProjectRecordDamagedMessage {
+    param([string]$Kind,[string]$Reason)
+    $next=switch($Kind){
+        applied {'Use -Action vibecoding1c-mcp-select -CatalogAction restore to return the copy kept in the saved operation, or cancel to set this record aside when restore is refused'}
+        operation {'Use -Action vibecoding1c-mcp-select -CatalogAction cancel to set this record aside'}
+        default {'Use -Action vibecoding1c-mcp-select -CatalogAction resume or restore'}
+    }
+    return "CATALOG_LOCAL_RECORD_DAMAGED: $Kind record $Reason in '$(Get-ItlProductProjectPath $Kind)'. This is damage to the ITL record, not a client settings edit; client files were not changed. Do not edit or re-encode the record. $next, then repeat the original command."
+}
+
 function Read-ItlProductProjectRecord {
     param([string]$Kind)
     $path=Get-ItlProductProjectPath $Kind
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $null }
+    # A busy or unreadable file is not a damaged record and keeps its own error.
+    $json = Read-Utf8Text -Path $path
+    # The current writer puts the checksum first. A helper without it rewrites
+    # the record in sorted order; such a record is read as one without a sum.
+    if($json -match '\A\uFEFF?\s*\{\s*"recordHash":\s*"([a-f0-9]{64})",'){
+        if($Matches[1] -cne (Get-ItlProductProjectRecordTextHash $json.Substring($Matches[0].Length))){throw (New-ItlProductProjectRecordDamagedMessage $Kind 'does not match its checksum')}
+    }
     try {
-        $json = Read-Utf8Text -Path $path
         # A catalog context hashes ISO timestamps as strings across Windows PowerShell and pwsh.
         $parse = @{InputObject=$json;ErrorAction='Stop'}
         if ($PSVersionTable.PSVersion -ge [version]'7.5') { $parse['DateKind'] = 'String' }
-        $record=ConvertTo-ItlCatalogCanonicalValue (ConvertFrom-Json @parse)
+        # Parser errors can quote the whole record, so only the fact is reported.
+        try { $parsed=ConvertFrom-Json @parse } catch { $parsed=$null }
+        if ($null -eq $parsed) { throw (New-ItlProductProjectRecordDamagedMessage $Kind 'is not valid JSON') }
+        $record=ConvertTo-ItlCatalogCanonicalValue $parsed
+        $record.Remove('recordHash')
         if ($record.schemaVersion -ne 1) { throw 'unsupported schema' }
         if (!(Test-ItlProductRecordRoot $record.projectRoot)) { throw 'record belongs to another root' }
         if($Kind -eq 'applied' -and ($record.catalogRevision -cnotmatch '^(?:[a-f0-9]{40}|[a-f0-9]{64})$' -or $record.catalogRevision -cne $record.context.catalogRevision -or $record.contextHash -cne (Get-ItlCatalogHash $record.context))){throw 'applied context/hash/revision is invalid'}
         return $record
-    } catch { throw "CATALOG_LOCAL_RECORD_INVALID: $Kind; use catalog status/owned recovery without deleting IDs or client files." }
+    } catch {
+        if ($_.Exception.Message -like 'CATALOG_LOCAL_RECORD_DAMAGED:*') { throw }
+        throw "CATALOG_LOCAL_RECORD_INVALID: $Kind ($($_.Exception.Message)); use catalog status/owned recovery without deleting IDs or client files."
+    }
 }
 
 function Write-ItlProductProjectRecord {
     param([string]$Kind,[object]$Record)
     $path=Get-ItlProductProjectPath $Kind
     [void][IO.Directory]::CreateDirectory((Split-Path -Parent $path))
-    Write-Utf8TextAtomic -Path $path -Value ((ConvertTo-Json -InputObject $Record -Depth 100)+[Environment]::NewLine)
+    # A record copied from an older helper can still carry a stale checksum.
+    if($Record -is [Collections.IDictionary]){if($Record.Contains('recordHash')){$Record.Remove('recordHash')}}
+    elseif($Record.PSObject.Properties['recordHash']){$Record.PSObject.Properties.Remove('recordHash')}
+    $body=(ConvertTo-Json -InputObject $Record -Depth 100).TrimStart().Substring(1)
+    Write-Utf8TextAtomic -Path $path -Value ('{'+[Environment]::NewLine+'    "recordHash":  "'+(Get-ItlProductProjectRecordTextHash $body)+'",'+$body+[Environment]::NewLine)
     if($Kind -eq 'applied' -and (Test-Path -LiteralPath (Join-Path (Get-Vibecoding1cMcpLocalHome) 'memory/binding') -PathType Container)){
         . Import-ItlMemory
         try{
@@ -306,8 +342,7 @@ function Invoke-ItlProductProjectClientApply {
         }
     } elseif (-not $operation) { throw 'CATALOG_OPERATION_MISSING: preview a new operation; no client state was changed.' }
     if($Mode -eq 'cancel'){
-        $activeSettings=@(Get-ItlProductProjectSettingPlans $operation|Where-Object active)
-        if(@($operation.receipts).Count -or $operation.activeWrite -or $activeSettings.Count){$operation.status='partial';Write-ItlProductProjectRecord 'operation' $operation;return [pscustomobject]@{status='needs-recovery';operationId=$operation.operationId;continuation='Use catalog resume or restore; completed writes remain owned.'}}
+        if(-not (Test-ItlProductProjectOperationUnwritten $operation)){$operation.status='partial';Write-ItlProductProjectRecord 'operation' $operation;return [pscustomobject]@{status='needs-recovery';operationId=$operation.operationId;continuation='Use catalog resume or restore; completed writes remain owned.'}}
         $operation.status='cancelled';Write-ItlProductProjectRecord 'operation' $operation
         return [pscustomobject]@{status='cancelled';operationId=$operation.operationId}
     }
@@ -328,7 +363,16 @@ function Invoke-ItlProductProjectClientApply {
             }
             return [pscustomobject]@{status=$(if($compatible){'compatible-restored'}else{'configured'});operationId=$operation.operationId;catalogRevision=$operation.context.catalogRevision}
         }
-        if($operation.status -in @('cancelled','restored')){return [pscustomobject]@{status=$operation.status;operationId=$operation.operationId}}
+        if($operation.status -in @('cancelled','restored')){
+            # Such an operation left the applied record as it found it, so its own
+            # copy is that record. Client files are not involved.
+            if($Mode -eq 'restore' -and (Test-ItlProductProjectRecordDamaged applied)){
+                $retained=Move-ItlProductProjectRecordAside applied
+                if($operation.beforeApplied){Write-ItlProductProjectRecord applied $operation.beforeApplied}
+                return [pscustomobject]@{status='restored';operationId=$operation.operationId;retainedRecord=$retained;continuation='The applied catalog record was returned from the saved operation; client files were not changed. Repeat the original command.'}
+            }
+            return [pscustomobject]@{status=$operation.status;operationId=$operation.operationId}
+        }
         # Forward resume retains the admitted preview. Restore has its own
         # receipt/settings checks below and a fresh writer preflight. A defer
         # can complete without a client set being prepared while its selection
@@ -444,8 +488,7 @@ function Invoke-ItlProductProjectClientApply {
         Write-ItlProductProjectRecord 'operation' $operation
         return [pscustomobject]@{status=$(if($operation.direction -eq 'restore'){'restored'}elseif(Get-ItlCatalogField $operation 'restoreCompatibility' $false){'compatible-restored'}else{'configured'});operationId=$operation.operationId;catalogRevision=$Context.catalogRevision;activeClientContext='unverified'}
     } catch {
-        $activeSettings=@(Get-ItlProductProjectSettingPlans $operation|Where-Object active)
-        $operation.status=if(@($operation.receipts).Count -or $operation.activeWrite -or $activeSettings.Count){'partial'}elseif($_.Exception -is [OperationCanceledException]){'cancelled'}else{'prepared'}
+        $operation.status=if(-not (Test-ItlProductProjectOperationUnwritten $operation)){'partial'}elseif($_.Exception -is [OperationCanceledException]){'cancelled'}else{'prepared'}
         Write-ItlProductProjectRecord 'operation' $operation
         throw
     }
@@ -470,18 +513,88 @@ function Invoke-ItlProductProjectCompatibilityRestore {
     return [pscustomobject]@{status='compatible-restored';operationId=$result.operationId;activeClientContext='unverified';continuation='Repeat the original update-workflow; reload the client and verify active tools separately.'}
 }
 
+function Get-ItlProductProjectRecordProblem {
+    param([string]$Kind)
+    try{$null=Read-ItlProductProjectRecord $Kind;return ''}catch{
+        if($_.Exception.Message -notlike 'CATALOG_LOCAL_RECORD_*'){throw}
+        return $_.Exception.Message
+    }
+}
+
+function Test-ItlProductProjectRecordDamaged {
+    # Only content that proves its own damage. A record of another root or a
+    # newer schema, and a failed root check, are never set aside.
+    param([string]$Kind)
+    $problem=Get-ItlProductProjectRecordProblem $Kind
+    return $problem -like 'CATALOG_LOCAL_RECORD_DAMAGED:*' -or $problem -like '*(applied context/hash/revision is invalid)*'
+}
+
+function Move-ItlProductProjectRecordAside {
+    param([string]$Kind)
+    $path=Get-ItlProductProjectPath $Kind
+    $retained=$path.Substring(0,$path.Length-5)+'.set-aside-'+[DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfffZ')+'.json'
+    [IO.File]::Move($path,$retained)
+    return $retained
+}
+
+function Test-ItlProductProjectOperationUnwritten {
+    param([object]$Operation)
+    return -not @($Operation.receipts).Count -and -not $Operation.activeWrite -and -not @(Get-ItlProductProjectSettingPlans $Operation|Where-Object active).Count
+}
+
+function Invoke-ItlProductProjectCancel {
+    $idle=[pscustomobject]@{status='idle';cancellationRequested=$false}
+    $setAside=''
+    $operation=$null
+    if(Test-ItlProductProjectRecordDamaged operation){$setAside='operation'}else{
+        $operation=Read-ItlProductProjectRecord operation
+        if(-not $operation -or $operation.status -in @('completed','restored','cancelled')){
+            if(-not (Test-ItlProductProjectRecordDamaged applied)){return $idle}
+            $setAside='applied'
+        }else{
+            # A running operation sees the marker before its next write.
+            Write-ItlProductProjectRecord cancel @{schemaVersion=1;projectRoot=$script:ProjectRoot;operationId=$operation.operationId}
+        }
+    }
+    $requested=[pscustomobject]@{status='cancel-requested';operationId=$(if($operation){$operation.operationId}else{$null});continuation='The current write may complete. Use -Action vibecoding1c-mcp-select -CatalogAction resume or restore after it stops.'}
+    # Every catalog writer runs under this lock. While it is held only the
+    # request is left; nothing is waited for and the writer is not disturbed.
+    $lockPath=Get-Agent1cLifecycleLockPath -WorktreePath $script:ProjectRoot
+    [void][IO.Directory]::CreateDirectory((Split-Path -Parent $lockPath))
+    try{$handle=[IO.File]::Open($lockPath,[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)}catch{
+        if(($_.Exception.GetBaseException().HResult -band 0xffff) -notin @(32,33)){throw}
+        if($setAside){throw 'CATALOG_OPERATION_BUSY: another ITL operation of this worktree is running. Repeat -CatalogAction cancel after it finishes; nothing was changed.'}
+        return $requested
+    }
+    try{
+        if($setAside){
+            # The last writer may have finished with a good record meanwhile.
+            if(-not (Test-ItlProductProjectRecordDamaged $setAside)){return $idle}
+            $retained=Move-ItlProductProjectRecordAside $setAside
+            return [pscustomobject]@{status='record-set-aside';operationId=$null;retainedRecord=$retained;continuation="The damaged $setAside record is kept in retainedRecord; client files were not changed. Repeat the original command. If it reports changed client settings, choose -CatalogDecision keep-local or registry."}
+        }
+        $operation=Read-ItlProductProjectRecord operation
+        if($operation.status -in @('completed','restored','cancelled')){return $idle}
+        if(-not (Test-ItlProductProjectOperationUnwritten $operation)){return $requested}
+        $result=Invoke-ItlProductProjectClientApply -Mode cancel
+        return [pscustomobject]@{status=$result.status;operationId=$result.operationId;continuation='The operation had written nothing and is closed; client files were not changed. Repeat the original command. If it reports the same conflict, first run -Action vibecoding1c-mcp-select -CatalogAction sync -CatalogDecision keep-local (keeps the current client settings) or registry.'}
+    }finally{$handle.Dispose()}
+}
+
 function Invoke-ItlProductProjectRecovery {
     param([ValidateSet('status','resume','restore','cancel','restore-compatible')][string]$Mode='status')
     if($Mode -eq 'restore-compatible'){return Invoke-ItlProductProjectCompatibilityRestore}
     if($Mode -in @('resume','restore')){return Invoke-ItlProductProjectClientApply -Mode $Mode}
-    $recordError=''
-    try{$operation=Read-ItlProductProjectRecord operation}catch{if($Mode -ne 'status'){throw};$operation=$null;$recordError='invalid-operation'}
-    try{$applied=Read-ItlProductProjectRecord applied}catch{if($Mode -ne 'status'){throw};$applied=$null;$recordError+=' invalid-applied'}
-    if($Mode -eq 'cancel'){
-        if(-not $operation -or $operation.status -in @('completed','restored','cancelled')){return [pscustomobject]@{status='idle';cancellationRequested=$false}}
-        Write-ItlProductProjectRecord cancel @{schemaVersion=1;projectRoot=$script:ProjectRoot;operationId=$operation.operationId}
-        return [pscustomobject]@{status='cancel-requested';operationId=$operation.operationId;continuation='The current write may complete. Use -Action vibecoding1c-mcp-select -CatalogAction resume or restore after it stops.'}
-    }
+    if($Mode -eq 'cancel'){return Invoke-ItlProductProjectCancel}
+    $recordError='';$recordProblems=@()
+    try{$operation=Read-ItlProductProjectRecord operation}catch{$operation=$null;$recordError='invalid-operation';$recordProblems+=$_.Exception.Message}
+    try{$applied=Read-ItlProductProjectRecord applied}catch{$applied=$null;$recordError+=' invalid-applied';$recordProblems+=$_.Exception.Message}
+    $unwritten=$operation -and $operation.status -notin @('completed','restored','cancelled') -and (Test-ItlProductProjectOperationUnwritten $operation)
+    # A damaged operation is set aside first: restore needs a readable one.
+    $continuation=if($recordError -like 'invalid-operation*' -or ($recordError -and -not $operation)){'Use -Action vibecoding1c-mcp-select -CatalogAction cancel: it sets the damaged record aside without changing client files. Then repeat the original command.'}
+        elseif($recordError){'Use -Action vibecoding1c-mcp-select -CatalogAction restore: the saved operation holds a copy of the applied record. If restore is refused, cancel sets the damaged record aside without changing client files. Then repeat the original command.'}
+        elseif($unwritten){'Use -Action vibecoding1c-mcp-select -CatalogAction resume, or cancel: this operation has written nothing. Status is read-only and never refreshes the catalog.'}
+        else{'Use -Action vibecoding1c-mcp-select -CatalogAction resume|restore; status is read-only and never refreshes the catalog.'}
     return [pscustomobject]@{
         status=$(if($recordError){$recordError.Trim()}elseif($operation){$operation.status}else{'unbound'})
         operationId=$(if($operation){$operation.operationId}else{$null})
@@ -489,6 +602,7 @@ function Invoke-ItlProductProjectRecovery {
         completedWrites=$(if($operation){@($operation.receipts).Count}else{0})
         pendingWrite=$(if($operation){$null -ne $operation.activeWrite -or @(Get-ItlProductProjectSettingPlans $operation|Where-Object active).Count -gt 0}else{$false})
         activeClientContext='unverified'
-        continuation='Use -Action vibecoding1c-mcp-select -CatalogAction resume|restore; status is read-only and never refreshes the catalog.'
+        recordProblems=$recordProblems
+        continuation=$continuation
     }
 }

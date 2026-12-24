@@ -676,3 +676,129 @@ Describe 'On-demand port ownership recovery contract' {
         $reused.pid | Should -Be 24208
     }
 }
+
+Describe 'Vanessa tooling start reserves every runtime its branch preparation may stop' {
+    # 2026-12-15 PM5 2-branch1: a Vanessa start reserved only its own instance.
+    # Loading VAExtension then drained the branch base, reached the live ROCTUP
+    # backend of the same base and failed with MUTATION_RESOURCE_EXPANSION on
+    # every retry, while ROCTUP itself kept answering.
+    BeforeEach {
+        $script:savedRoot=$script:ProjectRoot
+        $script:ProjectRoot=Join-Path $TestDrive ('Подготовка Vanessa '+[guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Force -Path $script:ProjectRoot | Out-Null
+        $script:branchBase=Join-Path $script:ProjectRoot 'База ветки'
+        $script:serviceBase=Join-Path $script:ProjectRoot 'Служебная база'
+        $script:started=[datetime]'2026-12-15T18:26:34Z'
+        $script:alive=@{}
+        $script:stops=[Collections.Generic.List[int]]::new()
+        $script:launched=0
+        $script:branchState=[pscustomobject]@{devBranchName='demo';devBranchInfoBasePath=$script:branchBase;infoBaseKind='file';unsafeActionProtectionConfirmed=$true}
+        function New-DrainPeer {
+            param([string]$Family,[string]$InstanceId,[int]$ProcessId,[string]$BasePath)
+            $managerBase=$(if($Family -eq 'vanessa-ui'){$script:serviceBase}else{$BasePath})
+            $record=[pscustomobject]@{
+                schemaVersion=4;status='running';family=$Family;instanceId=$InstanceId;pid=$ProcessId;port=$ProcessId;catalogSha256=('c'*64)
+                processStartTime=$script:started.ToString('o');executablePath='C:\Платформа теста\1cv8c.exe';ownershipMarkers=@($managerBase,"port=$ProcessId")
+                infoBaseKind='file';infoBasePath=$BasePath;managerInfoBaseKind='file';managerInfoBasePath=$managerBase
+                portFamily="$Family-port";portKey=$InstanceId;portLeaseToken="token-$ProcessId";testClientPid=0;testClientPort=0;vanessaParamsPath=''
+            }
+            if($Family -eq 'vanessa-ui'){
+                $record|Add-Member -NotePropertyMembers @{testClientPortFamily='client-port';testClientPortKey=$InstanceId;testClientPortLeaseToken="client-$ProcessId"}
+                $record.testClientPort=$ProcessId+1
+            }
+            $script:alive[$ProcessId]=$true
+            Invoke-WithItlOnDemandRuntimeMutation -Family $Family -InstanceIds @($InstanceId) -OwnerFunction Write-ItlOnDemandRuntimeState -OwnerArguments @{RuntimeState=$record}|Out-Null
+            return $record
+        }
+        function Open-DrainPeerLock {
+            param([string]$Family,[string]$InstanceId)
+            [IO.File]::Open((Join-Path $script:ProjectRoot ".agent-1c/locks/ondemand-$Family-$InstanceId.lock"),[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+        }
+        # Native 1C, port registry and branch-state storage are substituted. The
+        # runtime owner, start, drain, stop and registrations are the real ones.
+        Mock Read-CurrentDevBranchStateForRoctupMcp { $script:branchState }
+        Mock Assert-DevBranchApplicationReady { param($State) $State }
+        Mock Ensure-VanessaMcpInstalled {
+            param($State,$ServiceAdmissionPlan,[ref]$PreparedServiceInfoBase)
+            Invoke-OneCOwnedRuntimeDrainUnderExecutionGuard -Request ([pscustomobject]@{state=$State;infoBaseKind='file';infoBasePath=$State.devBranchInfoBasePath;reason='ConfigurationLoad VAExtension'})
+            $PreparedServiceInfoBase.Value=[pscustomobject]@{path=$script:serviceBase;kind='file';user='';password=''}
+            $State
+        }
+        Mock Ensure-ProjectTestsReady { param($State) $State }
+        Mock Ensure-VanessaAutomationReady { [pscustomobject]@{version='1.2.3';epfPath='vanessa.epf';downstreamRevision='r1';archiveSha256='a';epfSha256='e'} }
+        Mock Stop-OwnVanessaTestProcesses { [pscustomobject]@{errors=@();stoppedTestManager=0;stoppedTestClient=0} }
+        Mock Get-OwnVanessaTestProcesses { @() }
+        Mock Get-VanessaMcpRuntimeInfo { [pscustomobject]@{processAlive=$false;pid=0} }
+        Mock Get-RoctupMcpRuntimeInfo { [pscustomobject]@{processAlive=$false;pid=0} }
+        Mock Get-OneCInfoBaseSessionProcesses { @() }
+        Mock Remove-VanessaAgentClientCodeChannel { $true }
+        Mock Get-ItlOnDemandOwnedTestClientProcesses { @() }
+        Mock Get-ItlOnDemandManagedPortLeaseMatches { param($Family,$Key,$LeaseToken) $number=[int](($LeaseToken -split '-')[-1]);if($LeaseToken -like 'client-*'){[pscustomobject]@{port=$number+1;pid=0}}else{[pscustomobject]@{port=$number;pid=$number}} }
+        Mock Release-ItlOnDemandManagedPortLease {}
+        Mock Set-ItlOnDemandManagedPortLeaseStatus {}
+        Mock Get-ItlOnDemandProcessOwnershipProof { param($RuntimeState) [pscustomobject]@{owned=[bool]$script:alive[[int]$RuntimeState.pid];failedPredicate='process-present';expected='';actual=''} }
+        Mock Test-ItlOnDemandOwnedProcess { param($RuntimeState) [bool]$script:alive[[int]$RuntimeState.pid] }
+        Mock Get-Process { param($Id) $number=[int](@($Id)[0]);if($script:alive[$number]){[pscustomobject]@{Id=$number;StartTime=$script:started}} }
+        Mock Stop-Process { param($Id) $number=[int](@($Id)[0]);$script:stops.Add($number);$script:alive[$number]=$false }
+        Mock Wait-ItlOnDemandProcessExit { param($ProcessId) -not $script:alive[[int]$ProcessId] }
+        Mock Test-TcpPortOpen { param($Port) [bool]$script:alive[[int]$Port] }
+        Mock Get-ItlOnDemandPortOwnership { param($Port,$ProcessId) $decision=$(if($script:alive[[int]$ProcessId]){'owned'}else{'absent'});[pscustomobject]@{decision=$decision;status='proven';owners=@($ProcessId);diagnostic="decision=$decision"} }
+        Mock Resolve-ItlManagedPortLease { param($Family) [pscustomobject]@{port=$(if($Family -eq 'vanessa-mcp-testclient'){48152}else{48101});leaseToken="lease-$Family"} }
+        Mock Start-ItlWindowHelperGroup { $null }
+        Mock New-ItlOnDemandVanessaParamsFile { Join-Path $script:ProjectRoot 'VAParams.json' }
+        Mock Start-EnterpriseBackground {
+            $script:launched++
+            $script:alive[48101]=$true
+            [pscustomobject]@{process=[pscustomobject]@{Id=48101};logPath=(Join-Path $script:ProjectRoot 'Журнал запуска.log');executablePath='C:\Платформа теста\1cv8.exe'}
+        }
+        Mock Wait-VanessaMcpPort { $true }
+        $null=New-DrainPeer -Family roctup -InstanceId ('e'*32) -ProcessId 24208 -BasePath $script:branchBase
+        $null=New-DrainPeer -Family vanessa-ui -InstanceId ('d'*32) -ProcessId 24310 -BasePath $script:branchBase
+        $null=New-DrainPeer -Family roctup -InstanceId ('f'*32) -ProcessId 24500 -BasePath (Join-Path $script:ProjectRoot 'Другая база')
+    }
+    AfterEach { $script:ProjectRoot=$script:savedRoot }
+
+    It 'finishes the original <Operation> after its preparation stopped the live peers <Stopped>' -ForEach @(@{Operation='ensure';Stopped=@(24208)},@{Operation='ensure';Stopped=@(24208,24310)},@{Operation='recover';Stopped=@(24208,24310)}) {
+        param($Operation,$Stopped)
+        if($Stopped.Count -eq 1){Stop-ItlOnDemandBackendInstance -Family vanessa-ui -InstanceId ('d'*32)|Out-Null;$script:stops.Clear()}
+        if($Operation -eq 'recover'){
+            $null=New-DrainPeer -Family vanessa-ui -InstanceId ('a'*32) -ProcessId 24600 -BasePath $script:branchBase
+            $script:alive[24600]=$false
+            $started=Recover-ItlOnDemandBackendInstance -Family vanessa-ui -InstanceId ('a'*32) -ReplacementInstanceId ('b'*32) -ExpectedPid 24600 -ExpectedPort 24600 -CatalogSha256 ('c'*64)
+        }else{
+            $started=Start-ItlOnDemandBackendInstance -Family vanessa-ui -InstanceId ('b'*32) -CatalogSha256 ('c'*64)
+        }
+        $started.instanceId | Should -Be ('b'*32)
+        $started.status | Should -Be 'readiness'
+        $script:launched | Should -Be 1
+        @($script:stops|Sort-Object) | Should -Be $Stopped
+        $script:alive[24500] | Should -BeTrue
+        @(Get-ItlOnDemandRuntimeInstances -Strict|ForEach-Object instanceId|Sort-Object) | Should -Be @(('b'*32),('f'*32))
+        (Get-ItlOnDemandMutationOwners).Count | Should -Be 0
+        foreach($peer in @(@('roctup',('e'*32)),@('vanessa-ui',('d'*32)),@('vanessa-ui',('b'*32)))){(Open-DrainPeerLock $peer[0] $peer[1]).Dispose()}
+    }
+
+    It 'waits for a busy peer before any preparation and changes nothing when the wait expires' {
+        Mock Get-Agent1cLockWaitTimeoutSeconds { 1 }
+        $held=Open-DrainPeerLock roctup ('e'*32)
+        try {
+            {Start-ItlOnDemandBackendInstance -Family vanessa-ui -InstanceId ('b'*32) -CatalogSha256 ('c'*64)} | Should -Throw '*LIFECYCLE_LOCK_WAIT_TIMEOUT*'
+        } finally { $held.Dispose() }
+        Should -Invoke Ensure-VanessaMcpInstalled -Times 0 -Exactly
+        $script:stops.Count | Should -Be 0
+        (Get-ItlOnDemandMutationOwners).Count | Should -Be 0
+        (Start-ItlOnDemandBackendInstance -Family vanessa-ui -InstanceId ('b'*32) -CatalogSha256 ('c'*64)).status | Should -Be 'readiness'
+    }
+
+    It 'still refuses a late acquisition and names the repair that continues the original command' {
+        function Invoke-LateDrain { Stop-ItlOnDemandBackends -Family roctup -InfoBasePath $script:branchBase -Strict }
+        $message=''
+        try { Invoke-WithItlOnDemandRuntimeMutation -Family vanessa-ui -InstanceIds @('b'*32) -OwnerFunction Invoke-LateDrain -OwnerArguments @{} } catch { $message=$_.Exception.Message }
+        $message | Should -Match '^ITL_ONDEMAND_MUTATION_RESOURCE_EXPANSION: roctup instance\(s\) e{32} .*it holds vanessa-ui/b{32}\.'
+        $message | Should -BeLike '*repair-dev-branch-tooling*'
+        $script:stops.Count | Should -Be 0
+        # The named repair drains from outside any instance owner.
+        Invoke-OneCOwnedRuntimeDrainUnderExecutionGuard -Request ([pscustomobject]@{state=$script:branchState;infoBaseKind='file';infoBasePath=$script:branchBase;reason='repair-dev-branch-tooling'})
+        (Start-ItlOnDemandBackendInstance -Family vanessa-ui -InstanceId ('b'*32) -CatalogSha256 ('c'*64)).status | Should -Be 'readiness'
+    }
+}
