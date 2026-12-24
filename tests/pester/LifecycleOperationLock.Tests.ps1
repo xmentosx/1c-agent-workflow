@@ -322,8 +322,9 @@ try {
 
     It "runs reset through <Scenario> with real worktrees, Git-history recovery and seed leases" -ForEach @(
         @{ Scenario = "parallel branches" }, @{ Scenario = "interruption and resume" }, @{ Scenario = "updated helper handoff" },
-        @{ Scenario = "pending refresh" }
+        @{ Scenario = "pending refresh" }, @{ Scenario = "restart after seed replacement" }
     ) {
+        $expectedBase = [byte[]](1, 2, 3, 4)
         $tempRoot = Join-Path $TestDrive ("сброс " + $Scenario)
         $mainRoot = Join-Path $tempRoot "main база"
         $branchOne = Join-Path $tempRoot "ветка one"
@@ -526,6 +527,79 @@ try {
             $saved.resetPhase | Should -Be 'git-reset-complete'
             $resumed = Invoke-TestPowerShellFile -FilePath $worker -Arguments $arguments
             $resumed.exitCode | Should -Be 0 -Because $resumed.combinedText
+        } elseif ($Scenario -eq 'restart after seed replacement') {
+            # PM5 itldev/branch5, 2026-12-24: the only kept seed was replaced and a workflow
+            # update was committed while the reset was interrupted.
+            $statePath = Join-Path $branchOne '.agent-1c/reset-fixture.json'
+            $readState = { Get-Content -LiteralPath $statePath -Raw -Encoding UTF8 | ConvertFrom-Json }
+            $commitUpdate = {
+                param([string]$Text)
+                Set-Content -LiteralPath (Join-Path $branchOne 'AGENT-INSTALL.md') -Encoding UTF8 -Value $Text
+                & git -C $branchOne add AGENT-INSTALL.md
+                & git -C $branchOne commit --quiet -m 'chore: update ITL workflow in development branch'
+                (& git -C $branchOne rev-parse HEAD).Trim()
+            }
+            $originalHead = (& git -C $branchOne rev-parse HEAD).Trim()
+            $failed = Invoke-TestPowerShellFile -FilePath $worker -Arguments ($arguments + @('-InterruptPhase', 'reset.git'))
+            $failed.combinedText | Should -Match 'RESET_INTERRUPTED'
+            $first = & $readState
+            $first.resetPhase | Should -Be 'checkpointed'
+
+            $firstUpdate = & $commitUpdate 'first update'
+            Set-Content -LiteralPath (Join-Path $mainRoot 'new-master.txt') -Encoding UTF8 -Value 'later master'
+            & git -C $mainRoot add .
+            & git -C $mainRoot commit --quiet -m 'later master'
+            $masterCommit = (& git -C $mainRoot rev-parse HEAD).Trim()
+            $manifestPath = (Get-ChildItem -LiteralPath (Join-Path $mainRoot '.agent-1c/branch-seed') -Recurse -Filter manifest.json).FullName
+            $manifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            $expectedBase = [byte[]](5, 6, 7, 8)
+            [IO.File]::WriteAllBytes($manifest.artifactPath, $expectedBase)
+            $manifest.syncId = 'replaced-database'
+            $manifest.artifactSha256 = (Get-FileHash -LiteralPath $manifest.artifactPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            $manifest | ConvertTo-Json | Set-Content -LiteralPath $manifestPath -Encoding UTF8
+
+            # Work of the user is never taken for an interrupted reset.
+            $sentinel = Join-Path $branchOne 'sentinel.txt'
+            Set-Content -LiteralPath $sentinel -Encoding UTF8 -Value 'user edit'
+            $dirty = Invoke-TestPowerShellFile -FilePath $worker -Arguments $arguments
+            $dirty.exitCode | Should -Be 1
+            (& $readState).resetMasterCommit | Should -Be $first.resetMasterCommit
+            Get-Content -LiteralPath $sentinel -Raw | Should -Match 'user edit'
+            & git -C $branchOne commit --quiet -am 'user change after interrupted reset'
+            $userCommit = Invoke-TestPowerShellFile -FilePath $worker -Arguments $arguments
+            $userCommit.exitCode | Should -Be 1
+            $userCommit.combinedText | Should -Match 'RESET_DEV_BRANCH_HEAD_CHANGED'
+            (& $readState).resetSeedIdentity.syncId | Should -Be $first.resetSeedIdentity.syncId
+            & git -C $branchOne reset --quiet --hard $firstUpdate
+
+            $failed = Invoke-TestPowerShellFile -FilePath $worker -Arguments ($arguments + @('-InterruptPhase', 'reset.infobase'))
+            $failed.combinedText | Should -Match 'RESET_INTERRUPTED'
+            $second = & $readState
+            $second.resetPhase | Should -Be 'git-reset-complete'
+            $second.resetMasterCommit | Should -Be $masterCommit
+            $second.resetSeedIdentity.syncId | Should -Be 'replaced-database'
+            $second.resetOldHead | Should -Be $originalHead
+            $second.resetStartedAt | Should -Be $first.resetStartedAt
+
+            # The same after the Git step: only the generation and its baseline differ.
+            $secondUpdate = & $commitUpdate 'second update'
+            $manifest.syncId = 'replaced-generation'
+            [IO.File]::WriteAllText($manifest.baselinePath, '{"signatures":["later"]}')
+            $manifest | ConvertTo-Json | Set-Content -LiteralPath $manifestPath -Encoding UTF8
+            # The restart itself can be interrupted and then resumes from its own start.
+            $failed = Invoke-TestPowerShellFile -FilePath $worker -Arguments ($arguments + @('-InterruptPhase', 'reset.git'))
+            $failed.combinedText | Should -Match 'RESET_INTERRUPTED'
+            (& $readState).resetRestartHead | Should -Be $secondUpdate
+            $resumed = Invoke-TestPowerShellFile -FilePath $worker -Arguments $arguments
+            $resumed.exitCode | Should -Be 0 -Because $resumed.combinedText
+            $final = & $readState
+            $final.resetOldHead | Should -Be $originalHead
+            $final.resetSeedIdentity.syncId | Should -Be 'replaced-generation'
+            Get-Content -LiteralPath (Join-Path $branchOne '.agent-1c/installed-baseline.json') -Raw | Should -Match 'later'
+            foreach ($commit in @($originalHead, $firstUpdate, $secondUpdate)) {
+                & git -C $branchOne merge-base --is-ancestor $commit HEAD
+                $LASTEXITCODE | Should -Be 0 -Because $commit
+            }
         } else {
             $failed = Invoke-TestPowerShellFile -FilePath $worker -Arguments ($arguments + @('-InterruptPhase', 'reset.infobase'))
             $failed.exitCode | Should -Be 1
@@ -549,7 +623,8 @@ try {
             $saved.resetSeedIdentity.artifactSha256 | Should -Be $manifest.artifactSha256
             # Same configuration is insufficient: an independently rebuilt
             # seed may contain different data or a different event-log baseline.
-            foreach ($drift in @('generation', 'database', 'baseline', 'dirty source', 'committed source', 'missing pin')) {
+            # A replaced seed restarts the reset; its own scenario below covers that.
+            foreach ($drift in @('dirty source', 'committed source', 'missing pin')) {
                 $artifactBytes = [IO.File]::ReadAllBytes($manifest.artifactPath)
                 $baselineBytes = [IO.File]::ReadAllBytes($manifest.baselinePath)
                 $manifestBytes = [IO.File]::ReadAllBytes($manifestPath)
@@ -559,20 +634,8 @@ try {
                 $sourceBytes = [IO.File]::ReadAllBytes($sourcePath)
                 $head = (& git -C $branchOne rev-parse HEAD).Trim()
                 try {
-                    $expectedError = 'RESET_DEV_BRANCH_SEED_CHANGED'
+                    $expectedError = ''
                     switch ($drift) {
-                        'generation' {
-                            $changedManifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
-                            $changedManifest.syncId = 'later-generation-with-identical-configuration'
-                            $changedManifest | ConvertTo-Json | Set-Content -LiteralPath $manifestPath -Encoding UTF8
-                        }
-                        'database' {
-                            [IO.File]::WriteAllBytes($manifest.artifactPath, [byte[]](5,6,7,8))
-                            $changedManifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
-                            $changedManifest.artifactSha256 = (Get-FileHash -LiteralPath $manifest.artifactPath -Algorithm SHA256).Hash.ToLowerInvariant()
-                            $changedManifest | ConvertTo-Json | Set-Content -LiteralPath $manifestPath -Encoding UTF8
-                        }
-                        'baseline' { [IO.File]::WriteAllText($manifest.baselinePath, '{"signatures":["later"]}') }
                         'dirty source' {
                             [IO.File]::WriteAllText($sourcePath, 'user changes after interruption')
                             $expectedError = 'Git worktree is not clean'
@@ -611,7 +674,7 @@ try {
         $state.resetMasterCommit | Should -Be $masterCommit
         (& git -C $branchOne rev-parse 'HEAD^{tree}').Trim() | Should -Be (& git -C $mainRoot rev-parse "$masterCommit`^{tree}").Trim()
         Test-Path -LiteralPath (Join-Path $branchOne '.agent-1c/designer.txt') | Should -BeFalse
-        [IO.File]::ReadAllBytes((Join-Path $state.devBranchInfoBasePath '1Cv8.1CD')) | Should -Be @([byte]1, [byte]2, [byte]3, [byte]4)
+        [IO.File]::ReadAllBytes((Join-Path $state.devBranchInfoBasePath '1Cv8.1CD')) | Should -Be $expectedBase
         # Recovery lives in Git history only: no archive, previous-task leftovers gone.
         $state.resetArchivePath | Should -BeNullOrEmpty
         $expectedBranchText = if ($Scenario -eq 'pending refresh') { 'unstaged repair' } else { 'one' }

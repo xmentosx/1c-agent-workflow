@@ -2442,6 +2442,79 @@ try {
         }
     }
 
+    It "keeps files whose name changed only by case in master" {
+        # PM5 itldev/branch5, branch6 and Codex-2 branch1, 2026-12-15..24: reset wrote the
+        # renamed module and then deleted it under its previous name.
+        $tempRoot = Join-Path ([IO.Path]::GetTempPath()) ("itl-reset-case с пробелом-" + [guid]::NewGuid().ToString("N"))
+        $modules = Join-Path $tempRoot 'src/cf/CommonModules'
+        $utf8 = [Text.UTF8Encoding]::new($false)
+        $writeModules = {
+            param([string]$Letter, [string]$Text)
+            foreach ($name in @("упо_КонвертацияPM4${Letter}PM5", "упо Занятый${Letter}Модуль")) {
+                New-Item -ItemType Directory -Force -Path (Join-Path $modules "$name/Ext") | Out-Null
+                [IO.File]::WriteAllText((Join-Path $modules "$name.xml"), "$Text xml", $utf8)
+                [IO.File]::WriteAllText((Join-Path $modules "$name/Ext/Module.bsl"), "$Text bsl", $utf8)
+            }
+        }
+        try {
+            New-Item -ItemType Directory -Force -Path $modules | Out-Null
+            & git -C $tempRoot init *> $null
+            & git -C $tempRoot config user.name "ITL Test"
+            & git -C $tempRoot config user.email "itl@example.invalid"
+            & git -C $tempRoot config core.autocrlf false
+            & git -C $tempRoot config core.ignorecase true
+            [IO.File]::WriteAllText((Join-Path $tempRoot '.gitignore'), ".agent-1c/`n*.local`n", $utf8)
+            & $writeModules 'в' 'old'
+            & git -C $tempRoot add --all
+            & git -C $tempRoot commit -m "old names" *> $null
+            & git -C $tempRoot branch -M itldev/reset
+            $oldHead = (& git -C $tempRoot rev-parse HEAD).Trim()
+            # A tree with the new case is committed from an empty directory.
+            & git -C $tempRoot checkout --quiet -b master
+            Remove-Item -LiteralPath $modules -Recurse -Force
+            & git -C $tempRoot rm -r --quiet --cached src
+            & $writeModules 'В' 'new'
+            & git -C $tempRoot add --all
+            & git -C $tempRoot commit -m "case rename" *> $null
+            $masterCommit = (& git -C $tempRoot rev-parse HEAD).Trim()
+            Remove-Item -LiteralPath $modules -Recurse -Force
+            & git -C $tempRoot symbolic-ref HEAD refs/heads/itldev/reset
+            & git -C $tempRoot reset --quiet --hard $oldHead
+            @(Get-ChildItem -LiteralPath $modules -Directory | ForEach-Object Name) | Should -Contain 'упо_КонвертацияPM4вPM5' -Because 'the fixture must start with the old case'
+            # An ignored file keeps this directory in place, so it has to be renamed.
+            [IO.File]::WriteAllText((Join-Path $modules 'упо ЗанятыйвМодуль/Ext/кеш.local'), 'keep', $utf8)
+
+            $held = [IO.File]::Open((Join-Path $modules 'упо ЗанятыйвМодуль/Ext/кеш.local'), 'Open', 'Read', 'None')
+            try {
+                $busy = & {
+                    . $HelperPath -ProjectRoot $tempRoot -Action help *> $null
+                    try { Set-DevBranchTreeToMasterCommit -MasterCommit $masterCommit; '' } catch { $_.Exception.Message }
+                }
+            } finally { $held.Dispose() }
+            $busy | Should -Match '^DEV_BRANCH_RESET_PATH_IN_USE.*упо ЗанятыйвМодуль'
+            (& git -C $tempRoot rev-parse HEAD).Trim() | Should -Be $oldHead
+            @(& git -C $tempRoot status --porcelain) | Should -HaveCount 0 -Because 'a held directory must leave the reset repeatable'
+
+            $newHead = & {
+                . $HelperPath -ProjectRoot $tempRoot -Action help *> $null
+                Set-DevBranchTreeToMasterCommit -MasterCommit $masterCommit
+            }
+
+            (& git -C $tempRoot rev-parse "$newHead`^{tree}").Trim() | Should -Be (& git -C $tempRoot rev-parse "$masterCommit`^{tree}").Trim()
+            (& git -C $tempRoot rev-parse "$newHead`^").Trim() | Should -Be $oldHead
+            @(& git -C $tempRoot status --porcelain) | Should -HaveCount 0
+            foreach ($name in @('упо_КонвертацияPM4ВPM5', 'упо ЗанятыйВМодуль')) {
+                [IO.File]::ReadAllText((Join-Path $modules "$name.xml")) | Should -BeExactly 'new xml'
+                [IO.File]::ReadAllText((Join-Path $modules "$name/Ext/Module.bsl")) | Should -BeExactly 'new bsl'
+                @(Get-ChildItem -LiteralPath $modules -File | ForEach-Object Name) -ccontains "$name.xml" | Should -BeTrue
+                @(Get-ChildItem -LiteralPath $modules -Directory | ForEach-Object Name) -ccontains $name | Should -BeTrue
+            }
+            [IO.File]::ReadAllText((Join-Path $modules 'упо ЗанятыйВМодуль/Ext/кеш.local')) | Should -BeExactly 'keep'
+        } finally {
+            Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+
     It "merges the next master after a reset against the copied master commit instead of the old branch base" {
         # PM5 itldev/branch2, 2026-11-16: the first refresh after a reset merged
         # against the pre-reset base and reported 30 conflicted files, 6 of them

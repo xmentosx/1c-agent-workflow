@@ -302,6 +302,36 @@
       "symptom": "A workflow update that changes many managed files completes post-copy and then fails while staging the managed paths because PowerShell passes the whole path list as one Git command line.",
       "fixedIn": "develop (commit: stage managed workflow paths through NUL pathspec files)",
       "regression": "tests/pester/BootstrapUpdate.Tests.ps1"
+    },
+    {
+      "incidentKey": "RESET_CASE_ONLY_DELETE@reset-dev-branch",
+      "generation": 1,
+      "affects": [
+        "develop",
+        "master"
+      ],
+      "codes": [
+        "Git worktree is not clean"
+      ],
+      "symptom": "A branch reset over a master that renamed files or directories only by letter case deletes the files it has just written, or leaves the renamed directory untracked, and stops because the worktree is not clean.",
+      "fixedIn": "develop (commit: finish an interrupted or case-renaming branch reset)",
+      "regression": "tests/pester/DevBranchLifecycle.Tests.ps1"
+    },
+    {
+      "incidentKey": "BRANCH_SEED_INCOMPATIBLE@reset-dev-branch",
+      "generation": 1,
+      "affects": [
+        "develop",
+        "master"
+      ],
+      "codes": [
+        "BRANCH_SEED_INCOMPATIBLE",
+        "RESET_DEV_BRANCH_SEED_CHANGED",
+        "RESET_DEV_BRANCH_HEAD_CHANGED"
+      ],
+      "symptom": "An interrupted branch reset can never finish after sync-master replaced the only kept seed or update-workflow committed into the branch.",
+      "fixedIn": "develop (commit: finish an interrupted or case-renaming branch reset)",
+      "regression": "tests/pester/LifecycleOperationLock.Tests.ps1"
     }
   ]
 }

@@ -16635,10 +16635,15 @@ function Invoke-WorkflowGitLiteralPathMutation {
     }
 }
 
+function Get-WorkflowBranchUpdateCommitMessage {
+    # An interrupted reset recognizes a workflow update of its branch by this subject.
+    return 'chore: update ITL workflow in development branch'
+}
+
 function New-WorkflowBranchCommitPlan {
     param(
         [Parameter(Mandatory = $true)][string[]]$ManagedPathSpecs,
-        [string]$Message = 'chore: update ITL workflow in development branch',
+        [string]$Message = (Get-WorkflowBranchUpdateCommitMessage),
         [switch]$AllowMaster,
         [string]$RestoreTrackedFromCommit = ''
     )
@@ -22486,15 +22491,63 @@ function Get-DevBranchResetMasterSource {
     }
 }
 
+function Rename-DevBranchPathsToMasterCase {
+    # On Windows a name that differs from master only by case is the same file or
+    # directory, but Git folds only ASCII letters: for a Cyrillic name it would see
+    # a deleted and an untracked path. Rename before the index changes, so that a
+    # directory held by another process leaves the worktree clean and repeatable.
+    param([Parameter(Mandatory = $true)][AllowEmptyCollection()][string[]]$CurrentPaths, [Parameter(Mandatory = $true)][object]$MasterNames)
+
+    $seen = New-Object "System.Collections.Generic.HashSet[string]" ([StringComparer]::Ordinal)
+    $different = @(foreach ($path in $CurrentPaths) {
+        $name = $path
+        while ($name -and $seen.Add($name)) {
+            if ($MasterNames.ContainsKey($name) -and $MasterNames[$name] -cne $name) { $name }
+            $name = $name.Substring(0, [Math]::Max(0, $name.LastIndexOf('/')))
+        }
+    })
+    $move = {
+        param([string]$Path, [string]$Leaf)
+        $parent = Split-Path -Parent $Path
+        $type = if ([IO.Directory]::Exists($Path)) { [IO.Directory] } elseif ([IO.File]::Exists($Path)) { [IO.File] } else { return }
+        # .NET refuses a case-only directory move, so it goes through a short name.
+        $temporary = Join-Path $parent ('~itl' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+        $type::Move($Path, $temporary)
+        try { $type::Move($temporary, (Join-Path $parent $Leaf)) } catch { $type::Move($temporary, $Path); throw }
+    }
+    $renamed = [Collections.Generic.List[string]]::new()
+    try {
+        # Parents first: a child stays reachable through either case of its parent.
+        foreach ($name in @($different | Sort-Object -Property @{ Expression = { $_.Split('/').Count } })) {
+            & $move (Join-Path $script:ProjectRoot $name.Replace('/', '\')) ($MasterNames[$name].Split('/')[-1])
+            $renamed.Add($name)
+        }
+    } catch {
+        $reason = $_.Exception.GetBaseException().Message
+        for ($index = $renamed.Count - 1; $index -ge 0; $index--) {
+            & $move (Join-Path $script:ProjectRoot $renamed[$index].Replace('/', '\')) ($renamed[$index].Split('/')[-1])
+        }
+        Set-RunFailureContext -Category 'execution-conflict' -RequiredAction 'close-the-program-that-holds-the-named-path-then-repeat-reset-dev-branch'
+        throw "DEV_BRANCH_RESET_PATH_IN_USE: '$name' cannot take its master name '$($MasterNames[$name])'. Close the program that holds it and repeat /itl-reset-branch; the branch files are unchanged. $reason"
+    }
+}
+
 function Set-DevBranchTreeToMasterCommit {
     param([Parameter(Mandatory = $true)][string]$MasterCommit)
 
-    $currentPaths = @(Get-GitPathList -Arguments @("ls-files", "-z"))
-    $masterPaths = @(Get-GitPathList -Arguments @("ls-tree", "-r", "--name-only", "-z", $MasterCommit))
-    $masterSet = New-Object "System.Collections.Generic.HashSet[string]" ([StringComparer]::Ordinal)
-    foreach ($path in $masterPaths) { [void]$masterSet.Add(([string]$path).Replace("\", "/")) }
-    $pathsToRemove = @($currentPaths | Where-Object { -not $masterSet.Contains(([string]$_).Replace("\", "/")) })
+    $currentPaths = @(Get-GitPathList -Arguments @("ls-files", "-z") | ForEach-Object { ([string]$_).Replace("\", "/") })
+    # Every master file and directory by its name without case.
+    $masterNames = New-Object "System.Collections.Generic.Dictionary[string,string]" ([StringComparer]::OrdinalIgnoreCase)
+    foreach ($path in @(Get-GitPathList -Arguments @("ls-tree", "-r", "--name-only", "-z", $MasterCommit))) {
+        $name = ([string]$path).Replace("\", "/")
+        while ($name -and -not $masterNames.ContainsKey($name)) {
+            $masterNames.Add($name, $name)
+            $name = $name.Substring(0, [Math]::Max(0, $name.LastIndexOf('/')))
+        }
+    }
+    $pathsToRemove = @($currentPaths | Where-Object { -not $masterNames.ContainsKey($_) })
 
+    Rename-DevBranchPathsToMasterCase -CurrentPaths $currentPaths -MasterNames $masterNames
     Invoke-Git @("read-tree", $MasterCommit)
     Invoke-Git @("checkout-index", "--all", "--force")
     $projectRoot = (Resolve-Agent1cFullPath -Path $script:ProjectRoot).TrimEnd("\", "/")
@@ -22719,13 +22772,69 @@ function Assert-DevBranchResetResumeInputs {
     }
     Assert-CleanGit
     $head = Get-CurrentCommit
-    $expectedHead = if ($phase -in @('git-reset-complete', 'runtime-initializing')) { [string]$State.resetNewHead } else { [string]$State.resetOldHead }
+    $expectedHead = if ($phase -in @('git-reset-complete', 'runtime-initializing')) { [string]$State.resetNewHead } else { Get-DevBranchResetStartHead -State $State }
     # A crash can fall between the exact-master commit and saving its phase.
     $committedBeforePhase = $phase -in @(Get-DevBranchResetGitPendingPhases) -and
         (Get-GitOutput @('rev-parse', 'HEAD^{tree}')).Trim() -ceq [string]$State.resetMasterTree
     if ($head -cne $expectedHead -and -not $committedBeforePhase) {
         throw 'RESET_DEV_BRANCH_HEAD_CHANGED: preserve changes made after the interrupted reset.'
     }
+}
+
+function Get-DevBranchResetStartHead {
+    # resetOldHead is the previous work a user can return to. A restarted reset
+    # replaces the tree of a later commit, recorded separately.
+    param([Parameter(Mandatory)][object]$State)
+
+    $restartHead = [string](Get-StateValue -State $State -Name 'resetRestartHead' -Default '')
+    if ($restartHead) { return $restartHead }
+    return [string]$State.resetOldHead
+}
+
+function Get-DevBranchResetOwnHead {
+    # update-workflow may commit into a branch whose reset is interrupted. Those
+    # commits hold no project work; any other later commit does and stops here.
+    param([Parameter(Mandatory)][object]$State)
+
+    $pending = [string]$State.resetPhase -in @(Get-DevBranchResetGitPendingPhases)
+    $expectedHead = if ($pending) { Get-DevBranchResetStartHead -State $State } else { [string]$State.resetNewHead }
+    $head = Get-CurrentCommit
+    while ($head -cne $expectedHead) {
+        # A crash can fall between the exact-master commit and saving its phase.
+        if ($pending -and (Get-GitOutput @('rev-parse', "$head^{tree}")).Trim() -ceq [string]$State.resetMasterTree) { break }
+        $parents = @((Get-GitOutput @('log', '-1', '--format=%P', $head)).Trim() -split ' ' | Where-Object { $_ })
+        $subject = (Get-GitOutput @('log', '-1', '--format=%s', $head)).Trim()
+        if ($parents.Count -ne 1 -or $subject -cne (Get-WorkflowBranchUpdateCommitMessage)) {
+            throw 'RESET_DEV_BRANCH_HEAD_CHANGED: preserve changes made after the interrupted reset.'
+        }
+        $head = $parents[0]
+    }
+    return $head
+}
+
+function Test-DevBranchResetRestartRequired {
+    # Only the latest seed is kept, so a reset pinned to a replaced seed can never
+    # resume. Nothing of the branch is lost by starting it again: earlier work is
+    # already in history and the base is restored from a seed in every case.
+    param([Parameter(Mandatory)][object]$State)
+
+    if ($null -eq (Get-StateValue -State $State -Name 'resetSeedIdentity' -Default $null) -or
+        [string](Get-StateValue -State $State -Name 'resetPhase' -Default '') -notin
+            @(Get-DevBranchResetGitPendingPhases) + @('git-reset-complete', 'runtime-initializing')) { return $false }
+    $ownHead = Get-DevBranchResetOwnHead -State $State
+    $plan = Get-StateValue -State $State -Name 'resetAuxiliaryRetirement' -Default $null
+    if ($null -ne $plan -and $null -eq $plan.result -and
+        (Get-GitOutput @('rev-parse', "$ownHead^{tree}")).Trim() -ceq [string]$State.resetMasterTree) {
+        # The replaced tree no longer names the retiring contours; only the
+        # recorded plan can finish their retirement.
+        return $false
+    }
+    if ($ownHead -cne (Get-CurrentCommit)) { return $true }
+    $current = Open-DevBranchResetSourceInputs -State $State -AnyConfiguration
+    try {
+        $pinned = ConvertTo-Agent1cHashtable -Object $State.resetSeedIdentity
+        return @($current.seedIdentity.PSObject.Properties | Where-Object { [string]$pinned[$_.Name] -cne [string]$_.Value }).Count -gt 0
+    } finally { $current.lease.Dispose() }
 }
 
 function Get-DevBranchResetGitPendingPhases {
@@ -22847,13 +22956,13 @@ function Invoke-DevBranchResetAuxiliaryContinuation {
 }
 
 function Open-DevBranchResetSourceInputs {
-    param([object]$State, [object]$MasterSource)
+    param([object]$State, [object]$MasterSource, [switch]$AnyConfiguration)
     $expected = if ($null -ne $MasterSource) { [string]$MasterSource.fingerprint } else { [string]$State.resetMasterFingerprint }
     Set-RunStage -Stage 'reset.source' -Detail 'Capturing the compatible branch seed under shared source protection.'
     # With a Git source the seed supplies data; src/cf is loaded after the reset.
     $resetTargetCommit = if ($null -ne $MasterSource) { [string]$MasterSource.commit } else { [string]$State.resetMasterCommit }
     $gitPrimarySource = Test-ItlGitPrimarySource -Commit $resetTargetCommit
-    if ($gitPrimarySource) { $expected = '' }
+    if ($gitPrimarySource -or $AnyConfiguration) { $expected = '' }
     Invoke-Agent1cMainWorktreeReadScope -ScriptBlock {
         if ($gitPrimarySource) { Initialize-ItlGitDataSeed | Out-Null }
         $lease = Open-BranchSeedLease -Mode read
@@ -22879,6 +22988,12 @@ function Reset-DevBranch {
     }
 
     $resuming = (Get-StateValue $state 'resetStatus' '') -eq 'resetting'
+    # A restart takes the current master and seed and keeps the journaled start.
+    $restarting = $resuming -and (Test-DevBranchResetRestartRequired -State $state)
+    if ($restarting) {
+        Write-Host "The branch seed or workflow changed after the reset was interrupted; restarting it from the current master. Previous HEAD stays $($state.resetOldHead)."
+        $resuming = $false
+    }
     $masterSource = $null
     $auxiliaryPlan = $null
     $discardedRefresh = ''
@@ -22892,10 +23007,15 @@ function Reset-DevBranch {
             if ($auxiliaryPlan.sourceHead -cne $state.resetOldHead) { throw 'RESET_DEV_BRANCH_AUXILIARY_JOURNAL_MISMATCH: repeat the reset from its original worktree.' }
         }
     } else {
-        if ((Get-DevBranchInitializationStatus -State $state) -ne 'ready') {
-            throw 'RESET_DEV_BRANCH_NOT_READY: the branch must be ready before reset.'
+        if ($restarting) {
+            Assert-CleanGit
+            $discardedRefresh = [string](Get-StateValue $state 'resetDiscardedRefreshOperation' '')
+        } else {
+            if ((Get-DevBranchInitializationStatus -State $state) -ne 'ready') {
+                throw 'RESET_DEV_BRANCH_NOT_READY: the branch must be ready before reset.'
+            }
+            $discardedRefresh = Assert-DevBranchResetPendingRefresh -State $state
         }
-        $discardedRefresh = Assert-DevBranchResetPendingRefresh -State $state
         Assert-DevBranchCheckpointGitState -Operation 'reset-dev-branch'
         $masterSource = Invoke-Agent1cMainWorktreeReadScope -ScriptBlock { Get-DevBranchResetMasterSource }
         $auxiliary = @(Get-AuxiliaryContourDefinitions)
@@ -22906,6 +23026,12 @@ function Reset-DevBranch {
                 $auxiliaryPlan = New-AuxiliaryRetirementPlan -Source $auxiliary -Target $targetInputs.remaining `
                     -Names $targetInputs.names -State $state -TargetCommit $masterSource.commit
             }
+        }
+        $finished = if ($restarting) { Get-StateValue $state 'resetAuxiliaryRetirement' $null }
+        if ($null -eq $auxiliaryPlan -and $null -ne $finished -and $null -ne $finished.result) {
+            # Retirement finished before the restart; its report still belongs to this reset.
+            $auxiliaryPlan = $finished
+            $auxiliaryPlan.targetCommit = [string]$masterSource.commit
         }
     }
 
@@ -22929,17 +23055,19 @@ function Reset-DevBranch {
                 Update-AuxiliaryRetirementBaseEvidence -Plan $auxiliaryPlan -Remaining ($targetInputs.remaining + @($oldAttached | Where-Object { $_ }))
                 Assert-AuxiliaryRetirementExclusiveUse -Plan $auxiliaryPlan
             }
-            if (-not $resuming) {
+            if (-not $resuming -and -not $restarting) {
                 Save-DevBranchCheckpoint -Operation 'reset-dev-branch' -Message 'chore: checkpoint before branch reset' | Out-Null
             }
             $prepared.inputs = Open-DevBranchResetSourceInputs -State $state -MasterSource $masterSource
             $localState = $state
             if (-not $resuming) {
-                $oldHead = Get-CurrentCommit
+                $oldHead = if ($restarting) { [string]$localState.resetOldHead } else { Get-CurrentCommit }
+                $startedAt = if ($restarting) { $localState.resetStartedAt } else { (Get-Date).ToString('o') }
                 if ($null -ne $auxiliaryPlan) { $auxiliaryPlan.sourceHead = $oldHead }
                 $memoryCycleUpdate = Get-ItlMemoryCycleUpdates $localState reserve
                 $resetStart = @{
-                    resetStatus = 'resetting'; resetPhase = 'checkpointed'; resetStartedAt = (Get-Date).ToString('o')
+                    resetStatus = 'resetting'; resetPhase = 'checkpointed'; resetStartedAt = $startedAt
+                    resetRestartHead = $(if ($restarting) { Get-CurrentCommit } else { '' })
                     resetOldHead = $oldHead; resetMasterCommit = [string]$masterSource.commit; resetMasterTree = [string]$masterSource.tree
                     resetMasterFingerprint = [string]$masterSource.fingerprint; resetSeedIdentity = $prepared.inputs.seedIdentity
                     resetMasterConfigTreeObjectId = [string]$masterSource.configTreeObjectId
@@ -22959,6 +23087,8 @@ function Reset-DevBranch {
             $phase = [string](Get-StateValue $localState 'resetPhase' 'checkpointed')
             if ($phase -in @(Get-DevBranchResetGitPendingPhases)) {
                 Set-RunStage -Stage 'reset.git' -Detail 'Replacing the branch tree with the exact local master tree.'
+                # This process runs the helper of the head it started from.
+                $runtimeHead = Get-DevBranchResetStartHead -State $localState
                 $currentHeadTree = (Get-GitOutput @('rev-parse', 'HEAD^{tree}')).Trim()
                 if ($currentHeadTree -ceq [string]$localState.resetMasterTree) {
                     Assert-CleanGit
@@ -22970,7 +23100,7 @@ function Reset-DevBranch {
                 if ($null -ne $auxiliaryPlan) { $gitUpdate['resetAuxiliaryRetirement'] = $auxiliaryPlan }
                 Update-DevBranchState -State $localState -Updates $gitUpdate
                 $localState = Read-DevBranchState -Name $DevBranchName
-                $changedRuntime = @(Get-GitPathList -Arguments @('diff', '--name-only', '-z', [string]$localState.resetOldHead, 'HEAD', '--',
+                $changedRuntime = @(Get-GitPathList -Arguments @('diff', '--name-only', '-z', $runtimeHead, 'HEAD', '--',
                     '.agents/skills/1c-workflow/scripts', '.agents/skills/1c-workflow/assets/vanessa-service', '.agents/skills/itl-remote-runner/scripts'))
                 $prepared.fresh = $changedRuntime.Count -gt 0
             }
