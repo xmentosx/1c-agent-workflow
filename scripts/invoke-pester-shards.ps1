@@ -29,7 +29,7 @@ $workerCountParameterExplicit = $PSBoundParameters.ContainsKey("WorkerCount")
 $reportedRequestedWorkerCount = $(if ($RequestedWorkerCount -gt 0) { $RequestedWorkerCount } else { $WorkerCount })
 
 function Get-PesterMemoryWorkerLimit {
-    param([int]$Requested, [long]$AvailableBytes, [long]$CommitHeadroomBytes = -1, [int]$ActiveWorkers = 0)
+    param([int]$Requested, [long]$AvailableBytes, [long]$CommitHeadroomBytes = -1, [int]$ActiveWorkers = 0, [int]$SettledWorkers = 0)
     if ($AvailableBytes -lt 0 -and $CommitHeadroomBytes -lt 0) { return 0 }
     $physical = $Requested
     if ($AvailableBytes -ge 0) {
@@ -38,8 +38,10 @@ function Get-PesterMemoryWorkerLimit {
         $physical = [int][math]::Max(1, [math]::Min($Requested, $ActiveWorkers + [math]::Floor($AvailableBytes / 1GB)))
     }
     # Admission is deliberately below the remote runner's 92% hard guard:
-    # retain 10% host commit headroom and allow 2 GiB per new native worker.
-    if ($CommitHeadroomBytes -ge 0) { return [int][math]::Min($physical, [math]::Floor($CommitHeadroomBytes / 2GB)) }
+    # retain 10% host commit headroom and allow 1 GiB per worker (measured trees:
+    # p90 1.0 GiB, maximum 1.7 GiB). Settled workers are already in the host commit
+    # charge; a younger one still needs its allowance.
+    if ($CommitHeadroomBytes -ge 0) { return [int][math]::Min($physical, $SettledWorkers + [math]::Floor($CommitHeadroomBytes / 1GB)) }
     return $physical
 }
 
@@ -58,10 +60,10 @@ function Get-PesterMemorySnapshot {
 }
 
 function Get-PesterCurrentMemoryWorkerLimit {
-    param([int]$ActiveWorkers = 0)
+    param([int]$ActiveWorkers = 0, [int]$SettledWorkers = 0)
     # Credit only workers that existed when the cached observation was taken.
     $snapshot = Get-PesterMemorySnapshot -ActiveWorkers $ActiveWorkers
-    return Get-PesterMemoryWorkerLimit -Requested $WorkerCount -AvailableBytes $snapshot.availableBytes -CommitHeadroomBytes $snapshot.commitHeadroomBytes -ActiveWorkers $snapshot.activeWorkers
+    return Get-PesterMemoryWorkerLimit -Requested $WorkerCount -AvailableBytes $snapshot.availableBytes -CommitHeadroomBytes $snapshot.commitHeadroomBytes -ActiveWorkers $snapshot.activeWorkers -SettledWorkers $SettledWorkers
 }
 
 $memoryAdmissionEnabled = $WorkerCountDefaulted -or -not $workerCountParameterExplicit
@@ -1012,12 +1014,17 @@ while ($active.Count -gt 0 -or (-not $stopScheduling -and $pendingParallel.Count
     while (-not $stopScheduling -and $pendingParallel.Count -gt 0 -and $active.Count -lt $WorkerCount) {
         if ($active.Count -gt 0 -and $active[0].preflight -and -not $pendingParallel.Peek().preflight) { break }
         if ($memoryAdmissionEnabled) {
-            $admitted = Get-PesterCurrentMemoryWorkerLimit -ActiveWorkers $active.Count
+            # A worker reaches its working size within ten seconds.
+            $settled = @($active | Where-Object { ([DateTime]::UtcNow - $_.startedAtUtc).TotalSeconds -ge 10 }).Count
+            $admitted = Get-PesterCurrentMemoryWorkerLimit -ActiveWorkers $active.Count -SettledWorkers $settled
             if ($active.Count -ge $admitted) { $memoryAdmissionReductions++; break }
         }
         $next = $pendingParallel.Dequeue()
         Start-PesterFileEntry -Entry $next
+        $next | Add-Member -NotePropertyName startedAtUtc -NotePropertyValue ([DateTime]::UtcNow) -Force
         $active.Add($next) | Out-Null
+        # The next admission needs its own observation.
+        Remove-Variable pesterMemoryObservedAt -Scope Script -ErrorAction SilentlyContinue
         $peakActiveWorkerCount = [math]::Max($peakActiveWorkerCount, $active.Count)
     }
     if ($active.Count -eq 0) {
