@@ -3,7 +3,13 @@
 Use this route for a reproducible workflow defect or a workflow suggestion from
 chat. For a confirmed defect, save an immutable local handoff under
 [incident rules](workflow-incidents.md), then run `Prepare`.
-Honor a user request to keep the report local. If delivery fails, report the
+The project owner's saved answer decides whether reports are sent:
+`ITL_WORKFLOW_FEEDBACK=on` in `.dev.env` is their standing permission, `off`
+forbids sending. Without an answer the helper returns `ask-permission`: ask
+once, as its `question` says, and repeat the step with `-Permission always`,
+`once` or `never`. Pass only an answer the person gave; `always` and `never`
+are saved for the project. Honor a request to keep one report local, also when
+other reports are sent later. If delivery fails, report the
 local path or receipt ID and resume the original task.
 
 ## Prepare and deliver
@@ -27,11 +33,11 @@ project root. Pass the JSON file through `-DataPath`, the handoff through
 JSON. Copy MCP replies from their exact `structuredContent`.
 
 1. `Prepare` checks the local setting and report fields. For `read-capabilities`,
-   call `workflow_feedback` as returned without asking the user for confirmation.
-   Repeat `Prepare` with the result in `capabilities`. When it confirms
-   organization authorization, continue with duplicate search and deliver through
-   `workflow_feedback` without separate user confirmation. Return a local result
-   when the tool is missing or disabled.
+   call `workflow_feedback` as returned; it sends nothing from the report.
+   Repeat `Prepare` with the result in `capabilities`. With organization
+   authorization and the owner's permission, continue with duplicate search and
+   deliver without asking about each report. Return a local result when the tool
+   is missing or disabled.
    On `capabilities-data-shape`, wrap the response in `capabilities`, keep any
    `suggestion` alongside it and repeat `Prepare` with that file. On
    `handoff-generation-required`, add `incidentGeneration` to the JSON block

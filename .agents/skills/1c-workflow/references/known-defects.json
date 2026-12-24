@@ -163,6 +163,69 @@
       "regression": "tests/pester/OnDemandMcp.Tests.ps1, tests/pester/OnDemandMissingStateRecovery.Tests.ps1, tools/itl-ondemand-mcp/facade_self_reset_test.go"
     },
     {
+      "incidentKey": "ITL_EDT_PREFLIGHT_FLAG_UNSET@workflow",
+      "generation": 1,
+      "affects": ["develop"],
+      "codes": ["ItlEdtPreflightPassed"],
+      "symptom": "update-dev-branch-base or a refresh stops on the unset variable ItlEdtPreflightPassed, because only check-dev-branch assigned it.",
+      "fixedIn": "develop a8fa0137 (Keep refresh working after a passed branch check)",
+      "regression": "tests/pester/PlatformLoadContinuation.Tests.ps1"
+    },
+    {
+      "incidentKey": "ItlEdtPreflightPassed@refresh-config-load",
+      "generation": 1,
+      "affects": ["develop"],
+      "codes": ["ItlEdtPreflightPassed"],
+      "symptom": "update-dev-branch-base or a refresh stops on the unset variable ItlEdtPreflightPassed, because only check-dev-branch assigned it. Same defect as ITL_EDT_PREFLIGHT_FLAG_UNSET@workflow.",
+      "fixedIn": "develop a8fa0137 (Keep refresh working after a passed branch check)",
+      "regression": "tests/pester/PlatformLoadContinuation.Tests.ps1"
+    },
+    {
+      "incidentKey": "REFRESH_STALE_MERGE_BASE@repository-transfer-update-master",
+      "generation": 1,
+      "affects": ["develop", "master"],
+      "codes": ["LIFECYCLE_MERGE_CONFLICT"],
+      "symptom": "After a repository transfer reaches master, the next branch refresh merges against the old merge base and reports conflicts in the changes the branch itself transferred.",
+      "fixedIn": "develop 7258f250 (Resolve repeated merge conflicts after repository transfer)",
+      "regression": "tests/pester/MergePreservation.Tests.ps1"
+    },
+    {
+      "incidentKey": "REPOSITORY_TRANSFER_FOREIGN_CHANGES@repository-transfer-commit",
+      "generation": 1,
+      "affects": ["develop", "master"],
+      "codes": ["REPOSITORY_TRANSFER_FOREIGN_CHANGES"],
+      "symptom": "The commit step reports XML round-trip noise in objects outside the transfer as changes of other authors, although prepare and apply compared clean.",
+      "fixedIn": "develop 81bcdaf8 (Isolate reviewed root loads and verify repository updates after commit)",
+      "regression": "tests/pester/RepositoryTransfer.Tests.ps1"
+    },
+    {
+      "incidentKey": "REPOSITORY_TRANSFER_FOREIGN_CHANGES@repository-transfer",
+      "generation": 1,
+      "affects": ["develop", "master"],
+      "codes": ["REPOSITORY_TRANSFER_FOREIGN_CHANGES"],
+      "symptom": "Prepare takes an old repository version for the latest one when the history has gaps or grouped versions, and compares the infobase with it.",
+      "fixedIn": "develop 3b597503 (Read the repository history tip across gaps and grouped versions)",
+      "regression": "tests/pester/RepositoryTransfer.Tests.ps1"
+    },
+    {
+      "incidentKey": "VANESSA_ONE_TESTCLIENT_SETTING_UNDERCOUNT@vanessa-testclient-topology",
+      "generation": 1,
+      "affects": ["develop", "master"],
+      "codes": ["VANESSA_ONE_TESTCLIENT_SETTING_UNDERCOUNT"],
+      "symptom": "A feature whose scenarios connect different TestClient profiles without closing the previous one is counted as needing one client, so connecting the second profile is refused.",
+      "fixedIn": "develop d66570a1 (Carry open Vanessa TestClients across scenarios of one run)",
+      "regression": "tests/pester/VanessaRunnerTopology.Tests.ps1"
+    },
+    {
+      "incidentKey": "ONEC_SOURCE_INTEGRITY_FAILED@cf-validate",
+      "generation": 1,
+      "affects": ["develop", "master"],
+      "codes": ["ONEC_SOURCE_INTEGRITY_FAILED"],
+      "symptom": "The configuration validator rejects a valid Configuration.xml that lists WebSocketClient or ExternalDataSource: Unknown type in ChildObjects.",
+      "fixedIn": "develop b39eea43 (ai_rules_1c r66)",
+      "regression": "ai_rules_1c tests/MetadataWriterContracts.Tests.ps1"
+    },
+    {
       "incidentKey": "VANESSA_STOP_ON_FIRST_FAILURE@vanessa-run-params",
       "codes": [
         "VANESSA_STOP_ON_FIRST_FAILURE"
