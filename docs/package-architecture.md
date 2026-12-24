@@ -373,6 +373,15 @@ are unchanged; no state, lock, prompt or barrier is added. `commit-tree` plus a
 compare-and-swap `update-ref` leave the old or the new head, never a pending
 merge. Rollback removes the call; recorded commits stay harmless history.
 
+An interrupted reset stays pinned to one seed generation, but only the latest
+seed is kept (PM5 itldev/branch5, 2026-12-24: the pinned seed was replaced and
+the reset could never finish). The reset owner therefore restarts from the
+current master and seed when the pin no longer matches, or when only
+`update-workflow` commits followed the interruption. The journal keeps the
+original previous HEAD and records the restart point in `resetRestartHead`;
+older journals need no migration. A retirement of auxiliary contours that began
+after the tree was replaced still requires its pinned inputs.
+
 The user approved concurrent gate stand stages on 2026-10-28. The invariant
 stays one state machine: the existing gate owner starts upgrade/fresh scenario
 executions before static and, for a Release-requiring PublishDevelop, the
