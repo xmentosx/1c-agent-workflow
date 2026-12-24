@@ -113,7 +113,7 @@ function Read-ItlLocalPageAsset {
 
     $assets = Join-Path $script:Agent1cCoreRoot '..\..\assets'
     $html = Read-Utf8Text -Path (Join-Path $assets $Name)
-    return $html.Replace('{{style}}', (Read-Utf8Text -Path (Join-Path $assets 'local-page.css'))).Replace('{{common}}', (Read-Utf8Text -Path (Join-Path $assets 'local-page.js')))
+    return $html.Replace('{{style}}', (Read-Utf8Text -Path (Join-Path $assets 'local-page.css'))).Replace('{{common}}', (Read-Utf8Text -Path (Join-Path $assets 'local-page.js'))).Replace('{{parts}}', (Read-Utf8Text -Path (Join-Path $assets 'components-view.js')))
 }
 
 function Invoke-ItlLocalPage {

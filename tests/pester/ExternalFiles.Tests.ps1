@@ -99,6 +99,38 @@
         (Get-ItlComponentBuildEvidence -Component $component).fresh | Should -BeFalse
     }
 
+    It 'builds a new or changed file by itself when only the result is asked for' {
+        $Root = New-ExternalFileProject
+        . $HelperPath -ProjectRoot $Root -Action help *> $null
+        . $Platform
+        Initialize-ItlExternalFile -ComponentId 'debts' -Kind report -Name 'ОтчетПоДолгам' *> $null
+        $component = Resolve-ItlProjectComponent -ComponentId 'debts'
+        # The real helper is another process of the same action.
+        $script:Calls = [Collections.Generic.List[string]]::new()
+        function Invoke-ItlComponentHelper {
+            param($HelperAction, $Arguments, $Completed)
+            $script:Calls.Add($HelperAction)
+            $result = [pscustomobject]@{ succeeded = $true; error = ''; manifestPath = ''; resultPath = ''; statusPath = '' }
+            if ($HelperAction -ceq 'component-build') {
+                $evidence = Invoke-ItlComponentBuildRoute -Component $component
+                if ($evidence.status -ceq 'failed') { $result.succeeded = $false; $result.error = $evidence.error }
+            } else { $result.manifestPath = (Export-ItlComponentPackage -Component $component).manifestPath }
+            return $result
+        }
+        $result = { ((Export-ItlComponentResults *>&1 | Where-Object { $_.PSObject.Properties['components'] }).components | Where-Object { $_.componentId -ceq 'debts' }).status }
+        & $result | Should -Be 'exported'
+        & $result | Should -Be 'exported'
+        Write-FixtureFile (Join-Path $Root 'src/erf/debts/ОтчетПоДолгам/Ext/ObjectModule.bsl') '// правка'
+        & $result | Should -Be 'exported'
+        @($script:Calls) | Should -Be @('component-build', 'component-package', 'component-package', 'component-build', 'component-package')
+
+        # A former file never stands in for one that could not be built.
+        Write-FixtureFile (Join-Path $Root 'src/erf/debts/ОтчетПоДолгам/Ext/ObjectModule.bsl') '// ошибка'
+        $script:SilentBuildFailure = $true
+        { Export-ItlComponentResults *> $null } | Should -Throw '*ITL_EXTERNAL_FILE_BUILD*'
+        $script:Calls[-1] | Should -Be 'component-build'
+    }
+
     It 'never passes a file that the platform did not build or could not open' {
         $Root = New-ExternalFileProject
         . $HelperPath -ProjectRoot $Root -Action help *> $null

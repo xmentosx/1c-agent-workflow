@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Панель проекта</title>
+<style nonce="{{nonce}}">
+{{style}}main{max-width:860px}main section,#banner,#parts,#form,#ask{display:grid;grid-template-columns:minmax(0,1fr);gap:22px}.note{overflow-wrap:anywhere;min-width:0}#banner:empty,#form:empty,#ask:empty{display:none}input:disabled{background:#eef2f6!important;color:var(--mute)}
+header .push{margin-left:auto;display:flex;gap:4px}header button{min-height:34px;padding:3px 12px;background:none;color:#fff;border-color:#55708a}header button:hover{color:#fff;border-color:#fff}header [aria-pressed=true]{background:#fff;color:#10293e}
+nav{background:#fff;border-bottom:1px solid var(--line);padding:0 14px;display:flex;flex-wrap:wrap}nav button{border:0;border-bottom:3px solid transparent;border-radius:0;background:none;min-height:48px;padding:8px 12px}nav [aria-current]{border-color:var(--a);color:var(--a);font-weight:600}
+.head{display:flex;flex-wrap:wrap;gap:12px 20px;align-items:center}.head>div{flex:1 1 240px}
+.tag{font-size:14px;font-weight:600;border-radius:5px;padding:1px 8px;background:var(--tint);color:#00524b}.tag.warn{background:var(--warnbg);color:#7a4b00}.tag.bad{background:var(--badbg);color:var(--bad)}.tag.wait{background:#edf1f5;color:var(--mute)}
+.br{border-top:1px solid var(--line);padding:14px 0;display:grid;gap:12px}.br:first-child{border:0;padding-top:0}.br:last-child{padding-bottom:0}.br b,.set b{font-weight:600;overflow-wrap:anywhere}
+.set{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,280px);gap:6px 20px;align-items:center;padding:12px 0;border-top:1px solid var(--line)}.set code{display:block;font-size:13px;color:var(--mute);overflow-wrap:anywhere}@media(max-width:620px){.set{grid-template-columns:1fr}}
+.sec.flat{gap:0}.note>*+*{margin-top:8px}.note b{font-weight:600}.note ul{padding-left:20px}pre{margin:0;padding:11px 13px;background:#fff;border:1px solid var(--line);border-radius:7px;color:var(--ink);font:14px/1.45 Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+button.link.bad{color:var(--bad)}.mute{color:var(--mute)}
+</style>
+</head>
+<body>
+<header><b id="name">Проект</b><small id="root"></small><span class="push" role="group" aria-label="Подробность"><button data-a="mode" data-v="" aria-pressed="true">Простой</button><button data-a="mode" data-v="1" aria-pressed="false">Подробный</button></span></header>
+<nav aria-label="Разделы"></nav>
+<main><div id="banner" aria-live="polite"></div><section id="work"><p>Загрузка…</p></section><section id="map" tabindex="-1" hidden></section><section id="env" hidden></section><section id="ver" hidden></section></main>
+<script nonce="{{nonce}}">
+{
+{{common}}{{parts}}const TABS={work:'Работа',map:'Части',env:'Настройки',ver:'Версия workflow'};
+const OPS={'new-dev-branch':'Создание ветки','new-extension-dev-branch':'Создание ветки','initialize-dev-branch-runtime':'Подготовка ветки','refresh-dev-branch':'Обновление ветки','refresh-dev-branch-lite':'Обновление ветки','check-dev-branch':'Проверка','verify-dev-branch':'Проверка','export-dev-branch-result':'Получение результата','reset-dev-branch':'Сброс ветки','delete-dev-branch':'Удаление ветки','sync-master':'Обновление основной версии','refresh-all-dev-branches':'Обновление всех веток','update-workflow':'Обновление workflow','update-workflow-branch':'Обновление workflow в ветке','init-project':'Создание проекта','component-set':'Изменение состава проекта','init-dev-branch-extension':'Подготовка расширения в ветке','init-external-file':'Создание обработки или отчёта','update-dev-branch-base':'Загрузка в базу ветки','component-build':'Сборка','component-package':'Получение результата','export-component-result':'Получение результата'};
+const CHANNELS={master:['Стабильные','Выходят реже'],develop:['Предварительные','Новое появляется раньше, но проверено меньше']};
+let tab='work',full=false,s=null,v=null,e=null,dirty={},open='',form=null,ask=null,hidden='',say=null,channel='',parts=null,busy=false,timer=0,fail='',closed=false;
+const drawn={},put=(q,html)=>{if(drawn[q]!==html){drawn[q]=html;$(q).innerHTML=html}};
+const day=t=>{const d=new Date(t);return isNaN(d)?'':d.toDateString()===new Date().toDateString()?'сегодня':d.toLocaleDateString('ru',{day:'numeric',month:'long',year:d.getFullYear()===new Date().getFullYear()?undefined:'numeric'})};
+const at=t=>{const d=new Date(t);return isNaN(d)?'':d.toLocaleTimeString('ru',{hour:'2-digit',minute:'2-digit'})};
+const ago=t=>{const n=Math.max(0,Math.round((Date.now()-new Date(t))/1000));return isNaN(n)?'':n<60?`${n} с`:`${Math.round(n/60)} мин`};
+const size=n=>n>=1e9?(n/1e9).toFixed(1).replace('.',',')+' ГБ':n?Math.max(1,Math.round(n/1e6))+' МБ':'';
+const word=(n,a,b,c)=>`${n} ${n%10===1&&n%100!==11?a:n%10>1&&n%10<5&&(n%100<10||n%100>20)?b:c}`;
+// Reports of the commands are short Markdown: headings, lists and code.
+const text=t=>esc(t).split(/\r?\n/).map(l=>l.startsWith('#')?`<p><b>${l.replace(/^#+\s*/,'')}</b></p>`:/^\s*[-*] /.test(l)?`<p>${l.replace(/^\s*[-*] /,'• ')}</p>`:l.trim()?`<p>${l}</p>`:'').join('').replace(/`([^`]+)`/g,'<b>$1</b>').replace(/\*\*([^*]+)\*\*/g,'<b>$1</b>');
+const off=()=>busy||s&&s.running||s&&s.replaced?'disabled':'';
+const title=o=>(OPS[o.action]||`Действие ${o.action}`)+(o.branch&&o.branch!=='master'?` ${o.branch.replace(/^itldev\//,'')}`:'');
+const command=o=>`Продолжи работу в папке «${o.root}». Действие ${o.action} остановилось.\nПричина: ${o.error||o.detail||'не записана'}${o.requiredAction?`\nЧто нужно: ${o.requiredAction}`:''}\nРазберись с причиной, ничего не теряя, и повтори это же действие.`;
+// These stops are a normal next step of an agent, not a failure.
+const AGENT={VERIFICATION_CHANGE_REQUIRED:'Агент должен решить, какие тесты нужны этим изменениям. После этого проверка запустится.',LIFECYCLE_MERGE_CONFLICT:'Одни и те же места изменены и в ветке, и в основной версии. Агент объединит их и закончит обновление. Ничего не потеряно.'};
+const planned=o=>AGENT[(String(o.error).match(/^[A-Z_]+/)||[])[0]];
+const plain=o=>{const t=String(o.error||o.detail||'').replace(/^[A-Z][A-Z0-9_]{7,}: /,'');return planned(o)||(full||/^[^a-zа-яё]*[а-яё]/i.test(t)?t||'Причина не записана.':'Команда остановилась с ошибкой. Она есть в тексте для агента.')};
+const copy=t=>`<pre>${esc(t)}</pre><div class="acts"><button data-a="copy">Скопировать для агента</button></div>`;
+function banner(){
+ if(closed)return `<p class="note ok">Новая панель открывается в соседней вкладке. Эту можно закрыть.</p>`;
+ if(fail)return `<div class="note bad" role="alert"><p>${esc(fail)}</p></div>`;
+ if(!s)return'';
+ if(s.replaced&&!s.running)return `<div class="note ok"><p><b>Workflow обновлён.</b> Панель тоже обновилась, её нужно открыть заново.</p><div class="acts"><button class="main" data-a="restart">Открыть заново</button></div></div>`;
+ const r=s.running,l=s.last;let h='';
+ if(r)h+=`<div class="note"><p><b>${esc(title(r))}</b></p><p>Идёт ${ago(r.startedAt)}${r.updatedAt?`, последнее движение ${ago(r.updatedAt)} назад`:''}. Страницу можно закрыть, действие не прервётся.</p>${full&&r.phase?`<small>${esc(r.phase)}. ${esc(r.detail)}</small>`:''}</div>`;
+ else if(l&&l.updatedAt!==hidden&&Date.now()-new Date(l.updatedAt)<864e5){const ok=l.status==='succeeded';
+  h+=`<div class="note ${ok?'ok':planned(l)?'':'bad'}"><div class="head"><div><b>${esc(title(l))}: ${ok?'готово':planned(l)?'нужен агент':l.status==='cancelled'?'отменено':l.status==='orphaned'?'прервано':'не получилось'}</b><small>${day(l.updatedAt)}, ${at(l.updatedAt)}</small></div><button class="link" data-a="hide">Скрыть</button></div>${ok?result(l,'Файл'):''}${ok?l.report?`<details><summary>Что сделано</summary><div>${text(l.report)}</div></details>`:'':`<p>${esc(plain(l))}</p><p>${planned(l)?'Отправьте ему:':'Если непонятно, что делать дальше, отправьте это агенту:'}</p>${copy(command(l))}`}</div>`}
+ if(say)h+=`<div class="note ${say.bad?'bad':'ok'}" role="alert"><p>${esc(say.t)}</p>${say.copy?copy(say.copy):''}</div>`;
+ return h}
+function tag(b){const c=b.verification;
+ if(b.initialization!=='ready'||b.kind==='extension'&&!b.extension)return s.running?['wait','Готовится…']:['warn','Не готова'];if(!c)return ['wait','Узнаю состояние…'];
+ if(c.passed)return ['','Проверена '+day(c.verifiedAt)];
+ return {failed:['bad','Проверка не прошла'],stale:['warn','Изменена после проверки'],partial:['warn','Проверена не полностью'],missing:['wait','Ещё не проверялась'],unknown:['warn','Состояние неизвестно']}[c.status]||['warn','Не проверена']}
+const kind=b=>b.kind==='extension'?`Расширение ${b.extension}`.trim():'Конфигурация';
+const btn=(a,b,t,c='')=>`<button ${c?`class="${c}"`:''} data-a="run" data-v="${a}" data-b="${esc(b)}" ${off()}>${t}</button>`;
+const openBtn=b=>`<button data-a="open" data-b="${esc(b.name)}" ${b.opening?'disabled':''}>${b.opening?'1С открывается…':'Открыть 1С'}</button>`;
+function askBox(){if(!ask)return'';const L={'delete-dev-branch':['Удалить ветку','Удалить','Пропадёт вся папка ветки: несохранённые в Git файлы, база, архивы и полученные результаты. Вернуть их нельзя. Если готовый файл нужен, сначала скопируйте его.'],
+ 'reset-dev-branch':['Сбросить ветку','Сбросить','Ветка станет такой же, как основная версия. Её база создаётся заново, данные в ней и временные файлы пропадут. Прежние правки исходников останутся только в истории Git.'],
+ 'sync-master':['Взять базу заново','Взять заново','Копия базы создаётся заново. Всё, что изменено в ней, пропадёт: данные и расширения, которых нет в папке проекта.']}[ask.a];
+ return `<div class="note bad" role="alertdialog" aria-label="${L[0]}"><p><b>${L[0]}${ask.a==='sync-master'?'':' '+esc(ask.b)}?</b></p><p>${L[2]}</p><div class="acts"><button data-a="sure" ${off()}>${L[1]}</button><button data-a="unask">Не трогать</button></div></div>`}
+function formBox(){if(!form)return'';const w=s.workplace;return `<div class="sec"><h2>Новая ветка</h2><div class="f"><label for="nb">Название</label><input id="nb" data-f="name" value="${esc(form.name)}" placeholder="ostatki-na-sklade" autocomplete="off" spellcheck="false"><small>Латиница, цифры и дефис</small></div>
+ <div class="f"><b>Что будете менять</b>${[['new-dev-branch','Конфигурацию'],['new-extension-dev-branch','Расширение']].map(([k,t])=>`<label class="opt"><input type="radio" name="nk" data-f="action" value="${k}" ${form.action===k?'checked':''}><span><b>${t}</b></span></label>`).join('')}</div>
+ ${form.action==='new-extension-dev-branch'?`<div class="two"><div class="f"><label for="nx">Имя расширения</label><input id="nx" data-f="extension" value="${esc(form.extension)}" autocomplete="off" spellcheck="false"><small>Как в 1С</small></div><div class="f"><label for="nf">Готовый файл .cfe</label><input id="nf" data-f="file" value="${esc(form.file)}" autocomplete="off" spellcheck="false"><small>Пусто, если расширение новое</small></div></div>`:''}
+ <p class="mute">${w?'При создании первой ветки выгружаются исходники конфигурации. Это может занять много времени.':'У ветки будут своя папка и своя копия базы.'}</p><div class="acts"><button class="main" data-a="make" ${off()}>Создать</button><button data-a="noform">Отмена</button></div></div>`}
+function branch(b){const [c,t]=tag(b),on=open===b.name;return `<div class="br"><div class="head"><div><b>${esc(b.name)}</b><small>${[kind(b),size(b.sizeBytes)].filter(Boolean).map(esc).join(', ')}${b.behind?`. В основной версии ${word(b.behind,'новое изменение','новых изменения','новых изменений')}`:''}</small></div><span class="tag ${c}">${t}</span><button data-a="show" data-b="${esc(b.name)}" aria-expanded="${on}">${on?'Свернуть':'Действия'}</button></div>
+ ${on?`<div class="acts">${openBtn(b)}${btn('refresh-dev-branch',b.name,'Обновить')}${btn('check-dev-branch',b.name,'Проверить')}${btn('export-dev-branch-result',b.name,'Получить результат','main')}</div>${details(b)}
+ <div class="acts">${b.kind==='configuration'?btn('ask:reset-dev-branch',b.name,'Сбросить','link'):''}${btn('ask:delete-dev-branch',b.name,'Удалить ветку','link bad')}</div>`:''}</div>`}
+const result=(b,t='Последний результат')=>b.resultPath?`<div class="acts"><span class="mute">${t}: ${esc(b.resultPath.split(/[\\/]/).pop())}</span><button class="link" data-a="reveal" data-b="${esc(b.resultPath)}">Показать в папке</button></div>`:'';
+const details=b=>`${result(b)}${b.openError?`<p class="note bad">1С не открылась: ${esc(b.openError)}</p>`:''}${s.workplace===b?'':`<p class="mute">Папка: ${esc(b.root)}</p>`}${full?`<dl><dt>База</dt><dd>${esc(b.base)}</dd>${b.verification&&b.verification.reason?`<dt>О проверке</dt><dd>${esc(b.verification.reason)}</dd>`:''}</dl>`:''}`;
+function work(){const w=s.workplace,total=s.branches.reduce((a,b)=>a+b.sizeBytes,0);
+ let h='';
+ if(w){const [c,t]=tag(w);h+=`<h1>Работа с базой</h1><div class="sec"><div class="head"><div><b>${w.direct?'Сама база':'Отдельная копия базы'}</b><small>${esc(w.base)}${w.sizeBytes?', '+size(w.sizeBytes):''}</small></div><span class="tag ${c}">${t}</span></div>${w.direct?'<p class="note">Изменения в этой базе отменить нельзя.</p>':''}
+  <div class="acts">${openBtn(w)}${btn('check-dev-branch',w.name,'Прогнать тесты')}${btn('export-dev-branch-result',w.name,'Получить результат','main')}${w.direct?'':btn('ask:sync-master',w.name,'Взять базу заново','link')}</div>${details(w)}</div>
+  <div class="sec"><div><h2>Понадобилось что-то ещё?</h2></div><div class="acts"><button data-a="new">Добавить расширение, обработку или отчёт</button>${s.branches.length?'':`<button data-a="form" ${off()}>Менять саму конфигурацию</button>`}</div></div>`}
+ if(!w||s.branches.length)h+=`<div class="head"><div><${w?'h2':'h1'}>Ветки</${w?'h2':'h1'}><p class="mute">В каждой ветке своя папка и своя копия базы.${total?` Все копии занимают ${size(total)}.`:''}</p></div>${form?'':`<button class="main" data-a="form" ${off()}>Создать ветку</button>`}</div>`;
+ h+=`<div id="form"></div><div id="ask"></div>`;
+ if(!w||s.branches.length)h+=`<div class="sec">${s.branches.map(branch).join('')||'<p>Веток пока нет.</p>'}</div>`;
+ h+=`<div class="acts">${w?'':btn('sync-master','','Обновить основную версию')}${s.branches.length?btn('refresh-all-dev-branches','','Обновить все ветки'):''}<button class="link push" data-a="refresh" ${off()}>Перепроверить состояние</button></div>`;
+ return h}
+const field=i=>{const d=i.key in dirty,val=d?dirty[i.key]:i.value,id='e-'+i.key;
+ const control=!i.editable?`<input id="${id}" value="${esc(i.secret?i.saved?'сохранён':'':i.value)}" disabled>`:i.type==='choice'?`<select id="${id}" data-env="${i.key}">${i.choices.some(c=>c.value===val)?'':`<option value="${esc(val)}" selected>${val?esc(val):'По умолчанию'+(i.default?': '+esc((i.choices.find(c=>c.value===i.default)||{name:i.default}).name.toLowerCase()):'')}</option>`}${i.choices.map(c=>`<option value="${esc(c.value)}" ${c.value===val?'selected':''}>${esc(c.name)}</option>`).join('')}</select>`
+ :`<input id="${id}" data-env="${i.key}" type="${i.secret?'password':'text'}" value="${esc(val)}" placeholder="${i.secret?d?'будет убран':i.saved?'сохранён':'не задан':i.default?'по умолчанию '+esc(i.default):'по умолчанию'}" autocomplete="${i.secret?'new-password':'off'}" spellcheck="false">${i.secret&&i.saved&&!d?`<button class="link" data-a="wipe" data-b="${i.key}">Убрать пароль</button>`:''}`;
+ return `<div class="set"><label for="${id}"><b>${esc(i.title)}</b>${i.hint?`<small>${esc(i.hint)}</small>`:''}${full&&i.title!==i.key?`<code>${i.key}</code>`:''}${full&&i.allowed?`<code>${esc(i.allowed)}</code>`:''}</label><div>${control}</div></div>`};
+function env(){if(!e)return'<p>Читаю настройки…</p>';if(e.error)return `<h1>Настройки</h1><p class="note bad">${esc(e.error)}</p>`;const n=Object.keys(dirty).length,groups=[...new Set(e.easy.map(i=>i.group))];
+ return `<div><h1>Настройки</h1><p class="mute">Хранятся в файле .dev.env на этом компьютере и в Git не попадают.</p></div>
+ ${s.branches.length?`<div class="f"><label for="where">Чьи настройки</label><select id="where"><option value="">Основная папка, для новых веток</option>${s.branches.map(b=>`<option value="${esc(b.name)}" ${e.branch===b.name?'selected':''}>Ветка ${esc(b.name)}</option>`).join('')}</select></div>`:''}
+ ${groups.map(g=>`<div class="sec flat"><h2>${esc(g)}</h2>${e.easy.filter(i=>i.group===g).map(field).join('')}</div>`).join('')}
+ ${full?`<div class="sec flat"><h2>Остальные параметры</h2>${e.other.map(field).join('')}</div>${e.service.length?`<div class="sec"><h2>Служебные</h2><p class="mute">Их ведёт сам workflow или меняют отдельные команды.</p><pre>${e.service.map(i=>esc(i.key+'='+i.value)).join('\n')}</pre></div>`:''}`:'<p class="mute">Остальные параметры есть в подробном режиме.</p>'}
+ <div class="acts"><button class="main" data-a="save" ${n&&!off()?'':'disabled'}>Сохранить</button><span class="mute" id="count">${n?'Изменено: '+n:''}</span></div>${e.note?`<div class="note ${e.bad?'bad':'ok'}" role="status"><p>${esc(e.note)}</p>${e.stale?'<div class="acts"><button data-a="reread">Перечитать файл</button></div>':''}</div>`:''}`}
+function ver(){if(!v||!v.ready)return'<h1>Версия workflow</h1><p>Проверяю опубликованные версии…</p>';if(!v.value)return `<h1>Версия workflow</h1><p class="note bad">${esc(v.error||'Не удалось узнать версию.')}</p><div class="acts"><button data-a="versions">Проверить ещё раз</button></div>`;
+ const x=v.value,i=x.installed,own=CHANNELS[i.channel],ch=channel||(own?i.channel:Object.keys(x.channels).find(k=>x.channels[k].relation==='same')||'master'),p=x.channels[ch],short=c=>c?c.slice(0,8):'неизвестна',fixed=x.fixed.length>0;
+ const same=p&&p.relation==='same'&&ch===i.channel,older=p&&p.relation==='older',bad=p&&p.missing.length>0&&p.relation!=='same';
+ return `<h1>Версия workflow</h1><div class="sec"><dl><dt>Установлена</dt><dd>${short(i.commit)}${i.date?', '+day(i.date):''}<small>${own?own[0]:'Закреплена на одной версии'}</small></dd><dt>Опубликована</dt><dd>${p?`${short(p.commit)}, ${day(p.date)}`:'неизвестно'}<small>${CHANNELS[ch][0]}</small></dd></dl>
+ ${x.offline?`<p class="note">Сейчас проверить новые версии не удалось.${x.checkedAt?` Показано то, что было видно: ${day(x.checkedAt)}, ${at(x.checkedAt)}.`:''}</p>`:''}
+ <div class="f"><b>Какие версии получать</b>${Object.entries(CHANNELS).map(([k,[t,h]])=>`<label class="opt"><input type="radio" name="ch" data-ch="${k}" ${ch===k?'checked':''} ${fixed?'disabled':''}><span><b>${t}</b><small>${h}${full?`, ветка ${k}`:''}</small></span></label>`).join('')}</div>
+ ${fixed?`<p class="note">Версия закреплена в настройках (${x.fixed.map(esc).join(', ')}). Пока это так, канал здесь не меняется.</p>`:bad?`<p class="note bad">Эта версия не подходит проекту: ${p.missing.map(esc).join('; ')}. Дождитесь более новой.</p>`:older?'<p class="note">Эта версия старше установленной. Новых возможностей в ней может не быть.</p>':''}
+ <div class="acts"><button class="main" data-a="update" ${!p||same||bad||off()?'disabled':''}>${same?'Обновлять нечего':ch!==i.channel?'Перейти на эту версию':'Обновить'}</button><button class="link" data-a="versions">Проверить ещё раз</button></div></div>
+ ${same||bad||!p?'':`<p class="mute">Обновятся основная папка${s.branches.length?` и ${word(s.branches.length,'ветка','ветки','веток')}`:''}. Если где-то есть незаконченная операция, сначала завершите её.</p>`}`}
+function draw(){document.querySelectorAll('header [data-a=mode]').forEach(b=>b.setAttribute('aria-pressed',String(!!b.dataset.v===full)));
+ put('nav',Object.entries(TABS).map(([k,t])=>`<button data-a="tab" data-v="${k}" ${k===tab?'aria-current="page"':''}>${t}</button>`).join(''));put('#banner',banner());
+ for(const k in TABS)$('#'+k).hidden=k!==tab||closed;if(!s)return;$('#name').textContent=s.name;$('#root').textContent=s.projectRoot;document.title=s.name+': панель';
+ if(tab==='work'){const h=work();if(drawn['#work']!==h){put('#work',h);delete drawn['#form'];delete drawn['#ask']}put('#form',formBox());put('#ask',askBox())}
+ if(tab==='env')put('#env',env());if(tab==='ver')put('#ver',ver());
+ if(tab==='map'&&!parts){const host=document.createElement('div');host.tabIndex=-1;host.id='parts';$('#map').replaceChildren(host);parts=partsView(host,{api:'parts/',done(t,x){host.innerHTML=`<h1>${esc(t)}</h1><p>${esc(x)}</p><div class="acts"><button data-a="parts">Показать состав</button></div>`}})}}
+async function load(refresh){try{s=await call('state',refresh?{refresh:true}:{});fail=''}catch(x){fail=x.message;clearTimeout(timer);draw();return}
+ clearTimeout(timer);if(s.running||s.pending)timer=setTimeout(load,2000);draw()}
+async function versions(refresh){v=v&&!refresh?v:null;draw();for(;;){try{v=await call('versions',refresh?{refresh:true}:{})}catch(x){v={ready:true,error:x.message}}refresh=false;draw();if(v.ready||closed)return;await new Promise(r=>setTimeout(r,1000))}}
+async function settings(b){dirty={};e=null;draw();try{e=await call('settings',{branch:b||''})}catch(x){e={error:x.message}}draw()}
+async function run(body){busy=true;say=null;draw();try{await call('run',body);form=null;ask=null;hidden=s.last?s.last.updatedAt:''}catch(x){say={t:x.message,bad:true}}busy=false;await load()}
+const leave=()=>!Object.keys(dirty).length||confirm('Изменённые настройки не сохранены. Уйти без сохранения?');
+document.addEventListener('input',x=>{const d=x.target.dataset;if(d.f&&form&&x.target.type!=='radio')form[d.f]=x.target.value;
+ if(d.env){const i=[...e.easy,...e.other].find(q=>q.key===d.env),val=x.target.value;if(i.secret?!val:val===i.value)delete dirty[d.env];else dirty[d.env]=val;const n=Object.keys(dirty).length;$('#count').textContent=n?'Изменено: '+n:'';$('[data-a=save]').disabled=!n||!!off();drawn['#env']=null}});
+document.addEventListener('change',x=>{const t=x.target;if(t.dataset.f==='action'){form.action=t.value;draw()}if(t.dataset.ch){channel=t.dataset.ch;draw()}if(t.id==='where'){if(leave())settings(t.value);else t.value=e.branch}});
+document.addEventListener('click',async x=>{const b=x.target.closest('button[data-a]');if(!b||b.closest('#parts')&&b.dataset.a!=='parts')return;const {a,v:val,b:who}=b.dataset;
+ if(a==='mode'){full=!!val;drawn['#env']=null;draw()}
+ if(a==='tab'&&val!==tab){if(tab==='env'&&!leave())return;tab=val;say=null;draw();if(val==='env')settings(e&&e.branch);if(val==='ver'&&!v)versions()}
+ if(a==='show'){open=open===who?'':who;draw()}
+ if(a==='form'){form={name:'',action:'new-dev-branch',extension:'',file:''};draw();$('#nb').focus()}if(a==='noform'){form=null;draw()}
+ if(a==='make')run({...form,file:form.action==='new-dev-branch'?'':form.file});
+ if(a==='run'){if(val.startsWith('ask:')){ask={a:val.slice(4),b:who};draw();$('#ask').scrollIntoView({block:'center'});$('#ask [data-a=unask]').focus()}else run({action:val,branch:who})}
+ if(a==='sure')run({action:ask.a,branch:ask.a==='sync-master'?'':ask.b,confirm:ask.b});if(a==='unask'){ask=null;draw()}
+ if(a==='open'){try{const base=s.workplace&&s.workplace.name===who;await call('open',{branch:who,kind:base?'base':'branch'})}catch(q){say={t:q.message,bad:true}}load()}
+ if(a==='reveal'){try{await call('reveal',{file:who})}catch(q){say={t:q.message,bad:true};draw()}}
+ if(a==='new'){say={t:'Новую обработку, отчёт или расширение создаёт агент. Допишите название и отправьте ему:',copy:`В папке «${s.projectRoot}» создай в этом проекте новую внешнюю обработку (отчёт, расширение) с названием …`};draw();$('#banner').scrollIntoView()}
+ if(a==='hide'){hidden=s.last.updatedAt;draw()}if(a==='refresh')load(true);if(a==='parts'){parts=null;draw()}
+ if(a==='copy'){const t=b.closest('.note').querySelector('pre');try{await navigator.clipboard.writeText(t.textContent);b.textContent='Скопировано'}catch{getSelection().selectAllChildren(t)}}
+ if(a==='wipe'){dirty[who]='';draw()}if(a==='reread')settings(e.branch);
+ if(a==='save'){busy=true;draw();const branch=e.branch;try{e=await call('settings/save',{branch,expected:e.revision,values:dirty});dirty={};e.note='Настройки сохранены. Они подействуют со следующей операции.'}catch(q){e.stale=/ITL_PANEL_SETTINGS_CHANGED/.test(q.message);e.bad=true;e.note=e.stale?'Файл .dev.env изменился, пока страница была открыта. Ничего не записано.':q.message}busy=false;draw()}
+ if(a==='versions')versions(true);if(a==='update'){const c=$('[data-ch]:checked').dataset.ch;v=null;tab='work';run({action:'update-workflow',channel:c})}
+ if(a==='restart'){try{await call('restart')}catch{}closed=true;clearTimeout(timer);draw()}});
+addEventListener('focus',()=>{if(s&&!closed&&!busy&&!s.running&&!s.pending)load()});
+addEventListener('beforeunload',x=>{if(Object.keys(dirty).length||parts&&parts.dirty())x.preventDefault()});
+draw();load();
+}
+</script>
+</body>
+</html>

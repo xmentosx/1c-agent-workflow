@@ -507,6 +507,17 @@ function Export-ItlComponentResults {
             try {
                 $routes = @(Get-ItlComponentRoutes -Component $component -State $state)
                 if ($routes.Count -eq 0) { throw (Get-ItlComponentRouteHint -Component $component) }
+                if (Test-ItlExternalFileKind -Kind $component.kind) {
+                    # The file is made from the sources in the project, so an older
+                    # one would silently miss the last changes. A file that was built
+                    # but not opened is left to the verification policy.
+                    $built = Get-ItlComponentBuildEvidence -Component $component
+                    if ($null -eq $built -or -not $built.fresh) {
+                        $build = Invoke-ItlComponentHelper -Completed $completed -HelperAction 'component-build' -Arguments @('-ComponentId', $id)
+                        $built = Get-ItlComponentBuildEvidence -Component $component
+                        if (-not $build.succeeded -and ($null -eq $built -or @($built.artifacts).Count -eq 0)) { throw $build.error }
+                    }
+                }
                 foreach ($route in $routes) {
                     Set-RunStage -Stage 'components.export' -Detail "Exporting component '$id' through $($route.kind)."
                     $arguments = @(Get-ItlComponentVerificationArguments)

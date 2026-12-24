@@ -83,6 +83,8 @@ component-delivery-report
 component-pin
 component-set
 component-page
+project-panel
+open-infobase
 component-publish
 component-status
 component-inputs
