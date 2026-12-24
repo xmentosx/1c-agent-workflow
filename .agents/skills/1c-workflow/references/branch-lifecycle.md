@@ -21,6 +21,8 @@ Every mutating helper action holds `.agent-1c/locks/lifecycle.lock` in its curre
 
 Waiting applies to lifecycle writers and shared reset reads. Native phases release lifecycle locks before waiting for their exact execution guard, then reacquire and revalidate current config/state before start. The default lifecycle budget is 3600 seconds per acquisition; set `LIFECYCLE_LOCK_TIMEOUT_SECONDS` or project config `lifecycleLockTimeoutSeconds` to 0–86400 seconds (0 means immediate failure). Expiry returns `LIFECYCLE_LOCK_WAIT_TIMEOUT` with owner diagnostics. Guard waits are separately bounded and all-or-none. Changed `.dev.env` stops with `LIFECYCLE_INPUT_CHANGED` before native execution and requires repeating the helper.
 
+`refresh-dev-branch`, `refresh-all-dev-branches` and `sync-master` also wait while another branch's repository transfer owns the connected infobase; see **Transfer queue** in [verification-result.md](verification-result.md).
+
 To cancel waiting, create an empty file at the exact `cancelPath` printed by `status` or in the waiting run's `stageDetail`. The helper removes its waiter/cancel files, releases its own leases and returns `cancelled` (exit 2); the compact runner preserves that terminal status. Do not delete holder locks or edit lifecycle JSON. Waiting resumes automatically on release; cancellation and timeout do not automatically rerun the operation.
 
 ## NEW_DEV_BRANCH / NEW_EXTENSION_DEV_BRANCH

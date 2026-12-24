@@ -292,6 +292,18 @@ function Assert-RepositoryTransferApplicabilityAccepted {
     throw "REPOSITORY_TRANSFER_TARGETS_UNCHECKED: $(@($open | ForEach-Object { "$($_.componentId) - $($_.status): $($_.detail)" }) -join '; ')."
 }
 
+function Test-RepositoryTransferApplicabilityCarried {
+    # A kept approval covers only the open verdicts that a human accepted with it.
+    param([Parameter(Mandatory)][object]$Approval, [Parameter(Mandatory)][Collections.IDictionary]$Record)
+
+    if ($Record['asIs']) { return $true }
+    $accepted = @(Get-RepositoryTransferValue -Record $Approval -Name 'applicability' -Default @())
+    foreach ($item in @(Get-RepositoryTransferOpenApplicability -Record $Record)) {
+        if (-not @($accepted | Where-Object { $_.componentId -ceq $item.componentId -and $_.status -ceq $item.status -and [string]$_.detail -ceq [string]$item.detail }).Count) { return $false }
+    }
+    return $true
+}
+
 function Update-RepositoryTransferExtensionMaster {
     # Captures only the extension folder: src/cf and the branch seed stay as they are.
     param([Parameter(Mandatory)][object]$State)

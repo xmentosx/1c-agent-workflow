@@ -8,8 +8,9 @@ param(
     [string]$CatalogAction = '',
     [ValidateSet('', 'auto', 'enable', 'disable', 'status', 'checkpoint')]
     [string]$MemoryAction = '',
-    [ValidateSet('', 'status', 'checks', 'prepare', 'approve', 'reject', 'apply', 'smoke', 'commit', 'update-master', 'complete', 'cancel')]
+    [ValidateSet('', 'status', 'checks', 'prepare', 'approve', 'reject', 'apply', 'smoke', 'commit', 'update-master', 'complete', 'cancel', 'release')]
     [string]$RepositoryTransferStep = '',
+    [switch]$RepositoryTransferStalled,
     [switch]$RepositoryTransferAsIs,
     [ValidateSet('', 'review', 'auto')]
     [string]$RepositoryTransferMode = '',
@@ -442,7 +443,7 @@ function Get-Agent1cReexecArguments {
     Add-Agent1cReexecArgument -Arguments $arguments -Name "InstallVanessaIfMissing" -Value $InstallVanessaIfMissing
     Add-Agent1cReexecArgument -Arguments $arguments -Name "Fast" -Value $Fast
     Add-Agent1cReexecArgument -Arguments $arguments -Name "AllowUnverifiedResult" -Value $AllowUnverifiedResult
-    foreach ($name in @('RepositoryTransferStep', 'RepositoryTransferMode', 'RepositoryTransferAsIs', 'RepositoryTransferDecidedBy', 'RepositoryTransferSmoke', 'RepositoryTransferMantis', 'RepositoryTransferComment')) {
+    foreach ($name in @('RepositoryTransferStep', 'RepositoryTransferMode', 'RepositoryTransferAsIs', 'RepositoryTransferStalled', 'RepositoryTransferDecidedBy', 'RepositoryTransferSmoke', 'RepositoryTransferMantis', 'RepositoryTransferComment')) {
         Add-Agent1cReexecArgument -Arguments $arguments -Name $name -Value (Get-Variable -Name $name -ValueOnly)
     }
     Add-Agent1cReexecArgument -Arguments $arguments -Name "AllowUnverifiedClose" -Value $AllowUnverifiedClose
@@ -578,6 +579,7 @@ $script:Agent1cModuleFiles = @(
     "agent-1c.review-scope.ps1",
     "agent-1c.repository-transfer-target.ps1",
     "agent-1c.repository-transfer.ps1",
+    "agent-1c.repository-transfer-queue.ps1",
     "agent-1c.verification-modes.ps1",
     "agent-1c.workplace.ps1",
     "agent-1c.legacy-bridges.ps1",

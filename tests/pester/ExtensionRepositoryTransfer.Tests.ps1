@@ -178,6 +178,12 @@
                     'target' { $Native.outcome = New-RepositoryTransferExtensionTarget -State (Read-DevBranchState -Name 'task') }
                     'delivery' { $Native.outcome = Get-ItlStorageComponentDeliveryReport -Component (Resolve-ItlProjectComponent -ComponentId 'checks') }
                     'unfinished' { $Native.outcome = @{ checks = @(Get-ItlUnfinishedStorageTransfers -ComponentId 'checks'); main = @(Get-ItlUnfinishedStorageTransfers -ComponentId 'main') } }
+                    'turn' {
+                        $RepositoryTransferStep = 'apply'
+                        $required = Test-RepositoryTransferTurnRequired -RequestedAction 'repository-transfer'
+                        $Native.outcome = @{ required = $required; key = $(if ($required) { Get-RepositoryTransferSourceKey }); block = $(if ($required) { Get-RepositoryTransferTurnBlock -RequestedAction 'repository-transfer' })
+                            refresh = (Test-RepositoryTransferTurnRequired -RequestedAction 'refresh-dev-branch') }
+                    }
                     default { $RepositoryTransferStep = $Step; Invoke-RepositoryTransfer *> $null }
                 }
             } catch { $Native.error = $_.Exception.Message; $Native.trace = $_.ScriptStackTrace }
@@ -389,6 +395,80 @@ Describe 'Extension repository transfer' {
         @($native.launches | Where-Object base -eq 'Вторая').Count | Should -Be 0
         Invoke-ExtensionStep $native 'complete' @{ RepositoryTransferMantis = 'skipped' }
         (Get-ExtensionRecord $native).stage | Should -Be 'completed'
+    }
+
+    It 'returns only the extension after a failed smoke and keeps an approval that still holds' {
+        $native = New-ExtensionProject
+        Invoke-ExtensionUntilApplied $native
+        Invoke-ExtensionStep $native 'smoke' @{ RepositoryTransferSmoke = 'failed' }
+        $native.report | Should -Match 'release'
+        $approvedAt = (Get-ExtensionRecord $native).approvedAt
+        $native.launches.Clear()
+
+        # Designer reports success for a load that changed nothing.
+        $native.dropLoad = $true
+        Invoke-ExtensionStep $native 'release'
+        $native.error | Should -Match '^REPOSITORY_TRANSFER_RELEASE_INCOMPLETE' -Because $native.trace
+        (Get-ExtensionRecord $native).stage | Should -Be 'releasing'
+        $native.dropLoad = $false
+        Invoke-ExtensionStep $native 'release' @{ RepositoryTransferComment = 'сценарий упал' }
+        $native.error | Should -BeNullOrEmpty -Because $native.trace
+        (Get-ExtensionRecord $native).stage | Should -Be 'deferred'
+        $native.bases['Основная']['CommonModules/Задача/Ext/Module.bsl'] | Should -Be '// исходно Задача'
+        @($native.launches | Where-Object { $_.base -eq 'Вторая' -or $_.op -match 'UnLock|RepositoryCommit' }).Count | Should -Be 0
+
+        # The same changes keep the accepted verdicts; a new refusal needs a new decision.
+        Invoke-ExtensionStep $native 'prepare' @{ RepositoryTransferMode = 'review' }
+        $native.error | Should -BeNullOrEmpty -Because $native.trace
+        $record = Get-ExtensionRecord $native
+        $record.stage | Should -Be 'approved'
+        $record.approvedAt | Should -Be $approvedAt
+        $record.applicabilityDecision | Should -Match 'human'
+        $native.verdicts['ИБ ветки'] = 'Расширение не может быть подключено'
+        Invoke-ExtensionStep $native 'prepare' @{ RepositoryTransferMode = 'review' }
+        $native.error | Should -BeNullOrEmpty -Because $native.trace
+        (Get-ExtensionRecord $native).stage | Should -Be 'prepared'
+    }
+
+    It 'waits for the working base of the extension, not for the project source' {
+        $native = New-ExtensionProject -Extension @{ sourceInfoBasePath = 'C:\Базы\Расширение' }
+        $neighbour = Join-Path (Split-Path -Parent $native.main) 'сосед'
+        Invoke-FixtureGit $native.main @('worktree', 'add', '--quiet', '-b', 'itldev/other', $neighbour) | Out-Null
+        $hold = { param([string]$Base)
+            $state = [ordered]@{ devBranchName = 'other'; safeDevBranchName = 'other'; devBranch = 'itldev/other'; worktreePath = $neighbour
+                repositoryTransfer = [ordered]@{ stage = 'applied'; mode = 'review'; updatedAt = (Get-Date).ToString('o'); applied = @{ baseVersion = 1 }; sourceInfoBasePath = $Base } }
+            Write-FixtureFiles -Root $neighbour -Files @{ '.agent-1c/dev-branches/other.json' = ($state | ConvertTo-Json -Depth 6) }
+        }
+        & $hold 'C:\Базы\Основная'
+        Invoke-ExtensionStep $native 'turn'
+        $native.error | Should -BeNullOrEmpty -Because $native.trace
+        $native.outcome.required | Should -BeTrue
+        $native.outcome.key | Should -Be 'c:\базы\расширение'
+        $native.outcome.block | Should -BeNullOrEmpty
+        # The main configuration comes from Git here, so its refresh has nothing to wait for.
+        $native.outcome.refresh | Should -BeFalse
+
+        # Another transfer or refresh between its 1C launches uses a different base.
+        $owner = Get-Process -Id $PID
+        foreach ($action in @('repository-transfer', 'refresh-dev-branch')) {
+            & {
+                . $script:ExtensionHelper -ProjectRoot $native.main -Action help *> $null
+                Write-Agent1cLifecycleOperationRecord -Path (Get-Agent1cLifecycleOperationStatePath $neighbour) -Record ([ordered]@{ status = 'waiting-execution'; action = $action; pid = $PID; startedAt = $owner.StartTime.AddSeconds(1).ToString('o') })
+            }
+            Invoke-ExtensionStep $native 'turn'
+            $native.error | Should -BeNullOrEmpty -Because $native.trace
+            $native.outcome.block | Should -BeNullOrEmpty -Because $action
+        }
+        & $hold 'c:/базы/расширение/'
+        Invoke-ExtensionStep $native 'turn'
+        $native.outcome.block.message | Should -Match 'itldev/other'
+
+        # Missing settings are reported by the step itself, without waiting for anyone.
+        [IO.File]::WriteAllText((Join-Path $native.task '.dev.env'), "INFOBASE_KIND=file`r`n", [Text.UTF8Encoding]::new($false))
+        [IO.File]::WriteAllText((Join-Path $native.main '.dev.env'), "INFOBASE_KIND=file`r`n", [Text.UTF8Encoding]::new($false))
+        Invoke-ExtensionStep $native 'turn'
+        $native.error | Should -BeNullOrEmpty -Because $native.trace
+        $native.outcome.required | Should -BeFalse
     }
 
     It 'shows the transfer to its component only' {
