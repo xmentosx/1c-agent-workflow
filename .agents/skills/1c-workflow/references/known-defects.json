@@ -243,6 +243,36 @@
       "regression": "tests/pester/DevBranchLifecycle.Tests.ps1"
     },
     {
+      "incidentKey": "RUNNER_OPERATION_TIMEOUT@compact-runner",
+      "generation": 1,
+      "affects": [
+        "develop",
+        "master"
+      ],
+      "codes": [
+        "RUNNER_OPERATION_TIMEOUT",
+        "wrote terminal status but did not exit within the bounded grace period"
+      ],
+      "symptom": "A completed update-workflow ends with RUNNER_OPERATION_TIMEOUT after workflow-update.complete: the post-copy child's success was published as final while the parent helper still verified the snapshot and every development worktree for about a minute.",
+      "fixedIn": "develop (commit: keep the update running until its parent has verified it); the update that installs this fix is still run by the previous parent helper and can report the timeout once more",
+      "regression": "tests/pester/CompactRunnerFreshContinuation.Tests.ps1"
+    },
+    {
+      "incidentKey": "UNAUTHORIZED_ACCESS@runner-heartbeat",
+      "generation": 1,
+      "affects": [
+        "develop",
+        "master"
+      ],
+      "codes": [
+        "UnauthorizedAccessException",
+        "Get-RunnerHeartbeatAgeSeconds"
+      ],
+      "symptom": "A running check ends without a result when Windows briefly denies access to the run-status heartbeat file while the runner tests its existence.",
+      "fixedIn": "develop (commit: keep the update running until its parent has verified it)",
+      "regression": "tests/pester/CompactRunnerWatchdog.Tests.ps1, tests/pester/PreOnDemandReliability.Tests.ps1"
+    },
+    {
       "incidentKey": "RUNNER_STATUS_STALE@verification-tail",
       "codes": [
         "RUNNER_STATUS_STALE",

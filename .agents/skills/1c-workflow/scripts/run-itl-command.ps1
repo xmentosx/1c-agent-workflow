@@ -43,8 +43,11 @@ function Limit-Text {
 
 function Read-JsonFile {
     param([string]$Path)
-    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $null }
-    try { return (Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json) } catch { return $null }
+    # The existence probe itself is denied while a writer replaces the file.
+    try {
+        if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $null }
+        return (Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json)
+    } catch { return $null }
 }
 
 function Write-JsonFileAtomic {
@@ -443,23 +446,32 @@ function Get-PositiveRunnerSetting {
 }
 
 function Get-RunnerHeartbeatAgeSeconds {
-    param([string]$StatusPath, [int]$HelperProcessId, [DateTime]$NotBeforeUtc)
+    param([string]$StatusPath, [int]$HelperProcessId, [DateTime]$NotBeforeUtc, [hashtable]$LastRead = @{})
 
+    # LastRead belongs to one runner and one helper: it holds the timestamp of
+    # the last heartbeat this runner could read and prove.
     $heartbeatPath = $StatusPath + ".heartbeat"
-    if (-not (Test-Path -LiteralPath $heartbeatPath -PathType Leaf)) { return [double]::PositiveInfinity }
     try {
         # Share write/delete with the helper: a poll must not fail on, or make
         # fail, the heartbeat touch and owner removal that run concurrently.
         $stream = [IO.FileStream]::new($heartbeatPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
         try { $identity = [IO.StreamReader]::new($stream, [Text.Encoding]::ASCII).ReadToEnd().Trim() }
         finally { $stream.Dispose() }
-        if ($identity -cne [string]$HelperProcessId) { return [double]::PositiveInfinity }
         $writtenAtUtc = [IO.File]::GetLastWriteTimeUtc($heartbeatPath)
-        if ($writtenAtUtc -lt $NotBeforeUtc.AddSeconds(-5)) { return [double]::PositiveInfinity }
-        return [Math]::Max(0, ([DateTime]::UtcNow - $writtenAtUtc).TotalSeconds)
+        if ($identity -cne [string]$HelperProcessId -or $writtenAtUtc -lt $NotBeforeUtc.AddSeconds(-5)) {
+            $LastRead.Clear()
+            return [double]::PositiveInfinity
+        }
+        $LastRead.writtenAtUtc = $writtenAtUtc
     } catch {
-        return [double]::PositiveInfinity
+        # Only an absent sidecar withdraws liveness. A denied read says nothing
+        # about the helper: keep the last proven timestamp, whose age still
+        # grows to the stale limit. Without one there is no proof of activity.
+        $cause = $_.Exception.GetBaseException()
+        if ($cause -is [IO.FileNotFoundException] -or $cause -is [IO.DirectoryNotFoundException]) { $LastRead.Clear() }
+        if (-not $LastRead.ContainsKey('writtenAtUtc')) { return [double]::PositiveInfinity }
     }
+    return [Math]::Max([double]0, ([DateTime]::UtcNow - $LastRead.writtenAtUtc).TotalSeconds)
 }
 
 function Get-RunStatusFreshness {
@@ -495,11 +507,11 @@ function Get-RunStatusFreshness {
 }
 
 function Get-RunnerLivenessSnapshot {
-    param([string]$StatusPath, [int]$HelperProcessId, [DateTime]$NotBeforeUtc)
+    param([string]$StatusPath, [int]$HelperProcessId, [DateTime]$NotBeforeUtc, [hashtable]$LastHeartbeatRead = @{})
 
     # The writer publishes main status before deleting its sidecar. Sample the
     # sidecar first: either it is fresh, or the following main read sees handoff.
-    $heartbeatAge = Get-RunnerHeartbeatAgeSeconds -StatusPath $StatusPath -HelperProcessId $HelperProcessId -NotBeforeUtc $NotBeforeUtc
+    $heartbeatAge = Get-RunnerHeartbeatAgeSeconds -StatusPath $StatusPath -HelperProcessId $HelperProcessId -NotBeforeUtc $NotBeforeUtc -LastRead $LastHeartbeatRead
     $status = Read-JsonFile -Path $StatusPath
     $ownedStatus = [int](Get-ObjectValue -Object $status -Name 'pid' -Default 0) -eq $HelperProcessId
     if (-not $ownedStatus) { $heartbeatAge = [double]::PositiveInfinity }
@@ -1045,9 +1057,10 @@ exit `$helperExitCode
     $lastProgressAt = [DateTime]::MinValue
     $reservedPhaseBudgets = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $terminalExitDeadlineUtc = [DateTime]::MinValue
+    $lastHeartbeatRead = @{}
     try {
         while (-not $helperProcess.HasExited) {
-            $snapshot = Get-RunnerLivenessSnapshot -StatusPath $statusPath -HelperProcessId $helperProcess.Id -NotBeforeUtc $startedAt.ToUniversalTime()
+            $snapshot = Get-RunnerLivenessSnapshot -StatusPath $statusPath -HelperProcessId $helperProcess.Id -NotBeforeUtc $startedAt.ToUniversalTime() -LastHeartbeatRead $lastHeartbeatRead
             $currentStatus = $snapshot.status
             $terminalStatusInFlight = [string](Get-ObjectValue -Object $currentStatus -Name "status" -Default "") -in @("succeeded", "failed", "cancelled")
             if ($terminalStatusInFlight) {
@@ -1130,8 +1143,9 @@ exit `$helperExitCode
             if ($currentStage -and $livenessAgeSeconds -ge $effectiveStaleTimeoutSeconds -and -not $helperProcess.HasExited) {
                 # Work may have completed since the progress snapshot. Recheck
                 # the same owned helper before making the stale-stop decision.
-                $latest = Get-RunnerLivenessSnapshot -StatusPath $statusPath -HelperProcessId $helperProcess.Id -NotBeforeUtc $startedAt.ToUniversalTime()
-                if ($helperProcess.HasExited) { continue }
+                $latest = Get-RunnerLivenessSnapshot -StatusPath $statusPath -HelperProcessId $helperProcess.Id -NotBeforeUtc $startedAt.ToUniversalTime() -LastHeartbeatRead $lastHeartbeatRead
+                # An unreadable main status proves nothing; decide on a later read.
+                if ($helperProcess.HasExited -or $null -eq $latest.status) { continue }
                 if ($latest.ownedStatus) {
                     $latestTerminal = [string](Get-ObjectValue -Object $latest.status -Name 'status' -Default '') -in @('succeeded', 'failed', 'cancelled')
                     $latestStall = [int](Get-ObjectValue -Object $latest.status -Name 'stallTimeoutRemainingSeconds' -Default 0)

@@ -1175,4 +1175,75 @@ Describe 'compact runner heartbeat handoff snapshot' {
         $snapshot.livenessAgeSeconds | Should -BeGreaterThan 120
         [double]::IsPositiveInfinity($snapshot.heartbeatAgeSeconds) | Should -BeTrue
     }
+
+    Context 'when Windows denies access to the sidecar itself' {
+        # PM5 2026-12-15 (itldev/branch4): Test-Path on the heartbeat raised
+        # UnauthorizedAccessException outside the guarded read and ended a check.
+        BeforeEach {
+            $root = Join-Path $TestDrive ('отказ доступа с пробелом ' + [guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path $root | Out-Null
+            $path = Join-Path $root 'status.json'
+            $sidecar = $path + '.heartbeat'
+            [IO.File]::WriteAllText($path, ('{"pid":' + $PID + ',"status":"running","stage":"vanessa.run","updatedAt":"2000-01-01T00:00:00Z"}'))
+            [IO.File]::WriteAllText($sidecar, [string]$PID)
+            $user = [Security.Principal.WindowsIdentity]::GetCurrent().User
+            $readableFile = Get-Acl -LiteralPath $sidecar
+            $readableRoot = Get-Acl -LiteralPath $root
+            $deny = {
+                $acl = Get-Acl -LiteralPath $sidecar
+                $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($user, 'ReadData,ReadAttributes', 'Deny'))
+                Set-Acl -LiteralPath $sidecar -AclObject $acl
+                $acl = Get-Acl -LiteralPath $root
+                $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($user, 'ListDirectory', 'Deny'))
+                Set-Acl -LiteralPath $root -AclObject $acl
+                # The exact original failure, or the case proves nothing.
+                { Test-Path -LiteralPath $sidecar -PathType Leaf -ErrorAction Stop } | Should -Throw -ExceptionType ([UnauthorizedAccessException])
+            }
+            $allow = {
+                Set-Acl -LiteralPath $root -AclObject $readableRoot
+                if (Test-Path -LiteralPath $sidecar) { Set-Acl -LiteralPath $sidecar -AclObject $readableFile }
+            }
+            $lastRead = @{}
+            $snapshotArguments = @{ StatusPath = $path; HelperProcessId = $PID; NotBeforeUtc = [DateTime]::UtcNow.AddMinutes(-10); LastHeartbeatRead = $lastRead }
+        }
+        AfterEach { & $allow }
+
+        It 'keeps the last proven heartbeat, lets its age grow and still reaches the stale limit' {
+            [IO.File]::SetLastWriteTimeUtc($sidecar, [DateTime]::UtcNow.AddSeconds(-40))
+            $proven = (Get-RunnerLivenessSnapshot @snapshotArguments).livenessAgeSeconds
+            $proven | Should -BeGreaterOrEqual 40
+            & $deny
+            Start-Sleep -Milliseconds 300
+            $denied = Get-RunnerLivenessSnapshot @snapshotArguments
+            $denied.ownedStatus | Should -BeTrue
+            $denied.livenessAgeSeconds | Should -BeGreaterThan $proven
+            $denied.livenessAgeSeconds | Should -BeLessThan 120
+            # Permanent denial: the same proven write is now older than the limit.
+            $lastRead.writtenAtUtc = $lastRead.writtenAtUtc.AddSeconds(-90)
+            (Get-RunnerLivenessSnapshot @snapshotArguments).livenessAgeSeconds | Should -BeGreaterThan 120
+        }
+
+        It 'does not invent activity for a sidecar this runner never could read' {
+            & $deny
+            $snapshot = Get-RunnerLivenessSnapshot @snapshotArguments
+            [double]::IsPositiveInfinity($snapshot.heartbeatAgeSeconds) | Should -BeTrue
+            $snapshot.livenessAgeSeconds | Should -BeGreaterThan 120
+        }
+
+        It 'forgets the proven heartbeat once the sidecar is <withdrawal>' -ForEach @(@{withdrawal='removed'}, @{withdrawal='foreign'}) {
+            (Get-RunnerLivenessSnapshot @snapshotArguments).livenessAgeSeconds | Should -BeLessThan 30
+            if ($withdrawal -eq 'removed') { Remove-Item -LiteralPath $sidecar -Force }
+            else { [IO.File]::WriteAllText($sidecar, '99999999') }
+            [double]::IsPositiveInfinity((Get-RunnerLivenessSnapshot @snapshotArguments).heartbeatAgeSeconds) | Should -BeTrue
+            [IO.File]::WriteAllText($sidecar, [string]$PID)
+            & $deny
+            [double]::IsPositiveInfinity((Get-RunnerLivenessSnapshot @snapshotArguments).heartbeatAgeSeconds) | Should -BeTrue
+        }
+
+        It 'treats a denied status file as unreadable instead of ending the runner' {
+            & $deny
+            { Read-JsonFile -Path $sidecar } | Should -Not -Throw
+            Read-JsonFile -Path $sidecar | Should -BeNullOrEmpty
+        }
+    }
 }

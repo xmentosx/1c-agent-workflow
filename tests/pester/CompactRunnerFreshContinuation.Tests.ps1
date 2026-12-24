@@ -64,7 +64,7 @@
             return $details
         }
         function Invoke-FreshCompactFixture {
-            param([string]$Mode = 'success', [int]$SilentSeconds = 4, [switch]$DefaultStale, [int]$OperationSeconds = 45, [switch]$LegacyNested)
+            param([string]$Mode = 'success', [int]$SilentSeconds = 4, [switch]$DefaultStale, [int]$OperationSeconds = 45, [switch]$LegacyNested, [int]$ParentSeconds = 0, [switch]$ParentFails)
             $root = Join-Path ([IO.Path]::GetTempPath()) ('itl fresh ожидание с пробелом ' + [guid]::NewGuid().ToString('N'))
             $fixtureEvidence = @{root=$root;receiptRoot='';result=$null;summary=$null;status=$null;lifecycle=$null;arguments=@()
                 sourceHelper=$freshSourceHelper;sourceDirectory=(Split-Path -Parent $freshSourceHelper)
@@ -101,6 +101,27 @@ $fixtureErrorStream=[IO.FileStream]::new((Join-Path $fixture.root 'native-stderr
 $fixtureErrorWriter=[IO.StreamWriter]::new($fixtureErrorStream,[Text.UTF8Encoding]::new($false)); $fixtureErrorWriter.AutoFlush=$true
 [Console]::SetError($fixtureErrorWriter)
 try {
+    if($fixture.mode -eq 'post-copy-parent') {
+        # The real post-copy owner and fresh-process relay; only the snapshot
+        # store and the duration of the worktree checks are fixtures.
+        $script:Agent1cScriptPath=Join-Path $fixture.root 'child.ps1'
+        $script:pendingReads=0
+        $snapshot=@{root='itl-workflow-update-rollback-fixture'}
+        function Get-WorkflowUpdatePendingSnapshot { if($script:pendingReads++){return $null}; @{snapshot=$snapshot;receipt=[pscustomobject]@{phase='master-committed'}} }
+        function Get-WorkflowDependencyWireFormat { @{mode='fresh'} }
+        function Get-WorkflowUpdateCompletedSnapshot { @{receipt=[pscustomobject]@{phase='post-copy-complete';sourceCommit='exact-source';sourceRoot='exact-root'}} }
+        function Assert-WorkflowDevelopmentBranchRolloutComplete {
+            Start-Sleep -Seconds ([int][IO.File]::ReadAllText((Join-Path $fixture.root 'parent-seconds.txt')))
+            Copy-Item -LiteralPath $fixture.status -Destination (Join-Path $fixture.root 'parent-work-status.json')
+            Copy-Item -LiteralPath $script:LifecycleOperationStatePath -Destination (Join-Path $fixture.root 'parent-work-lifecycle.json')
+            Write-Utf8Text -Path (Join-Path $fixture.root 'parent-work-heartbeat.txt') -Value ([string](Test-Path -LiteralPath ($fixture.status+'.heartbeat')))
+            if(Test-Path -LiteralPath (Join-Path $fixture.root 'parent-fails.txt')){throw 'WORKFLOW_UPDATE_CLIENTS_INCOMPLETE: проверяемый отказ родителя'}
+        }
+        Complete-WorkflowUpdatePostCopyFromSnapshot -Snapshot $snapshot -Source @{commit='exact-source';root='exact-root'}
+        Complete-Agent1cLifecycleOperation -Status succeeded -ExitCode 0
+        Write-RunStatus -Status succeeded -ExitCode 0
+        exit 0
+    }
     $result=Invoke-Agent1cFreshProcess -ScriptPath (Join-Path $fixture.root 'child.ps1') -ReturnExitStatus -TraceTerminalWait
     # The real post-copy parent wraps a failed child like this.
     if($fixture.mode -eq 'catalog-blocker' -and $result.exitCode -ne 0){throw "WORKFLOW_UPDATE_POST_COPY_INCOMPLETE: fixture snapshot preserved. $(Import-Agent1cFreshProcessFailure -Result $result -Operation 'Fresh workflow post-copy process')"}
@@ -120,7 +141,7 @@ try {
 } finally { [Console]::SetError($originalErrorWriter); $fixtureErrorWriter.Dispose(); Exit-Agent1cLifecycleOperation }
 '@
                 $child = @'
-param([string]$ProjectRoot,[string]$RunStatusPath,[string]$RunLogPath,[string]$Action,[string]$FixtureSource,[string]$Mode,[int]$SilentSeconds,[string]$RoundTrip,[string]$OriginalStatusPath,[string]$OperationId,[int]$OperationOwnerPid,[switch]$OperationContinuation,[string]$LegacyFunctionPath)
+param([string]$ProjectRoot,[string]$RunStatusPath,[string]$RunLogPath,[string]$Action,[string]$FixtureSource,[string]$Mode,[int]$SilentSeconds,[string]$RoundTrip,[string]$OriginalStatusPath,[string]$OperationId,[int]$OperationOwnerPid,[switch]$OperationContinuation,[string]$LegacyFunctionPath,[string]$LifecyclePhase)
 $fixture=@{root=$ProjectRoot;status=$RunStatusPath;log=$RunLogPath;action=$Action;source=$FixtureSource;mode=$Mode;seconds=$SilentSeconds;roundTrip=$RoundTrip;external=$OriginalStatusPath;operation=$OperationId;owner=$OperationOwnerPid;continuation=$OperationContinuation;legacy=$LegacyFunctionPath}
 . $FixtureSource -ProjectRoot $ProjectRoot -Action help -AgentTarget kilocode *> $null
 $Action=$fixture.action; $RunStatusPath=$fixture.status; $RunLogPath=$fixture.log
@@ -232,6 +253,8 @@ exit 0
                 [IO.File]::WriteAllText((Join-Path $scripts 'agent-1c.ps1'),$parent,[Text.UTF8Encoding]::new($true))
                 Copy-Item -LiteralPath (Join-Path $context.RepoRoot 'tests/pester/ContinuationStatusSnapshot.TestSupport.ps1') -Destination $root -ErrorAction Stop
                 [IO.File]::WriteAllText((Join-Path $root 'child.ps1'),$child,[Text.UTF8Encoding]::new($true))
+                [IO.File]::WriteAllText((Join-Path $root 'parent-seconds.txt'),[string]$ParentSeconds,[Text.Encoding]::ASCII)
+                if($ParentFails){[IO.File]::WriteAllText((Join-Path $root 'parent-fails.txt'),'',[Text.Encoding]::ASCII)}
                 [Environment]::SetEnvironmentVariable('ITL_RUNNER_STATUS_STALE_WARNING_SECONDS',$(if($DefaultStale){$null}else{'1'}),'Process')
                 [Environment]::SetEnvironmentVariable('ITL_RUNNER_STATUS_STALE_TIMEOUT_SECONDS',$(if($DefaultStale){$null}else{'2'}),'Process')
                 [Environment]::SetEnvironmentVariable('ITL_RUNNER_OPERATION_TIMEOUT_SECONDS',[string]$OperationSeconds,'Process')
@@ -470,6 +493,33 @@ exit 0
             $fixture.status.exitCode | Should -Be 7
             $fixture.status.errorMessage | Should -Be 'Отказ очистки после первоначального успеха'
             $fixture.lifecycle.status | Should -Be 'failed'
+        } finally { Remove-FreshCompactFixture $fixture }
+    }
+
+    It 'keeps the update running while the post-copy parent still verifies it and then <Outcome>' -ForEach @(@{Outcome='succeeds';Fails=$false},@{Outcome='reports its failure';Fails=$true}) {
+        # PM5 2026-12-02..21: the child's success was published as the terminal
+        # status of a parent that went on verifying fifteen worktrees, so the
+        # runner stopped a finished update sixty seconds later.
+        $fixture=Invoke-FreshCompactFixture -Mode post-copy-parent -SilentSeconds 1 -DefaultStale -ParentSeconds 3 -ParentFails:$Fails
+        try {
+            $during=Get-Content -LiteralPath (Join-Path $fixture.root 'parent-work-status.json') -Raw -Encoding UTF8|ConvertFrom-Json
+            $during.status | Should -Be running
+            $during.stage | Should -Be 'workflow-update.finalize'
+            $during.pid | Should -Be $fixture.lifecycle.pid
+            (Get-Content -LiteralPath (Join-Path $fixture.root 'parent-work-lifecycle.json') -Raw -Encoding UTF8|ConvertFrom-Json).status | Should -Be running
+            [IO.File]::ReadAllText((Join-Path $fixture.root 'parent-work-heartbeat.txt')).Trim() | Should -Be True
+            $fixture.lifecycle.continuationPid | Should -Be $fixture.lifecycle.pid
+            if($Fails) {
+                $fixture.result.exitCode | Should -Be 1
+                $fixture.summary.status | Should -Be failed
+                $fixture.summary.error | Should -Match '^WORKFLOW_UPDATE_CLIENTS_INCOMPLETE: проверяемый отказ родителя'
+                $fixture.lifecycle.status | Should -Be failed
+            } else {
+                $fixture.result.exitCode | Should -Be 0 -Because (Get-FreshCompactFixtureDiagnostic -Fixture $fixture)
+                $fixture.summary.status | Should -Be succeeded
+                $fixture.summary.stage | Should -Be 'workflow-update.complete'
+                $fixture.lifecycle.status | Should -Be succeeded
+            }
         } finally { Remove-FreshCompactFixture $fixture }
     }
 

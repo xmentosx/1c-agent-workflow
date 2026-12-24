@@ -979,7 +979,8 @@ function Invoke-Agent1cFreshProcess {
         $terminal['detail'] = 'Parent resumed after the guarded child phase.'
         $terminal['updatedAt'] = (Get-Date).ToString('o')
         [void]$terminal.Remove('exitCode')
-        [void]$terminal.Remove('continuationPid')
+        # The operation was continued; from here this process is its writer.
+        $terminal['continuationPid'] = $PID
         Write-Agent1cLifecycleOperationRecord -Path $script:LifecycleOperationStatePath -Record $terminal
         $script:LifecycleOperationRecord = $terminal
         $script:LifecycleOperationTerminalWrittenByContinuation = $false
@@ -10824,7 +10825,7 @@ function Complete-WorkflowUpdatePostCopyFromSnapshot {
             $childArguments += @('-DependencyMode', 'locked')
         }
         try {
-            $child = Invoke-Agent1cFreshProcess -ScriptPath $childScript -AdditionalArguments (@('-LifecyclePhase', 'post-copy') + $childArguments) -ReturnExitStatus -TraceTerminalWait
+            $child = Invoke-Agent1cFreshProcess -ScriptPath $childScript -AdditionalArguments (@('-LifecyclePhase', 'post-copy') + $childArguments) -ReturnExitStatus -ResumeParentAfterSuccess -TraceTerminalWait
         } finally {
             if ($legacyDependencyWire) { [Environment]::SetEnvironmentVariable('DEPENDENCY_MODE', $previousDependencyMode, 'Process') }
         }
@@ -10861,23 +10862,31 @@ function Complete-WorkflowUpdatePostCopyFromSnapshot {
         }
         throw "WORKFLOW_UPDATE_POST_COPY_INCOMPLETE: snapshot and receipt preserved at '$($Snapshot.root)'. $repeatAction to resume this exact state. $postCopyError"
     }
-    try {
-        if ($null -eq (Get-WorkflowUpdatePendingSnapshot)) {
-            $id = (Split-Path -Leaf ([string]$Snapshot.root)).Substring('itl-workflow-update-rollback-'.Length)
-            $completed = Get-WorkflowUpdateCompletedSnapshot -SnapshotId $id
-            Assert-WorkflowLegacyRecoveryMasterProof -Receipt $completed.receipt
-            if ([string]$completed.receipt.sourceCommit -cne [string]$Source.commit -or
-                -not [string]::Equals([string]$completed.receipt.sourceRoot,[string]$Source.root,[StringComparison]::OrdinalIgnoreCase)) {
-                throw 'WORKFLOW_UPDATE_POST_COPY_TERMINAL_UNCONFIRMED: child retained a different source identity.'
+    # The child is finished but the update is not: this parent still checks the
+    # retained snapshot and every worktree, about a minute for fifteen of them.
+    # It owns the running status and its heartbeat until those checks end.
+    Set-RunStage -Stage 'workflow-update.finalize' -Detail 'Verifying the retained update snapshot and development worktrees.'
+    Invoke-WithRunStatusHeartbeat {
+        try {
+            if ($null -eq (Get-WorkflowUpdatePendingSnapshot)) {
+                $id = (Split-Path -Leaf ([string]$Snapshot.root)).Substring('itl-workflow-update-rollback-'.Length)
+                $completed = Get-WorkflowUpdateCompletedSnapshot -SnapshotId $id
+                Assert-WorkflowLegacyRecoveryMasterProof -Receipt $completed.receipt
+                if ([string]$completed.receipt.sourceCommit -cne [string]$Source.commit -or
+                    -not [string]::Equals([string]$completed.receipt.sourceRoot,[string]$Source.root,[StringComparison]::OrdinalIgnoreCase)) {
+                    throw 'WORKFLOW_UPDATE_POST_COPY_TERMINAL_UNCONFIRMED: child retained a different source identity.'
+                }
+            } else {
+                Save-WorkflowUpdateSnapshotReceipt -Snapshot $Snapshot -Source $Source -Phase post-copy-complete
+                Retain-WorkflowUpdateRollbackSnapshot -Snapshot $Snapshot | Out-Null
             }
-            if (-not $masterOnly) { Assert-WorkflowDevelopmentBranchRolloutComplete -SourceCommit ([string]$Source.commit) -RolloutScope $savedRolloutScope | Out-Null }
-        } else {
-            Save-WorkflowUpdateSnapshotReceipt -Snapshot $Snapshot -Source $Source -Phase post-copy-complete
-            Retain-WorkflowUpdateRollbackSnapshot -Snapshot $Snapshot | Out-Null
+        } catch {
+            throw "WORKFLOW_UPDATE_SNAPSHOT_CLEANUP_REQUIRED: post-copy completed, but its snapshot could not be finalized at '$($Snapshot.root)'. Preserve the receipt and repeat update-workflow for cleanup only. $($_.Exception.Message)"
         }
-    } catch {
-        throw "WORKFLOW_UPDATE_SNAPSHOT_CLEANUP_REQUIRED: post-copy completed, but its snapshot could not be finalized at '$($Snapshot.root)'. Preserve the receipt and repeat update-workflow for cleanup only. $($_.Exception.Message)"
+        # The one completion check of this update for every caller.
+        if (-not $masterOnly) { Assert-WorkflowDevelopmentBranchRolloutComplete -SourceCommit ([string]$Source.commit) -RolloutScope $savedRolloutScope | Out-Null }
     }
+    Set-RunStage -Stage 'workflow-update.complete' -Detail $(if ($masterOnly) { 'Managed workflow update verified in master only.' } else { 'Managed workflow update verified in master and eligible development worktrees.' })
 }
 
 function Get-WorkflowUpdateRootBusyReason {
@@ -13246,7 +13255,6 @@ function Update-WorkflowPackage {
             $handoff = Start-WorkflowLegacyParentHandoff
             Set-RunStage -Stage 'workflow-update.legacy-handoff' -Detail 'Completing the update started by the previous workflow helper.'
             Complete-WorkflowUpdatePostCopyFromSnapshot -Snapshot $handoff.snapshot -Source $handoff.source
-            Assert-WorkflowDevelopmentBranchRolloutComplete -SourceCommit ([string]$handoff.source.commit) -RolloutScope $handoff.rolloutScope | Out-Null
             return
         }
         if ([string]$pendingPostCopy.receipt.phase -notin @('post-copy-running', 'master-commit-ready', 'master-committed')) {
@@ -13321,9 +13329,6 @@ function Update-WorkflowPackage {
                 Complete-WorkflowUpdatePostCopyFromSnapshot -Snapshot $pending.snapshot -Source $recordedSource
             } finally {
                 if ($hadOverride) {$env:ITL_WORKFLOW_SOURCE_PATH=$previousOverride} else {Remove-Item Env:ITL_WORKFLOW_SOURCE_PATH -ErrorAction SilentlyContinue}
-            }
-            if ([string](Get-ConfigValueFromObject $pending.receipt 'legacyCopyRecovery.scope' '') -cne 'master-only') {
-                Assert-WorkflowDevelopmentBranchRolloutComplete -SourceCommit ([string]$recordedSource.commit) -RolloutScope $rolloutScope | Out-Null
             }
             if ($null -ne $executor -and [string](Get-ConfigValueFromObject $pending.receipt 'legacyCopyRecovery.scope' '') -cne 'master-only') {
                 throw "WORKFLOW_UPDATE_NEW_CANDIDATE_PENDING: the interrupted pinned update '$($recordedSource.commit)' completed using helper '$($executor.commit)'. Repeat the same source-side update to install the requested new candidate; the completed root will not replay old post-copy."
@@ -13427,7 +13432,6 @@ function Update-WorkflowPackage {
         }
         Write-Host "Workflow package files copied. Restarting the installed helper in a fresh PowerShell process for post-copy processing."
         Complete-WorkflowUpdatePostCopyFromSnapshot -Snapshot $copySnapshot -Source $source
-        Assert-WorkflowDevelopmentBranchRolloutComplete -SourceCommit ([string]$source.commit) -RolloutScope (Get-ConfigValueFromObject $source 'rolloutScope' $null) | Out-Null
         return
     }
 

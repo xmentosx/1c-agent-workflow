@@ -464,7 +464,9 @@ function Invoke-WithRunStatusHeartbeat {
                 # Only a withdrawn sidecar ends liveness. A reader or scanner
                 # holding it is transient: retry soon instead of going silent
                 # for the rest of the body while the owner is still working.
-                if (-not (Test-Path -LiteralPath $HeartbeatPath -PathType Leaf)) { break }
+                # An existence probe would be denied by the same holder.
+                $cause = $_.Exception.GetBaseException()
+                if ($cause -is [IO.FileNotFoundException] -or $cause -is [IO.DirectoryNotFoundException]) { break }
                 $delaySeconds = 1
             }
         }

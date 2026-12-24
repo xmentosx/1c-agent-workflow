@@ -92,6 +92,42 @@
         Test-Path -LiteralPath ($script:RunStatusPath + '.heartbeat') | Should -BeFalse
     }
 
+    It 'keeps the heartbeat worker alive through a temporary access denial of its sidecar' {
+        $root = Join-Path $TestDrive 'временный отказ heartbeat'
+        New-Item -ItemType Directory -Path $root -Force | Out-Null
+        $script:ProjectRoot = $root
+        $script:RunStatusPath = Join-Path $root 'status.json'
+        [IO.File]::WriteAllText($script:RunStatusPath, '{"status":"running"}', [Text.UTF8Encoding]::new($false))
+        $sidecar = $script:RunStatusPath + '.heartbeat'
+        $user = [Security.Principal.WindowsIdentity]::GetCurrent().User
+        $readableRoot = Get-Acl -LiteralPath $root
+        Invoke-WithRunStatusHeartbeat -IntervalSeconds 1 -Action {
+            $waitForTouch = {
+                $before = [IO.File]::GetLastWriteTimeUtc($sidecar)
+                $deadline = [DateTime]::UtcNow.AddSeconds(60)
+                while ([IO.File]::GetLastWriteTimeUtc($sidecar) -le $before -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 100 }
+                [IO.File]::GetLastWriteTimeUtc($sidecar) | Should -BeGreaterThan $before
+            }
+            & $waitForTouch
+            $readableFile = Get-Acl -LiteralPath $sidecar
+            try {
+                $acl = Get-Acl -LiteralPath $sidecar
+                $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($user, 'ReadAttributes,WriteAttributes', 'Deny'))
+                Set-Acl -LiteralPath $sidecar -AclObject $acl
+                $acl = Get-Acl -LiteralPath $root
+                $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($user, 'ListDirectory', 'Deny'))
+                Set-Acl -LiteralPath $root -AclObject $acl
+                { Test-Path -LiteralPath $sidecar -ErrorAction Stop } | Should -Throw -ExceptionType ([UnauthorizedAccessException])
+                Start-Sleep -Seconds 4
+            } finally {
+                Set-Acl -LiteralPath $root -AclObject $readableRoot
+                Set-Acl -LiteralPath $sidecar -AclObject $readableFile
+            }
+            & $waitForTouch
+        }
+        Test-Path -LiteralPath $sidecar | Should -BeFalse
+    }
+
     It 'does not refresh a status owned by another process' {
         $script:RunStatusPath = Join-Path $TestDrive 'чужой status.json'
         $original = '{"pid":99999999,"updatedAt":"2000-01-01T00:00:00Z","status":"running"}'
