@@ -1,4 +1,4 @@
 {
   "schemaVersion": 1,
-  "capabilities": ["product-project-registry-v1"]
+  "capabilities": ["product-project-registry-v1", "local-project-v1", "base-workplace-v1", "project-components-v1"]
 }

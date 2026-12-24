@@ -18,7 +18,7 @@ function Assert-ItlActionAvailableForProjectKind {
             'initialize-dev-branch-runtime', 'adopt-dev-worktree', 'get-dev-workspace-plan', 'init-dev-branch-extension', 'set-dev-branch-extension', 'dump-dev-branch-extension', 'configure-dev-branch-unsafe-action-protection'
         )
         'Check components with component-build -ComponentId <id> or check-components.' = @(
-            'validate', 'check-tools', 'verify-dev-branch', 'deploy-and-test', 'install-vanessa-automation', 'install-yaxunit', 'repair-dev-branch-tooling', 'start-vanessa-profile',
+            'project-panel', 'open-infobase', 'validate', 'check-tools', 'verify-dev-branch', 'deploy-and-test', 'install-vanessa-automation', 'install-yaxunit', 'repair-dev-branch-tooling', 'start-vanessa-profile',
             'begin-verification-repair', 'extend-verification-repair', 'begin-verification-change', 'complete-verification-change', 'attest-verification-suites',
             'begin-one-off-proof', 'complete-one-off-proof', 'acknowledge-event-log-errors'
         )

@@ -392,6 +392,19 @@ function Write-ItlConfigurationDevelopmentNotice {
     if ($script:RunUserReport) { Set-RunUserReport -Report "$script:RunUserReport`n$line" }
 }
 
+function Open-ItlInfoBase {
+    # A visible client for the person, on the base of this folder and with its
+    # saved login. The session limit counts it like any other session.
+    $state = Read-DevBranchState -Name $DevBranchName
+    if ((Get-DevBranchInitializationStatus -State $state) -cne 'ready') { throw 'Рабочая база ещё не готова. Дождитесь окончания подготовки.' }
+    $kind = [string](Get-StateValue -State $state -Name 'infoBaseKind' -Default (Get-InfoBaseKind))
+    $path = [string]$state.devBranchInfoBasePath
+    Assert-InfoBaseAvailable -Kind $kind -Path $path -SettingName 'infobase path'
+    $arguments = @('ENTERPRISE') + @(New-InfobaseArgs -Kind $kind -Path $path -User (Get-EnvValue -Name 'IB_USER') -Password (Get-EnvValue -Name 'IB_PASSWORD'))
+    $process = Start-OneCProcessBackground -FilePath (Resolve-EnterpriseClientExecutablePath -ClientType Thin) -Arguments $arguments -InfoBaseKind $kind -InfoBasePath $path -Purpose 'user-session' -Visible
+    Write-Host "1C opened: PID $($process.Id), infobase $path"
+}
+
 function Write-ItlBaseWorkplaceStatusLines {
     $state = Read-ItlBaseWorkplace
     if ($null -eq $state) { return }

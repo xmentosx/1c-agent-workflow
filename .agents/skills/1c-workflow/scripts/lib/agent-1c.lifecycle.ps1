@@ -7580,6 +7580,30 @@ function Get-GitCommitAt {
     }
 }
 
+function Update-WorkflowPackageMirror {
+    # The one bare mirror of the package repository, brought up to date.
+    param([Parameter(Mandatory = $true)][string]$Mirror, [Parameter(Mandatory = $true)][string]$Repo)
+
+    $label = 'ITL workflow package'
+    try {
+        Invoke-ItlGitFetchWithRetry -Root $Mirror -Label $label -Arguments @('fetch', '--quiet', '--prune', $Repo, '+refs/heads/*:refs/heads/*', '+refs/tags/*:refs/tags/*')
+    } catch {
+        throw "Failed to update the $label mirror '$Mirror': $($_.Exception.Message). The cache is preserved; resolve the fetch failure and repeat the original operation."
+    }
+}
+
+function Get-WorkflowPackageMirror {
+    param([Parameter(Mandatory = $true)][string]$Repo)
+
+    $repoCache = Get-WorkflowPackageCacheRepoRoot -Repo $Repo
+    try {
+        [void][IO.Directory]::CreateDirectory($repoCache)
+    } catch {
+        throw "WORKFLOW_PACKAGE_CACHE_UNAVAILABLE: cannot create '$repoCache': $($_.Exception.Message). Make the ITL artifact cache writable or set ITL_ARTIFACT_CACHE_ROOT, then repeat the original operation."
+    }
+    return (Initialize-ItlGitSourceCacheMirror -RepoCache $repoCache -SourceRepo $Repo -Label 'ITL workflow package' -CodePrefix 'WORKFLOW_PACKAGE')
+}
+
 function Resolve-WorkflowPackageCacheCheckout {
     param(
         [Parameter(Mandatory = $true)][string]$Repo,
@@ -7591,24 +7615,12 @@ function Resolve-WorkflowPackageCacheCheckout {
     # commit under the ITL artifact cache: a rollout reads stable bytes, and
     # Storage Sense never ages the package out of TEMP mid-rollout.
     $repoCache = Get-WorkflowPackageCacheRepoRoot -Repo $Repo
-    try {
-        [void][IO.Directory]::CreateDirectory($repoCache)
-    } catch {
-        throw "WORKFLOW_PACKAGE_CACHE_UNAVAILABLE: cannot create '$repoCache': $($_.Exception.Message). Make the ITL artifact cache writable or set ITL_ARTIFACT_CACHE_ROOT, then repeat the original operation."
-    }
     $label = 'ITL workflow package'
-    $mirror = Initialize-ItlGitSourceCacheMirror -RepoCache $repoCache -SourceRepo $Repo -Label $label -CodePrefix 'WORKFLOW_PACKAGE'
-    $fetch = {
-        try {
-            Invoke-ItlGitFetchWithRetry -Root $mirror -Label $label -Arguments @('fetch', '--quiet', '--prune', $Repo, '+refs/heads/*:refs/heads/*', '+refs/tags/*:refs/tags/*')
-        } catch {
-            throw "Failed to update the $label mirror '$mirror': $($_.Exception.Message). The cache is preserved; resolve the fetch failure and repeat the original operation."
-        }
-    }
+    $mirror = Get-WorkflowPackageMirror -Repo $Repo
     if ($Commit) {
         # A recorded exact source needs no network access while its commit is local.
         if ($Commit -notmatch '^[a-f0-9]{40}$') { throw "WORKFLOW_PACKAGE_COMMIT_INVALID: '$Commit' is not an exact commit." }
-        if (-not (Get-GitCommitAt -Root $mirror -Revision $Commit)) { & $fetch }
+        if (-not (Get-GitCommitAt -Root $mirror -Revision $Commit)) { Update-WorkflowPackageMirror -Mirror $mirror -Repo $Repo }
         $resolved = Get-GitCommitAt -Root $mirror -Revision $Commit
         if ($resolved -cne $Commit) {
             throw "WORKFLOW_PACKAGE_COMMIT_UNAVAILABLE: commit '$Commit' is not available from '$Repo'. Restore access to that repository and repeat the original operation."
@@ -7616,7 +7628,7 @@ function Resolve-WorkflowPackageCacheCheckout {
         $refLabel = $Commit
     } else {
         Write-Host "Updating ITL workflow package mirror: $mirror"
-        & $fetch
+        Update-WorkflowPackageMirror -Mirror $mirror -Repo $Repo
         # A branch wins over a same-named tag, as the former checkout did.
         $resolved = if (Test-GitRefExistsAt -Root $mirror -Ref "refs/heads/$Ref") { Get-GitCommitAt -Root $mirror -Revision "refs/heads/$Ref" } else { Get-GitCommitAt -Root $mirror -Revision $Ref }
         if (-not $resolved) { throw "Configured ITL workflow ref was not found in '$Repo': $Ref" }
@@ -11719,6 +11731,7 @@ function Invoke-WorkflowPackageFilePostCopyCore {
         try {
         Ensure-Agent1cLifecycleLocksIgnored -WorktreePath $script:ProjectRoot
         Ensure-GitIgnore
+        Ensure-ItlProjectPanelShortcut
         Ensure-ItlPinnedOpenSpecGitAttributes | Out-Null
         Sync-ItlVanessaLibraries
         Update-UserRules
@@ -13153,6 +13166,31 @@ function Resolve-WorkflowUpdateLegacyExecutor {
     throw "WORKFLOW_UPDATE_LEGACY_EXECUTOR_REQUIRED: before copying an old package, run scripts/update-installed-workflow.ps1 from a clean exact current workflow checkout with -ProjectRoot '$script:ProjectRoot' -SourceRoot '$($Source.root)'. Keep that current checkout unchanged until master and branch rollout finish. No package files have been copied. $reason"
 }
 
+function Get-ItlWorkflowPackageProjectGaps {
+    # What this project uses and a package with the given descriptor cannot serve.
+    param([AllowEmptyString()][string]$Descriptor)
+
+    $known = @()
+    if ($Descriptor) { try { $known = @(Get-ConfigValueFromObject -Object ($Descriptor | ConvertFrom-Json) -Path 'capabilities' -Default @()) } catch { $known = @() } }
+    $uses = [ordered]@{}
+    if (Test-ItlLocalProject) { $uses['local-project-v1'] = 'проект создан без каталога' }
+    if ((Get-ItlConfigurationSourceMode) -cne 'edit' -or $null -ne (Read-ItlBaseWorkplace)) { $uses['base-workplace-v1'] = 'проект работает по базе, без полных исходников конфигурации' }
+    if (Test-ItlDeclaredComponents) { $uses['project-components-v1'] = 'в проекте описаны отдельные части' }
+    return @($uses.Keys | Where-Object { $known -cnotcontains $_ } | ForEach-Object { $uses[$_] })
+}
+
+function Assert-WorkflowSourceSupportsProject {
+    # Post-copy of an older package fails only after the files are replaced, and
+    # that package cannot finish or undo the update of a project it cannot read.
+    param([Parameter(Mandatory = $true)][object]$Source)
+
+    $path = Join-Path ([string]$Source.root) '.agents/skills/1c-workflow/assets/product-project-compatibility.json'
+    $gaps = @(Get-ItlWorkflowPackageProjectGaps -Descriptor $(if (Test-Path -LiteralPath $path -PathType Leaf) { Read-Utf8Text -Path $path } else { '' }))
+    if ($gaps.Count) {
+        throw "WORKFLOW_PACKAGE_TOO_OLD: версия $($Source.commit) не подходит этому проекту: $($gaps -join '; '). Ничего не изменено. Оставьте текущую версию или выберите более новую."
+    }
+}
+
 function Update-WorkflowPackage {
     if (-not (Test-WorkflowUpdateRunSharedInputsActive)) {
         # Master and all development worktrees of this process share one set of
@@ -13297,6 +13335,7 @@ function Update-WorkflowPackage {
         $source | Add-Member -NotePropertyName rolloutScope -NotePropertyValue $rolloutScope -Force
         Assert-WorkflowSourceOutsideProject -SourceRoot $source.root
         if((Get-ConfigValue -Path productProject -Default $null) -or (Test-Path -LiteralPath (Join-Path (Get-Vibecoding1cMcpLocalHome) 'memory/binding') -PathType Container)){. Import-ItlProductProject;Assert-ItlProductProjectPackageCompatibility -SourceRoot $source.root}
+        Assert-WorkflowSourceSupportsProject -Source $source
         . Import-ItlProductProjectSetup
         $catalogSelection=$null
         if(-not (Get-ItlProductProjectBinding) -and (Test-ItlProductProjectTransitionSource -SourceRoot $source.root)){
@@ -16126,6 +16165,7 @@ function Initialize-ProjectCore {
     Set-RunStage -Stage "init.git" -Detail "Preparing Git repository and master branch"
     Ensure-GitRepository
     Ensure-GitIgnore
+    Ensure-ItlProjectPanelShortcut
     Checkout-Master -NoPull:$gitOwnsSource
     Ensure-ItlPinnedOpenSpecGitAttributes | Out-Null
 
@@ -16247,6 +16287,7 @@ function Initialize-ProjectCore {
         . Import-ItlSetupWizard
         Invoke-ItlFirstWork
     }
+    Set-RunUserReport -Report "$($script:RunUserReport)`n- Панель проекта: дважды щёлкните файл «$($script:ItlProjectPanelShortcut)» в папке проекта. В ней видны ветки, настройки и версия workflow."
     Set-RunStage -Stage "init.complete" -Detail "Initialization completed"
 }
 
@@ -20191,6 +20232,10 @@ function Invoke-ExtensionInitializationInWorktree {
     )
     if ($ExtensionSourcePath) {
         $childArgs += @("-ExtensionSourcePath", $ExtensionSourcePath)
+    }
+    # The explicit client of the parent stays the identity of the whole operation.
+    if (-not [string]::IsNullOrWhiteSpace([string]$AgentTarget)) {
+        $childArgs += @("-AgentTarget", ([string]$AgentTarget).Trim())
     }
     & powershell @childArgs
     if ($LASTEXITCODE -ne 0) {

@@ -44,5 +44,5 @@ powershell -ExecutionPolicy Bypass -File .\.agents\skills\1c-workflow\scripts\ru
 - For a ready file pass `-ExternalFilePath <file.epf|erf>` without kind and name. The file is unpacked into sources and is not changed.
 - `-ComponentAppliesTo` lists the configurations the file is made for. It may be omitted when the project has one. The base of another configuration is connected as an [auxiliary contour](auxiliary-contours.md); `attached-readonly` is enough to open the file there.
 - `/itl-check` builds the file and opens it with its main form in the base of every listed configuration. Designer reports success even for a broken module, so a build alone proves nothing. `notOpenedForms` lists other forms that nobody opened.
-- `/itl-result` puts the finished `.epf` or `.erf` next to its manifest.
+- `/itl-result` puts the finished `.epf` or `.erf` next to its manifest. It builds the file first when it was never built or its sources changed.
 - Opening does not prove correct results. Cover behavior with a Vanessa feature when the task needs it.

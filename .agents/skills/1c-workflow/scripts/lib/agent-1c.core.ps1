@@ -848,8 +848,11 @@ function Test-Agent1cActionRequiresLifecycleLock {
         "vibecoding1c-mcp-status",
         "status-vanessa-profile",
         "list-components",
-        # Waits for a person; component-set takes the lock when it saves.
+        # These wait for a person; every command they start takes the lock itself.
         "component-page",
+        "project-panel",
+        # A session of the person, admitted by the session limit of the base.
+        "open-infobase",
         "component-delivery-plan",
         "component-delivery-report",
         "component-status",
@@ -905,6 +908,8 @@ function Get-Agent1cLifecycleOperationStatePath {
     return (Join-Path (Resolve-Agent1cFullPath -Path $WorktreePath) ".agent-1c\locks\lifecycle-operation.json")
 }
 
+$script:ItlProjectPanelShortcut = 'Панель проекта.cmd'
+
 function Ensure-Agent1cLifecycleLocksIgnored {
     param([string]$WorktreePath)
 
@@ -938,7 +943,8 @@ function Ensure-Agent1cLifecycleLocksIgnored {
         ".agent-1c/tools/openspec-cli/",
         ".agent-1c/snapshots/dependency-selection.json",
         ".agent-1c/snapshots/dependency-selection.json.*",
-        ".agent-1c/execution-guard-generation.json.*"
+        ".agent-1c/execution-guard-generation.json.*",
+        "/$script:ItlProjectPanelShortcut"
     )
     # Admission prepares this shared file before acquiring the lifecycle lock.
     # Hold its writer handle across read/append so concurrent helpers neither
@@ -1786,20 +1792,13 @@ function Resume-Agent1cLifecycleOperationAfterExecutionWait {
     Write-Agent1cLifecycleOperationRecord -Path $Checkpoint.checkpointPath -Record $Checkpoint.checkpoint
 }
 
-function Write-Agent1cLifecycleOperationStatusLines {
-    $waitersRoot = Join-Path $script:ProjectRoot ".agent-1c/locks/lifecycle-waiters"
-    foreach ($file in @(Get-ChildItem -LiteralPath $waitersRoot -Filter "*.json" -File -ErrorAction SilentlyContinue)) {
-        $waiter = Read-Agent1cLifecycleOperationRecord -Path $file.FullName
-        if ($null -ne $waiter -and (Test-Agent1cProcessAlive -ProcessId ([int]$waiter["pid"]))) {
-            Write-Host "Lifecycle waiter: action=$($waiter.action), pid=$($waiter.pid), waited=$($waiter.elapsedSeconds)s, resource=$($waiter.resource), owner=$($waiter.owner), cancelPath=$($waiter.cancelPath)"
-        }
-    }
-    $statePath = Get-Agent1cLifecycleOperationStatePath -WorktreePath $script:ProjectRoot
+function Get-Agent1cLifecycleOperationStatus {
+    # The recorded operation of one folder and whether its owner still holds the lock.
+    param([Parameter(Mandatory)][string]$WorktreePath)
+
+    $statePath = Get-Agent1cLifecycleOperationStatePath -WorktreePath $WorktreePath
     $record = Read-Agent1cLifecycleOperationRecord -Path $statePath
-    if ($null -eq $record) {
-        Write-Host "Lifecycle operation: none"
-        return
-    }
+    if ($null -eq $record) { return $null }
     if ($record.Contains("ownerStatePath") -and -not [string]::IsNullOrWhiteSpace([string]$record["ownerStatePath"])) {
         $ownerStatePath = Resolve-Agent1cFullPath -Path ([string]$record["ownerStatePath"])
         $ownerRecord = Read-Agent1cLifecycleOperationRecord -Path $ownerStatePath
@@ -1810,16 +1809,32 @@ function Write-Agent1cLifecycleOperationStatusLines {
     }
     $status = [string]$record["status"]
     if ($status -eq "running") {
-        $activeScope = if ($record.Contains("worktreePath")) { [string]$record["worktreePath"] } else { $script:ProjectRoot }
-        if (-not (Test-Agent1cLifecycleLockHeld -WorktreePath $activeScope)) {
-            $status = "orphaned"
+        $activeScope = if ($record.Contains("worktreePath")) { [string]$record["worktreePath"] } else { $WorktreePath }
+        if (-not (Test-Agent1cLifecycleLockHeld -WorktreePath $activeScope)) { $status = "orphaned" }
+    }
+    return [pscustomobject]@{ status = $status; record = $record; statePath = $statePath }
+}
+
+function Write-Agent1cLifecycleOperationStatusLines {
+    $waitersRoot = Join-Path $script:ProjectRoot ".agent-1c/locks/lifecycle-waiters"
+    foreach ($file in @(Get-ChildItem -LiteralPath $waitersRoot -Filter "*.json" -File -ErrorAction SilentlyContinue)) {
+        $waiter = Read-Agent1cLifecycleOperationRecord -Path $file.FullName
+        if ($null -ne $waiter -and (Test-Agent1cProcessAlive -ProcessId ([int]$waiter["pid"]))) {
+            Write-Host "Lifecycle waiter: action=$($waiter.action), pid=$($waiter.pid), waited=$($waiter.elapsedSeconds)s, resource=$($waiter.resource), owner=$($waiter.owner), cancelPath=$($waiter.cancelPath)"
         }
     }
+    $operation = Get-Agent1cLifecycleOperationStatus -WorktreePath $script:ProjectRoot
+    if ($null -eq $operation) {
+        Write-Host "Lifecycle operation: none"
+        return
+    }
+    $record = $operation.record
+    $status = $operation.status
     $activeAction = if ($record.Contains("action")) { [string]$record["action"] } else { "<unknown>" }
     $ownerPid = if ($record.Contains("pid")) { [string]$record["pid"] } elseif ($record.Contains("ownerPid")) { [string]$record["ownerPid"] } else { "<unknown>" }
     $phase = if ($record.Contains("phase")) { [string]$record["phase"] } else { "<unknown>" }
     Write-Host "Lifecycle operation: $status (action=$activeAction, pid=$ownerPid, phase=$phase)"
-    Write-Host "Lifecycle operation state: $statePath"
+    Write-Host "Lifecycle operation state: $($operation.statePath)"
 }
 
 function Import-DotEnv {
@@ -3265,6 +3280,25 @@ function Get-ItlGeneratedCodexSkillIgnorePaths {
             } |
             Sort-Object -Unique
     )
+}
+
+function Ensure-ItlProjectPanelShortcut {
+    # A local file of the main folder: the Git exclude list of this clone keeps
+    # it out of commits, and a moved project keeps working.
+    if ((Get-MainWorktreePath) -ine $script:ProjectRoot) { return }
+    $path = Join-Path $script:ProjectRoot $script:ItlProjectPanelShortcut
+    $text = @(
+        '@echo off'
+        'rem ITL project panel'
+        'if not exist "%~dp0.agents\skills\1c-workflow\scripts\open-project-panel.ps1" (echo This workflow version has no project panel. & pause & exit /b 1)'
+        'start "" /min powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "%~dp0.agents\skills\1c-workflow\scripts\open-project-panel.ps1"'
+        ''
+    ) -join "`r`n"
+    if (Test-Path -LiteralPath $path) {
+        $current = [IO.File]::ReadAllText($path)
+        if ($current -ceq $text -or $current -cnotmatch '(?m)^rem ITL project panel\r?$') { return }
+    }
+    [IO.File]::WriteAllText($path, $text, [Text.Encoding]::ASCII)
 }
 
 function Ensure-GitIgnore {

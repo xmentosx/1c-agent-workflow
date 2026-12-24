@@ -249,7 +249,7 @@ $silent.Close()
                 { Invoke-ItlComponentsPageRequest -Page $page } | Should -Throw '*ITL_COMPONENT_SET_STALE*'
                 [IO.File]::ReadAllText($script:ConfigPath) | Should -BeExactly $before
                 @(Get-ChildItem -LiteralPath (Join-Path $root '.agent-1c/runtime') -Filter '*.json').Count | Should -Be 0
-                foreach ($asset in @('setup-wizard.html', 'components-page.html')) { Read-ItlLocalPageAsset -Name $asset | Should -Not -Match '\{\{(style|common)' }
+                foreach ($asset in @('setup-wizard.html', 'components-page.html')) { Read-ItlLocalPageAsset -Name $asset | Should -Not -Match '\{\{(style|common|parts)' }
             }
         } finally {
             foreach ($name in @('PATH', 'USER', 'PASSWORD')) { [Environment]::SetEnvironmentVariable("COMPONENT_SALES_REPOSITORY_$name", $null, 'Process') }
