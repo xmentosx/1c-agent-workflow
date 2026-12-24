@@ -29,6 +29,10 @@ does not assert task progress or extend the operation deadline; native stall
 checks, helper-exit detection and the hard operation timeout remain authoritative.
 Recovery still belongs to the preserved snapshot and the original update command.
 
+A finished post-copy child does not finish the update. At `workflow-update.finalize`
+the parent verifies the retained snapshot and every worktree under the same
+heartbeat; only its own later terminal status is the result of the command.
+
 After master, development worktrees run in parallel `update-workflow-branch`
 helpers (`-MaxParallelWorkflowBranches`, default 3). Each child takes its own
 branch lease with zero wait, reuses the master pass's verified machine inputs,
