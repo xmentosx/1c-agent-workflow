@@ -31,7 +31,9 @@ function Invoke-RuntimeProofFixture([string]$Root, [string]$OutputName, [string]
         if ($InputIdentityOnly) { $arguments += '-InputIdentityOnly' }
         $run = Invoke-TestPowerShellFile -FilePath $Runner -Arguments $arguments
         $run.exitCode | Should -Be 0 -Because $run.combinedText
-        return (($run.stdout -join [Environment]::NewLine) | ConvertFrom-Json)
+        if ($InputIdentityOnly) { return (($run.stdout -join [Environment]::NewLine) | ConvertFrom-Json) }
+        # Under memory pressure stdout also carries admission notices; the summary file is the result.
+        return (Get-Content -LiteralPath (Join-Path $output 'pester-shards/summary.json') -Raw -Encoding UTF8 | ConvertFrom-Json)
     }
 
 function New-UnknownRuntimeRunner {

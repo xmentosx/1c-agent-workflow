@@ -53,7 +53,7 @@ Describe 'Scheduler-independent Pester proof' {
             }
             $run=Invoke-TestPowerShellFile -FilePath $runner -Arguments $args
             $run.exitCode|Should -Be 0 -Because $run.combinedText
-            $results+=($run.stdout -join [Environment]::NewLine)|ConvertFrom-Json
+            $results+=(Get-Content -LiteralPath (Join-Path $output 'pester-shards/summary.json') -Raw -Encoding UTF8 | ConvertFrom-Json)
         }
         @($results|ForEach-Object executedWorkerCount)|Should -Be @(2,0,1,1,2,0)
         @($results|ForEach-Object reusedWorkerCount)|Should -Be @(0,2,1,1,0,2)
@@ -119,7 +119,7 @@ Describe 'Scheduler-independent Pester proof' {
                 continue
             }
             $run.exitCode | Should -Be 0 -Because ((@($run.stdout) + @($run.stderr)) -join [Environment]::NewLine)
-            $summaries += ($run.stdout -join [Environment]::NewLine) | ConvertFrom-Json
+            $summaries += (Get-Content -LiteralPath (Join-Path $output 'pester-shards/summary.json') -Raw -Encoding UTF8 | ConvertFrom-Json)
         }
         $expectedExecuted = if ($Producer -eq 'pre-isolation') { @(2,2,1) } else { @(2,0,1) }
         $expectedReused = if ($Producer -eq 'pre-isolation') { @(0,0,1) } else { @(0,2,1) }

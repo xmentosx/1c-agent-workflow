@@ -34,7 +34,7 @@ Describe 'Pester shard selected-test identity' {
                 '-RepositoryRoot', $Root, '-OutputRoot', $output, '-JunitPath', (Join-Path $output 'pester.xml'),
                 '-WorkerCount', '1', '-SelectionPath', (Join-Path $Root 'selection.json'))
             $run.exitCode | Should -Be 0 -Because ((@($run.stdout) + @($run.stderr)) -join [Environment]::NewLine)
-            return (($run.stdout -join [Environment]::NewLine) | ConvertFrom-Json)
+            return (Get-Content -LiteralPath (Join-Path $output 'pester-shards/summary.json') -Raw -Encoding UTF8 | ConvertFrom-Json)
         }
         function Assert-ShardIdentityResults($Summary, [string]$OutputRoot) {
             $alpha = @($Summary.workers | Where-Object { (Split-Path ([string]$_.paths[0]) -Leaf) -eq 'Alpha.Tests.ps1' })
@@ -430,7 +430,7 @@ Describe 'Static script loads in Pester shard identity' {
                 '-RepositoryRoot', $Root, '-OutputRoot', $output, '-JunitPath', (Join-Path $output 'pester.xml'),
                 '-WorkerCount', '1', '-SelectionPath', (Join-Path $Root 'selection.json'))
             $run.exitCode | Should -Be 0 -Because ((@($run.stdout) + @($run.stderr)) -join [Environment]::NewLine)
-            return (($run.stdout -join [Environment]::NewLine) | ConvertFrom-Json)
+            return (Get-Content -LiteralPath (Join-Path $output 'pester-shards/summary.json') -Raw -Encoding UTF8 | ConvertFrom-Json)
         }
     }
 
