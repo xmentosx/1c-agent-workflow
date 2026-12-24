@@ -1,4 +1,13 @@
 ﻿function New-RepositoryConnectionArgs {
+    param([object]$Target = $null)
+
+    if ($null -ne $Target -and $Target.kind -ceq 'extension') {
+        return @(
+            "/ConfigurationRepositoryF", $Target.repositoryPath,
+            "/ConfigurationRepositoryN", $Target.repositoryUser,
+            "/ConfigurationRepositoryP", (ConvertTo-NativeEmptyStringArgument (ConvertFrom-OptionalPasswordAnswer ([string]$Target.repositoryPassword)))
+        )
+    }
     $repositoryUser = Require-Value "REPOSITORY_USER" (Get-EnvValue -Name "REPOSITORY_USER")
     $repositoryPassword = ConvertFrom-OptionalPasswordAnswer ([string](Get-EnvValue -Name "REPOSITORY_PASSWORD" -Default ""))
     $repositoryPath = Get-RepositoryPath
@@ -4446,8 +4455,15 @@ function Dump-ExtensionToFiles {
 
     Assert-DevBranchKind -State $State -Expected "extension"
     Assert-SingleManagedExtensionArtifact -State $State
-    $extensionName = Require-DevBranchExtensionName -State $State
-    $extensionExportPath = Get-DevBranchExtensionExportPath -State $State
+    return (Export-ExtensionToProject -InfoBasePath $State.devBranchInfoBasePath -InfoBaseKind $State.infoBaseKind `
+        -ExtensionName (Require-DevBranchExtensionName -State $State) -ExportPath (Get-DevBranchExtensionExportPath -State $State))
+}
+
+function Export-ExtensionToProject {
+    # Replaces the extension folder of the current project as one transaction.
+    param([string]$InfoBasePath, [string]$InfoBaseKind, [string]$ExtensionName, [string]$ExportPath)
+
+    $extensionExportPath = $ExportPath
     $absoluteExportPath = Assert-ExportPathInsideProject $extensionExportPath
     $transaction = Initialize-Agent1cProjectTransactionSlot -Kind "e" -Target $absoluteExportPath
     $transactionRoot = $transaction.slot
@@ -4461,8 +4477,8 @@ function Dump-ExtensionToFiles {
     try {
         New-Item -ItemType Directory -Force -Path $stagedPath | Out-Null
         Invoke-Designer `
-            -InfoBasePath $State.devBranchInfoBasePath `
-            -InfoBaseKind $State.infoBaseKind `
+            -InfoBasePath $InfoBasePath `
+            -InfoBaseKind $InfoBaseKind `
             -DesignerArgs @("/DumpConfigToFiles", $stagedPath, "-Extension", $extensionName, "-Format", "Hierarchical") | Out-Null
 
         $dumpInfoPath = Join-Path $stagedPath "ConfigDumpInfo.xml"
@@ -15866,7 +15882,9 @@ $(@($sortedCollisions | ForEach-Object { "- $_" }) -join [Environment]::NewLine)
 function Commit-AuthoritativeExportPathIfChanged {
     param(
         [string]$Message,
-        [string]$ExportPath
+        [string]$ExportPath,
+        # One extension: the other source folders stay out of the commit.
+        [switch]$ExportPathOnly
     )
 
     $absoluteExportPath = Assert-ExportPathInsideProject -ExportPath $ExportPath
@@ -15881,7 +15899,7 @@ function Commit-AuthoritativeExportPathIfChanged {
     Invoke-Git @("add", "--", ".gitattributes")
     $timingPrefix = if ($Action -eq "init-project") { "init" } else { "sync-master" }
     Set-RunStage -Stage "$timingPrefix.git-index" -Detail "Rebuilding the authoritative 1C source Git index"
-    $rebuildPaths = @($repoExportPath, (Get-ExtensionsPath))
+    $rebuildPaths = @($repoExportPath; if (-not $ExportPathOnly) { Get-ExtensionsPath })
     if ($attributesChanged) {
         $rebuildPaths += "src/configs"
     }
@@ -21957,14 +21975,13 @@ function Write-ConfigRepositoryObjectList {
 }
 
 function Write-ConfigRepositoryLockRedactedLog {
-    param([Parameter(Mandatory = $true)][string]$RunRoot)
+    param([Parameter(Mandatory = $true)][string]$RunRoot, [string]$Password = [string](Get-EnvValue -Name "REPOSITORY_PASSWORD" -Default ""))
 
     if (-not $script:LastLogPath -or -not (Test-Path -LiteralPath $script:LastLogPath -PathType Leaf -ErrorAction SilentlyContinue)) {
         return ""
     }
     $text = Read-Utf8Text -Path $script:LastLogPath
-    $password = [string](Get-EnvValue -Name "REPOSITORY_PASSWORD" -Default "")
-    if ($password) { $text = $text.Replace($password, "<redacted>") }
+    if ($Password) { $text = $text.Replace($Password, "<redacted>") }
     $text = [regex]::Replace($text, '(?i)(/(?:P|Password)\s+)(?:"[^"]*"|\S+)', '$1<redacted>')
     $path = Join-Path $RunRoot "repository-lock.log"
     Write-Utf8Text -Path $path -Value $text
@@ -21972,7 +21989,8 @@ function Write-ConfigRepositoryLockRedactedLog {
 }
 
 function ConvertTo-ConfigRepositoryLogObjectName {
-    param([string]$Name)
+    param([string]$Name, [string]$RootName = '')
+    if ($RootName -and $Name -ceq $RootName) { return 'Конфигурация' }
     # Platform log language and metadata presentation language can differ.
     # Translate type positions only; object identifiers are preserved verbatim.
     if ($Name -eq 'Configuration') { return 'Конфигурация' }
@@ -21996,7 +22014,9 @@ function Get-ConfigRepositoryLockOutcome {
         [string[]]$NotAttempted = @(),
         [bool]$ObjectOperationAttempted = $true,
         [int]$ObjectRequestedCount = -1,
-        [ValidateSet('', 'succeeded', 'failed')][string]$OverallStatus = ''
+        [ValidateSet('', 'succeeded', 'failed')][string]$OverallStatus = '',
+        # Designer names the root of an extension by the extension itself.
+        [string]$RootName = ''
     )
     $byName = @{}
     $items = @(foreach ($item in @($Plan.items)) {
@@ -22018,7 +22038,7 @@ function Get-ConfigRepositoryLockOutcome {
             if ($inAbsentList -and [string]::IsNullOrWhiteSpace($line)) { $inAbsentList = $false; continue }
             if ($line -eq '---- Начало операции с хранилищем конфигурации ----') { $inOperation = $true; $inAbsentList = $false; continue }
             if ($line -eq '---- Операция с хранилищем конфигурации завершена ----') { if ($inOperation) { $ended = $true }; $inOperation = $false; continue }
-            if ($inAbsentList -and $byName.ContainsKey((ConvertTo-ConfigRepositoryLogObjectName -Name $line.Trim()))) { $name = $line.Trim(); $status = 'absent' }
+            if ($inAbsentList -and $byName.ContainsKey((ConvertTo-ConfigRepositoryLogObjectName -Name $line.Trim() -RootName $RootName))) { $name = $line.Trim(); $status = 'absent' }
             elseif ($inOperation -and $line -match '^Объект захвачен для редактирования другим пользователем:\s*(.+?)\s+\(([^()\r\n]+)\)\s*$') {
                 $name = $Matches[1].Trim(); $owner = $Matches[2].Trim(); $status = 'conflict'
             } elseif ($inOperation -and $line -match '^Объект захвачен для редактирования:\s*(.+?)\s*$') {
@@ -22026,7 +22046,7 @@ function Get-ConfigRepositoryLockOutcome {
             }
             if ($name) {
                 $reportedName = $name
-                $name = ConvertTo-ConfigRepositoryLogObjectName -Name $name
+                $name = ConvertTo-ConfigRepositoryLogObjectName -Name $name -RootName $RootName
                 # A root-only request contains exactly one platform identity, but
                 # Designer reports the configured application name instead of the
                 # canonical Configuration/Конфигурация label on some builds.
@@ -22202,8 +22222,7 @@ function Invoke-ConfigRepositoryObjectOperation {
         [Parameter(Mandatory = $true)][string]$ObjectListPath
     )
 
-    $designerArgs = (New-RepositoryConnectionArgs) + @($Operation, "-Objects", $ObjectListPath)
-    Invoke-Designer -InfoBasePath (Get-SourceInfoBasePath) -InfoBaseKind (Get-InfoBaseKind) -DesignerArgs $designerArgs | Out-Null
+    Invoke-RepositoryTransferTargetDesigner -Repository -DesignerArgs (@($Operation, "-Objects", $ObjectListPath) + (Get-RepositoryTransferTarget).extensionArgs)
 }
 
 function Lock-ConfigRepositoryObjects {
@@ -22212,17 +22231,29 @@ function Lock-ConfigRepositoryObjects {
     if ((Get-DevBranchInitializationStatus -State $state) -ne "ready") {
         throw "LOCK_CONFIG_REPOSITORY_BRANCH_NOT_READY: the development branch must be ready."
     }
-    if ((Get-DevBranchKind -State $state) -ne "configuration") {
-        throw "LOCK_CONFIG_REPOSITORY_EXTENSION_UNSUPPORTED: extension repository ownership is not configured by this command."
+    $isExtension = Select-RepositoryTransferTarget -State $state
+    if (-not $isExtension) {
+        Assert-ItlStorageComponentRoute -ComponentId $ComponentId
+        if (-not (Get-SourceUsesRepository)) {
+            throw "LOCK_CONFIG_REPOSITORY_NOT_CONFIGURED: SOURCE_USES_REPOSITORY=false."
+        }
+        Assert-ItlSourceBaseTransferAllowed
     }
-    Assert-ItlStorageComponentRoute -ComponentId $ComponentId
-    if (-not (Get-SourceUsesRepository)) {
-        throw "LOCK_CONFIG_REPOSITORY_NOT_CONFIGURED: SOURCE_USES_REPOSITORY=false."
+    $target = Get-RepositoryTransferTarget
+    $rootName = [string]$target.extensionName
+    $redaction = @{}
+    if ($isExtension) {
+        $redaction.Password = [string]$target.repositoryPassword
+        if (-not (Test-RepositoryTransferGit cat-file -e "$(Get-MasterBranch):$($target.exportPath)/Configuration.xml")) {
+            # Without a master copy every object of the extension would look changed.
+            Update-RepositoryTransferExtensionMaster -State $state
+            Set-RunFailureContext -Category 'source-integrity' -RequiredAction 'Run /itl-refresh, then repeat /itl-lock-objects.'
+            throw "LOCK_CONFIG_REPOSITORY_BRANCH_BEHIND: master had no copy of extension '$($target.extensionName)'; it is captured now. No objects were locked."
+        }
     }
-    Assert-ItlSourceBaseTransferAllowed
 
     Repair-OneCSourceLineEndings | Out-Null
-    $plan = Get-ConfigRepositoryTransferPlan -ExportPath (Get-ExportPath) -State $state -ForRepositoryLock
+    $plan = Get-ConfigRepositoryTransferPlan -ExportPath $target.exportPath -State $state -ForRepositoryLock
     $unresolved = @($plan.unresolvedPaths)
     if ($unresolved.Count -gt 0) {
         throw "LOCK_CONFIG_REPOSITORY_UNRESOLVED_PATHS: $($unresolved -join ', ')"
@@ -22230,6 +22261,10 @@ function Lock-ConfigRepositoryObjects {
     $items = @($plan.items)
     $report = [System.Collections.Generic.List[string]]::new()
     $report.Add("## Захват объектов в хранилище")
+    if ($isExtension) {
+        Add-RunUserReportLine -Lines $report -Label "Расширение" -Value "$($target.extensionName) (компонент $($target.componentId))"
+        Add-RunUserReportLine -Lines $report -Label "Хранилище" -Value $target.repositoryPath
+    }
     Add-RunUserReportLine -Lines $report -Label "База сравнения" -Value ([string]$plan.baseCommit)
     Add-RunUserReportLine -Lines $report -Label "Происхождение базы" -Value ([string](Get-StateValue -State $plan -Name 'baseProvenance' -Default 'legacy:merge-base-master-no-lifecycle-proof'))
     if ($items.Count -eq 0) {
@@ -22269,7 +22304,7 @@ function Lock-ConfigRepositoryObjects {
         $rootRawLogPath = [string]$script:LastLogPath
         $rootLogPath = ''
         try {
-            $rootLogPath = Write-ConfigRepositoryLockRedactedLog -RunRoot $runRoot
+            $rootLogPath = Write-ConfigRepositoryLockRedactedLog -RunRoot $runRoot @redaction
         } catch {
             if (-not $rootError) { $rootError = $_.Exception.Message }
             $rootLogPath = ''
@@ -22280,7 +22315,7 @@ function Lock-ConfigRepositoryObjects {
             $rootLogPath = $preservedRootLogPath
         }
         $rootDiagnosticLogPath = if ($rootLogPath) { $rootLogPath } else { $rootRawLogPath }
-        $rootOutcome = Get-ConfigRepositoryLockOutcome -Plan $rootPlan -LogPath $rootDiagnosticLogPath -Succeeded $rootSucceeded -CurrentOwner (Get-EnvValue -Name 'REPOSITORY_USER')
+        $rootOutcome = Get-ConfigRepositoryLockOutcome -Plan $rootPlan -LogPath $rootDiagnosticLogPath -Succeeded $rootSucceeded -CurrentOwner $target.repositoryUser -RootName $rootName
         # Persist and expose only the redacted copy even when parsing had to use
         # the native log because redaction could not be written.
         $rootOutcome.logPath = $rootLogPath
@@ -22310,10 +22345,10 @@ function Lock-ConfigRepositoryObjects {
         $script:LastLogPath = ''
         try {
             Invoke-ConfigRepositoryObjectOperation -Operation "/ConfigurationRepositoryLock" -ObjectListPath $objectListPath
-            $redactedLogPath = Write-ConfigRepositoryLockRedactedLog -RunRoot $runRoot
+            $redactedLogPath = Write-ConfigRepositoryLockRedactedLog -RunRoot $runRoot @redaction
         } catch {
             $objectError = $_.Exception.Message
-            try { $redactedLogPath = Write-ConfigRepositoryLockRedactedLog -RunRoot $runRoot } catch { $redactedLogPath = '' }
+            try { $redactedLogPath = Write-ConfigRepositoryLockRedactedLog -RunRoot $runRoot @redaction } catch { $redactedLogPath = '' }
         }
         $objectSucceeded = -not $objectError
         $diagnosticLogPath = if ($redactedLogPath) { $redactedLogPath } else { [string]$script:LastLogPath }
@@ -22324,8 +22359,8 @@ function Lock-ConfigRepositoryObjects {
 
     $overallSucceeded = -not $rootError -and (-not $objectOperationAttempted -or $objectSucceeded)
     if ($overallSucceeded) {
-        Add-RunUserReportLine -Lines $report -Label "Исходная база" -Value (Get-SourceInfoBasePath)
-        Add-RunUserReportLine -Lines $report -Label "Пользователь хранилища" -Value (Get-EnvValue -Name "REPOSITORY_USER")
+        Add-RunUserReportLine -Lines $report -Label "Исходная база" -Value (Get-RepositoryTransferInfoBase).path
+        Add-RunUserReportLine -Lines $report -Label "Пользователь хранилища" -Value $target.repositoryUser
     }
     $outcomeLogPath = if ($objectOperationAttempted) { $redactedLogPath } elseif ($null -ne $rootOutcome) { [string]$rootOutcome.logPath } else { '' }
     $outcome = Get-ConfigRepositoryLockOutcome `
@@ -22333,7 +22368,8 @@ function Lock-ConfigRepositoryObjects {
         -LogPath $outcomeLogPath `
         -Succeeded $objectSucceeded `
         -RootOutcome $rootOutcome `
-        -CurrentOwner (Get-EnvValue -Name 'REPOSITORY_USER') `
+        -CurrentOwner $target.repositoryUser `
+        -RootName $rootName `
         -BlockedByRoot $blockedByRoot `
         -NotAttempted $notAttempted `
         -ObjectOperationAttempted $objectOperationAttempted `

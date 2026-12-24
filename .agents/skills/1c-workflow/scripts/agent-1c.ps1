@@ -576,6 +576,7 @@ $script:Agent1cModuleFiles = @(
     "agent-1c.artifact-retention.ps1",
     "agent-1c.branch-deletion.ps1",
     "agent-1c.review-scope.ps1",
+    "agent-1c.repository-transfer-target.ps1",
     "agent-1c.repository-transfer.ps1",
     "agent-1c.verification-modes.ps1",
     "agent-1c.workplace.ps1",

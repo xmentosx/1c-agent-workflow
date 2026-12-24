@@ -1023,11 +1023,13 @@ branch record, project lock and per-infobase admission. The unchanged-version
 apply path adds one history read after loading to detect a concurrent commit.
 
 On 2026-12-23 the user approved [the transfer of an extension into its own repository](../openspec/changes/add-extension-repository-transfer/design.md#migration-plan);
-it is planned, not implemented. Invariant: a component's repository receives
+the target is computed once per command and passed explicitly. Invariant: a component's repository receives
 only the reviewed composition of that component's result. The existing transfer
 owner gains writes to the extension's repository and working infobase, and
-receipt of the committed version in the other `appliesTo` source infobases.
-State is one stage record per component in the existing branch state. A failure
+receipt of the committed version in the other `appliesTo` source infobases,
+each under its own repository user because 1C binds a user to one infobase.
+State is the existing stage record of the extension's own branch with its
+component id. A failure
 leaves the original task completable by a retry, a new review, a component
 choice or a manual Designer commit. Rollback restores the current refusal with
 its Designer hint; repository versions stay. No installed migration,

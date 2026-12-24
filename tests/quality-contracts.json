@@ -476,6 +476,7 @@
       "reuseInputPaths": [
         "tests/quality-contracts.json",
         ".agents/skills/1c-workflow/scripts/lib/agent-1c.repository-transfer.ps1",
+        ".agents/skills/1c-workflow/scripts/lib/agent-1c.repository-transfer-target.ps1",
         "tests/pester/TestSupport.ps1",
         ".agents/skills/1c-workflow/scripts/lib/agent-1c.core.ps1"
       ],
@@ -631,6 +632,7 @@
         ".agents/skills/1c-workflow/scripts/lib/agent-1c.jsonc.ps1",
         ".agents/skills/1c-workflow/scripts/lib/agent-1c.lifecycle.ps1",
         ".agents/skills/1c-workflow/scripts/lib/agent-1c.repository-transfer.ps1",
+        ".agents/skills/1c-workflow/scripts/lib/agent-1c.repository-transfer-target.ps1",
         ".agents/skills/1c-workflow/scripts/lib/agent-1c.seed.ps1"
       ],
       "tests": ["tests/pester/ComponentGitSource.Tests.ps1"]
@@ -2265,11 +2267,16 @@
       "primaryTest": "tests/pester/RepositoryTransfer.Tests.ps1",
       "paths": [
         ".agents/skills/1c-workflow/scripts/lib/agent-1c.repository-transfer.ps1",
+        ".agents/skills/1c-workflow/scripts/lib/agent-1c.repository-transfer-target.ps1",
         ".agents/skills/1c-workflow/assets/repository-review.html",
         ".agents/skills/1c-workflow/scripts/repository-review.ps1",
-        "tests/pester/RepositoryTransfer.Tests.ps1"
+        "tests/pester/RepositoryTransfer.Tests.ps1",
+        "tests/pester/ExtensionRepositoryTransfer.Tests.ps1"
       ],
-      "tests": ["tests/pester/RepositoryTransfer.Tests.ps1"]
+      "tests": [
+        "tests/pester/RepositoryTransfer.Tests.ps1",
+        "tests/pester/ExtensionRepositoryTransfer.Tests.ps1"
+      ]
     },
     {
       "id": "lifecycle",
@@ -2314,6 +2321,7 @@
         "tests/pester/Agent1cEntrypoint.Tests.ps1",
         "tests/pester/ReviewScope.Tests.ps1",
         "tests/pester/RepositoryTransfer.Tests.ps1",
+        "tests/pester/ExtensionRepositoryTransfer.Tests.ps1",
         "tests/pester/ArtifactRetentionAndBranchDeletion.Tests.ps1",
         "tests/pester/DevBranchLifecycle.Tests.ps1",
         "tests/pester/DevBranchCheck.Tests.ps1",

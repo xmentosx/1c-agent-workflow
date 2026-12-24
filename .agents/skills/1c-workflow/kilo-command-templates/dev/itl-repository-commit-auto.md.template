@@ -3,7 +3,7 @@ description: Поместить изменения ветки в хранили�
 agent: code
 ---
 
-Use only in an active ready configuration `itldev/*` worktree whose source infobase uses a configuration repository. A plain request to put changes into the repository selects `/itl-repository-commit-review`; an explicit request to transfer without human review selects `/itl-repository-commit-auto`.
+Use only in an active ready `itldev/*` worktree of a configuration or an extension with its own 1C repository. A plain request to put changes into the repository selects `/itl-repository-commit-review`; an explicit request to transfer without human review selects `/itl-repository-commit-auto`.
 
 <!-- ITL_LONG_RUN -->
 
