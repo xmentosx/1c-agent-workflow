@@ -117,6 +117,24 @@
       "regression": "tests/pester/BranchSeedRefreshLite.Tests.ps1"
     },
     {
+      "incidentKey": "ITL_YAXUNIT_REPORT_MISSING@yaxunit-runner",
+      "generation": 1,
+      "affects": ["develop", "master"],
+      "codes": ["ITL_YAXUNIT_REPORT_MISSING"],
+      "symptom": "A 1C client that ITL starts for a file infobase runs its scheduled jobs next to the tests or the infobase update and takes their locks; the YAxUnit client then ends without a report.",
+      "fixedIn": "develop: every ITL client of a file infobase starts with /AllowExecuteScheduledJobs -Off",
+      "regression": "tests/pester/OneCStartupDialogs.Tests.ps1"
+    },
+    {
+      "incidentKey": "ITL_ENTERPRISE_AUTO_UPDATE_FAILED@enterprise-auto-update",
+      "generation": 1,
+      "affects": ["develop", "master"],
+      "codes": ["ITL_ENTERPRISE_AUTO_UPDATE_FAILED"],
+      "symptom": "A 1C client that ITL starts for a file infobase runs its scheduled jobs next to the tests or the infobase update and takes their locks; the automatic Enterprise update then fails on a lock conflict.",
+      "fixedIn": "develop: every ITL client of a file infobase starts with /AllowExecuteScheduledJobs -Off",
+      "regression": "tests/pester/OneCStartupDialogs.Tests.ps1"
+    },
+    {
       "incidentKey": "DESIGNER_LISTFILE_INCREMENTAL_CONFLICT@getconfigfiles",
       "generation": 1,
       "affects": ["develop", "master"],

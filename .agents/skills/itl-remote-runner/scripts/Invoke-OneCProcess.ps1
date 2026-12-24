@@ -28,6 +28,9 @@ $argsList = [Collections.Generic.List[string]]::new()
 $argsList.Add([string]$spec.mode)
 $argsList.Add($(if ($targetBase.kind -eq 'file') { '/F' } else { '/S' }))
 $argsList.Add([string]$targetBase.path)
+if ($spec.mode -eq 'ENTERPRISE') {
+    foreach ($argument in @(Get-OneCScheduledJobArguments -InfoBaseKind $targetBase.kind -CallerArguments @($spec.arguments))) { $argsList.Add($argument) }
+}
 foreach ($argument in @($spec.arguments)) {
     if ([string]$argument -match '^/IBConnectionString') { throw 'ITL_ONEC_CONNECTION_OVERRIDE_FORBIDDEN' }
     if ([string]$argument -match '^/[FS]' -and [string]$argument -notmatch '^/SuppressStartup(Dialogs|Messages)$') { throw 'ITL_ONEC_CONNECTION_OVERRIDE_FORBIDDEN' }
