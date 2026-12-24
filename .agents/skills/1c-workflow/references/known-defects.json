@@ -374,6 +374,36 @@
       "symptom": "An interrupted branch reset can never finish after sync-master replaced the only kept seed or update-workflow committed into the branch.",
       "fixedIn": "develop (commit: finish an interrupted or case-renaming branch reset)",
       "regression": "tests/pester/LifecycleOperationLock.Tests.ps1"
+    },
+    {
+      "incidentKey": "CATALOG_CLIENT_CONFLICT@product-project-runtime",
+      "generation": 1,
+      "affects": [
+        "develop",
+        "master"
+      ],
+      "codes": [
+        "CATALOG_CLIENT_CONFLICT",
+        "CATALOG_LOCAL_RECORD_INVALID"
+      ],
+      "symptom": "A catalog record damaged outside its context is reported as a user edit of client settings, and resume, restore and cancel all return to the same conflict although the operation has written nothing. PowerShell 7 also rejects a valid record whose text contains an apostrophe, <, > or &.",
+      "fixedIn": "develop (commit: Give MCP start and catalog recovery a way out)",
+      "regression": "tests/pester/ProductProjectApply.Tests.ps1"
+    },
+    {
+      "incidentKey": "ITL_ONDEMAND_MUTATION_RESOURCE_EXPANSION@vanessa-tooling-preparation",
+      "generation": 1,
+      "affects": [
+        "develop",
+        "master"
+      ],
+      "codes": [
+        "ITL_ONDEMAND_MUTATION_RESOURCE_EXPANSION",
+        "ITL_INFOBASE_RUNTIME_DRAIN_FAILED"
+      ],
+      "symptom": "A Vanessa UI start or recovery that has to load its extension fails on every retry while another on-demand backend of the same branch infobase, usually ROCTUP, is running.",
+      "fixedIn": "develop (commit: Give MCP start and catalog recovery a way out)",
+      "regression": "tests/pester/OnDemandMissingStateRecovery.Tests.ps1"
     }
   ]
 }

@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -1035,6 +1036,102 @@ func TestRuntimeRejectsCatalogMismatchAndStopsBackend(t *testing.T) {
 	}
 	if marks := broker.markCount(); marks != 0 {
 		t.Fatalf("catalog-mismatched backend was marked running: %d", marks)
+	}
+}
+
+// PM5 2026-12-23: Vanessa answered tools/list for 30 s without a single tool and
+// the facade reported a changed catalog, then refused every later call.
+func TestRuntimeReportsAnEmptyCatalogAsNotReadyAndTheNextCallStartsAgain(t *testing.T) {
+	tools := integrationTools()
+	backendServer, backend := newBackend(t, nil, false)
+	logPath := filepath.Join(t.TempDir(), "Журнал запуска 1С.log")
+	if err := os.WriteFile(logPath, []byte("запуск"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	instanceID := "0123456789abcdef0123456789abcdef"
+	broker := &fakeBroker{info: &backendInfo{InstanceID: instanceID, URL: backend.URL, PID: os.Getpid(), Port: 6003, BackendVersion: "vanessa-1", LogPath: logPath}}
+	runtime, session := newFacadeSession(t, tools, broker, time.Minute, nil)
+	runtime.catalogWait = 600 * time.Millisecond
+	writeRuntimeMarker(t, runtime, instanceID)
+	call := func(name string, arguments map[string]any) *mcp.CallToolResult {
+		t.Helper()
+		result, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: name, Arguments: arguments})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	verify := func(details map[string]any) {
+		t.Helper()
+		if details["observedTools"] != float64(0) || details["expectedTools"] != float64(len(tools)) || details["listCalls"].(float64) < 2 ||
+			details["elapsedMs"].(float64) < 500 || details["backendPid"] != float64(os.Getpid()) ||
+			details["backendServer"] != "fake-backend/1" || details["logPath"] != logPath || details["logBytes"].(float64) <= 0 ||
+			details["callOutcome"] != "not-started" || details["automaticRetryPerformed"] != false || details["action"] != "repair-dev-branch-tooling" {
+			t.Fatalf("catalog readiness evidence is incomplete: %#v", details)
+		}
+		wantState := "unknown"
+		if goruntime.GOOS == "windows" {
+			wantState = "running"
+		}
+		if details["backendProcess"] != wantState {
+			t.Fatalf("process state was not taken before the stop: %#v", details["backendProcess"])
+		}
+	}
+
+	result := call("echo", map[string]any{"value": "original"})
+	if toolResultCode(result) != "ITL_ONDEMAND_CATALOG_NOT_READY" {
+		t.Fatalf("empty catalog result: %#v", result.StructuredContent)
+	}
+	text := resultText(result)
+	if !strings.Contains(text, "Run repair-dev-branch-tooling, then repeat the original call") || strings.Contains(text, "tool catalog changed") {
+		t.Fatalf("empty catalog has no usable continuation: %s", text)
+	}
+	verify(result.StructuredContent.(map[string]any)["details"].(map[string]any))
+	if _, stops := broker.counts(); stops != 1 || broker.markCount() != 0 {
+		t.Fatalf("unready backend was kept or marked running: stops=%d", stops)
+	}
+	entries := readEvidenceEntries(t, runtime, instanceID)
+	last := entries[len(entries)-1]
+	if last["resultCode"] != "ITL_ONDEMAND_CATALOG_NOT_READY" || last["phase"] != "catalog-verify" || last["logPath"] != logPath || last["backendVersion"] != "vanessa-1" {
+		t.Fatalf("lifecycle evidence: %#v", last)
+	}
+	verify(last["catalogReadiness"].(map[string]any))
+
+	recovery := runtime.recoverConnection(context.Background(), nil, map[string]any{})
+	if toolResultCode(recovery) != "ITL_ONDEMAND_RECOVERY_ACTION_REQUIRED" || !strings.Contains(resultText(recovery), "Run repair-dev-branch-tooling") {
+		t.Fatalf("recovery hides the unready catalog: %#v", recovery.StructuredContent)
+	}
+	details := recovery.StructuredContent.(map[string]any)["details"].(map[string]any)
+	if details["action"] != "repair-dev-branch-tooling" || details["catalogReadiness"] == nil {
+		t.Fatalf("recovery details: %#v", details)
+	}
+
+	// Once the backend offers its tools, the original call succeeds without a
+	// client reload: an empty list never becomes a sticky mismatch.
+	for _, definition := range tools {
+		tool := definition
+		backendServer.AddTool(tool, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: tool.Name}}}, nil
+		})
+	}
+	if result := call("echo", map[string]any{"value": "original"}); result.IsError {
+		t.Fatalf("the original call did not continue: %#v", result.StructuredContent)
+	}
+}
+
+func TestBackendProcessStateDistinguishesMissingEvidence(t *testing.T) {
+	if state := backendProcessState(0); state != "not-reported" {
+		t.Fatalf("missing PID: %s", state)
+	}
+	if goruntime.GOOS != "windows" {
+		return
+	}
+	if state := backendProcessState(os.Getpid()); state != "running" {
+		t.Fatalf("live process: %s", state)
+	}
+	// Windows process IDs are multiples of four.
+	if state := backendProcessState(0x7ffffff1); state != "exited" {
+		t.Fatalf("absent process: %s", state)
 	}
 }
 

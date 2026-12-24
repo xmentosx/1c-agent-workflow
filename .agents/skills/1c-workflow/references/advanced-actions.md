@@ -22,12 +22,24 @@ Catalog apply recovery uses `vibecoding1c-mcp-status -CatalogAction status` and
 `vibecoding1c-mcp-select -CatalogAction resume|restore|cancel`. Status is local
 and does not refresh the registry. Cancel cooperatively signals the pinned
 operation and may let its current write finish; it does not undo completed
-writes. Resume retains the operation ID and catalog SHA. Restore uses the same
-client writer to restore only its owned entries, preserving unrelated settings.
+writes. An operation that has written nothing and is not running is closed by
+cancel, so the original command can run again. Resume retains the operation ID
+and catalog SHA. Restore uses the same client writer to restore only its owned
+entries, preserving unrelated settings.
 A changed owned key or an unconfirmed physical write requires comparison with
 the retained operation before continuing; never delete its IDs or ownership
 records. Configuration success still requires client reload/new-session
 observation before claiming the tools are active.
+
+`CATALOG_LOCAL_RECORD_DAMAGED` means the ITL record file itself was changed or
+truncated, not that a user edited client settings. Never edit or re-encode it.
+For the applied record use `restore`, which returns the copy kept in the saved
+operation; if it is refused, or for a damaged operation record, use `cancel`,
+which keeps the damaged file under the name in `retainedRecord` and leaves
+client files unchanged. Then repeat the original command. Records written before
+the whole-record checksum stay readable, so damage in them can still appear as
+`CATALOG_CLIENT_CONFLICT`: cancel the unwritten operation, compare the named
+client entry, then use `-CatalogAction sync -CatalogDecision keep-local|registry`.
 
 For a catalog project use `vibecoding1c-mcp-status -CatalogAction list` (lists every
 published project with its product; `familyMatch=false` marks a family other
