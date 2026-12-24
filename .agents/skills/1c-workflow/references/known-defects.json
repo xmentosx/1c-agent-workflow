@@ -194,6 +194,24 @@
       "regression": "OneScript probes and the native build in develop 1e99c70c"
     },
     {
+      "incidentKey": "ONEC_SOURCE_INTEGRITY_FAILED@interface-validate",
+      "generation": 1,
+      "affects": ["develop", "master"],
+      "codes": ["ONEC_SOURCE_INTEGRITY_FAILED"],
+      "symptom": "Source validation rejects an unchanged root CommandInterface.xml exported by the platform because interface-validate does not know the SubsystemsVisibility section.",
+      "fixedIn": "develop (commit: Keep project text outside the generated context block and validate SubsystemsVisibility), ai_rules_1c itl-main-4469d29f-r69",
+      "regression": "ai_rules_1c tools/tests/metadata-tools-regression.ps1"
+    },
+    {
+      "incidentKey": "AI_RULES_MANAGED_IGNORED_USER_MODIFIED@refresh-merge-resume",
+      "generation": 1,
+      "affects": ["develop", "master"],
+      "codes": ["AI_RULES_MANAGED_IGNORED_USER_MODIFIED", "LIFECYCLE_MERGE_UNEXPECTED_STAGED_FILES", "LIFECYCLE_MERGE_BRANCH_HEAD_MISMATCH"],
+      "symptom": "A branch refresh with an edited openspec/project.md stops after the merge conflicts are resolved, and neither a commit nor a restored file lets the pinned merge continue.",
+      "fixedIn": "develop (commit: Keep project text outside the generated context block and validate SubsystemsVisibility)",
+      "regression": "tests/pester/DevBranchMergeRecovery.Tests.ps1"
+    },
+    {
       "incidentKey": "STALE_RUNNING_FACADE@itl-ondemand-mcp",
       "codes": [
         "facadeVersion",

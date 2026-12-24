@@ -157,17 +157,17 @@
         $lockTemplate.mode | Should -Be "workflow"
         $project = $projectTemplate | ConvertFrom-Json
         $project.aiRules.repo | Should -Be "https://github.com/xmentosx/itl_ai_rules_1c.git"
-        $project.aiRules.ref | Should -Be "itl-main-4469d29f-r67"
+        $project.aiRules.ref | Should -Be "itl-main-4469d29f-r69"
         @($project.aiRules.tools).Count | Should -Be 0
         $lockTemplate.dependencies.aiRules1c.repo | Should -Be "https://github.com/xmentosx/itl_ai_rules_1c.git"
-        $lockTemplate.dependencies.aiRules1c.ref | Should -Be "itl-main-4469d29f-r67"
+        $lockTemplate.dependencies.aiRules1c.ref | Should -Be "itl-main-4469d29f-r69"
         $lockTemplate.dependencies.workflowPackage.commit | Should -Be ""
         $lockTemplate.dependencies.workflowPackage.source | Should -Be "template default"
         $lockTemplate.dependencies.workflowPackage.updatedAt | Should -Be ""
-        $lockTemplate.dependencies.aiRules1c.commit | Should -Be "57a7a13adc55ca4bdbf198efbcb7e39d05078e7d"
+        $lockTemplate.dependencies.aiRules1c.commit | Should -Be "48686724b0d14283594c49fcd6dc4dbe8d95874e"
         $lockTemplate.dependencies.aiRules1c.upstreamRef | Should -Be "refs/heads/main"
         $lockTemplate.dependencies.aiRules1c.upstreamCommit | Should -Be "4469d29f430fe8cbf75079d2b64dbed0650e310a"
-        $lockTemplate.dependencies.aiRules1c.downstreamRevision | Should -Be 67
+        $lockTemplate.dependencies.aiRules1c.downstreamRevision | Should -Be 69
         $lockTemplate.dependencies.aiRules1c.compatibilityStatus | Should -BeIn @("pending", "passed")
         if ($lockTemplate.dependencies.aiRules1c.compatibilityStatus -eq "pending") {
             $lockTemplate.dependencies.aiRules1c.compatibilityCheckedAt | Should -Be ""
