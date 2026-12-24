@@ -36,6 +36,8 @@
     $script:FakeChildScript = @'
 param([string]$Timeline, [string]$Branch, [string]$ResultPath, [string]$Commit, [int]$Milliseconds, [string]$Mode)
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+# Children end together, and a shared file would refuse one of their lines.
+$Timeline = "$Timeline.$PID"
 [IO.File]::AppendAllText($Timeline, ("start`t{0}`t{1}`n" -f $Branch, [DateTime]::UtcNow.Ticks), [Text.UTF8Encoding]::new($false))
 Start-Sleep -Milliseconds $Milliseconds
 [IO.File]::AppendAllText($Timeline, ("end`t{0}`t{1}`n" -f $Branch, [DateTime]::UtcNow.Ticks), [Text.UTF8Encoding]::new($false))
@@ -46,7 +48,9 @@ $payload = @{ schemaVersion = 1; branch = $Branch; status = $Mode; reason = $(if
 
     function Get-MaxOverlap {
         param([string]$Timeline)
-        $events = @(Get-Content -LiteralPath $Timeline -Encoding UTF8 | ForEach-Object { $parts = $_ -split "`t"; [pscustomobject]@{ kind = $parts[0]; ticks = [int64]$parts[2] } } | Sort-Object ticks)
+        $files = @(Get-ChildItem -LiteralPath (Split-Path -Parent $Timeline) -Filter ((Split-Path -Leaf $Timeline) + '.*') -File)
+        $events = @($files | ForEach-Object { Get-Content -LiteralPath $_.FullName -Encoding UTF8 } | ForEach-Object { $parts = $_ -split "`t"; [pscustomobject]@{ kind = $parts[0]; ticks = [int64]$parts[2] } } | Sort-Object ticks)
+        if (-not $events.Count -or @($events | Where-Object kind -eq 'start').Count -ne @($events | Where-Object kind -eq 'end').Count) { throw "The timeline of the children is incomplete: $($events.Count) events in $($files.Count) files." }
         $current = 0; $max = 0
         foreach ($event in $events) { if ($event.kind -eq 'start') { $current++; if ($current -gt $max) { $max = $current } } else { $current-- } }
         return $max

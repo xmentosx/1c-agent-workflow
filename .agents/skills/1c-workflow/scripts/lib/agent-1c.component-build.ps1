@@ -224,6 +224,7 @@ function Get-ItlComponentInputSnapshot {
     $commands = [ordered]@{
         build = @(Get-ItlComponentEntries -Component $Component -Name build); test = @(Get-ItlComponentEntries -Component $Component -Name test); package = @(Get-ItlComponentEntries -Component $Component -Name package); artifacts = @(Get-ItlComponentEntries -Component $Component -Name artifacts)
     } | ConvertTo-Json -Depth 6 -Compress
+    if (Test-ItlExternalFileKind -Kind $Component.kind) { $commands += Get-ItlExternalFileBaseIdentity -Component $Component }
     $text = [Text.StringBuilder]::new()
     foreach ($name in $files.Keys) { [void]$text.Append($name).Append([char]0).Append($files[$name]).Append("`n") }
     [void]$text.Append($commands)
@@ -454,7 +455,8 @@ function Invoke-ItlComponentBuildRoute {
 
             foreach ($item in $planned) {
                 Set-RunStage -Stage "component-build.$($item.step)" -Detail "Component ${id}: $($item.command.command)"
-                $run = Invoke-ItlComponentCommand -Component $Component -SourceRoot $before.sourceRoot -Step $item.step -Command $item.command -LogPath (Join-Path $script:ProjectRoot $logRelative)
+                if (Test-ItlExternalFileKind -Kind $Component.kind) { $run = Invoke-ItlExternalFileCommand -Component $Component -Step $item.step -Command $item.command -LogPath (Join-Path $script:ProjectRoot $logRelative) }
+                else { $run = Invoke-ItlComponentCommand -Component $Component -SourceRoot $before.sourceRoot -Step $item.step -Command $item.command -LogPath (Join-Path $script:ProjectRoot $logRelative) }
                 $executed += $run.record
                 if ($run.problem) { $problem = $run.problem; break }
             }
@@ -579,6 +581,7 @@ function Export-ItlComponentPackage {
         if ($pattern.IsMatch($resultRoot)) { throw "ITL_COMPONENT_RESULT_PATH_INVALID: artifactsPath of component '$id' lies inside its artifact '$artifact', so every export would change the checked files. Choose another artifactsPath or remove it." }
     }
     $directory = Join-Path $resultRoot ([DateTime]::Now.ToString('yyyyMMdd-HHmmss-fff'))
+    $external = Test-ItlExternalFileKind -Kind $Component.kind
     $manifestPath = Join-Path $directory 'component.manifest.json'
     $manifest = [pscustomobject][ordered]@{
         schemaVersion = 1
@@ -593,7 +596,8 @@ function Export-ItlComponentPackage {
         status = $(if ($evidence.status -eq 'passed' -and -not $verified) { 'partial' } else { [string]$evidence.status })
         verified = $verified
         limitations = @($limitations)
-        artifacts = @($evidence.artifacts | ForEach-Object { [pscustomobject][ordered]@{ path = $_.path; sha256 = $_.sha256; length = $_.length } })
+        # An external file is handed over by itself, without its build folder.
+        artifacts = @($evidence.artifacts | ForEach-Object { [pscustomobject][ordered]@{ path = $(if ($external) { Split-Path -Leaf $_.path } else { $_.path }); sha256 = $_.sha256; length = $_.length } })
         dependencies = @($Component.dependencies)
         createdAtUtc = [DateTime]::UtcNow.ToString('o')
     }
@@ -601,7 +605,7 @@ function Export-ItlComponentPackage {
     New-Item -ItemType Directory -Force -Path $directory | Out-Null
     try {
         foreach ($artifact in $manifest.artifacts) {
-            $source = Resolve-ItlComponentPath -Component $Component -SourceRoot $sourceRoot -Path $artifact.path
+            $source = Resolve-ItlComponentPath -Component $Component -SourceRoot $sourceRoot -Path $(if ($external) { (Split-Path -Parent @($Component.artifacts)[0]).Replace('\', '/') + '/' + $artifact.path } else { $artifact.path })
             $target = Join-Path $directory $artifact.path.Replace('/', '\')
             if ($target -ieq $manifestPath) { throw "ITL_COMPONENT_ARTIFACT_PATH_INVALID: artifact '$($artifact.path)' would replace the result manifest. Rename it and repeat component-build." }
             New-Item -ItemType Directory -Force -Path (Split-Path -Parent $target) | Out-Null
@@ -630,6 +634,7 @@ function Invoke-ItlComponentPackageAction {
     param([string]$ComponentId = '', [string]$Path = '', [switch]$AllowUnverified)
 
     $package = Export-ItlComponentPackage -Component (Resolve-ItlProjectComponent -ComponentId $ComponentId -Path $Path) -AllowUnverified:$AllowUnverified
-    Set-RunResultArtifacts -ResultPath (Split-Path -Parent $package.manifestPath) -ResultManifestPath $package.manifestPath
+    $directory = Split-Path -Parent $package.manifestPath
+    Set-RunResultArtifacts -ResultPath $(if ($package.manifest.componentKind -cin @('onec-processor', 'onec-report')) { Join-Path $directory $package.manifest.artifacts[0].path } else { $directory }) -ResultManifestPath $package.manifestPath
     $package | ConvertTo-Json -Depth 8
 }

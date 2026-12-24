@@ -6341,7 +6341,7 @@ if (`$?) { exit 0 } else { exit 1 }
         $initHandoffFunction | Should -Match ([regex]::Escape('выполните /reload'))
         $initHandoffFunction | Should -Match 'открыто на master до инициализации'
         $initHandoffFunction | Should -Match 'прочитает собственный контекст при запуске'
-        $HelperText | Should -Match 'Assert-InitGitClean\s+Write-PostInitClientReloadHandoff\s+Write-KiloBrowserAutomationSummary -ProjectRoot \$script:ProjectRoot\s+Write-InitRunUserReport.*?\s+Set-RunStage -Stage "init\.complete"'
+        $HelperText | Should -Match 'Assert-InitGitClean\s+Write-PostInitClientReloadHandoff\s+Write-KiloBrowserAutomationSummary -ProjectRoot \$script:ProjectRoot\s+Write-InitRunUserReport(?:(?!\nfunction )[\s\S])*?\s+Set-RunStage -Stage "init\.complete"'
 
         $handoff = & {
             . $HelperPath -ProjectRoot $RepoRoot -Action help *> $null

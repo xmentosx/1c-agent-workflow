@@ -29,6 +29,7 @@ Set-StrictMode -Version Latest
 $fixtureLib = Join-Path (Split-Path -Parent $PSScriptRoot) '.agents/skills/1c-workflow/scripts/lib'
 . (Join-Path $fixtureLib 'agent-1c.core.ps1')
 . (Join-Path $fixtureLib 'agent-1c.lifecycle.ps1')
+. (Join-Path $fixtureLib 'agent-1c.workplace.ps1')
 . (Join-Path $fixtureLib 'agent-1c.vanessa.ps1')
 . (Join-Path $fixtureLib 'agent-1c.ai-rules-migration.ps1')
 . (Join-Path $PSScriptRoot 'lifecycle-qualification-fixture.ps1')

@@ -1035,6 +1035,7 @@ Describe 'Classification before infobase preparation' {
         . (Join-Path $preflightLib 'agent-1c.verification-selection.ps1')
         . (Join-Path $preflightLib 'agent-1c.verification-modes.ps1')
         . (Join-Path $preflightLib 'agent-1c.lifecycle.ps1')
+        . (Join-Path $preflightLib 'agent-1c.workplace.ps1')
         function Get-VerificationModel { 'cumulative' }
         $script:PreflightCycle = ${function:Invoke-ItlVerificationCycle}
         $script:PreflightEvents = [Collections.Generic.List[string]]::new()

@@ -1,6 +1,6 @@
 ﻿[CmdletBinding(PositionalBinding = $false)]
 param(
-    [ValidateSet("help", "doctor", "validate", "validate-test-classification", "check-tools", "list-platforms", "detect-web-publication", "detect-apache", "configure-web-publication", "publish-dev-branch", "install-vanessa-automation", "install-yaxunit", "repair-dev-branch-tooling", "install-agent-browser", "install-windows-mcp", "provision-openspec-cli", "openspec-context", "openspec-new-change", "openspec-archive-change", "install-ui-tools", "ui-tools-status", "window-helper-status", "window-helper-stop", "window-helper-restart", "window-show", "window-hide", "begin-verification-repair", "extend-verification-repair", "begin-one-off-proof", "complete-one-off-proof", "begin-verification-change", "complete-verification-change", "attest-verification-suites", "acknowledge-event-log-errors", "vibecoding1c-mcp-setup", "vibecoding1c-mcp-update", "vibecoding1c-mcp-status", "vibecoding1c-mcp-start", "vibecoding1c-mcp-stop", "vibecoding1c-mcp-select", "vibecoding1c-mcp-refresh-registry", "vibecoding1c-mcp-rotate-keys", "vibecoding1c-mcp-ensure-model", "vibecoding1c-mcp-write-client-config", "sync-client-mcp", "context-benchmark", "update-workflow", "update-workflow-branch", "update-ai-rules", "itl-litemode", "itl-repository-mode", "itl-switch-client", "update1cbase", "loadfrom1cbase", "getconfigfiles", "deploy-and-test", "cleanup-interrupted-vanessa-run", "stop-dev-branch-test-clients", "start-vanessa-profile", "status-vanessa-profile", "stop-vanessa-profile", "init-project", "list-components", "component-delivery-plan", "component-delivery-prepare", "component-delivery-report", "component-pin", "component-set", "component-restore", "component-provider-transition", "component-build", "component-package", "component-publish", "component-status", "component-inputs", "component-update", "check-components", "export-component-result", "sync-master", "get-dev-workspace-plan", "get-dev-workspace-close-plan", "set-dev-workspace-deregistration", "adopt-dev-worktree", "initialize-dev-branch-runtime", "new-dev-branch", "new-extension-dev-branch", "fork-dev-branch", "sync-dev-branches", "configure-dev-branch-unsafe-action-protection", "init-dev-branch-extension", "set-dev-branch-extension", "dump-dev-branch-extension", "activate-dev-branch-context", "update-dev-branch-base", "check-dev-branch", "verify-dev-branch", "status", "clean-artifacts", "delete-dev-branch", "configure-auxiliary-contour", "status-auxiliary-contours", "update-auxiliary-contour", "dump-auxiliary-contour", "check-auxiliary-contour", "export-auxiliary-contour-result", "reset-auxiliary-contour", "remove-auxiliary-contour", "refresh-dev-branch", "refresh-dev-branch-lite", "refresh-all-dev-branches", "reset-dev-branch", "lock-config-repository-objects", "export-dev-branch-result", "get-review-scope", "close-dev-branch", "switch-master", "switch-dev-branch", "list-dev-branches", "release-e2e-snapshot", "release-e2e-restore", "release-e2e-prepare-ondemand", "release-e2e-config-roundtrip", "release-e2e-config-repository-lock-roundtrip", "release-e2e-extension-smoke", "repository-transfer")]
+    [ValidateSet("help", "doctor", "validate", "validate-test-classification", "check-tools", "list-platforms", "detect-web-publication", "detect-apache", "configure-web-publication", "publish-dev-branch", "install-vanessa-automation", "install-yaxunit", "repair-dev-branch-tooling", "install-agent-browser", "install-windows-mcp", "provision-openspec-cli", "openspec-context", "openspec-new-change", "openspec-archive-change", "install-ui-tools", "ui-tools-status", "window-helper-status", "window-helper-stop", "window-helper-restart", "window-show", "window-hide", "begin-verification-repair", "extend-verification-repair", "begin-one-off-proof", "complete-one-off-proof", "begin-verification-change", "complete-verification-change", "attest-verification-suites", "acknowledge-event-log-errors", "vibecoding1c-mcp-setup", "vibecoding1c-mcp-update", "vibecoding1c-mcp-status", "vibecoding1c-mcp-start", "vibecoding1c-mcp-stop", "vibecoding1c-mcp-select", "vibecoding1c-mcp-refresh-registry", "vibecoding1c-mcp-rotate-keys", "vibecoding1c-mcp-ensure-model", "vibecoding1c-mcp-write-client-config", "sync-client-mcp", "context-benchmark", "update-workflow", "update-workflow-branch", "update-ai-rules", "itl-litemode", "itl-repository-mode", "itl-switch-client", "update1cbase", "loadfrom1cbase", "getconfigfiles", "deploy-and-test", "cleanup-interrupted-vanessa-run", "stop-dev-branch-test-clients", "start-vanessa-profile", "status-vanessa-profile", "stop-vanessa-profile", "init-project", "list-components", "component-page", "component-delivery-plan", "component-delivery-prepare", "component-delivery-report", "component-pin", "component-set", "component-restore", "component-provider-transition", "component-build", "component-package", "init-external-file", "component-publish", "component-status", "component-inputs", "component-update", "check-components", "export-component-result", "sync-master", "get-dev-workspace-plan", "get-dev-workspace-close-plan", "set-dev-workspace-deregistration", "adopt-dev-worktree", "initialize-dev-branch-runtime", "new-dev-branch", "new-extension-dev-branch", "fork-dev-branch", "sync-dev-branches", "configure-dev-branch-unsafe-action-protection", "init-dev-branch-extension", "set-dev-branch-extension", "dump-dev-branch-extension", "activate-dev-branch-context", "update-dev-branch-base", "check-dev-branch", "verify-dev-branch", "status", "clean-artifacts", "delete-dev-branch", "configure-auxiliary-contour", "status-auxiliary-contours", "update-auxiliary-contour", "dump-auxiliary-contour", "check-auxiliary-contour", "export-auxiliary-contour-result", "reset-auxiliary-contour", "remove-auxiliary-contour", "refresh-dev-branch", "refresh-dev-branch-lite", "refresh-all-dev-branches", "reset-dev-branch", "lock-config-repository-objects", "export-dev-branch-result", "get-review-scope", "close-dev-branch", "switch-master", "switch-dev-branch", "list-dev-branches", "release-e2e-snapshot", "release-e2e-restore", "release-e2e-prepare-ondemand", "release-e2e-config-roundtrip", "release-e2e-config-repository-lock-roundtrip", "release-e2e-extension-smoke", "repository-transfer")]
     [string]$Action = "help",
 
     [string]$ProjectRoot = (Get-Location).Path,
@@ -50,6 +50,11 @@ param(
     [string]$ExpectedInputIdentity = '',
     # Set by the component orchestrator for the helper that serves one route.
     [switch]$ComponentRouteOnly,
+    [ValidateSet("", "processor", "report")]
+    [string]$ExternalFileKind = "",
+    [string]$ExternalFileName = "",
+    [string]$ExternalFilePath = "",
+    [string[]]$ComponentAppliesTo = @(),
     [ValidateSet("", "git", "onec-storage", "local")]
     [string]$ComponentSourceProvider = "",
     [switch]$DisableProjectTestsSafeMode,
@@ -511,6 +516,7 @@ $script:ToolsManifestLoaded = $false
 $script:InitVibecoding1cMcpSetupRequested = $false
 $script:InitCancelledByDeveloper = $false
 $script:InitWizardProjectRootConfirmed = $false
+$script:InitPageAnswers = $null
 $script:ItlSkipEventLogForVerification = $false
 $script:DependencyLockPath = Join-Path $script:ProjectRoot ".agent-1c\dependency-lock.json"
 $script:Agent1cScriptPath = Resolve-Agent1cFullPath -Path $PSCommandPath
@@ -564,6 +570,7 @@ $script:Agent1cModuleFiles = @(
     "agent-1c.components.ps1",
     "agent-1c.component-lifecycle.ps1",
     "agent-1c.component-build.ps1",
+    "agent-1c.external-files.ps1",
     "agent-1c.standalone.ps1",
     "agent-1c.component-source.ps1",
     "agent-1c.artifact-retention.ps1",
@@ -571,6 +578,7 @@ $script:Agent1cModuleFiles = @(
     "agent-1c.review-scope.ps1",
     "agent-1c.repository-transfer.ps1",
     "agent-1c.verification-modes.ps1",
+    "agent-1c.workplace.ps1",
     "agent-1c.legacy-bridges.ps1",
     "agent-1c.ai-rules-migration.ps1"
 )
@@ -583,7 +591,8 @@ $onDemandPlanModules = @(
     "agent-1c.roctup-mcp.ps1",
     "agent-1c.lifecycle.ps1",
     "agent-1c.ondemand-mcp.ps1",
-    "agent-1c.auxiliary.ps1"
+    "agent-1c.auxiliary.ps1",
+    "agent-1c.workplace.ps1"
 )
 foreach ($moduleFile in $script:Agent1cModuleFiles) {
     if ($onDemandPlanOnly -and $moduleFile -notin $onDemandPlanModules) { continue }
@@ -619,7 +628,8 @@ try {
         if($CatalogAction -eq 'cancel'){Invoke-ItlProductProjectRecovery cancel;return}
     }
     if ($Action -eq "init-project" -and $InitMode -eq "wizard") {
-        Confirm-InitWizardProjectRoot
+        # The page shows the project root and can cancel, so it asks nothing here.
+        if (-not (Start-ItlSetupPage)) { Confirm-InitWizardProjectRoot }
     }
     if ($Action -eq "adopt-dev-worktree" -and $MainWorktreePath) {
         $sourceDotEnv = Join-Path ([System.IO.Path]::GetFullPath($MainWorktreePath)) ".dev.env"
@@ -805,6 +815,7 @@ try {
         "list-components" { Show-ItlProjectComponents -ComponentId $ComponentId -Path $ComponentPath -Repository $ComponentRepository -InfoBasePath $ComponentInfoBasePath -McpServerId $ComponentMcpServerId }
         "component-delivery-plan" { Get-ItlComponentDeliveryPlan -ComponentId $ComponentId -Path $ComponentPath | ConvertTo-Json -Depth 12 }
         "component-delivery-report" { Get-ItlComponentDeliveryReport -ComponentId $ComponentId -Path $ComponentPath | ConvertTo-Json -Depth 12 }
+        "component-page" { . (Join-Path $PSScriptRoot 'lib/agent-1c.components-page.ps1'); Show-ItlComponentsPage }
         "component-set" { Set-ItlProjectComponentDeclarations -Path $ProjectComponentsPath -Preview:$ComponentPreview | ConvertTo-Json -Depth 12 }
         "component-pin" { Set-ItlComponentCommitPin -ComponentId $ComponentId -Path $ComponentPath | ConvertTo-Json -Depth 12 }
         "component-status" { Get-ItlComponentStatusReport -ComponentId $ComponentId | ConvertTo-Json -Depth 12 }
@@ -819,6 +830,7 @@ try {
         "component-publish" { Publish-ItlComponentGitCommit -ComponentId $ComponentId -Path $ComponentPath -Remote $ComponentRemote -RemoteBranch $ComponentRemoteBranch -MergeRequestTarget $ComponentMergeRequestTarget -Confirmed:$ConfirmComponentPush | ConvertTo-Json -Depth 12 }
         "component-build" { Invoke-ItlComponentBuildAction -ComponentId $ComponentId -Path $ComponentPath }
         "component-package" { Invoke-ItlComponentPackageAction -ComponentId $ComponentId -Path $ComponentPath -AllowUnverified:$AllowUnverifiedResult }
+        "init-external-file" { Initialize-ItlExternalFile -ComponentId $ComponentId -Kind $ExternalFileKind -Name $ExternalFileName -FilePath $ExternalFilePath -AppliesTo $ComponentAppliesTo | ConvertTo-Json -Depth 8 }
         "component-restore" { Invoke-ItlComponentRestoreAction -ComponentId $ComponentId }
         "component-provider-transition" { Set-ItlComponentSourceProvider -ComponentId $ComponentId -Provider $ComponentSourceProvider | ConvertTo-Json -Depth 12 }
         "component-delivery-prepare" { New-ItlComponentGitDeliveryReceipt -ComponentId $ComponentId -Path $ComponentPath | ConvertTo-Json -Depth 12 }

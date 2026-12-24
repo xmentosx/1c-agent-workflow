@@ -348,6 +348,7 @@ function Assert-RepositoryTransferBranch {
     if (-not (Get-SourceUsesRepository)) {
         throw 'REPOSITORY_TRANSFER_NOT_CONFIGURED: SOURCE_USES_REPOSITORY=false; the project has no configuration repository.'
     }
+    Assert-ItlSourceBaseTransferAllowed
     if ((Get-DevBranchInitializationStatus -State $state) -ne 'ready') {
         throw 'REPOSITORY_TRANSFER_BRANCH_NOT_READY: the development branch must be ready.'
     }

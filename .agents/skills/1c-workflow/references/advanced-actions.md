@@ -82,6 +82,7 @@ component-delivery-prepare
 component-delivery-report
 component-pin
 component-set
+component-page
 component-publish
 component-status
 component-inputs
@@ -90,6 +91,7 @@ check-components
 export-component-result
 component-build
 component-package
+init-external-file
 component-restore
 component-provider-transition
 validate

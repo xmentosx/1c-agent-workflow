@@ -11,7 +11,7 @@ function Resolve-WorkflowPatchPath {
     if ([string]::IsNullOrWhiteSpace($RelativePath) -or $RelativePath -match '[\\:]|(^|/)\.\.?(/|$)|//|[\x00-\x1f]' -or [IO.Path]::IsPathRooted($RelativePath)) {
         throw "WORKFLOW_PATCH_PATH_INVALID: $RelativePath"
     }
-    $helperOwnedBsl = $RelativePath -ceq '.agents/skills/1c-workflow/tools/tooling-probe/ToolingProbe/Forms/Форма/Ext/Form/Module.bsl'
+    $helperOwnedBsl = $RelativePath -cin @('.agents/skills/1c-workflow/tools/tooling-probe/ToolingProbe/Forms/Форма/Ext/Form/Module.bsl', '.agents/skills/1c-workflow/tools/external-file-check/ExternalFileCheck/Forms/Форма/Ext/Form/Module.bsl')
     if (-not $Receipt -and -not $helperOwnedBsl -and $RelativePath -notmatch '^\.agents/skills/(1c-workflow|1c-workflow-fast|itl-performance|itl-remote-runner|itl-remote-agent|itl-roctup-1c-data|itl-vanessa-ui-mcp|product-docs|itl-user-guides)/.+\.(ps1|md|py|json)$') {
         throw "WORKFLOW_PATCH_NOT_ITL_OWNED: $RelativePath"
     }

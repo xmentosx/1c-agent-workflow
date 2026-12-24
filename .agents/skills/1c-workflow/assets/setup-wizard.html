@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Новый проект 1С</title>
+<style nonce="{{nonce}}">
+{{style}}</style>
+</head>
+<body>
+<header><b>Новый проект 1С</b><small id="root"></small></header>
+<main>
+<ol class="steps" id="steps" aria-label="Шаги"></ol>
+<section id="view" tabindex="-1" aria-live="polite"><p>Загрузка…</p></section>
+</main>
+<datalist id="bases"></datalist>
+<script nonce="{{nonce}}">
+{
+{{common}}const TASKS={
+ extension:['Расширение','Изменить поведение программы, не меняя её саму'],
+ processor:['Внешнюю обработку','Отдельный файл .epf, его открывают в 1С'],
+ report:['Внешний отчёт','Отдельный файл .erf, его открывают в 1С'],
+ base:['Поработать с базой','Воспроизвести ошибку, проверить запрос, прогнать тест'],
+ configuration:['Саму конфигурацию','Полный проект: исходники программы и отдельная база для каждой задачи']};
+const a={task:'',projectId:null,agentTarget:'',platformPath:'',infoBaseKind:'file',sourceInfoBasePath:'',sourceServerName:'',sourceInfoBaseName:'',ibUser:'',ibPassword:'',sourceUsesRepository:false,repositoryPath:'',repositoryUser:'',repositoryPassword:'',saveSourceConnectionSettings:false,workBase:'',workBasePath:'',protection:false,workMode:'new',workName:'',workFile:'',workId:'',components:[],repos:{},moreAgents:[]};
+let st,step=0,info=null,found=null,errors={},note='',busy='';
+const short=()=>a.task&&a.task!=='configuration',file=()=>a.infoBaseKind==='file',hasWork=()=>['extension','processor','report'].includes(a.task);
+const parts=()=>{const p=a.task==='configuration'&&st.catalog.projects.find(x=>x.id===a.projectId);return p&&p.parts.length>1?p.parts:[]};
+// Parts a chosen one cannot work without: id -> who needs it.
+const needs=()=>{const by={},queue=[...a.components];while(queue.length){const id=queue.shift(),p=parts().find(x=>x.id===id);for(const n of p?p.needs:[])if(!(n in by)){by[n]=p.name;queue.push(n)}}return by};
+const taken=()=>{const by=needs();return parts().filter(p=>a.components.includes(p.id)||p.id in by)};
+// Storage of a part besides the main configuration; 'work' is the extension of the short path.
+const repo=id=>a.repos[id]??={on:!!parts().find(p=>p.id===id&&p.provider==='onec-storage'),path:'',user:'',password:''};
+const repoView=id=>{const r=repo(id),f=(k,label,type)=>`<div class="f"><label for="r-${esc(id)}-${k}">${label}</label><input id="r-${esc(id)}-${k}" data-repo="${esc(id)}" data-f="${k}" type="${type||'text'}" value="${esc(r[k])}" autocomplete="off" spellcheck="false"></div>`;
+ return `<label class="opt"><input type="checkbox" data-repo="${esc(id)}" data-f="on" ${r.on?'checked':''}><span><b>Своё хранилище 1С</b><small>Помещать в него изменения пока нужно через Конфигуратор</small></span></label>${r.on?f('path','Адрес хранилища')+`<div class="two">${f('user','Пользователь хранилища')}${f('password','Пароль хранилища','password')}</div>`:''}<span class="err">${esc(errors['repo-'+id])}</span>`};
+const ownRepo=()=>taken().filter(p=>!p.main&&['onec-extension','onec-configuration'].includes(p.kind)&&p.provider!=='git');
+const repoErrors=ids=>ids.forEach(id=>{const r=repo(id);if(r.on&&(!r.path||!r.user))errors['repo-'+id]='Укажите адрес и пользователя хранилища'});
+const repositories=()=>(a.task==='extension'?[['work',a.workId]]:ownRepo().map(p=>[p.id,p.id])).filter(([k])=>repo(k).on).map(([k,componentId])=>({componentId,repositoryPath:repo(k).path,repositoryUser:repo(k).user,repositoryPassword:repo(k).password}));
+const STEPS=()=>[['task','Задача'],['program','Программа'],...(parts().length?[['parts','Состав']]:[]),['base','База'],...(hasWork()?[['work',a.task==='extension'?'Расширение':a.task==='report'?'Отчёт':'Обработка']]:[]),['review','Проверка']];
+const baseKey=()=>[a.infoBaseKind,file()?a.sourceInfoBasePath:a.sourceServerName+'\\'+a.sourceInfoBaseName,a.ibUser].join('|').toLowerCase();
+const CLIENTS={codex:'Codex',kilocode:'Kilo Code','claude-code':'Claude Code',cursor:'Cursor',opencode:'OpenCode',kimi:'Kimi',qwen:'Qwen','command-code':'Command Code',cline:'Cline',zcode:'ZCode',mimocode:'MiMo Code',pi:'Pi'};
+const KINDS={'onec-configuration':'Конфигурация 1С','onec-extension':'Расширение 1С','onec-processor':'Внешняя обработка','onec-report':'Внешний отчёт',web:'Веб-интерфейс',service:'Модуль'};
+const LAT='a,b,v,g,d,e,zh,z,i,y,k,l,m,n,o,p,r,s,t,u,f,h,c,ch,sh,sch,,y,,e,yu,ya'.split(',');
+const slug=s=>s.replace(/([a-zа-яё\d])([A-ZА-ЯЁ])/g,'$1-$2').toLowerCase().replace(/ё/g,'e').replace(/[а-я]/g,c=>LAT[c.charCodeAt()-1072]).replace(/[^a-z\d]+/g,'-').replace(/^-+|-+$/g,'').slice(0,40);
+async function wait(title,job){busy=title;draw();try{await job()}catch(e){note=e.message}finally{busy='';draw()}}
+const connection=()=>({infoBaseKind:a.infoBaseKind,sourceInfoBasePath:a.sourceInfoBasePath,sourceServerName:a.sourceServerName,sourceInfoBaseName:a.sourceInfoBaseName,ibUser:a.ibUser,ibPassword:a.ibPassword,platformPath:a.platformPath,useSaved:!!(info&&info.saved&&a.useSaved)});
+const field=(k,label,o={})=>`<div class="f"><label for="${k}">${label}</label><input id="${k}" data-k="${k}" type="${o.type||'text'}" value="${esc(a[k])}" ${o.list?`list="${o.list}"`:''} ${o.ph?`placeholder="${esc(o.ph)}"`:''} autocomplete="off" spellcheck="false" ${errors[k]?'aria-invalid="true"':''} aria-describedby="${k}-e">${o.hint?`<small>${o.hint}</small>`:''}<span class="err" id="${k}-e">${esc(errors[k])}</span></div>`;
+const radios=(k,items)=>`<div class="big" role="radiogroup">${items.map(([v,t,d])=>`<label class="opt"><input type="radio" name="${k}" data-r="${k}" value="${v}" ${String(a[k])===String(v)?'checked':''}><span><b>${t}</b>${d?`<small>${d}</small>`:''}</span></label>`).join('')}<span class="err">${esc(errors[k])}</span></div>`;
+const select=(k,label,items,hint)=>`<div class="f"><label for="${k}">${label}</label><select id="${k}" data-k="${k}">${items.map(([v,t])=>`<option value="${esc(v)}" ${a[k]===v?'selected':''}>${esc(t)}</option>`).join('')}</select>${hint?`<small>${hint}</small>`:''}<span class="err">${esc(errors[k])}</span></div>`;
+const check=(k,t,d)=>`<label class="opt"><input type="checkbox" data-c="${k}" ${a[k]?'checked':''}><span><b>${t}</b>${d?`<small>${d}</small>`:''}</span></label>`;
+const V={
+ task:()=>`<h1>Что будете делать?</h1><div class="big">${Object.entries(TASKS).map(([k,[t,d]])=>`<button data-task="${k}" aria-pressed="${a.task===k}"><b>${t}</b><small>${d}</small></button>`).join('')}</div>`,
+ program:()=>`<h1>С какой программой работаете?</h1><div class="sec">${st.catalog.projects.length?select('projectId','Проект из каталога',[['','Без каталога: только эта база'],...st.catalog.projects.map(p=>[p.id,p.name+(p.productName&&p.productName!==p.name?' — '+p.productName:'')])],'Каталог подключает справочники и подсказки по программе.'):''}${st.catalog.message?`<p class="note">${esc(st.catalog.message)}</p>`:''}</div>
+ <div class="sec two">${select('agentTarget','Где работаете с агентом',st.clients.map(c=>[c.id,CLIENTS[c.id]||c.id]))}${st.platforms.length?select('platformPath','Версия платформы 1С',[...(st.platforms.length>1?[['','Выберите']]:[]),...st.platforms.map(p=>[p.path,p.version])],'Та, в которой эту базу открывают обычно. Более новая может изменить базу.'):field('platformPath','Путь к 1cv8.exe')}</div>
+ <details class="sec" ${a.moreAgents.length?'open':''}><summary>Работаю и в других агентах</summary><div class="big">${st.clients.filter(c=>c.id!==a.agentTarget).map(c=>`<label class="opt"><input type="checkbox" data-agent="${esc(c.id)}" ${a.moreAgents.includes(c.id)?'checked':''}><span><b>${esc(CLIENTS[c.id]||c.id)}</b></span></label>`).join('')}</div></details>`,
+ parts:()=>{const by=needs();return `<h1>Что взять в проект?</h1><div class="sec"><div class="big">${parts().map(p=>{const need=p.id in by,why=p.unavailable||(need?'Нужна для: '+by[p.id]:'');return `<label class="opt"><input type="checkbox" data-part="${esc(p.id)}" ${need||a.components.includes(p.id)?'checked':''} ${p.unavailable||need?'disabled':''}><span><b>${esc(p.name)}</b><small>${esc(why||KINDS[p.kind]||'Модуль')}</small></span></label>`}).join('')}</div><span class="err">${esc(errors.components)}</span></div>${ownRepo().map(p=>`<div class="sec"><h2>${esc(p.name)}</h2>${repoView(p.id)}</div>`).join('')}`},
+ base:()=>`<h1>Какая база?</h1><div class="sec">${radios('infoBaseKind',[['file','Файловая','Папка с файлом 1Cv8.1CD'],['server','На сервере 1С','']])}
+ ${file()?field('sourceInfoBasePath','Папка базы',{list:'bases',ph:'D:\\Базы\\Моя база'}):`<div class="two">${field('sourceServerName','Сервер')}${field('sourceInfoBaseName','Имя базы')}</div>`}
+ ${info&&info.saved&&file()?check('useSaved','Взять вход, сохранённый рядом с базой',`Пользователь: ${esc(info.saved.ibUser||'не указан')}, пароль ${info.saved.hasPassword?'сохранён':'пустой'}`):''}
+ ${info&&info.warning?`<p class="note">${esc(info.warning)}</p>`:''}
+ ${a.useSaved?'':`<div class="two">${field('ibUser','Пользователь базы',{hint:'Пусто, если вход без пользователя'})}${field('ibPassword','Пароль',{type:'password'})}</div>${file()?check('saveSourceConnectionSettings','Сохранить вход рядом с базой','Пароль увидят все, кому доступна эта папка'):''}`}</div>
+ ${short()?`<div class="sec"><h2>Где работать?</h2>${radios('workBase',[['direct','Прямо в этой базе','Быстрее всего и без лишнего места. Изменения данных отменить нельзя.'],...(file()?[['copy','В отдельной копии',`Исходная база не изменится.${info&&info.sizeMb?` Нужно ${info.sizeMb} МБ, свободно ${info.freeMb} МБ.`:''}`]]:[])])}${file()?'':'<small>Копию серверной базы подготовьте средствами сервера и укажите её здесь.</small>'}${a.workBase==='copy'?field('workBasePath','Папка для копии',{hint:'Пусто — внутри проекта'}):''}</div>`
+ :`<div class="sec"><h2>Хранилище 1С</h2>${check('sourceUsesRepository','База подключена к хранилищу конфигурации','')}${a.sourceUsesRepository&&!(a.useSaved&&info.saved.repositoryPath)?field('repositoryPath','Адрес хранилища')+`<div class="two">${field('repositoryUser','Пользователь хранилища')}${field('repositoryPassword','Пароль хранилища',{type:'password'})}</div>`:''}</div>`}
+ <div class="sec"><h2>Защита от опасных действий</h2><p>Агент запускает в базе свои обработки. Если защита включена, 1С будет каждый раз останавливать их вопросом.</p>
+ <div class="acts"><button data-a="protection">Отключить в Конфигураторе</button></div>
+ <ol><li>Администрирование → Пользователи → ${esc((a.useSaved?info.saved.ibUser:a.ibUser)||'ваш пользователь')}.</li><li>Снимите «Защита от опасных действий» и сохраните.</li><li>Закройте Конфигуратор.</li></ol>
+ ${check('protection','Защита отключена','')}<span class="err">${esc(errors.protection)}</span></div>`,
+ work:()=>{const e=a.task==='extension',n=e?'расширение':a.task==='report'?'отчёт':'обработку';return `<h1>${e?'Какое расширение?':a.task==='report'?'Какой отчёт?':'Какая обработка?'}</h1><div class="sec">${radios('workMode',[['new','Создать '+(a.task==='report'?'новый':e?'новое':'новую'),''],...(e?[['existing','Взять из этой базы','Расширение, которое уже в ней есть']]:[]),['file','Взять из файла',e?'.cfe':a.task==='report'?'.erf, сам файл не изменится':'.epf, сам файл не изменится']])}
+ ${a.workMode==='existing'?(found?found.length?select('workName','Расширение',[['','Выберите'],...found.map(x=>[x,x])]):'<p class="note">В этой базе нет расширений.</p>':'<div class="acts"><button data-a="list">Показать расширения базы</button></div>')+`<span class="err">${esc(!found&&errors.workName||'')}</span>`:''}
+ ${a.workMode==='file'?field('workFile','Файл',{ph:'D:\\Файлы\\'+(e?'Доработки.cfe':a.task==='report'?'Отчёт.erf':'Обработка.epf')}):''}
+ ${a.workMode==='new'||e&&a.workMode==='file'?field('workName','Имя',{ph:e?'ДоработкиСклада':'ОтчетПоДолгам',hint:'Как в 1С: буквы и цифры без пробелов'}):''}
+ ${e?'':field('workId','Короткий код в проекте',{hint:'Латиницей. Так называется папка с исходниками'})}</div>${e?`<div class="sec">${repoView('work')}</div>`:''}`},
+ review:()=>{const p=st.catalog.projects.find(x=>x.id===a.projectId),w=hasWork();return `<h1>Проверьте и создайте</h1><div class="sec"><dl><dt>Задача</dt><dd>${TASKS[a.task][0]}</dd><dt>Программа</dt><dd>${esc(p?p.name:'Без каталога')}</dd>${parts().length?`<dt>Состав</dt><dd>${taken().map(p=>esc(p.name)).join(', ')}</dd>`:''}<dt>База</dt><dd>${esc(file()?a.sourceInfoBasePath:a.sourceServerName+'\\'+a.sourceInfoBaseName)}</dd>${short()?`<dt>Где работать</dt><dd>${a.workBase==='copy'?'В отдельной копии':'Прямо в этой базе'}</dd>`:`<dt>Хранилище</dt><dd>${a.sourceUsesRepository?'Подключено':'Нет'}</dd>`}${w?`<dt>${a.task==='extension'?'Расширение':a.task==='report'?'Отчёт':'Обработка'}</dt><dd>${esc(a.workName||a.workFile)}</dd>`:''}<dt>Папка проекта</dt><dd>${esc(st.projectRoot)}</dd></dl></div>
+ ${short()?`<p class="note ok">Исходники программы не выгружаются, ветки не создаются. Если позже решите менять саму программу, они появятся с первой веткой.</p>`:'<p class="note">Сейчас будут выгружены исходники программы. Для большой конфигурации это может занять больше часа.</p>'}
+ ${a.workBase==='direct'?'<p class="note">Работа пойдёт прямо в базе. Изменения данных от тестов и расширений отменить нельзя.</p>':''}`}};
+function draw(){
+ const s=STEPS(),id=s[step][0];
+ $('#steps').innerHTML=s.map(([,t],i)=>`<li class="${i===step?'on':i<step?'past':''}" ${i===step?'aria-current="step"':''}>${t}</li>`).join('');
+ $('#view').innerHTML=V[id]()+(note?`<p class="note bad" role="alert">${esc(note)}</p>`:'')+(busy?`<p class="note ok" role="status">${esc(busy)}</p>`:'')+`<div class="acts">${step?'<button data-a="back">Назад</button>':''}${id==='review'?'<button class="main" data-a="finish">Создать проект</button>':id==='task'?'':'<button class="main" data-a="next">Дальше</button>'}<button class="link push" data-a="cancel">Отменить</button></div>`;
+ if(busy)document.querySelectorAll('#view button,#view input,#view select').forEach(x=>x.disabled=true)}
+function go(n){step=n;errors={};note='';draw();$('#view').focus()}
+const NAME=/^[A-Za-zА-Яа-яЁё_][\wА-Яа-яЁё]*$/;
+async function next(){
+ errors={};note='';const id=STEPS()[step][0];
+ if(id==='program'&&!a.platformPath)errors.platformPath='Укажите версию платформы';
+ if(id==='parts'&&!taken().some(p=>p.kind==='onec-configuration'))errors.components='Выберите конфигурацию: без неё проект не создать';
+ if(id==='parts')repoErrors(ownRepo().map(p=>p.id));
+ if(id==='base'){
+  if(file()&&!a.sourceInfoBasePath)errors.sourceInfoBasePath='Укажите папку базы';
+  else if(file()){await wait('Проверяю базу…',inspect);if(note)return;if(info.error)errors.sourceInfoBasePath=info.error}
+  if(!file()&&!a.sourceServerName)errors.sourceServerName='Укажите сервер';if(!file()&&!a.sourceInfoBaseName)errors.sourceInfoBaseName='Укажите имя базы';
+  if(short()&&!a.workBase)errors.workBase='Выберите, где работать';
+  if(!short()&&a.sourceUsesRepository&&!(a.useSaved&&info.saved.repositoryPath)){if(!a.repositoryPath)errors.repositoryPath='Укажите адрес';if(!a.repositoryUser)errors.repositoryUser='Укажите пользователя'}
+  if(!a.protection)errors.protection='Отключите защиту и поставьте отметку'}
+ if(id==='work'){
+  if(a.task==='extension'){repoErrors(['work']);a.workId=slug(a.workName)||'extension'}
+  if(a.workMode==='file'&&!a.workFile)errors.workFile='Укажите файл';
+  if((a.workMode==='new'||a.task==='extension')&&!NAME.test(a.workName))errors.workName=a.workMode==='existing'?'Выберите расширение':'Начните с буквы, без пробелов и знаков';
+  if(a.task!=='extension'&&!/^[a-z\d][a-z\d-]*$/.test(a.workId))errors.workId='Латинские буквы, цифры и дефис'}
+ if(Object.keys(errors).length){draw();const f=$('[aria-invalid],.err:not(:empty)');if(f)f.focus?.();return}
+ go(step+1)}
+let inspected='';
+async function inspect(){const key=a.infoBaseKind+a.sourceInfoBasePath+a.workBasePath;if(key===inspected&&info)return;info=await call('base',{...connection(),workBasePath:a.workBasePath});inspected=info.error?'':key;if(info.saved){a.useSaved=true;a.sourceUsesRepository=!!info.saved.repositoryPath}else a.useSaved=false}
+document.addEventListener('input',e=>{if(e.target.dataset.repo&&e.target.dataset.f!=='on')repo(e.target.dataset.repo)[e.target.dataset.f]=e.target.value;const k=e.target.dataset.k;if(!k)return;const before=baseKey();a[k]=e.target.value;
+ if(k==='workName'&&a.task!=='extension'||k==='workFile'&&a.task!=='extension'){const auto=slug(k==='workFile'?a.workFile.split(/[\\/]/).pop().replace(/\.[^.]*$/,''):a.workName);if(!a.idTouched){a.workId=auto;const f=$('#workId');if(f)f.value=auto}}
+ if(k==='workId')a.idTouched=true;
+ if(before!==baseKey()){found=null;if(a.protection){a.protection=false;const c=$('[data-c=protection]');if(c)c.checked=false}}});
+document.addEventListener('change',async e=>{const d=e.target.dataset;
+ if(d.agent)a.moreAgents=e.target.checked?[...a.moreAgents,d.agent]:a.moreAgents.filter(x=>x!==d.agent);
+ if(d.k==='agentTarget'){a.moreAgents=a.moreAgents.filter(x=>x!==a.agentTarget);draw()}
+ if(d.f==='on'){repo(d.repo).on=e.target.checked;draw()}
+ if(d.part){a.components=e.target.checked?[...a.components,d.part]:a.components.filter(x=>x!==d.part);draw()}
+ if(d.k==='projectId'){a.components=parts().filter(p=>!p.unavailable).map(p=>p.id);draw()}
+ if(d.r){a[d.r]=e.target.value;if(d.r==='infoBaseKind'){a.useSaved=false;info=null;inspected='';a.protection=false;found=null;if(a.infoBaseKind==='server'&&a.workBase==='copy')a.workBase=''}if(d.r==='workMode')a.workName='';draw()}
+ if(d.c){a[d.c]=e.target.checked;if(d.c==='useSaved'){a.protection=false;found=null}if(d.c!=='protection')draw()}
+ if(d.k==='sourceInfoBasePath'&&a.sourceInfoBasePath&&file()){a.sourceInfoBasePath=a.sourceInfoBasePath.trim().replace(/^"|"$/g,'').replace(/[\\/]1Cv8\.1CD$/i,'');await wait('Смотрю базу…',async()=>{errors={};note='';await inspect();if(info.error)errors.sourceInfoBasePath=info.error})}});
+document.addEventListener('click',async e=>{const b=e.target.closest('button');if(!b)return;const x=b.dataset;
+ if(x.task){if(a.task!==x.task){a.task=x.task;a.workMode='new';a.workName=a.workFile=a.workId='';a.idTouched=false;a.workBase=short()?a.workBase||(x.task==='extension'?'':'direct'):'';a.components=parts().filter(p=>!p.unavailable).map(p=>p.id)}go(1)}
+ if(x.a==='back')go(step-1);if(x.a==='next')next();
+ if(x.a==='protection'){errors={};note='';await wait('Открываю Конфигуратор. Страница продолжит, когда вы его закроете.',()=>call('protection',connection()))}
+ if(x.a==='list'){note='';await wait('Спрашиваю базу о расширениях…',async()=>{found=(await call('extensions',connection())).names})}
+ if(x.a==='cancel'&&confirm('Закрыть мастер? Проект не будет создан.')){try{await call('cancel')}catch{}end('Мастер закрыт. Проект не изменён.')}
+ if(x.a==='finish'){note='';busy='Проверяю ответы…';draw();try{await call('finish',{...a,components:parts().length?a.components:[],componentRepositories:repositories(),repos:undefined});end('Готово, проект создаётся. Эту вкладку можно закрыть. Ход работы виден в окне, из которого открылся мастер.')}catch(err){busy='';note=err.message;draw()}}});
+function end(t){$('#steps').innerHTML='';$('#view').innerHTML=`<h1>${esc(t)}</h1>`}
+(async()=>{try{st=await call('state');$('#root').textContent=st.projectRoot;$('#bases').innerHTML=st.bases.map(b=>`<option value="${esc(b.path)}">${esc(b.name)}</option>`).join('');a.agentTarget=st.agentTarget;a.platformPath=st.platforms.length===1?st.platforms[0].path:'';a.projectId=st.projectId||'';draw()}catch(e){end(e.message)}})();
+}
+</script>
+</body>
+</html>
