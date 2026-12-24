@@ -203,13 +203,35 @@ exit 3
         $Root = New-PanelProject
         . $LoadPanel -Root $Root
         $path = Join-Path $Root 'Панель проекта.cmd'
-        Ensure-Agent1cLifecycleLocksIgnored -WorktreePath $Root
+        # The first init of an empty folder comes here right after `git init`.
+        Remove-Item -LiteralPath (Join-Path $Root '.git/info/exclude') -Force -ErrorAction SilentlyContinue
         Ensure-ItlProjectPanelShortcut
         Test-Path -LiteralPath $path | Should -BeTrue
         @(& git -C $Root -c core.quotepath=false status --porcelain -- '*.cmd').Count | Should -Be 0
         [IO.File]::WriteAllText($path, 'rem my own file')
         Ensure-ItlProjectPanelShortcut
         [IO.File]::ReadAllText($path) | Should -BeExactly 'rem my own file'
+    }
+
+    It 'counts only the changes of master that a branch does not have after a reset' {
+        $Root = New-PanelProject
+        . $LoadPanel -Root $Root
+        $commit = { param($Name) [IO.File]::WriteAllText((Join-Path $Root $Name), $Name); & git -C $Root add -- $Name; & git -C $Root commit -q -m $Name; (& git -C $Root rev-parse HEAD).Trim() }
+        & git -C $Root branch 'itldev/one'
+        [void](& $commit 'a.txt')
+        $copied = & $commit 'b.txt'
+        $path = Join-Path $Root '.agent-1c/dev-branches/one.json'
+        $behind = { param($Values)
+            $record = @{ devBranchName = 'one'; devBranch = 'itldev/one'; worktreePath = $Root } + $Values
+            [IO.File]::WriteAllText($path, ($record | ConvertTo-Json))
+            (Get-ItlWorkingFolderStatus -State (Read-DevBranchStateFile -Path $path)).behind
+        }
+        & $behind @{} | Should -Be 2
+        & $behind @{ resetStatus = 'complete'; resetMasterCommit = $copied } | Should -Be 0
+        & $behind @{ resetStatus = 'resetting'; resetMasterCommit = $copied } | Should -Be 2
+        [void](& $commit 'c.txt')
+        & $behind @{ resetStatus = 'complete'; resetMasterCommit = $copied } | Should -Be 1
+        & $behind @{ resetStatus = 'complete'; resetMasterCommit = ('f' * 40) } | Should -Be 3
     }
 
     It 'offers only commands that the server knows' {

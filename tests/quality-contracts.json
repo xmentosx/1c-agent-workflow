@@ -2377,6 +2377,7 @@
         "tests/pester/ExtensionRepositoryTransfer.Tests.ps1",
         "tests/pester/RepositoryTransferQueue.Tests.ps1",
         "tests/pester/ArtifactRetentionAndBranchDeletion.Tests.ps1",
+        "tests/pester/BranchSeedRefreshLite.Tests.ps1",
         "tests/pester/DevBranchLifecycle.Tests.ps1",
         "tests/pester/DevBranchCheck.Tests.ps1",
         "tests/pester/DevBranchWorktrees.Tests.ps1",

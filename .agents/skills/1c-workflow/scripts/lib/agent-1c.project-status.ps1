@@ -51,7 +51,12 @@ function Get-ItlWorkingFolderStatus {
     $branch = [string](Get-StateValue $State 'devBranch' '')
     $behind = 0
     if (-not $isBase) {
-        try { $behind = [int](Get-GitOutputAt -Root $script:ProjectRoot -Arguments @('rev-list', '--count', "$branch..$(Get-MasterBranch)")).Trim() }
+        # A reset copies the files of master without its commits: those are in the
+        # branch already and are not news.
+        $range = @("$branch..$(Get-MasterBranch)")
+        $copied = [string](Get-StateValue $State 'resetMasterCommit' '')
+        if ([string](Get-StateValue $State 'resetStatus' '') -ceq 'complete' -and (Test-GitCommitExists $copied)) { $range += "^$copied" }
+        try { $behind = [int](Get-GitOutputAt -Root $script:ProjectRoot -Arguments (@('rev-list', '--count') + $range)).Trim() }
         catch { Write-Verbose "Branch distance is unavailable: $($_.Exception.Message)" }
     }
     return [ordered]@{
