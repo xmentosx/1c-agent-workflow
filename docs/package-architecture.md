@@ -1053,6 +1053,17 @@ expired wait repeats the same command; a holder idle for an hour is named with
 its exact next step. Rollback: remove the admission and the `release` step;
 existing records remain readable.
 
+On 2026-12-24 the user started the repair of the PM5 transfer defects of 22-24
+December; the same owner now works from evidence it already holds. Before `/UpdateDBCfg`,
+`release` returns the main configuration with `/RollbackCfg`, because the apply
+step proved it equal to the repository version before the load; XML cannot
+reproduce every stored form. A form with only a changed module is transferred
+as a module: the module must equal the CF and the rest the repository version.
+A commit that 1C reported successful is final when its version directly follows
+the checked one and names every reviewed object; root transfers keep the full
+read-back and receive. A difference on the repository server would surface at
+the next transfer. No state, lock or barrier is added.
+
 ## 1C source byte-preservation policy
 
 Git is transport for platform-generated `src/cf/**`, `src/cfe/**`, and optional auxiliary `src/configs/**` files, not their line-ending formatter. Installed projects carry a managed `.gitattributes` block with `-text` for these trees, so checkout, worktree creation, branch transfer, and result assembly preserve the bytes emitted by 1C even when global `core.autocrlf=true`.

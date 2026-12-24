@@ -71,6 +71,7 @@
                 $Native.calls.Add("compare:$key") | Out-Null
                 $objects = @(if ($Native.compare.ContainsKey($key)) { $Native.compare[$key] })
                 $text = if ($objects.Count) { (@("`t- ***Конфигурация.Тест") + @($objects | ForEach-Object { "`t`t- ***$_`n`t`t`t- Изменено" })) -join "`n" } else { '' }
+                if ($Native.reports.ContainsKey($key)) { $text = $Native.reports[$key] }
                 $parsed = ConvertFrom-RepositoryTransferCompareReport -Text $text
                 $parsed | Add-Member -NotePropertyName path -NotePropertyValue $ReportPath
                 $parsed | Add-Member -NotePropertyName sha256 -NotePropertyValue $Native.reportSha
@@ -102,7 +103,7 @@
                 if ($op -eq '/ConfigurationRepositoryCommit' -and $Native.versionAfterCommit) {
                     $Native.latest = $Native.versionAfterCommit
                 }
-                ''
+                if ($op -eq '/ConfigurationRepositoryCommit') { $Native.commitLog } else { '' }
             }
             function Invoke-WithOneCSessionAdmissionContext {
                 param([string]$InfoBasePath)
@@ -120,6 +121,7 @@
                 $files = switch ((Split-Path -Leaf $DesignerArgs[1])) {
                     'before' { $Native.baselineFiles }
                     'version' { $Native.versionFiles }
+                    { $_ -like 'nested*' } { $Native.nestedFiles }
                     'after' { $Native.diagnosticFiles }
                     'source' { if ($null -ne $Native.appliedFiles) { $Native.appliedFiles } else { $Native.diagnosticFiles } }
                 }
@@ -154,7 +156,7 @@
             firstFiles = [System.Collections.Generic.List[string]]::new(); repositoryPath = 'stand-repository'
             relativePaths = @{}; baselineFiles = @{}; diagnosticFiles = @{}; appliedFiles = $null; fullObjects = @()
             error = ''; report = ''; change = $null; runStage = ''; runDetail = ''; failureAction = ''
-            inspectLoad = $false; receiveError = ''; unlockError = ''; unlockedList = ''
+            reports = @{}; nestedFiles = @{}; commitLog = ''; inspectLoad = $false; receiveError = ''; unlockError = ''; unlockedList = ''
         }
     }
 
@@ -1585,6 +1587,166 @@ Describe 'Repository transfer stages' {
             Get-TransferStage $native | Should -Be 'committed'
         }
         @($native.calls) | Should -Not -Contain '/ConfigurationRepositoryCommit'
+    }
+
+    It 'puts nested descriptors beside a listed owner without loading them' {
+        # PM5 itldev/branch10 and branch7, 2026-12-23..24: Designer refused the owner because its
+        # unchanged forms and subsystems were absent from the isolated directory.
+        $native = New-TransferNative 'вложенные описания'
+        $native.objects = @('Обработка.Проверка')
+        $native.relativePaths['Обработка.Проверка'] = 'DataProcessors/Проверка.xml'
+        $native.compare['file|attempt-1-total'] = $native.objects
+        $native.inspectLoad = $true
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep = 'prepare'; RepositoryTransferMode = 'auto' }
+        $record = $native.state.repositoryTransfer
+        $extra = @('Configuration.xml', 'DataProcessors/Проверка/Forms/Старая форма.xml', 'DataProcessors/Проверка/Ext/Help.xml', 'DataProcessors/Проверка/Forms/Старая форма/Ext/Form.xml',
+            'DataProcessors/Посторонняя.xml', 'DataProcessors/Проверка/Subsystems/Первая.xml', 'DataProcessors/Проверка/Subsystems/Первая/Subsystems/Вторая.xml')
+        foreach ($relative in $extra) {
+            $path = Join-Path $record.exportPath $relative
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $path) | Out-Null
+            [IO.File]::WriteAllText($path, $relative)
+        }
+        $record.rootRequired = $true
+        $record.loadPaths = @($record.loadPaths) + (Join-Path $record.exportPath 'Configuration.xml')
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep = 'approve'; RepositoryTransferDecidedBy = 'agent' }
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep = 'apply' }
+        $native.error | Should -BeNullOrEmpty
+        $temporary = $native.arguments['/LoadConfigFromFiles'][1]
+        $relativeTo = { param($Paths) @($Paths | ForEach-Object { $_.Substring($temporary.Length + 1).Replace('\', '/') } | Sort-Object) }
+        & $relativeTo $native.listedFiles | Should -Be @('Configuration.xml', 'DataProcessors/Проверка.xml')
+        & $relativeTo $native.loadedFiles | Should -Be @(@('Configuration.xml', 'DataProcessors/Проверка.xml', $extra[1], $extra[5], $extra[6]) | Sort-Object)
+    }
+
+    It 'transfers only the module of a form that the CF records differently, unless the repository form changed too' {
+        # PM5 itldev/branch10, 2026-12-23: two Gantt charts share a nested table name, so XML loses the
+        # source of their search strings and the CF can never equal the repository.
+        $native = New-TransferNative 'модуль формы'
+        $native.relativePaths[$script:FormObject] = 'DataProcessors/Проверка/Forms/Основная/Ext/Form/Module.bsl'
+        $line = { param([string[]]$Sections) (@("`t- ***Конфигурация.Тест", "`t`t- ***Обработка.Проверка", "`t`t`t- ***$script:FormObject") + @($Sections | ForEach-Object { "`t`t`t`t- $_" })) -join "`n" }
+        $elements = '***Элементы'; $module = 'Модуль - Различаются значения'
+        $native.reports['file|attempt-1-total'] = & $line @($elements, $module)
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep = 'prepare'; RepositoryTransferMode = 'auto' }
+        $native.error | Should -BeNullOrEmpty
+        $native.state.repositoryTransfer.moduleForms | Should -Be @($script:FormObject)
+        $native.state.repositoryTransfer.keptFormContent | Should -Be @($script:FormObject)
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep = 'approve'; RepositoryTransferDecidedBy = 'agent' }
+
+        # The module itself did not arrive.
+        $native.reports['0|attempt-1-main-vs-cf'] = & $line @($elements, $module)
+        $native.reports['7|attempt-1-main-vs-cf.basis'] = & $line @($module)
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep = 'apply' }
+        $native.error | Should -Match '^REPOSITORY_TRANSFER_APPLY_MISMATCH'
+        # The form elements differ from the repository version as well.
+        $native.reports['0|attempt-1-main-vs-cf'] = & $line @($elements)
+        $native.reports['7|attempt-1-main-vs-cf.basis'] = & $line @($elements, $module)
+        $native.reports['0|resume-main-vs-cf'] = & $line @($elements)
+        $native.reports['7|resume-main-vs-cf.basis'] = & $line @($elements, $module)
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep = 'apply' }
+        $native.error | Should -Match '^REPOSITORY_TRANSFER_APPLY_MISMATCH'
+        $native.calls | Should -Not -Contain '/UpdateDBCfg'
+
+        $native.reports['7|attempt-1-main-vs-cf.basis'] = & $line @($module)
+        $native.reports['7|resume-main-vs-cf.basis'] = & $line @($module)
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep = 'apply' }
+        $native.error | Should -BeNullOrEmpty
+        Get-TransferStage $native | Should -Be 'applied'
+        $native.state.repositoryTransfer.applied.moduleForms | Should -Be @($script:FormObject)
+
+        # Returning such a form restores its module and leaves the rest alone.
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep = 'smoke'; RepositoryTransferSmoke = 'failed' }
+        $native.versionFiles = @{ 'DataProcessors\Проверка\Forms\Основная.xml' = 'описание'; 'DataProcessors\Проверка\Forms\Основная\Ext\Form.xml' = 'элементы'; 'DataProcessors\Проверка\Forms\Основная\Ext\Form\Module.bsl' = 'модуль' }
+        $native.reports['7|release-before'] = & $line @($module)
+        $native.inspectLoad = $true
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep = 'release' }
+        $native.error | Should -BeNullOrEmpty
+        @($native.listedFiles | ForEach-Object { Split-Path -Leaf $_ }) | Should -Be @('Module.bsl')
+        @($native.loadedFiles | ForEach-Object { Split-Path -Leaf $_ }) | Should -Not -Contain 'Form.xml'
+    }
+
+    It 'returns an unfinished load from the database configuration, without XML files' {
+        $native = New-TransferNative 'возврат до обновления базы'
+        foreach ($step in @(@{ RepositoryTransferStep = 'prepare'; RepositoryTransferMode = 'auto' }, @{ RepositoryTransferStep = 'approve'; RepositoryTransferDecidedBy = 'agent' })) {
+            Invoke-TransferStep $native.root $native $step
+        }
+        $native.compare['0|attempt-1-main-vs-cf'] = @($script:FormObject)
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep = 'apply' }
+        $native.error | Should -Match '^REPOSITORY_TRANSFER_APPLY_MISMATCH'
+        $native.report | Should -Not -Match 'RollbackCfg'
+
+        # Somebody else's edits would be lost, so they stop the return first.
+        $native.compare['7|release-before'] = @($script:FormObject, 'Справочник.РучнаяПравка')
+        $native.compare['7|release-after'] = @('Справочник.РучнаяПравка')
+        $native.calls.Clear()
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep = 'release' }
+        $native.calls | Should -Not -Contain '/RollbackCfg'
+        $native.state.repositoryTransfer.stage = 'applying'
+
+        $native.compare['7|release-before'] = @($script:FormObject)
+        $native.compare.Remove('7|release-after')
+        $native.calls.Clear()
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep = 'release' }
+        $native.error | Should -BeNullOrEmpty
+        Get-TransferStage $native | Should -Be 'deferred'
+        @($native.calls) | Should -Be @('compare:7|release-before', '/RollbackCfg', 'compare:7|release-rollback', '/UpdateDBCfg')
+
+        # /UpdateDBCfg had finished before the interruption: the rollback changes nothing.
+        $native.state.repositoryTransfer.stage = 'applying'
+        $native.compare['7|release-rollback'] = @($script:FormObject)
+        $native.versionFiles = @{ 'DataProcessors\Проверка\Forms\Основная.xml' = 'версия хранилища' }
+        $native.calls.Clear()
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep = 'release' }
+        $native.error | Should -BeNullOrEmpty
+        $native.calls | Should -Contain '/LoadConfigFromFiles'
+    }
+
+    It 'restores a root transfer together with the descriptors named by its owner' {
+        $native = New-TransferNative 'возврат корня'
+        foreach ($step in @(@{ RepositoryTransferStep = 'prepare'; RepositoryTransferMode = 'auto' }, @{ RepositoryTransferStep = 'approve'; RepositoryTransferDecidedBy = 'agent' }, @{ RepositoryTransferStep = 'apply' }, @{ RepositoryTransferStep = 'smoke'; RepositoryTransferSmoke = 'failed' })) {
+            Invoke-TransferStep $native.root $native $step
+        }
+        $native.state.repositoryTransfer.applied.rootRequired = $true
+        $native.state.repositoryTransfer.applied.objects = @('Обработка.Проверка')
+        $descriptor = { param([string]$Kind, [string]$Name, [string]$Children) "<MetaDataObject><$Kind><Properties><Name>$Name</Name></Properties><ChildObjects>$Children</ChildObjects></$Kind></MetaDataObject>" }
+        [IO.File]::WriteAllText((Join-Path $native.state.repositoryTransfer.exportPath 'Configuration.xml'), (& $descriptor 'Configuration' 'Тест' '<DataProcessor>Проверка</DataProcessor>'))
+        $native.versionFiles = @{
+            'Configuration.xml' = (& $descriptor 'Configuration' 'Тест' '<DataProcessor>Проверка</DataProcessor>')
+            'DataProcessors\Проверка.xml' = (& $descriptor 'DataProcessor' 'Проверка' '<Attribute><Properties/></Attribute><Form>Старая форма</Form>')
+        }
+        $nested = 'DataProcessors\Проверка\Forms\Старая форма.xml'
+        $native.nestedFiles = @{ $nested = (& $descriptor 'Form' 'Старая форма' '') }
+        $native.compare['7|release-before'] = @('Обработка.Проверка')
+        $native.inspectLoad = $true
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep = 'release' }
+        $native.error | Should -BeNullOrEmpty
+        @($native.listedFiles | ForEach-Object { Split-Path -Leaf $_ } | Sort-Object) | Should -Be @('Configuration.xml', 'Проверка.xml')
+        @($native.loadedFiles | ForEach-Object { Split-Path -Leaf $_ }) | Should -Contain 'Старая форма.xml'
+    }
+
+    It 'trusts a reported commit after an interruption only for exactly the checked objects: <Case>' -TestCases @(
+        @{ Case = 'the next version'; Version = 8; Objects = @('form'); Log = 'Помещение изменений объектов в хранилище успешно завершено'; Trusted = $true },
+        @{ Case = 'a version after somebody else'; Version = 9; Objects = @('form'); Log = 'Помещение изменений объектов в хранилище успешно завершено'; Trusted = $false },
+        @{ Case = 'no success message'; Version = 8; Objects = @('form'); Log = ''; Trusted = $false }
+        @{ Case = 'an incomplete version'; Version = 8; Objects = @('form', 'Константа.Вторая'); Log = 'Помещение изменений объектов в хранилище успешно завершено'; Trusted = $false }
+    ) {
+        param($Case, $Version, $Objects, $Log, $Trusted)
+        # PM5 2-branch2, 2026-12-22: three hours of reading back version 9015, repeated after every interruption.
+        $native = New-TransferNative "сообщённое помещение $Version $($Objects.Count) $($Log.Length)"
+        foreach ($step in @(@{ RepositoryTransferStep = 'prepare'; RepositoryTransferMode = 'auto' }, @{ RepositoryTransferStep = 'approve'; RepositoryTransferDecidedBy = 'agent' }, @{ RepositoryTransferStep = 'apply' }, @{ RepositoryTransferStep = 'smoke'; RepositoryTransferSmoke = 'passed' })) {
+            Invoke-TransferStep $native.root $native $step
+        }
+        $native.commitLog = $Log
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep = 'commit'; RepositoryTransferComment = '1: Задача' }
+        $native.error | Should -Match '^REPOSITORY_TRANSFER_COMMIT_UNCONFIRMED' -Because 'the history was unavailable'
+        $native.history = @([pscustomobject]@{ version = $Version; user = 'Разработчик'; comment = '1: Задача'; added = @(); changed = @($script:FormObject); deleted = @() })
+        $native.state.repositoryTransfer.objects = @($Objects | ForEach-Object { if ($_ -eq 'form') { $script:FormObject } else { $_ } })
+        $native.calls.Clear()
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep = 'commit' }
+        $native.error | Should -BeNullOrEmpty
+        Get-TransferStage $native | Should -Be 'committed'
+        $native.state.repositoryTransfer.committedVersion | Should -Be $Version
+        $native.calls | Should -Not -Contain '/ConfigurationRepositoryCommit'
+        ($native.calls -contains "compare:$Version|committed-vs-main") | Should -Be (-not $Trusted)
+        ($native.calls -contains '/ConfigurationRepositoryUnLock') | Should -Be (-not $Trusted)
     }
 
     It 'cancels without rollback and keeps the locks' {

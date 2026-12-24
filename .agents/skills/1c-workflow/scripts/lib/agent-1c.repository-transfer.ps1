@@ -698,7 +698,13 @@ function Get-RepositoryTransferReviewedScope {
         if (Test-Path -LiteralPath $path -PathType Leaf) { $path }
     })
     if ($rootRequired) { $loadPaths += $Scope.rootPath }
+    # Git holds no other change of these forms, so only their module is loaded.
+    $moduleForms = @($kept | Where-Object {
+        $_.name -match '(?:^ОбщаяФорма|\.Форма)\.[^.]+$' -and @($_.relativePaths).Count -and
+        -not @($_.relativePaths | Where-Object { ([string]$_).Replace('\', '/') -notlike '*/Ext/Form/Module.bsl' }).Count
+    } | ForEach-Object name)
     return [pscustomobject]@{
+        moduleForms = $moduleForms
         objects = @($kept | ForEach-Object name)
         fullObjects = @($kept | Where-Object full | ForEach-Object name)
         commitFullObjects = @(@($Scope.commitFullObjects) + $structuralNames | Sort-Object -Unique)
@@ -1397,6 +1403,15 @@ function Test-RepositoryTransferAppliedExtension {
     return [pscustomobject]@{ matches = ($different.Count -eq 0); path = $basis.path; differences = $different; differsOnlyFromRepository = $true; cfDifferences = $different }
 }
 
+function Get-RepositoryTransferKeptFormChanges {
+    # A CF built from XML can record some form elements differently from the
+    # repository, for example the source of a search string inside a Gantt chart.
+    # When Git changed only the module, such a difference is not part of the task.
+    param([object[]]$Changes, [object]$Record)
+    $forms = @(Get-RepositoryTransferValue -Record $Record -Name 'moduleForms' -Default @())
+    return @($Changes | Where-Object { $_.name -in $forms -and $_.lines[$_.start] -notmatch '^\t+- Модуль(?: |$)' })
+}
+
 function Test-RepositoryTransferAppliedResult {
     param([object]$Record, [string]$ReportPath, [int]$AgainstVersion = (Get-RepositoryTransferSourceVersion $Record), [switch]$BeforeCommit)
     if (Test-RepositoryTransferExtensionTarget) { return (Test-RepositoryTransferAppliedExtension -Record $Record -ReportPath $ReportPath -AgainstVersion $AgainstVersion) }
@@ -1414,17 +1429,20 @@ function Test-RepositoryTransferAppliedResult {
     # owner identify it before accepting differences absent from the review.
     $checkOutsideScope = $Record.rootRequired -or ($BeforeCommit -and -not $branch.empty) -or
         $AgainstVersion -ne [int]$Record.baseVersion -or @(Get-RepositoryTransferValue -Record $Record -Name 'excludedDifferences' -Default @()).Count -gt 0
-    if (-not $checkOutsideScope) {
+    $kept = @(Get-RepositoryTransferKeptFormChanges -Changes $branch.changes -Record $Record)
+    if (-not $checkOutsideScope -and ($branch.empty -or $kept.Count -ne @($branch.changes).Count)) {
         return [pscustomobject]@{ matches = $branch.empty; path = $branch.path; differences = @($branch.changes | ForEach-Object { $_.name } | Sort-Object -Unique) }
     }
     # Compare both sides with Designer. In-scope values must equal the reviewed
     # CF; out-of-scope values must equal the pinned repository version.
-    $different = (Split-RepositoryTransferCompare -Report $branch -Scope $Record).selected
+    # A form whose module alone is loaded keeps the rest of the repository version.
+    $different = @((Split-RepositoryTransferCompare -Report $branch -Scope $Record).selected | Where-Object { $_ -notin $kept })
     if ($different.Count -gt 0) {
         return [pscustomobject]@{ matches = $false; path = $branch.path; differences = @($different | ForEach-Object { $_.name } | Sort-Object -Unique) }
     }
     $basis = Invoke-RepositoryTransferCompare -FirstVersion $AgainstVersion -ReportPath ([IO.Path]::ChangeExtension($ReportPath, 'basis.txt'))
-    $different = (Split-RepositoryTransferCompare -Report $basis -Scope $Record).excluded
+    $different = @((Split-RepositoryTransferCompare -Report $basis -Scope $Record).excluded) +
+        @(Get-RepositoryTransferKeptFormChanges -Changes $basis.changes -Record $Record)
     return [pscustomobject]@{
         matches = ($different.Count -eq 0)
         path = $basis.path
@@ -1549,7 +1567,7 @@ function Add-RepositoryTransferStatusLines {
         @('Этап', 'stage'), @('Режим просмотра', 'mode'), @('Попытка', 'attempt'), @('Версия хранилища при просмотре', 'baseVersion'), @('Полученная версия хранилища', 'sourceVersion'),
         @($resultLabel, 'cfPath'), @("SHA-256 $resultLabel", 'cfSha256'),
         @('Проверки ветки при подготовке', 'verificationSummary'),
-        @('Решение', 'decision'), @('Дымовая проверка', 'smoke'), @('Созданная версия', 'committedVersion'), @('master', 'masterCommit'), @('Mantis', 'mantis'), @('Ошибка', 'lastError'))) {
+        @('Решение', 'decision'), @('Дымовая проверка', 'smoke'), @('Созданная версия', 'committedVersion'), @('Подтверждение версии', 'commitProof'), @('master', 'masterCommit'), @('Mantis', 'mantis'), @('Ошибка', 'lastError'))) {
         $value = [string](Get-RepositoryTransferValue -Record $Record -Name $pair[1] -Default '')
         if ($pair[1] -eq 'verificationSummary' -and $value -match '^Как есть по решению пользователя\. (?<status>[a-z-]+)(?:;|$)') {
             # Old transfers stored the technical verifier diagnostic in this field.
@@ -1571,6 +1589,10 @@ function Add-RepositoryTransferStatusLines {
     }
     $objects = @(Get-RepositoryTransferValue -Record $Record -Name 'objects' -Default @())
     if ($objects.Count -gt 0) { $Lines.Add('Объекты: ' + ($objects -join ', ')) | Out-Null }
+    $keptForms = @(Get-RepositoryTransferValue -Record $Record -Name 'keptFormContent' -Default @())
+    if ($keptForms.Count -gt 0) {
+        Add-RunUserReportLine -Lines $Lines -Label 'Переносится только модуль, остальные отличия формы в CF не переносятся' -Value ($keptForms -join ', ')
+    }
     $unchanged = @(Get-RepositoryTransferValue -Record $Record -Name 'unchangedCandidates' -Default @())
     if ($unchanged.Count -gt 0) {
         Add-RunUserReportLine -Lines $Lines -Label 'Кандидаты из Git без отличий в конфигурации' -Value ($unchanged -join ', ')
@@ -1856,6 +1878,8 @@ function New-RepositoryTransferReviewRecord {
         rootRequired = $selected.rootRequired
         exportPath = $scope.exportPath
         loadPaths = @($selected.loadPaths)
+        moduleForms = @($selected.moduleForms)
+        keptFormContent = @(Get-RepositoryTransferKeptFormChanges -Changes $partition.selected -Record $selected | ForEach-Object name | Sort-Object -Unique)
         totalReportPath = $totalReportPath
         totalReviewPath = $totalReviewPath
         totalReportSha256 = $total.sha256
@@ -1968,6 +1992,26 @@ function Invoke-RepositoryTransferDecision {
     Write-RepositoryTransferReport -Title $(if ($Approve) { 'Перенос в хранилище: решение принято' } else { 'Перенос в хранилище: возвращено в ветку' }) -Record $record
 }
 
+function Get-RepositoryTransferNestedDescriptors {
+    # Designer resolves the forms, layouts and subsystems that a listed descriptor
+    # names. Their own descriptors must exist beside it, even when they are not loaded.
+    param([string]$Export, [string[]]$Paths)
+    $root = [IO.Path]::GetFullPath($Export).TrimEnd('\', '/')
+    $queue = [Collections.Generic.Queue[string]]::new()
+    foreach ($path in $Paths) { $queue.Enqueue([IO.Path]::GetFullPath($path)) }
+    while ($queue.Count) {
+        $path = $queue.Dequeue()
+        $relative = $path.Substring($root.Length + 1)
+        if ([IO.Path]::GetExtension($path) -ine '.xml' -or $relative -notmatch '[\\/]' -or $relative -match '[\\/]Ext[\\/]') { continue }
+        $directory = [IO.Path]::ChangeExtension($path, $null).TrimEnd('.')
+        if (-not [IO.Directory]::Exists($directory)) { continue }
+        foreach ($collection in [IO.Directory]::GetDirectories($directory)) {
+            if ([IO.Path]::GetFileName($collection) -ieq 'Ext') { continue }
+            foreach ($descriptor in [IO.Directory]::GetFiles($collection, '*.xml')) { $descriptor; $queue.Enqueue($descriptor) }
+        }
+    }
+}
+
 function Invoke-RepositoryTransferLoad {
     param([Collections.IDictionary]$Record, [string]$WorkRoot)
     $export = [IO.Path]::GetFullPath($Record['exportPath']).TrimEnd('\', '/')
@@ -1976,20 +2020,25 @@ function Invoke-RepositoryTransferLoad {
     $scratch = $null
     try {
         # With Configuration.xml in -listFile, Designer also reads files next to
-        # the listed ones. Give it only the reviewed hierarchy, even on resume.
+        # the listed ones. Give it only the reviewed hierarchy, even on resume;
+        # nested descriptors are added unlisted, and the comparison follows.
         if ($Record['rootRequired']) {
             $loadDirectory = Join-Path $WorkRoot ('l-' + [guid]::NewGuid().ToString('N').Substring(0, 12))
             $scratch = (New-Item -ItemType Directory -Path $loadDirectory -ErrorAction Stop).FullName
-            $files = @(foreach ($source in $files) {
+            $copy = {
+                param([string]$source)
                 if (-not (Test-ItlArtifactPathWithoutReparse -Root $export -Path $source)) {
                     throw "REPOSITORY_TRANSFER_MATERIAL_CHANGED: restore the reviewed file under the export and repeat apply: $source"
                 }
                 $relative = [IO.Path]::GetFullPath($source).Substring($export.Length + 1)
                 $destination = Join-Path $scratch $relative
                 [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination)) | Out-Null
-                [IO.File]::Copy($source, $destination)
+                if (-not [IO.File]::Exists($destination)) { [IO.File]::Copy($source, $destination) }
                 $destination
-            })
+            }
+            $nested = @(Get-RepositoryTransferNestedDescriptors -Export $export -Paths $files)
+            $files = @(foreach ($source in $files) { & $copy $source })
+            foreach ($source in $nested) { & $copy $source | Out-Null }
             $export = $scratch
         }
         [IO.File]::WriteAllLines($listPath, [string[]]$files, [Text.UTF8Encoding]::new($true))
@@ -2085,6 +2134,7 @@ function Invoke-RepositoryTransferApply {
         reviewId = $record['reviewId']; commitFullObjects = @($record['commitFullObjects'])
         supplementalObjects = @(Get-RepositoryTransferValue -Record $record -Name 'supplementalObjects' -Default @())
         contentFiles = @(Get-RepositoryTransferValue -Record $record -Name 'contentFiles' -Default @())
+        moduleForms = @(Get-RepositoryTransferValue -Record $record -Name 'moduleForms' -Default @())
         excludedDifferences = @(Get-RepositoryTransferValue -Record $record -Name 'excludedDifferences' -Default @())
         at = (Get-Date).ToString('o')
     }
@@ -2207,10 +2257,16 @@ function Invoke-RepositoryTransferCommit {
         # A previous smoke only covered the configuration before this refresh.
         if (-not $record['asIs']) { return }
     }
+    $record.Remove('commitReportedAt')
     Set-RepositoryTransferStage -State $State -Record $record -Stage 'committing'
     Set-RunStage -Stage 'repository-transfer.commit' -Detail 'Committing the reviewed objects to the configuration repository.'
     $listPath = Write-RepositoryTransferCommitList -Record $record -WorkRoot $workRoot
-    Invoke-RepositoryTransferDesigner -Repository -DesignerArgs (@('/ConfigurationRepositoryCommit', '-Objects', $listPath, '-comment', [string]$record['commitComment']) + (Get-RepositoryTransferTarget).extensionArgs) | Out-Null
+    $log = Invoke-RepositoryTransferDesigner -Repository -DesignerArgs (@('/ConfigurationRepositoryCommit', '-Objects', $listPath, '-comment', [string]$record['commitComment']) + (Get-RepositoryTransferTarget).extensionArgs)
+    if ($log -match 'успешно заверш') {
+        # Reading the version back can take hours; an interruption must not lose this answer.
+        $record['commitReportedAt'] = (Get-Date).ToString('o')
+        Save-RepositoryTransferRecord -State $State -Record $record
+    }
     $found = @(Find-RepositoryTransferCommittedVersion -Record $record -WorkRoot $workRoot)
     if ($found.Count -ne 1) {
         Set-RunFailureContext -Category 'source-integrity' -RequiredAction ((Format-RepositoryTransferDecisionOptions -Situation 'commit-ambiguous') -join "`n")
@@ -2219,8 +2275,27 @@ function Invoke-RepositoryTransferCommit {
     Complete-RepositoryTransferCommit -State $State -Record $record -Version $found[0] -WorkRoot $workRoot
 }
 
+function Test-RepositoryTransferCommitReported {
+    # 1C reported success for exactly the checked configuration: the version follows
+    # the checked one and holds every reviewed object. A root load is never trusted
+    # this way, because its repository binding has to be proved by receiving.
+    param([Collections.IDictionary]$Record, [object]$Version)
+    if (-not $Record['commitReportedAt'] -or $Record['rootRequired'] -or $Record['postCommitUpdatePending'] -or
+        [int]$Version.version -ne (Get-RepositoryTransferSourceVersion $Record) + 1) { return $false }
+    $touched = @(@($Version.added) + @($Version.changed) + @($Version.deleted))
+    return @($Record['objects'] | Where-Object { $_ -notin $touched }).Count -eq 0
+}
+
 function Complete-RepositoryTransferCommit {
     param([object]$State, [Collections.IDictionary]$Record, [object]$Version, [string]$WorkRoot, [switch]$Reconcile)
+    if (Test-RepositoryTransferCommitReported -Record $Record -Version $Version) {
+        $Record['committedVersion'] = [int]$Version.version
+        $Record['commitProof'] = 'успех помещения сообщила 1С, состав версии совпал; содержимое с сервера повторно не читалось'
+        $Record['applied'] = $null
+        Set-RepositoryTransferStage -State $State -Record $Record -Stage 'committed'
+        Write-RepositoryTransferReport -Title "Перенос в хранилище: создана версия $($Version.version)" -Record $Record
+        return
+    }
     $check = Invoke-RepositoryTransferCompare -FirstVersion ([int]$Version.version) -ReportPath (Join-Path $WorkRoot 'committed-vs-main.txt')
     if ($Reconcile -and $check.empty) {
         $checkCf = Test-RepositoryTransferAppliedResult -Record $Record -AgainstVersion $Version.version -ReportPath (Join-Path $WorkRoot 'reconciled-vs-cf.txt')
@@ -2394,6 +2469,9 @@ function Get-RepositoryTransferRestoreFiles {
     }
     $names = [Collections.Generic.List[string]]::new()
     $removed = [Collections.Generic.List[string]]::new()
+    # Restoring only the module keeps form elements that XML cannot reproduce.
+    $formSections = @($Changes | Where-Object { [string]$_.name -match '(?:^ОбщаяФорма|\.Форма)\.[^.]+$' } | Group-Object name)
+    $moduleForms = @($formSections | Where-Object { -not @($_.Group | Where-Object { $_.lines[$_.start] -notmatch '^\t+- Модуль(?: |$)' }).Count } | ForEach-Object Name)
     $marked = @(foreach ($change in $Changes) {
         if ([string]$change.name -eq 'Конфигурация') { continue }
         [pscustomobject]@{ name = [string]$change.name; marker = [regex]::Match([string]$change.lines[$change.start], '^\t+- \^?(-->|<--)').Groups[1].Value }
@@ -2418,13 +2496,13 @@ function Get-RepositoryTransferRestoreFiles {
     New-Item -ItemType Directory -Force -Path $output | Out-Null
     $files = [Collections.Generic.List[string]]::new()
     $take = {
-        param([string]$From, [string]$Relative)
+        param([string]$From, [string]$Relative, [switch]$Unlisted)
         $source = Join-Path $From $Relative
         $target = Join-Path $output $Relative
         if (-not (Test-Path -LiteralPath $source -PathType Leaf) -or (Test-Path -LiteralPath $target)) { return }
         [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target)) | Out-Null
         [IO.File]::Copy($source, $target)
-        $files.Add($target)
+        if (-not $Unlisted) { $files.Add($target) }
     }
     $list = { param([string]$From) Get-ChildItem -LiteralPath $From -Recurse -File | ForEach-Object { $_.FullName.Substring($From.TrimEnd('\').Length + 1) } }
     if ($names.Count) {
@@ -2436,6 +2514,13 @@ function Get-RepositoryTransferRestoreFiles {
         foreach ($relative in @(& $list $dump)) {
             # The support file next to the root was never part of the transfer.
             if ($relative -in @('ConfigDumpInfo.xml', 'Ext\ParentConfigurations.bin')) { continue }
+            if ($moduleForms.Count -and $relative -notlike '*\Ext\Form\Module.bsl') {
+                $info = ConvertTo-ConfigRepositoryTransferPath -RelativePath $relative.Replace('\', '/')
+                if ($null -ne $info -and [string]$info.objectName -in $moduleForms) {
+                    if ($info.scope -eq 'full') { & $take $dump $relative -Unlisted }
+                    continue
+                }
+            }
             & $take $dump $relative
             if ([IO.Path]::GetExtension($relative) -ine '.xml' -or -not $removed.Count) { continue }
             $info = ConvertTo-ConfigRepositoryTransferPath -RelativePath $relative.Replace('\', '/')
@@ -2464,6 +2549,29 @@ function Get-RepositoryTransferRestoreFiles {
                 @{ path = $file.path; sha = (Get-RepositoryTransferFileSha (Join-Path $dump $relative)) }
             }) }
         })
+    }
+    if ($RootRequired) {
+        # A selective dump omits the nested descriptors that a listed owner names.
+        $owners = @($files | Where-Object { [IO.Path]::GetExtension($_) -ieq '.xml' })
+        for ($level = 1; $owners.Count; $level++) {
+            $missing = @(foreach ($owner in $owners) {
+                $relative = $owner.Substring($output.Length + 1)
+                $info = ConvertTo-ConfigRepositoryTransferPath -RelativePath $relative.Replace('\', '/')
+                if ($null -eq $info -or $info.scope -ne 'full') { continue }
+                $xml = [Xml.XmlDocument]::new()
+                $xml.XmlResolver = $null
+                $xml.Load($owner)
+                foreach ($child in @($xml.SelectNodes('/*/*/*[local-name()="ChildObjects"]/*[not(*)]'))) {
+                    $label = Get-ConfigRepositoryMetadataCollectionLabel -Collection "$($child.LocalName)s"
+                    $path = Join-Path ([IO.Path]::ChangeExtension($relative, $null).TrimEnd('.')) "$($child.LocalName)s\$($child.InnerText).xml"
+                    if ($label -and -not (Test-Path -LiteralPath (Join-Path $output $path))) { @{ name = "$($info.objectName).$label.$($child.InnerText)"; path = $path } }
+                }
+            })
+            if (-not $missing.Count) { break }
+            $dump = Export-RepositoryTransferCandidateFiles -InfoBasePath $scratch -Kind 'file' -OutputPath (Join-Path $ScratchRoot "nested$level") -Names @($missing | ForEach-Object { $_.name }) -Scratch
+            foreach ($item in $missing) { & $take $dump $item.path -Unlisted }
+            $owners = @($missing | ForEach-Object { Join-Path $output $_.path } | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })
+        }
     }
     return [pscustomobject]@{ root = $output; files = $files.ToArray(); hidden = $hidden }
 }
@@ -2521,17 +2629,26 @@ function Invoke-RepositoryTransferRelease {
     $supplemental = @(foreach ($scope in $scopes) { Get-RepositoryTransferValue -Record $scope -Name $contentName -Default @() })
     $rootRequired = @($scopes | Where-Object { [bool](Get-RepositoryTransferValue -Record $_ -Name 'rootRequired' -Default $false) }).Count -gt 0
     Set-RepositoryTransferStage -State $State -Record $record -Stage 'releasing'
+    if ($null -eq $applied -and $changes.own.Count -and -not $changes.foreign.Count -and -not (Test-RepositoryTransferExtensionTarget)) {
+        # Before /UpdateDBCfg the database configuration still holds the state proved
+        # equal to the repository before the load; it does not depend on XML files.
+        Set-RunStage -Stage 'repository-transfer.release' -Detail 'Returning the main configuration to the database configuration.'
+        Invoke-RepositoryTransferDesigner -DesignerArgs @('/RollbackCfg') | Out-Null
+        $probe = Invoke-RepositoryTransferCompare -FirstVersion $version -ReportPath (Join-Path $workRoot 'release-rollback.txt')
+        $changes = & $split $probe
+    }
     if (-not $probe.empty -or $supplemental.Count) {
         Set-RunStage -Stage 'repository-transfer.release' -Detail "Returning the transferred objects to repository version $version."
         $scratchRoot = Join-Path $workRoot ('r-' + [guid]::NewGuid().ToString('N').Substring(0, 12))
-        New-Item -ItemType Directory -Path $scratchRoot | Out-Null
-        try {
+        $hidden = @()
+        if ($changes.own.Count -or $supplemental.Count) { try {
+            New-Item -ItemType Directory -Path $scratchRoot | Out-Null
             $restore = Get-RepositoryTransferRestoreFiles -Record $record -Changes $changes.own -Supplemental $supplemental -RootRequired $rootRequired -Version $version -ScratchRoot $scratchRoot
             if ($restore.files.Count) {
                 Invoke-RepositoryTransferLoad -WorkRoot $workRoot -Record @{ exportPath = $restore.root; loadPaths = $restore.files; rootRequired = $rootRequired; attempt = 'release' }
             }
             $hidden = @(if ($restore.hidden.Count) { Get-RepositoryTransferSupplementalMismatch -Objects $restore.hidden -ReportPath (Join-Path $workRoot 'release-hidden.txt') })
-        } finally { Remove-RepositoryTransferMaterialScratch -Root $workRoot -Path $scratchRoot }
+        } finally { Remove-RepositoryTransferMaterialScratch -Root $workRoot -Path $scratchRoot } }
         $after = Invoke-RepositoryTransferCompare -FirstVersion $version -ReportPath (Join-Path $workRoot 'release-after.txt')
         if (-not $after.empty -and -not (& $split $after).own.Count) {
             # The partial load also touched unlocked objects; the repository owns them.

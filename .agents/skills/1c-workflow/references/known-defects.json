@@ -48,6 +48,48 @@
       "regression": "tests/pester/RepositoryTransfer.Tests.ps1"
     },
     {
+      "incidentKey": "DESIGNER_OBJECT_FILE_MISSING@repository-transfer-apply",
+      "generation": 1,
+      "affects": [
+        "develop"
+      ],
+      "codes": [
+        "Файл объекта не существует",
+        "Неизвестный объект метаданных"
+      ],
+      "symptom": "A transfer with the configuration root and a changed owner descriptor stops in Designer because the unchanged descriptors of its forms, layouts or subsystems are absent from the isolated load directory.",
+      "fixedIn": "develop (commit: finish repository transfers without re-reading or rebuilding forms)",
+      "regression": "tests/pester/RepositoryTransfer.Tests.ps1"
+    },
+    {
+      "incidentKey": "REPOSITORY_TRANSFER_FORM_MODULE_MISMATCH@repository-transfer-apply",
+      "generation": 1,
+      "affects": [
+        "develop",
+        "master"
+      ],
+      "codes": [
+        "REPOSITORY_TRANSFER_APPLY_MISMATCH"
+      ],
+      "symptom": "A form with only a changed module never equals the CF when XML cannot reproduce some of its elements, for example the source of search strings inside Gantt charts, and the infobase could not be returned before the database update.",
+      "fixedIn": "develop (commit: finish repository transfers without re-reading or rebuilding forms)",
+      "regression": "tests/pester/RepositoryTransfer.Tests.ps1"
+    },
+    {
+      "incidentKey": "REPOSITORY_TRANSFER_COMMIT_CONFIRM_DOWNLOAD@repository-transfer",
+      "generation": 1,
+      "affects": [
+        "develop",
+        "master"
+      ],
+      "codes": [
+        "REPOSITORY_TRANSFER_COMMIT_UNCONFIRMED"
+      ],
+      "symptom": "After 1C reported a successful commit the transfer downloaded the whole version from the repository for hours and repeated the download after every interruption.",
+      "fixedIn": "develop (commit: finish repository transfers without re-reading or rebuilding forms)",
+      "regression": "tests/pester/RepositoryTransfer.Tests.ps1"
+    },
+    {
       "incidentKey": "REPOSITORY_TRANSFER_EMPTY_COMPARISON@repository-transfer",
       "generation": 2,
       "affects": ["develop", "master"],
