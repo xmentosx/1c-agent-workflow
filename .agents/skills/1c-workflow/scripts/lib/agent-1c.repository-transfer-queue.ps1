@@ -35,12 +35,15 @@ function Test-RepositoryTransferTurnRequired {
     # component, every other action for the project source. An incomplete setup is
     # reported by the action itself before its first 1C launch.
     param([string]$RequestedAction)
+    $script:RepositoryTransferChainAdmitted = $false
     if (-not (Test-RepositoryTransferNeedsSourceTurn -RequestedAction $RequestedAction)) { return $false }
     if ($RequestedAction -eq 'repository-transfer') {
         try { if (Select-RepositoryTransferTarget -State (Read-DevBranchState -Name $DevBranchName)) { return $true } }
         catch { return $false }
     }
-    if ($RequestedAction -in @('refresh-dev-branch', 'repository-transfer')) {
+    $mayRestOnQueue = if ($RequestedAction -eq 'refresh-dev-branch') { [bool](Get-Variable -Name RefreshFromTransferQueue -ValueOnly -ErrorAction SilentlyContinue) }
+        else { $RequestedAction -eq 'repository-transfer' -and (Get-RepositoryTransferRequestedStep) -eq 'prepare' }
+    if ($mayRestOnQueue) {
         # Without a readable state or queue the command takes the ordinary turn.
         try { if (Test-RepositoryTransferChainAdmission -RequestedAction $RequestedAction -State (Read-DevBranchState -Name $DevBranchName)) { return $false } }
         catch { Write-Host "The transfer queue is not used as a base: $($_.Exception.Message)" }
