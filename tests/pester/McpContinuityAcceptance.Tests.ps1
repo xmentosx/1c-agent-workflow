@@ -13,6 +13,8 @@
         & {
             . $HelperPath -ProjectRoot $root -Action help *> $null
             $rules=(New-DefaultDependencyLockManifest).dependencies.aiRules1c
+            # The source candidate may correctly be pending; this pair is a qualified one.
+            $rules.compatibilityStatus='passed'
             $fixture=@{rulesCommit=$rules.commit;catalogVersion=1;sha256=('2'*64);codexRoleHashes=@{'1c-explorer'='3'*64}}
             $pair=@{dependencies=@{aiRules1c=$rules;itlCodeMode=$fixture}}
             $destination=Join-Path $source 'templates/dependency-lock.json'

@@ -5894,18 +5894,121 @@ function Get-AiRules1cManifestFileEntries {
     })
 }
 
+function Find-AiRulesInstalledFilesCommit {
+    # The commit that holds the installed bytes of every named tracked file.
+    param([Parameter(Mandatory = $true)][string[]]$Paths)
+    try {
+        $manifest = Get-AiRules1cProjectManifest
+        $candidates = @(Get-GitOutput @('log', '-5', '--format=%H', '--', '.ai-rules.json'))
+        if (Test-GitMergeInProgress) { $candidates = @(Get-GitMergeHeadCommit) + $candidates }
+        $latin = [Text.Encoding]::GetEncoding(28591)
+        foreach ($commit in $candidates) {
+            $found = $true
+            foreach ($path in $Paths) {
+                $entry = @(Get-GitPathList -Arguments @('ls-tree', '-z', $commit, '--', $path))
+                if ($entry.Count -ne 1 -or $entry[0] -cnotmatch '^[0-9]{6} blob ([a-f0-9]{40,64})\t') { $found = $false; break }
+                $bytes = [byte[]](Get-GitBlobBytesBatch -ObjectIds @($Matches[1]))[$Matches[1]]
+                $lf = $latin.GetString($bytes).Replace("`r`n", "`n")
+                $hashes = @($bytes, $latin.GetBytes($lf), $latin.GetBytes($lf.Replace("`n", "`r`n")) | ForEach-Object { Get-AiRulesBytesSha256 -Bytes $_ })
+                if ([string]$manifest.files.PSObject.Properties[$path].Value.installedHash -notin $hashes) { $found = $false; break }
+            }
+            if ($found) { return [string]$commit }
+        }
+    } catch { Write-Verbose "The commit with the installed rules files was not found: $($_.Exception.Message)" }
+    return ''
+}
+
+function Stop-AiRulesManagedFilesUserModified {
+    param([Parameter(Mandatory = $true)][string[]]$Paths)
+
+    # Name the exact continuation: inside a merge the pinned branch commit
+    # cannot move, so a tracked file returns to its installed bytes in the index.
+    $previousPreference = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $tracked = @($Paths | Where-Object {
+            & git -C $script:ProjectRoot --literal-pathspecs ls-files --error-unmatch -- $_ *> $null
+            $LASTEXITCODE -eq 0
+        })
+        & git -C $script:ProjectRoot rev-parse --verify --quiet MERGE_HEAD *> $null
+        $merging = $LASTEXITCODE -eq 0
+    } finally { $ErrorActionPreference = $previousPreference }
+    $restore = 'Copy your edit outside the repository (project rules belong in USER-RULES.md once the command has finished), then restore the installed version of the named files'
+    $installCommit = if ($tracked.Count -gt 0) { Find-AiRulesInstalledFilesCommit -Paths $tracked } else { '' }
+    if ($installCommit) { $restore += " (git checkout $installCommit -- <file>)" }
+    $finish = if ($tracked.Count -eq 0) { 'repeat the same ITL command' }
+        elseif ($merging) { 'run git add for these files and repeat the same ITL command. Do not abort or commit the merge yourself' }
+        else { 'commit them and repeat the same ITL command' }
+    Set-RunFailureContext -Category 'ai-rules-migration-blocked' -RequiredAction "$restore, $finish."
+    throw "AI_RULES_MANAGED_IGNORED_USER_MODIFIED: '$($Paths -join "', '")' differs from the branch manifest; preserve it and resolve its ownership before retrying. $restore, $finish."
+}
+
+function Get-AiRulesSyncMainRoot {
+    # Installed rules files are checked and supplied only for a branch that has
+    # its own worktree next to the main one.
+    param([object]$State)
+    $mainRoot = [string](Get-StateValue -State $State -Name "mainWorktreePath" -Default "")
+    if (-not $mainRoot) { return '' }
+    $mainRoot = (Resolve-Agent1cFullPath -Path $mainRoot).TrimEnd('\', '/')
+    $branchRoot = (Resolve-Agent1cFullPath -Path $script:ProjectRoot).TrimEnd('\', '/')
+    if ([string]::Equals($mainRoot, $branchRoot, [StringComparison]::OrdinalIgnoreCase)) { return '' }
+    return $mainRoot
+}
+
+function Assert-AiRulesManagedFilesReadyForMerge {
+    param([object]$State, [Parameter(Mandatory = $true)][string]$TargetCommit)
+
+    # Sync-AiRules1cManagedIgnoredFilesFromMain checks the same files after the
+    # merge. Report an edit now, while an ordinary commit can still correct it.
+    if (-not (Get-AiRulesSyncMainRoot -State $State)) { return }
+    $manifest = Get-AiRules1cProjectManifest
+    if ($null -eq $manifest -or $null -eq $manifest.files) { return }
+    $targetFiles = $null
+    if (@(Get-GitPathList -Arguments @('ls-tree', '--name-only', '-z', $TargetCommit, '--', '.ai-rules.json')).Count -gt 0) {
+        try { $targetFiles = ((Get-GitOutput @('show', "${TargetCommit}:.ai-rules.json")) -join "`n" | ConvertFrom-Json).files } catch { $targetFiles = $null }
+    }
+    $root = (Resolve-Agent1cFullPath -Path $script:ProjectRoot).TrimEnd('\', '/')
+    $modified = @(foreach ($property in @($manifest.files.PSObject.Properties)) {
+        $target = ([string]$property.Name).Replace('\', '/')
+        if ([IO.Path]::IsPathRooted($target) -or
+            [bool](Get-ConfigValueFromObject -Object $property.Value -Path 'userModified' -Default $false) -or
+            (Test-AiRulesManifestPathOwnedByWorkflow -Path $target) -or
+            (Test-AiRulesProjectOwnedContent -Path $target -ManifestEntry $property.Value -Root $root)) { continue }
+        $path = [IO.Path]::GetFullPath((Join-Path $root $target))
+        if (-not $path.StartsWith(($root + [IO.Path]::DirectorySeparatorChar), [StringComparison]::OrdinalIgnoreCase) -or
+            -not (Test-Path -LiteralPath $path -PathType Leaf) -or
+            (Test-AiRulesFileMatchesInstalledHash -Path $path -InstalledHash ([string](Get-ConfigValueFromObject -Object $property.Value -Path 'installedHash' -Default '')))) { continue }
+        # The incoming manifest may already describe these exact bytes.
+        $incoming = if ($null -ne $targetFiles) { $targetFiles.PSObject.Properties[[string]$property.Name] }
+        if ($null -ne $incoming -and ([bool](Get-ConfigValueFromObject -Object $incoming.Value -Path 'userModified' -Default $false) -or
+            (Test-AiRulesFileMatchesInstalledHash -Path $path -InstalledHash ([string](Get-ConfigValueFromObject -Object $incoming.Value -Path 'installedHash' -Default ''))))) { continue }
+        $target
+    })
+    if ($modified.Count -gt 0) { Stop-AiRulesManagedFilesUserModified -Paths $modified }
+}
+
+function Get-AiRulesRestoredManagedPaths {
+    # Managed files that a person returned to the exact installed bytes.
+    param([AllowEmptyCollection()][string[]]$Paths = @())
+    if ($Paths.Count -eq 0) { return @() }
+    $manifest = Get-AiRules1cProjectManifest
+    if ($null -eq $manifest -or $null -eq $manifest.files) { return @() }
+    return @($Paths | Where-Object {
+        $entry = $manifest.files.PSObject.Properties[$_]
+        $null -ne $entry -and $entry.Name -ceq $_ -and
+            -not [bool](Get-ConfigValueFromObject -Object $entry.Value -Path 'userModified' -Default $false) -and
+            (Test-AiRulesFileMatchesInstalledHash -Path (Join-Path $script:ProjectRoot $_) -InstalledHash ([string](Get-ConfigValueFromObject -Object $entry.Value -Path 'installedHash' -Default '')))
+    })
+}
+
 function Sync-AiRules1cManagedIgnoredFilesFromMain {
     param([object]$State)
 
-    $mainRoot = [string](Get-StateValue -State $State -Name "mainWorktreePath" -Default "")
+    $mainRoot = Get-AiRulesSyncMainRoot -State $State
     if (-not $mainRoot) {
         return 0
     }
-    $mainRoot = (Resolve-Agent1cFullPath -Path $mainRoot).TrimEnd('\', '/')
     $branchRoot = (Resolve-Agent1cFullPath -Path $script:ProjectRoot).TrimEnd('\', '/')
-    if ([string]::Equals($mainRoot, $branchRoot, [StringComparison]::OrdinalIgnoreCase)) {
-        return 0
-    }
 
     $branchManifest = Get-AiRules1cProjectManifest
     if ($null -eq $branchManifest) {
@@ -5936,6 +6039,7 @@ function Sync-AiRules1cManagedIgnoredFilesFromMain {
     $mainPrefix = $mainRoot + [IO.Path]::DirectorySeparatorChar
     $branchPrefix = $branchRoot + [IO.Path]::DirectorySeparatorChar
     $copied = 0
+    $modified = [Collections.Generic.List[string]]::new()
     foreach ($property in @($branchManifest.files.PSObject.Properties)) {
         $target = ([string]$property.Name).Replace('\', '/')
         if ([IO.Path]::IsPathRooted($target) -or [bool](Get-ConfigValueFromObject -Object $property.Value -Path "userModified" -Default $false)) {
@@ -5948,13 +6052,14 @@ function Sync-AiRules1cManagedIgnoredFilesFromMain {
 
         # Mutable project files keep their existing owner; the manifest hash
         # remains authoritative only for immutable rules/runtime bytes.
-        if ((Test-AiRulesManifestPathOwnedByWorkflow -Path $target) -or
-            (Test-AiRulesPlacedOnceProjectTemplate -Path $target -ManifestEntry $property.Value -Root $branchRoot)) { continue }
+        if (Test-AiRulesManifestPathOwnedByWorkflow -Path $target) { continue }
 
         $expected = [string](Get-ConfigValueFromObject -Object $property.Value -Path "installedHash" -Default "")
         if (Test-Path -LiteralPath $branchPath -PathType Leaf) {
-            if (Test-AiRulesFileMatchesInstalledHash -Path $branchPath -InstalledHash $expected) { continue }
-            throw "AI_RULES_MANAGED_IGNORED_USER_MODIFIED: '$target' differs from the branch manifest; preserve it and resolve its ownership before retrying."
+            if ((Test-AiRulesProjectOwnedContent -Path $target -ManifestEntry $property.Value -Root $branchRoot) -or
+                (Test-AiRulesFileMatchesInstalledHash -Path $branchPath -InstalledHash $expected)) { continue }
+            $modified.Add($target)
+            continue
         }
 
         $previousPreference = $ErrorActionPreference
@@ -6010,6 +6115,10 @@ function Sync-AiRules1cManagedIgnoredFilesFromMain {
                 }
             }
         }
+        if (-not $sourcePath -and (Test-AiRulesGeneratedProjectContext -Path $target -ManifestEntry $property.Value)) {
+            Write-Host "'$target' is absent; the next update-workflow generates it from the configuration."
+            continue
+        }
         if (-not $sourcePath) {
             throw "AI_RULES_MANAGED_IGNORED_IMMUTABLE_SOURCE_UNAVAILABLE: '$target' requires the branch manifest hash $expected (source '$([string]$property.Value.source)'). Main version=$mainVersion, branch version=$branchVersion. Restore the exact pinned fork input or run update-workflow from master for this branch, then retry the original operation."
         }
@@ -6024,6 +6133,7 @@ function Sync-AiRules1cManagedIgnoredFilesFromMain {
         $copied++
         Write-Host "Synchronized ignored ai_rules_1c managed file from $sourceLabel : $target"
     }
+    if ($modified.Count -gt 0) { Stop-AiRulesManagedFilesUserModified -Paths $modified.ToArray() }
     return $copied
 }
 
@@ -9435,7 +9545,8 @@ function Test-WorkflowUpdateCurrentRules {
             $hash = [string](Get-ConfigValueFromObject $property.Value 'installedHash' '')
             if ([bool](Get-ConfigValueFromObject $property.Value 'userModified' $false) -or $hash -notmatch '^[a-f0-9]{64}$') { return $false }
             if ((Get-WorkflowUpdatePathState -RelativePath $relative) -cne ('file:' + $hash.ToLowerInvariant()) -and
-                -not (Test-AiRulesFileMatchesInstalledHash -Path $path -InstalledHash $hash)) { return $false }
+                -not (Test-AiRulesFileMatchesInstalledHash -Path $path -InstalledHash $hash) -and
+                -not (Test-AiRulesGeneratedContextBlockCurrent -Path $relative -ManifestEntry $property.Value -FilePath $path)) { return $false }
         }
         # The fork also places missing OpenSpec scaffolding outside its manifest.
         foreach ($relative in $expected) {
@@ -12259,7 +12370,7 @@ function Assert-WorkflowUpdateRulesRootReady {
             ([string]$_.Name).Replace('\', '/') -ceq $relative
         } | Select-Object -First 1)
         if ($entry.Count -eq 1 -and
-            (Test-AiRulesPlacedOnceProjectTemplate -Path $relative -ManifestEntry $entry[0].Value)) { continue }
+            (Test-AiRulesProjectOwnedContent -Path $relative -ManifestEntry $entry[0].Value)) { continue }
         if ($relative -eq 'AGENTS.md' -and $entry.Count -eq 1 -and
             (Test-Path -LiteralPath $actualPath -PathType Leaf) -and
             (Test-AiRulesFileMatchesInstalledHash -Path $actualPath -InstalledHash ([string]$entry[0].Value.installedHash))) { continue }
@@ -17985,6 +18096,23 @@ function Resume-DevBranchLifecycleMergeIfPresent {
             $transaction = Get-PendingDevBranchMergeTransaction -State (Read-DevBranchState -Name $DevBranchName)
             $unexpectedStagedPaths = @($unexpectedStagedPaths | Where-Object { $newRepairPaths -cnotcontains $_ })
         }
+        # The managed-file check below asks to restore an edited rules file to its
+        # installed version. Accept exactly that result as part of this merge.
+        $restoredRulePaths = @(Get-AiRulesRestoredManagedPaths -Paths $unexpectedStagedPaths)
+        if ($restoredRulePaths.Count -gt 0) {
+            Set-PendingDevBranchMergeTransaction `
+                -State $State `
+                -Operation $Operation `
+                -Branch $transaction.branch `
+                -BranchCommit $transaction.branchCommit `
+                -TargetCommit $transaction.targetCommit `
+                -Stage "conflicts" `
+                -AllowedPaths @($transaction.allowedPaths + $restoredRulePaths | Sort-Object -Unique) `
+                -ConflictPaths $transaction.conflictPaths `
+                -RepairPaths $transaction.repairPaths
+            $transaction = Get-PendingDevBranchMergeTransaction -State (Read-DevBranchState -Name $DevBranchName)
+            $unexpectedStagedPaths = @($unexpectedStagedPaths | Where-Object { $restoredRulePaths -cnotcontains $_ })
+        }
         if ($unexpectedStagedPaths.Count -gt 0) {
             Set-RunFailureContext -Category "runner" -RequiredAction "remove-unrelated-staged-changes-then-repeat-same-itl-command"
             throw "LIFECYCLE_MERGE_UNEXPECTED_STAGED_FILES operation='$Operation' files='$($unexpectedStagedPaths -join ', ')'. The workflow will not include unrelated staged changes in its merge commit."
@@ -23368,6 +23496,7 @@ function Invoke-RefreshDevBranchCore {
                 throw "REFRESH_MASTER_COMMIT_INVALID: $targetMasterCommit"
             }
             Assert-RefreshExpectedMasterCommit -TargetCommit $targetMasterCommit -Operation $OperationName
+            Assert-AiRulesManagedFilesReadyForMerge -State $state -TargetCommit $targetMasterCommit
             $localPatchPlan = Invoke-WorkflowLocalPatchStep -Step Plan -Operation $OperationName -TargetCommit $targetMasterCommit
             if ($null -ne $localPatchPlan) {
                 Invoke-WorkflowLocalPatchStep -Step Retire -Plan $localPatchPlan
