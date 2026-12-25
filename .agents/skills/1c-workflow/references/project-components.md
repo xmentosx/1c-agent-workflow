@@ -26,6 +26,7 @@ Run `list-components -ComponentPath <file>` before editing when ownership is unc
 - Commands, artifacts and projects without 1C: [standalone projects](standalone-projects.md). Boundaries between HTML, Native API, services and 1C: [mixed components](mixed-components.md).
 - `integration` marks a check that runs whenever one of its dependencies changes.
 - `embed` puts built pages and add-ins into 1C templates: [embedding](component-embedding.md).
+- `edtProject` names the 1C:EDT project that the Designer XML is generated from: [EDT sources](edt-sources.md).
 
 - Processors, reports and configurations without sources: [work without branches](base-work.md).
 

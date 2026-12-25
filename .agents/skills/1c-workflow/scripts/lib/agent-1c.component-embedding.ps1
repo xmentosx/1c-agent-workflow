@@ -143,9 +143,14 @@ function Assert-ItlEmbeddingAllowed {
             throw "ITL_COMPONENT_EMBED_OWNER: template '$($entry.template)' of component '$id' does not belong to a 1C component whose sources are edited here. Correct 'template', or declare that configuration or extension. Nothing was changed."
         }
     }
+    Assert-ItlSourceWriteBranch -Code 'ITL_COMPONENT_EMBED_BRANCH'
+}
+
+function Assert-ItlSourceWriteBranch {
     # Master mirrors the 1C source, so an edit there would be lost or block the next refresh.
+    param([Parameter(Mandatory)][string]$Code)
     if ((Test-GitHasAnyCommit) -and (Get-CurrentBranch) -ceq (Get-MasterBranch) -and -not (Get-ItlBaseWorkplaceBaseline)) {
-        throw "ITL_COMPONENT_EMBED_BRANCH: templates are changed in a development branch, not in '$(Get-MasterBranch)'. Create one with new-dev-branch and repeat the command there. Nothing was changed."
+        throw "${Code}: 1C sources are changed in a development branch, not in '$(Get-MasterBranch)'. Create one with new-dev-branch and repeat the command there. Nothing was changed."
     }
 }
 
@@ -208,16 +213,17 @@ function Get-ItlTemplateNameMentions {
     return @($search.stdout.Split([char]0) | Where-Object { $_ -and $_ -notlike '*ConfigDumpInfo.xml' } | Sort-Object -Unique)
 }
 
-function Save-ItlEmbeddedRecord {
-    param([Parameter(Mandatory)][object]$Component, [Parameter(Mandatory)][object]$Record)
+function Save-ItlComponentRecord {
+    # What a command wrote into the 1C sources is remembered next to the component.
+    param([Parameter(Mandatory)][object]$Component, [Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][object]$Record)
 
     $hasBom = @(Get-Content -LiteralPath $script:ConfigPath -Encoding Byte -TotalCount 3) -join ',' -ceq '239,187,191'
     $text = Read-Utf8Text -Path $script:ConfigPath
     $entries = @(($text | ConvertFrom-Json).components)
     $own = @($entries | Where-Object { (Get-ItlComponentDeclaration -Component $_).componentId -ceq $Component.componentId })
-    if ($own.Count -ne 1) { throw "ITL_COMPONENT_NOT_FOUND: component '$($Component.componentId)' changed in project.json during the embedding. Repeat the command." }
-    if (((Get-ConfigValueFromObject -Object $own[0] -Path 'embedded' -Default $null) | ConvertTo-Json -Depth 8 -Compress) -ceq ($Record | ConvertTo-Json -Depth 8 -Compress)) { return $false }
-    $own[0] | Add-Member -NotePropertyName 'embedded' -NotePropertyValue $Record -Force
+    if ($own.Count -ne 1) { throw "ITL_COMPONENT_NOT_FOUND: component '$($Component.componentId)' changed in project.json during the command. Repeat it." }
+    if (((Get-ConfigValueFromObject -Object $own[0] -Path $Name -Default $null) | ConvertTo-Json -Depth 8 -Compress) -ceq ($Record | ConvertTo-Json -Depth 8 -Compress)) { return $false }
+    $own[0] | Add-Member -NotePropertyName $Name -NotePropertyValue $Record -Force
     Initialize-ItlJsoncRuntime
     $text = [Itl.Jsonc.Editor]::Set($text, [string[]]@('components'), (ConvertTo-Json -InputObject $entries -Depth 64))
     Write-Utf8TextAtomic -Path $script:ConfigPath -Value $(if ($hasBom) { [string][char]0xFEFF + $text } else { $text })
@@ -285,7 +291,7 @@ function Invoke-ItlComponentEmbedding {
             Rename-ItlVersionedTemplate -Target $item.target -Write $write -Remove $remove -PreviousVersion $previous
             if (-not @(Get-ChildItem -LiteralPath $folder -Recurse -File -Force).Count) { [IO.Directory]::Delete($folder, $true) }
         }
-        $saved = Save-ItlEmbeddedRecord -Component $component -Record ([pscustomobject][ordered]@{
+        $saved = Save-ItlComponentRecord -Component $component -Name 'embedded' -Record ([pscustomobject][ordered]@{
             commit = $result.commit; sourceIdentityStatus = $result.sourceIdentityStatus
             files = @($plan | ForEach-Object {
                 $file = [ordered]@{ template = $_.entry.template; sha256 = $_.content.sha256 }

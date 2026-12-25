@@ -111,11 +111,11 @@
         Save-ComponentTestCommit -Root $Root
         Build-Component engine
 
-        $save = ${function:Save-ItlEmbeddedRecord}
-        function Save-ItlEmbeddedRecord { throw 'диск переполнен' }
+        $save = ${function:Save-ItlComponentRecord}
+        function Save-ItlComponentRecord { throw 'диск переполнен' }
         { Invoke-ItlComponentEmbedding -ComponentId engine } | Should -Throw 'диск переполнен'
         Get-TreeState | Should -BeNullOrEmpty
-        Set-Item -Path function:Save-ItlEmbeddedRecord -Value $save
+        Set-Item -Path function:Save-ItlComponentRecord -Value $save
 
         $result = Invoke-ItlComponentEmbedding -ComponentId engine
         $result.templates[0].previousName | Should -Be $Old

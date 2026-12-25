@@ -22,6 +22,7 @@ Workflow-managed Vanessa Automation, ROCTUP, Vanessa UI MCP и YAxUnit binaries 
 |---|---|---|---|
 | `PLATFORM_PATH` | Путь к `1cv8.exe` | определяется init или задается вручную | init/user |
 | `PLATFORM_ARGS` | Дополнительные аргументы запуска платформы для upstream-инструментов метаданных | пусто; строка аргументов | user |
+| `EDT_CLI_PATH` | Путь к `1cedtcli.exe` для выгрузки исходников из 1С:EDT | пусто; берётся самая новая установленная EDT | user |
 | `IBCMD_ARGS` | Дополнительные аргументы `ibcmd` для upstream-инструментов метаданных | пусто; строка аргументов | user |
 | `ONEC_MAX_CONCURRENT_SESSIONS` | Максимум одновременно запущенных процессов 1С на одну точную информационную базу; учитываются также внешние процессы, а TestManager заранее резервирует заявленные TestClient | целое `0..1024`, default `3`; `0` отключает ограничение | user |
 | `ONEC_DROPDOWN_PROMPT` | Предупреждение с таймером, паузой и отменой перед выбором из списка в скрытом TestClient. Разовый `-DropdownPrompt on/off` или `dropdownPrompt` в MCP имеет приоритет над тегом сценария, затем применяется настройка проекта. Пока список открыт, клавиатура работает в 1С. | `true`/`false`, default `false` | user |
