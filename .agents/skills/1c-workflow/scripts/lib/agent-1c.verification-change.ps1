@@ -558,6 +558,9 @@ function Start-VerificationChange {
             throw "VERIFICATION_CHANGE_DRAFT_UNREVIEWED: suite '$($decision.suiteId)' still has the helper's DRAFT reason; decide run or unaffected and give your reason."
         }
     }
+    Assert-VerificationChangeSuiteExclusions -SuiteIds @($dispositions | Where-Object decision -eq 'unaffected' | ForEach-Object { [string]$_.suiteId }) -Catalog $suiteCatalog
+    $removedChecks = @(if ($null -ne $previous -and $previous.status -eq 'pending') { $previous.checks | Where-Object { $_.id -notin @($checks.id) } })
+    Assert-VerificationChangeRemovedChecks -Checks $removedChecks -DecidedSuiteIds @($dispositions | ForEach-Object { [string]$_.suiteId })
     $acceptedArtifact = Get-VerificationCatalogValue -Value $previous -Name 'acceptedArtifact' -Default $null
     $value = [pscustomobject][ordered]@{
         schemaVersion=1; model='change'; taskId=[string]$plan.taskId; status='pending'; runToken=[guid]::NewGuid().ToString('N')
@@ -567,10 +570,6 @@ function Start-VerificationChange {
         inheritedEvidence=$inheritedEvidence
         retainedDispositions=@(Get-VerificationCatalogValue -Value $plan -Name 'retainedDispositions' -Default @()); priorAcceptedArtifact=$acceptedArtifact; acceptedArtifact=$acceptedArtifact; taskAccepted=$false
     }
-    # Failed/pending observations cannot disappear merely by preparing another plan.
-    if ($null -ne $previous -and $previous.status -eq 'pending' -and @($previous.checks.id | Where-Object { $_ -notin @($checks.id) }).Count -gt 0) {
-        throw 'VERIFICATION_CHANGE_CHECK_PENDING: preserve pending checks and failures when updating the impact plan.'
-    }
     if (-not $target.identity) { $value | Add-Member -NotePropertyName unboundTargetIdentity -NotePropertyValue $target.unbound }
     if (@($system.paths).Count -gt 0) {
         $value | Add-Member -NotePropertyName systemInput -NotePropertyValue ([pscustomobject][ordered]@{acceptedMasterCommit=$system.acceptedMasterCommit;importedPaths=@($system.importedPaths);verificationOwnerPaths=@($system.verificationOwnerPaths)})
@@ -579,6 +578,7 @@ function Start-VerificationChange {
     Write-Utf8TextAtomic -Path (Get-VerificationChangePath) -Value (($value | ConvertTo-Json -Depth 16) + "`n")
     # Reported only; the persisted record and its scope identity stay unchanged.
     $value | Add-Member -NotePropertyName lineEndingRepairedPaths -NotePropertyValue $lineEndingRepairs
+    $value | Add-Member -NotePropertyName removedCheckIds -NotePropertyValue @($removedChecks | ForEach-Object { [string]$_.id })
     try {
         $scope = Get-VerificationDeclaredVanessaScope -Catalog $suiteCatalog -Change $value -State $state
         if ($scope) { $value | Add-Member -NotePropertyName declaredVanessaScope -NotePropertyValue $scope }
@@ -636,6 +636,45 @@ function Get-VerificationChangeUnsettledSuites {
     $proof = Read-VerificationSelectionProof
     return @(Get-VerificationCatalogValue -Value $proof -Name 'suiteEvidence' -Default @() |
         Where-Object { -not (Test-VerificationSuiteReceiptSettled -Receipt $_) -and [string]$_.id -cin $AcceptanceSuiteIds } | ForEach-Object { [string]$_.id } | Sort-Object -Unique)
+}
+
+function Assert-VerificationChangeSuiteExclusions {
+    # The only owner of which suites a plan may declare unaffected. Registration
+    # and execution share it: an always suite and a suite without a passed
+    # receipt (failed at the base or in this change) cannot be planned away.
+    param([string[]]$SuiteIds = @(), [Parameter(Mandatory = $true)][object]$Catalog)
+    if (@($SuiteIds).Count -eq 0) { return }
+    $always = @((Get-VerificationCatalogValue -Value $Catalog -Name suites -Default @()) | Where-Object { $_.purpose -eq 'acceptance' -and (Get-VerificationCatalogValue -Value $_ -Name always -Default $false) } | ForEach-Object { [string]$_.id })
+    foreach ($id in $SuiteIds) {
+        if ($id -cin $always) { throw "VERIFICATION_CHANGE_ALWAYS_REQUIRED: preserve the always policy of suite '$id'; run its existing coverage before completing this change." }
+    }
+    foreach ($id in @(Get-VerificationChangeUnsettledSuites -AcceptanceSuiteIds $SuiteIds)) {
+        throw "VERIFICATION_CHANGE_UNSETTLED_REQUIRED: suite '$id' has no passed result; run it in this change instead of declaring it unaffected."
+    }
+}
+
+function Assert-VerificationChangeRemovedChecks {
+    # A pending plan may be narrowed by an explicit decision, never by omission.
+    # A retained suite needs a disposition, whose exclusion rule above keeps
+    # failures. Every default-fast YAxUnit group runs whatever the plan names.
+    # Nothing but the plan remembers a one-off check, so it stays.
+    param([object[]]$Checks = @(), [string[]]$DecidedSuiteIds = @())
+    if (@($Checks).Count -eq 0) { return }
+    $groupIds = @(if (@($Checks | Where-Object { Get-VerificationCatalogValue -Value $_ -Name groupId -Default '' }).Count -gt 0) {
+        Get-VerificationCatalogValue -Value (Read-YAxUnitSuiteCatalog -ModuleFiles @(Get-YAxUnitModuleFiles)) -Name groups -Default @() | Where-Object purpose -eq 'default-fast' | ForEach-Object { [string]$_.id }
+    })
+    $blocking = @(foreach ($check in $Checks) {
+        $suiteId = [string](Get-VerificationCatalogValue -Value $check -Name suiteId -Default '')
+        $groupId = [string](Get-VerificationCatalogValue -Value $check -Name groupId -Default '')
+        if ($suiteId) {
+            if ($suiteId -cnotin $DecidedSuiteIds) { "'$($check.id)' (suite '$suiteId': keep it in checks, or declare it in retainedDispositions as unaffected with your reason)" }
+        } elseif ($groupId) {
+            if ($groupId -cnotin $groupIds) { "'$($check.id)' (YAxUnit group '$groupId' is no longer default-fast: restore it in its catalog and put it back in checks)" }
+        } else { "'$($check.id)' (one-off check: put it back in checks and observe it)" }
+    })
+    if ($blocking.Count -gt 0) {
+        throw "VERIFICATION_CHANGE_CHECK_PENDING: the pending plan's checks cannot disappear by omission: $($blocking -join '; '). Update the plan and repeat begin-verification-change."
+    }
 }
 
 function Get-VerificationDeclaredSuiteIds {
@@ -715,16 +754,9 @@ function Get-VerificationChangeRequiredSuites {
     # only: earlier accepted results stay valid, and suites the plan selects
     # exercise the changed support anyway. The agent decides what else to run.
     $unaffected = @($Change.retainedDispositions | Where-Object decision -eq 'unaffected' | ForEach-Object { [string]$_.suiteId })
-    foreach ($id in $unaffected) {
-        if ($id -cin $always) { throw 'VERIFICATION_CHANGE_ALWAYS_REQUIRED: preserve the suite always policy; run its existing coverage before completing this change.' }
-    }
-    # A recorded failed or partial suite stays required until it passes: an
-    # unsettled base suite or a failed change run cannot be planned away.
-    $unsettled = @(Get-VerificationChangeUnsettledSuites -AcceptanceSuiteIds $acceptance)
-    foreach ($id in $unsettled) {
-        if ($id -cin $unaffected) { throw "VERIFICATION_CHANGE_UNSETTLED_REQUIRED: suite '$id' has no passed result; run it in this change instead of declaring it unaffected." }
-        $ids.Add($id)
-    }
+    Assert-VerificationChangeSuiteExclusions -SuiteIds $unaffected -Catalog $Catalog
+    # A recorded failed or partial suite stays required until it passes.
+    foreach ($id in @(Get-VerificationChangeUnsettledSuites -AcceptanceSuiteIds $acceptance)) { $ids.Add($id) }
     $required = @($ids | Where-Object { $_ -cin $acceptance -and $_ -cnotin $unaffected } | Sort-Object -Unique)
     return [pscustomobject]@{ suiteIds = $required; unaffectedSuiteIds = $unaffected; infrastructureReasons = $infrastructure }
 }
