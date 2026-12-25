@@ -14720,7 +14720,10 @@ function Write-DevBranchRunUserReport {
     }
     if ($isRefresh) {
         $refreshMode = [string](Get-StateValue -State $State -Name "lastRefreshMode" -Default "full")
-        Add-RunUserReportLine -Lines $lines -Label "Режим" -Value $(if ($refreshMode -eq "lite") { "облегчённый, без исходной базы и seed" } else { "полный, с синхронизацией master" })
+        $gitStatus = [string](Get-StateValue -State $State -Name "lastRefreshGitStatus" -Default "")
+        $gitText = if ($gitStatus -and $refreshMode -ne "lite") { Get-ItlGitMasterStatusText -Status $gitStatus } else { "" }
+        Add-RunUserReportLine -Lines $lines -Label "Режим" -Value $(if ($refreshMode -eq "lite") { "облегчённый, без исходной базы и seed" } elseif ($gitText -like 'НЕ получена*') { "полный, но master не обновлён" } else { "полный, с синхронизацией master" })
+        if ($gitText) { Add-RunUserReportLine -Lines $lines -Label "Ревизия Git" -Value $gitText }
         Add-RunUserReportLine -Lines $lines -Label "Использованный коммит master" -Value (Get-StateValue -State $State -Name "lastRefreshMasterCommit" -Default "")
         Add-RunUserReportLine -Lines $lines -Label "Коммит ветки" -Value (Get-StateValue -State $LoadResult -Name "currentCommit" -Default (Get-StateValue -State $State -Name "lastConfigBaseUpdatedCommit" -Default ""))
         $repairPaths = @(Get-StateValue -State $State -Name "lastRefreshRepairPaths" -Default @())
@@ -14833,7 +14836,7 @@ function Save-RefreshClassificationReportContext {
     try {
         $projection = [ordered]@{}
         foreach ($name in @('devBranchKind','devBranch','mainWorktreePath','worktreePath','devBranchInfoBasePath',
-            'lastRefreshAt','lastRefreshMode','lastRefreshMasterCommit','lastRefreshRepairPaths','lastConfigBaseUpdatedCommit',
+            'lastRefreshAt','lastRefreshMode','lastRefreshGitStatus','lastRefreshMasterCommit','lastRefreshRepairPaths','lastConfigBaseUpdatedCommit',
             'extensionInitializationStatus','roctupMcpStatus','vanessaMcpStatus','verificationClassificationInventoryPath')) {
             $projection[$name] = Get-StateValue -State $State -Name $name -Default ''
         }
@@ -23485,7 +23488,14 @@ function Invoke-RefreshDevBranchCore {
             Assert-CleanGit
             if ($SynchronizeMaster) {
                 Set-RunStage -Stage "refresh.master" -Detail "Synchronizing master and ensuring a compatible branch seed."
+                $script:RunGitMasterStatus = ''
                 Sync-Master -SeedPolicy "EnsureCompatible"
+                # The report is written by the post-merge process, so the branch
+                # state carries whether the shared Git branch was really received.
+                if ($script:RunGitMasterStatus -cne [string](Get-StateValue -State $state -Name 'lastRefreshGitStatus' -Default '')) {
+                    Update-DevBranchState -State $state -Updates @{ lastRefreshGitStatus = $script:RunGitMasterStatus }
+                    $state = Read-DevBranchState -Name $DevBranchName
+                }
             }
             if ((Get-CurrentBranch) -ne $state.devBranch) {
                 Invoke-Git @("checkout", $state.devBranch)

@@ -517,6 +517,104 @@
                 { Open-DevBranchResetSourceInputs -State $null -MasterSource ([pscustomobject]@{ commit = $storage; fingerprint = 'f' }) } | Should -Throw '*BRANCH_SEED_INCOMPATIBLE*'
             }
         }
+
+        Context 'refresh of an active branch' {
+            BeforeAll {
+                # The branch is created by its real owner; refresh then runs in its
+                # worktree. Merge, master sync, load planning and reports are real.
+                function New-GitSourceBranchFixture {
+                    $fixture = New-GitSourceFixture
+                    $source = Join-Path $fixture.base 'исходная база'
+                    New-Item -ItemType Directory -Force -Path $source | Out-Null
+                    [IO.File]::WriteAllBytes((Join-Path $source '1Cv8.1CD'), [byte[]](1, 2, 3))
+                    $env:SOURCE_INFOBASE_PATH = $source
+                    $state = & {
+                        . $HelperPath -ProjectRoot $fixture.project -Action help -DevBranchName task *> $null
+                        Set-StrictMode -Version Latest
+                        . $NativeStubs
+                        . $BranchStubs
+                        New-DevBranchCore *> $null
+                        Read-DevBranchState -Name task
+                    }
+                    Set-FixtureIdentity $state.worktreePath
+                    Save-FixtureText (Join-Path $state.worktreePath 'src/cf/Моя правка.bsl') "Процедура Моя()`r`nКонецПроцедуры`r`n"
+                    Save-FixtureCommit $state.worktreePath 'task work' | Out-Null
+                    $fixture | Add-Member -NotePropertyName branch -NotePropertyValue $state.worktreePath
+                    $fixture | Add-Member -NotePropertyName infoBase -NotePropertyValue $state.devBranchInfoBasePath
+                    return $fixture
+                }
+
+                function Invoke-BranchRefresh {
+                    param([object]$Fixture)
+                    & {
+                        . $HelperPath -ProjectRoot $Fixture.branch -Action help -DevBranchName task *> $null
+                        Set-StrictMode -Version Latest
+                        . $NativeStubs
+                        . $BranchStubs
+                        foreach ($name in 'Restart-Agent1cFromMainWorktreeIfNeeded', 'Restart-Agent1cAfterDevBranchMerge', 'Sync-AiRules1cManagedIgnoredFilesFromMain', 'Sync-WorkflowManagedDependencyLockEntries',
+                            'Install-VanessaAutomation', 'Install-VanessaMcpArtifacts', 'Install-ItlOnDemandMcp', 'Invoke-AiRules1cManagedMcpConfigReconcile', 'Set-ItlOnDemandMcpSemanticReloadRequiredAction') { Set-Item -Path "function:$name" -Value {} }
+                        function Get-RoctupMcpEnabled { $false }
+                        function Update-VerificationSuiteInventory { [pscustomobject]@{ yaxunit = @{ legacyBaseline = $false }; classificationComplete = $true; classificationIssues = @() } }
+                        function Invoke-DevBranchMcpRestartAfterInfobaseLoad { param($State) $State }
+                        $failure = ''
+                        $script:RunUserReport = ''
+                        try { Refresh-DevBranch *> $null } catch { $failure = $_.Exception.Message }
+                        [pscustomobject]@{ failure = $failure; state = (Read-DevBranchState -Name task); loads = @($script:Loads); calls = @($script:NativeCalls); report = [string]$script:RunUserReport }
+                    }
+                }
+            }
+
+            AfterEach { $env:SOURCE_INFOBASE_PATH = $null }
+
+            It 'merges the exact remote commit and loads the result into the branch infobase' {
+                $Fixture = New-GitSourceBranchFixture
+                $remote = Add-RemoteCommit $Fixture
+                $result = Invoke-BranchRefresh $Fixture
+
+                $result.failure | Should -BeNullOrEmpty
+                $result.calls.Count | Should -Be 0
+                Invoke-FixtureGit $Fixture.project @('rev-parse', 'master') | Should -BeExactly $remote
+                $result.state.lastRefreshMasterCommit | Should -BeExactly $remote
+                Invoke-FixtureGit $Fixture.branch @('merge-base', 'HEAD', 'master') | Should -BeExactly $remote
+                foreach ($name in 'Новый модуль.bsl', 'Моя правка.bsl') { Test-Path -LiteralPath (Join-Path $Fixture.branch "src/cf/$name") | Should -BeTrue }
+                $result.loads.Count | Should -Be 1
+                $result.loads[0].infoBase | Should -BeExactly $Fixture.infoBase
+                $result.state.configLoadStatus | Should -Be 'passed'
+                $result.report | Should -Match ([regex]::Escape($remote))
+                $result.report | Should -Match 'полный, с синхронизацией master'
+                $result.report | Should -Match 'Ревизия Git: получена, локальный master перемотан вперёд'
+                [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $Fixture.branch 'src/cf/Объект.xml'))) | Should -BeExactly ([Convert]::ToBase64String($Fixture.bytes))
+            }
+
+            It 'reports that the shared branch was not received when the remote is unavailable' {
+                $Fixture = New-GitSourceBranchFixture
+                Add-RemoteCommit $Fixture | Out-Null
+                Rename-Item -LiteralPath $Fixture.remote -NewName 'выключен.git'
+                $result = Invoke-BranchRefresh $Fixture
+
+                $result.failure | Should -BeNullOrEmpty
+                $result.state.lastRefreshMasterCommit | Should -BeExactly $Fixture.first
+                $result.report | Should -Match 'НЕ получена: удалённый репозиторий недоступен'
+                $result.report | Should -Not -Match 'полный, с синхронизацией master'
+            }
+
+            It 'stops before the branch changes when local master diverged' {
+                $Fixture = New-GitSourceBranchFixture
+                Add-RemoteCommit $Fixture | Out-Null
+                Save-FixtureText (Join-Path $Fixture.project 'local.txt') 'local'
+                Save-FixtureCommit $Fixture.project 'local master commit' | Out-Null
+                $head = Invoke-FixtureGit $Fixture.branch @('rev-parse', 'HEAD')
+                $result = Invoke-BranchRefresh $Fixture
+
+                $result.failure | Should -BeLike '*ITL_COMPONENT_GIT_MASTER_DIVERGED*'
+                $result.loads.Count | Should -Be 0
+                # Only the regular checkpoint of managed ignore rules may precede the stop.
+                Invoke-FixtureGit $Fixture.branch @('diff', '--name-only', $head, 'HEAD') | Should -BeExactly '.gitignore'
+                Invoke-FixtureGit $Fixture.branch @('merge-base', 'HEAD', 'master') | Should -BeExactly $Fixture.first
+                $result.state.PSObject.Properties.Name | Should -Not -Contain 'pendingMergeOperation'
+                Invoke-FixtureGit $Fixture.branch @('status', '--porcelain') | Should -BeNullOrEmpty
+            }
+        }
     }
 
     Context 'component-restore' {
