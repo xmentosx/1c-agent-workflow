@@ -72,9 +72,9 @@ source in this same runtime record. Do not invent an OpenSpec change.
 Use actual project paths and the helper's exact path list, including deletions
 and uncommitted edits. Each path needs a reason and sufficient current checks.
 Paths the helper reports under `systemCoveredPaths` (unchanged imports from the
-accepted master ancestor, workflow-owned verification code and a changed pinned
-verification runtime in `.agent-1c/dependency-lock.json`) need no entry: the
-normal check runs the complete existing acceptance set for them. A retained
+accepted master ancestor, workflow-owned verification code, a changed pinned
+verification runtime in `.agent-1c/dependency-lock.json` and the platform's dump
+cursor `ConfigDumpInfo.xml`) need no entry. A retained
 group or suite also covers its own test modules or features.
 Instead of creating a new observation, `checks` may reference an existing
 acceptance `suiteId` or default-fast `groupId`; use its existing obligation id in `checkIds`. A named explicit diagnostic run can supply a current one-off JUnit receipt; diagnostic status alone does not close acceptance.
@@ -84,9 +84,20 @@ registration itself, line-ending repair included, only when the tree alone
 changed: the plan, requirements, assessor and target are unchanged, the
 unaccepted delta has exactly the plan's `paths`, and the change is still
 `pending`. It prints the rebound tree and the repaired files. A new or vanished
-path, an edited plan or requirement, a changed assessor or an accepted change
-still stops with `VERIFICATION_CHANGE_STALE`; update the plan and repeat
-`begin-verification-change` as before.
+path, an edited plan or requirement, a changed assessor or an own edit after
+acceptance still stops with `VERIFICATION_CHANGE_STALE`; update the plan and
+repeat `begin-verification-change` as before.
+
+After a refresh brought master input into an accepted change, `/itl-check`
+carries the accepted result itself; write no new plan. It requires that the
+branch's own edits are the same and that every incoming path inside an object of
+the branch is covered by an accepted check. A check runs again only when its
+declared inputs changed. The load, the database update and the event log are
+always checked. The output lists carried and repeated checks; then run
+`complete-verification-change`. `Accepted checks are not carried: <reason>` means
+the ordinary plan is needed. Declare as inputs the shared modules a check really
+depends on: an undeclared dependency does not repeat it. A result accepted before
+this package version records no master commit and needs one ordinary plan.
 
 The agent owns semantic sufficiency and impact analysis. In this same plan,
 choose the least costly sufficient combination of existing or new checks for
