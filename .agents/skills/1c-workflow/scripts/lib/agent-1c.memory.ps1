@@ -1677,7 +1677,7 @@ function Get-ItlMemoryLocalContext {
         }
     }
     if($output.Contains('writeGuidance')){
-        $output.writeGuidance+=' Task is for cycle-only decisions. When a decision enters the specification, retire its task note. Use project for enduring decisions absent from specifications, organization for cross-product tools. Correct in the returned dataset with both IDs. Reuse the full pending noteId.'
+        $output.writeGuidance+=' Task decisions go into the specification or decision record, not notes. Task is for cycle-only permissions and for decisions that have no such file yet; retire that note once the file holds it. Use project for enduring decisions absent from specifications, organization for cross-product tools. Correct in the returned dataset with both IDs. Reuse the full pending noteId.'
     }
     if($candidates.Count){$output.candidateAction='recall omits candidates. At user confirmation, a fresh passed check or before the final report: remember the same note_id and data_id with status=verified and evidence, or retire_note a disproved one.'}
     return $output
