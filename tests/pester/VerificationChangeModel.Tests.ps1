@@ -489,6 +489,79 @@ Describe 'Change mode recovery and reuse boundaries' {
         }
     }
 
+    It 'narrows a pending plan by an explicit suite exclusion but keeps failures and one-off checks' {
+        $root=Join-Path $TestDrive 'Сужение плана с пробелами'; New-ChangeFixture $root -Retained
+        Enter-ChangeFixture $root {
+            Write-Utf8TextAtomic -Path (Join-Path $root 'src/cf/current.bsl') -Value 'Display format edit'
+            function Set-Plan {
+                param([switch]$Suite,[string]$Decision='',[string]$Reason='Only a display format changed; the suite asserts no dates.',[string]$OneOff='first')
+                $file=Write-CurrentPlan -Id $OneOff
+                $plan=Read-Utf8Text -Path (Join-Path $root $file)|ConvertFrom-Json
+                if($Suite){$plan.checks+=@([pscustomobject]@{suiteId='existing'})}
+                if($Decision){$plan.retainedDispositions=@([pscustomobject]@{suiteId='existing';decision=$Decision;reason=$Reason})}
+                Write-Utf8TextAtomic -Path (Join-Path $root $file) -Value ($plan|ConvertTo-Json -Depth 10)
+                return $file
+            }
+            function Set-SuiteReceipt { param([string]$Status)
+                $failure=if($Status -eq 'failed'){'<failure message="Wrong value" />'}else{''}
+                Write-Utf8TextAtomic -Path (Join-Path $root "evidence/$Status/junit.xml") -Value "<testsuite tests=`"1`" failures=`"$([int]($Status -eq 'failed'))`" errors=`"0`" skipped=`"0`"><testcase name=`"Existing result`" classname=`"Existing UI`">$failure</testcase></testsuite>"
+                Complete-VerificationSelectionProof -Plan $broadSelection -State $script:ChangeTestState -RunDirectory (Join-Path $root "evidence/$Status") -Status $Status
+                (Read-VerificationSelectionProof).suiteEvidence[0].status | Should -BeExactly $Status
+            }
+            Start-VerificationChange -EvidencePath (Set-Plan -Suite) | Out-Null
+            $broadSelection=Get-ItlVanessaVerificationSelectionPlan
+            @($broadSelection.selectedSuiteIds) | Should -Be @('existing')
+            $broad=Read-Utf8Text -Path (Get-VerificationChangePath)
+
+            { Start-VerificationChange -EvidencePath (Set-Plan) } | Should -Throw "*VERIFICATION_CHANGE_SUITE_UNDECIDED*'existing'*"
+            { Start-VerificationChange -EvidencePath (Set-Plan -Decision unaffected -Reason '') } | Should -Throw '*VERIFICATION_CHANGE_SUITE_INVALID*'
+            { Start-VerificationChange -EvidencePath (Set-Plan -Decision unaffected -OneOff second) } | Should -Throw "*VERIFICATION_CHANGE_CHECK_PENDING*'first'*"
+            Set-SuiteReceipt failed
+            { Start-VerificationChange -EvidencePath (Set-Plan -Decision unaffected) } | Should -Throw "*VERIFICATION_CHANGE_UNSETTLED_REQUIRED*'existing'*"
+            Read-Utf8Text -Path (Get-VerificationChangePath) | Should -BeExactly $broad
+
+            Set-SuiteReceipt passed
+            $narrow=Start-VerificationChange -EvidencePath (Set-Plan -Decision unaffected)
+            @($narrow.removedCheckIds) | Should -Be @('existing-result')
+            $saved=Read-VerificationChange
+            @($saved.checks.id) | Should -Be @('first')
+            $saved.PSObject.Properties['removedCheckIds'] | Should -BeNullOrEmpty
+            $selection=Get-ItlVanessaVerificationSelectionPlan
+            $selection.mode | Should -BeExactly 'reuse'
+            @($selection.selectedSuiteIds).Count | Should -Be 0
+            # The decision stays reversible while the change is pending.
+            Start-VerificationChange -EvidencePath (Set-Plan -Suite) | Out-Null
+            @((Get-VerificationDeclaredSuiteIds (Read-VerificationChange))) | Should -Be @('existing')
+        }
+    }
+
+    It 'requires a decision for a removed suite that covers no changed path' {
+        $root=Join-Path $TestDrive 'Набор без изменённых путей'; New-ChangeFixture $root -Retained
+        Enter-ChangeFixture $root {
+            Write-Utf8TextAtomic -Path (Join-Path $root 'src/cf/other.bsl') -Value 'Other edit'
+            $file=Write-CurrentPlan -Path 'src/cf/other.bsl'
+            $plan=Read-Utf8Text -Path (Join-Path $root $file)|ConvertFrom-Json
+            $plan.checks+=@([pscustomobject]@{suiteId='existing'})
+            Write-Utf8TextAtomic -Path (Join-Path $root $file) -Value ($plan|ConvertTo-Json -Depth 10)
+            Start-VerificationChange -EvidencePath $file | Out-Null
+            # No changed path is covered, so only the pending-check rule can notice the omission.
+            { Start-VerificationChange -EvidencePath (Write-CurrentPlan -Path 'src/cf/other.bsl') } | Should -Throw "*VERIFICATION_CHANGE_CHECK_PENDING*suite 'existing'*retainedDispositions*unaffected*"
+        }
+    }
+
+    It 'lets a pending plan drop a YAxUnit group only while the group still runs by default (<Purpose>)' -TestCases @(@{Purpose='default-fast'},@{Purpose='explicit-benchmark'}) {
+        param($Purpose)
+        & {
+            . (Join-Path (Split-Path -Parent $helperPath) 'lib/agent-1c.verification-change.ps1')
+            function Get-VerificationCatalogValue { param($Value,$Name,$Default) $p=$Value.PSObject.Properties[$Name]; if($null -eq $p){$Default}else{$p.Value} }
+            function Get-YAxUnitModuleFiles { @() }
+            function Read-YAxUnitSuiteCatalog { param($ModuleFiles) [pscustomobject]@{groups=@([pscustomobject]@{id='calc';purpose=$Purpose})} }
+            $check=[pscustomobject]@{id='calc-result';groupId='calc'}
+            if($Purpose -eq 'default-fast'){ { Assert-VerificationChangeRemovedChecks -Checks @($check) } | Should -Not -Throw }
+            else { { Assert-VerificationChangeRemovedChecks -Checks @($check) } | Should -Throw "*VERIFICATION_CHANGE_CHECK_PENDING*group 'calc'*" }
+        }
+    }
+
     It 'accepts a loaded-target check from the load and event log without an observation' {
         $root=Join-Path $TestDrive 'Без наблюдения в базе'; New-ChangeFixture $root -WithoutCatalog
         Enter-ChangeFixture $root {
