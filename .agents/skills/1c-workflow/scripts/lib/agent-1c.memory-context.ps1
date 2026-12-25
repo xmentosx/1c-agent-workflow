@@ -99,9 +99,9 @@ function Sync-ItlMemoryContext {
     $path=Get-ItlMemoryPath binding $script:ProjectRoot
     $old=Read-ItlMemoryJson $path
     if(-not $old -or $old.mode -ne 'enabled'){return}
-    $state=Read-ItlMemoryJson $old.cycleStatePath -Kind 'branch-state'
+    $state=Read-ItlMemoryBranchState $old.cycleStatePath
     $cycle=Get-ItlCatalogField $state 'memoryCycle'
-    if(-not $cycle -or $cycle.reserved -or (Get-ItlCatalogField $state 'resetStatus') -eq 'resetting'){return}
+    if(-not $cycle -or (Get-ItlCatalogField $cycle 'reserved') -or (Get-ItlCatalogField $state 'resetStatus') -eq 'resetting'){return}
     if(-not $Context){$applied=Read-ItlMemoryAppliedContext $old.appliedPath;if($applied){$Context=$applied.context}}
     if(-not $Context){return}
     $hash=Get-ItlCatalogHash $Context
@@ -152,7 +152,7 @@ function Resolve-ItlMemoryLiveBinding {
         throw 'MEMORY_STALE_CONTEXT: this client holds the binding of another working copy; reload it.'
     }
     if($Live.mode -ne 'enabled'){throw 'MEMORY_DISABLED: use the explicit memory setup; ordinary workflow remains available.'}
-    $state=Read-ItlMemoryJson $Live.cycleStatePath -Kind 'branch-state'
+    $state=Read-ItlMemoryBranchState $Live.cycleStatePath
     $cycle=Get-ItlCatalogField $state 'memoryCycle'
     if(-not $cycle -or (Get-ItlCatalogField $cycle 'reserved') -or (Get-ItlCatalogField $state 'resetStatus') -eq 'resetting'){
         throw 'MEMORY_STALE_CONTEXT: a branch reset is in progress; repeat the call after the lifecycle operation completes.'

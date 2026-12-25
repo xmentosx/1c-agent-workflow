@@ -80,6 +80,15 @@ function Read-ItlMemoryAppliedContext {
     return Read-ItlMemoryJson $Path -MaxBytes 4194304 -Kind 'applied-context'
 }
 
+function Read-ItlMemoryBranchState {
+    param([Parameter(Mandatory=$true)][string]$Path)
+    # Lifecycle owns this file and keeps its whole evidence there: 129 event-log
+    # acknowledgements took a PM5 branch past 256 KiB and stopped its memory.
+    # Memory only reads a few fields, so it keeps the plain parse (8 ms against
+    # 230 ms for normalizing that state) under the owner-input bound of 4 MiB.
+    return Read-ItlMemoryJson $Path -MaxBytes 4194304 -Kind 'branch-state' -ReadOnlyObject
+}
+
 function Update-ItlMemoryJson {
     param([string]$Path,[scriptblock]$Update,[switch]$RemoveWhenEmpty,[DateTime]$DeadlineUtc=[DateTime]::MaxValue)
     # Stable companion of this one private record: never lock the replaceable
@@ -167,7 +176,7 @@ function Assert-ItlMemoryBindingCurrent {
     param([object]$Binding)
     if($Binding.schemaVersion -ne 1 -or $Binding.capability -cne 'scoped-cognee-memory-v1'){throw 'MEMORY_BINDING_UNSUPPORTED: reload the client; this memory server and the installed binding format differ.'}
     if($Binding.mode -ne 'enabled'){throw 'MEMORY_DISABLED: use the explicit memory setup; ordinary workflow remains available.'}
-    $state=Read-ItlMemoryJson $Binding.cycleStatePath -Kind 'branch-state'
+    $state=Read-ItlMemoryBranchState $Binding.cycleStatePath
     $cycle=Get-ItlCatalogField $state 'memoryCycle'
     if(-not $cycle -or $cycle.current -cne $Binding.cycleId -or (Get-ItlCatalogField $cycle 'workspaceId') -cne $Binding.identity.workspaceId -or (Get-ItlCatalogField $cycle 'reserved') -or (Get-ItlCatalogField $state 'resetStatus') -eq 'resetting'){
         throw 'MEMORY_STALE_CONTEXT: reload the scoped binding after the existing lifecycle operation completes; old task history is not the new cycle.'
@@ -1558,7 +1567,7 @@ function Set-ItlMemoryDestinationReadStates {
 function Get-ItlMemoryLocalContext {
     param([object]$Binding,[string]$NoteId='',[switch]$History,[switch]$UnsettledReceipts)
     $directory=Join-Path (Join-Path (Get-ItlMemoryHome) 'pending') $Binding.identity.workspaceId
-    $pending=@();$earlier=@();$cycle=Read-ItlMemoryJson $Binding.cycleStatePath -Kind 'branch-state'
+    $pending=@();$earlier=@();$cycle=Read-ItlMemoryBranchState $Binding.cycleStatePath
     $currentCycle=[string](Get-ItlCatalogField (Get-ItlCatalogField $cycle 'memoryCycle') 'current' '')
     $applied=Read-ItlMemoryAppliedContext $Binding.appliedPath
     $project=if($applied){[string]$applied.context.projectId}else{[string]$Binding.context.projectId}
