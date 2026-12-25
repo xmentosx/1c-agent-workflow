@@ -1089,10 +1089,22 @@ result over master input through its ordinary registration: the patch of the
 branch itself is unchanged, incoming paths inside its objects have a declared
 check, and a check with changed inputs runs again. The accepted record names the
 master commit it was compared with. The accepted risk is a dependency that no
-check declares. Continuation of the new barrier: an unreadable project is
+check declares. The third stage lets a configuration branch be prepared on the
+approved result of the branch ahead in the same project. Its base is a Git commit
+over `master` with only the configuration of that result; the branch state and the
+transfer record name it, and the predecessor's own record stays the only source of
+its progress. Such a refresh and `prepare` do not touch the connected infobase, so
+they take neither the turn nor the main worktree lock. `apply` waits for the
+predecessor and confirms its version before the load. The next refresh merges with
+that base named as an ancestor of the new `master`: a delivered predecessor adds no
+conflicts, a dropped one leaves the branch. The merge unites independent additions
+and removals in the object list of the configuration root.
+Continuation of the new barriers: an unreadable project is
 named, and the same command passes after access is restored; a deleted folder
-leaves the list. Projects on an older package do not take part. Rollback: remove
-the shared folder and the early smoke; records without the new fields stay readable.
+leaves the list. An unconfirmed predecessor returns the branch to
+`refresh-dev-branch -RefreshFromTransferQueue` before anything is loaded.
+Projects on an older package do not take part. Rollback: remove
+the shared folder, the early smoke and the queue refresh; records without the new fields stay readable.
 
 ## 1C source byte-preservation policy
 
