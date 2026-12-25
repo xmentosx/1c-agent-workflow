@@ -287,6 +287,8 @@ function ConvertTo-ItlProjectComponent {
         test = @(if ($builtIn) { $builtIn.test } else { ConvertTo-ItlComponentCommands -Component $Component -ComponentId $componentId -Step test -DefaultWorkingDirectory $paths[0] })
         package = @(ConvertTo-ItlComponentCommands -Component $Component -ComponentId $componentId -Step package -DefaultWorkingDirectory $paths[0])
         artifacts = @(if ($builtIn) { $builtIn.artifacts } else { ConvertTo-ItlComponentArtifactPaths -Component $Component -ComponentId $componentId })
+        embed = @(ConvertTo-ItlComponentEmbedding -Component $Component -ComponentId $componentId)
+        embedded = Get-ConfigValueFromObject -Object $Component -Path 'embedded' -Default $null
         legacy = $false
     }
 }
@@ -1014,7 +1016,7 @@ function Assert-ItlComponentsRemovable {
 function Get-ItlComponentRequestFields {
     return @('componentId', 'id', 'displayName', 'kind', 'sourceProvider', 'path', 'paths', 'root', 'testsPath', 'artifactsPath', 'repository', 'repositoryPath',
         'remote', 'ref', 'commit', 'infoBasePath', 'sourceInfoBasePath', 'sourceServerName', 'sourceInfoBaseName', 'transferScope', 'mcpServerId', 'dependencies',
-        'contour', 'build', 'test', 'package', 'artifacts', 'appliesTo', 'productProject', 'catalogMode', 'baseProductId', 'version', 'sourceMode')
+        'contour', 'build', 'test', 'package', 'artifacts', 'embed', 'appliesTo', 'productProject', 'catalogMode', 'baseProductId', 'version', 'sourceMode')
 }
 
 function Merge-ItlComponentRequest {
@@ -1303,6 +1305,7 @@ function Set-ItlComponentCommitPin {
     Assert-ItlComponentGitPlanExact -Plan $plan
 
     $changed = ([string]$plan.pinnedCommit -cne [string]$plan.commit)
+    $alsoRecorded = @()
     if ($changed) {
         $config = Read-Utf8Text -Path $script:ConfigPath | ConvertFrom-Json
         $entries = @(@($config.components) | Where-Object { (ConvertTo-ItlProjectComponent -Component $_).componentId -ceq $plan.componentId })
@@ -1310,6 +1313,13 @@ function Set-ItlComponentCommitPin {
             throw "ITL_COMPONENT_NOT_FOUND: component '$($plan.componentId)' changed in project.json while its commit was being recorded. Repeat the action."
         }
         $entries[0] | Add-Member -NotePropertyName 'commit' -NotePropertyValue ([string]$plan.commit) -Force
+        # One working copy has one HEAD: the other components in it move along.
+        foreach ($entry in @($config.components)) {
+            $other = ConvertTo-ItlProjectComponent -Component $entry
+            if ($other.componentId -ceq $plan.componentId -or $other.sourceProvider -cne 'git' -or (Get-ItlComponentGitLocation -Component $other).root -ine $plan.repositoryPath) { continue }
+            $entry | Add-Member -NotePropertyName 'commit' -NotePropertyValue ([string]$plan.commit) -Force
+            $alsoRecorded += $other.componentId
+        }
         Write-Utf8TextAtomic -Path $script:ConfigPath -Value (($config | ConvertTo-Json -Depth 64) + [Environment]::NewLine)
         Read-ProjectConfig
     }
@@ -1319,6 +1329,7 @@ function Set-ItlComponentCommitPin {
         repositoryPath = [string]$plan.repositoryPath
         previousCommit = [string]$plan.pinnedCommit
         commit = [string]$plan.commit
+        alsoRecorded = @($alsoRecorded)
         changed = $changed
         configPath = [string]$script:ConfigPath
     }
