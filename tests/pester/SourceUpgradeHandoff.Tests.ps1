@@ -225,7 +225,13 @@ exit 7
             $pending=Get-WorkflowUpdatePendingSnapshot
             $phase=$pending.receipt.phase
             Assert-WorkflowUpdateSnapshotCurrentState -Pending $pending
-            [IO.File]::WriteAllText($childPath,($childText.Replace('exit 7','exit 0')),[Text.UTF8Encoding]::new($true))
+            # A successful child leaves the rollout report that the parent verifies.
+            $childSuccess=@'
+$report=[ordered]@{schemaVersion=1;sourceCommit=('1'*40);sourceRoot='C:\source';mainRoot=$ProjectRoot;inventoryComplete=$true;expectedRoots=@();roots=@()}
+[IO.File]::WriteAllText((Join-Path $ProjectRoot '.agent-1c/snapshots/workflow-update-rollout.json'),($report|ConvertTo-Json -Depth 5),[Text.UTF8Encoding]::new($false))
+exit 0
+'@
+            [IO.File]::WriteAllText($childPath,($childText.Replace('exit 7',$childSuccess)),[Text.UTF8Encoding]::new($true))
             Complete-WorkflowUpdatePostCopyFromSnapshot -Snapshot $snapshot -Source $source
             [pscustomobject]@{failure=$failure;phase=$phase;pending=($null -ne (Get-WorkflowUpdatePendingSnapshot));text=[IO.File]::ReadAllText((Join-Path $project 'managed.txt'));completed=@(Get-ChildItem -LiteralPath (Split-Path -Parent $snapshot.root) -Directory -Filter 'itl-workflow-update-completed-*').Count}
         }
