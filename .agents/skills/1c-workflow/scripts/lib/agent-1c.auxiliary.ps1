@@ -510,6 +510,26 @@ function Assert-AuxiliaryContourReady {
     return [pscustomobject]@{ contour = $Contour; connection = $connection; state = $state; source = $source }
 }
 
+function Import-AuxiliaryExtensionCandidate {
+    # Puts a built CFE beside the unchanged configuration for one native check, without
+    # the full reload. Any other use of the contour still needs update-auxiliary-contour.
+    param([Parameter(Mandatory = $true)][object]$Contour, [Parameter(Mandatory = $true)][string]$ExtensionName, [Parameter(Mandatory = $true)][string]$CfePath)
+    Assert-AuxiliaryContourMutationAllowed -Contour $Contour -Operation "extension-candidate"
+    $connection = Get-AuxiliaryContourConnection -Contour $Contour
+    $state = Read-AuxiliaryContourState -Contour $Contour
+    if (-not $state -or [string](Get-StateValue -State $state -Name "readinessStatus" -Default "") -cnotin @("ready", "extension-candidate") -or
+        [string](Get-StateValue -State $state -Name "connectionIdentityHash" -Default "") -cne $connection.identityHash -or
+        [string](Get-StateValue -State $state -Name "configurationFingerprint" -Default "") -cne (Get-ConfigSourceFingerprint -ExportPath $Contour.configurationPath).fingerprint) {
+        throw "ITL_AUXILIARY_INFOBASE_NOT_READY: contour='$($Contour.name)' operation='extension-candidate' requiredAction=update-auxiliary-contour."
+    }
+    Save-AuxiliaryContourState -Contour $Contour -Updates @{
+        readinessStatus = "extension-candidate"; sourceFingerprint = ""; lastVerificationStatus = "stale"; lastVerificationFingerprint = ""
+    } | Out-Null
+    Stop-AuxiliaryContourRuntimeBeforeMutation -Contour $Contour -Connection $connection -Reason "extension candidate load"
+    Invoke-Designer -InfoBasePath $connection.path -InfoBaseKind $connection.kind -User $connection.user -Password $connection.password -DesignerArgs @("/LoadCfg", $CfePath, "-Extension", $ExtensionName) | Out-Null
+    return $connection
+}
+
 function Sync-AuxiliaryContourMcpClientConfig {
     param([Parameter(Mandatory = $true)][object]$Contour)
     if (-not $Contour.mcpRoctup -and -not $Contour.mcpVanessaUi) { return }

@@ -1884,7 +1884,7 @@ function New-RepositoryTransferReviewRecord {
     $nowReportPath = if ($null -ne $applied) { Write-RepositoryTransferScopedComparison -Report $now -Partition $nowPartition } else { $totalReportPath }
     $totalReviewPath = ''
     $nowReviewPath = ''
-    $applicability = @(if ($isExtension) { Get-RepositoryTransferApplicability -State $State -WorkRoot $ReviewRoot })
+    $applicability = @(if ($isExtension) { Get-RepositoryTransferApplicability -State $State -CfePath $Result.cfPath -WorkRoot $ReviewRoot })
     $basisText = if ($isExtension) {
         $verdicts = @($applicability | ForEach-Object { "$(if ($_.componentId) { $_.componentId } else { 'конфигурация ветки' }) — $(switch ($_.status) { 'passed' { 'подходит' } 'failed' { 'не подходит' } default { 'не проверено' } })$(if ($_.detail) { ": $($_.detail)" })" })
         "Расширение $($target.extensionName), версия хранилища $latest и CFE ветки. Конфигурации: $($verdicts -join '; ')"

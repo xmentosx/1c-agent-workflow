@@ -244,7 +244,7 @@ function Test-RepositoryTransferApplicability {
 
 function Get-RepositoryTransferApplicability {
     # The candidate in every configuration it applies to, without touching a source base.
-    param([Parameter(Mandatory)][object]$State, [string]$WorkRoot)
+    param([Parameter(Mandatory)][object]$State, [Parameter(Mandatory)][string]$CfePath, [string]$WorkRoot)
 
     $target = Get-RepositoryTransferTarget
     $primary = Get-ItlPrimaryComponent
@@ -265,12 +265,19 @@ function Get-RepositoryTransferApplicability {
             [pscustomobject]@{ componentId = $id; status = 'unchecked'; detail = 'нет контура с этой конфигурацией и расширением; создайте его через configure-auxiliary-contour и повторите prepare' }
             continue
         }
-        try { $ready = Assert-AuxiliaryContourReady -Contour $contour -Operation 'repository-transfer' }
-        catch {
-            [pscustomobject]@{ componentId = $id; status = 'unchecked'; detail = "контур '$($contour.name)' не содержит текущие исходники; выполните update-auxiliary-contour -AuxiliaryContourName $($contour.name) и повторите prepare" }
+        try {
+            $connection = try { (Assert-AuxiliaryContourReady -Contour $contour -Operation 'repository-transfer').connection }
+                catch {
+                    if ($_.Exception.Message -notmatch '^ITL_AUXILIARY_INFOBASE_NOT_READY') { throw }
+                    Import-AuxiliaryExtensionCandidate -Contour $contour -ExtensionName $target.extensionName -CfePath $CfePath
+                }
+        } catch {
+            $detail = if ($_.Exception.Message -match '^ITL_AUXILIARY_INFOBASE_NOT_READY') { "контур '$($contour.name)' не содержит текущую конфигурацию; выполните update-auxiliary-contour -AuxiliaryContourName $($contour.name) и повторите prepare" }
+                else { "расширение не загружено в контур '$($contour.name)': $($_.Exception.Message)" }
+            [pscustomobject]@{ componentId = $id; status = 'unchecked'; detail = $detail }
             continue
         }
-        Test-RepositoryTransferApplicability -InfoBaseKind $ready.connection.kind -InfoBasePath $ready.connection.path -ComponentId $id -WorkRoot $WorkRoot -User $ready.connection.user -Password $ready.connection.password
+        Test-RepositoryTransferApplicability -InfoBaseKind $connection.kind -InfoBasePath $connection.path -ComponentId $id -WorkRoot $WorkRoot -User $connection.user -Password $connection.password
     }
 }
 
