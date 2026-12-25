@@ -105,6 +105,7 @@ check-components
 export-component-result
 component-build
 component-package
+component-embed
 init-external-file
 component-restore
 component-provider-transition

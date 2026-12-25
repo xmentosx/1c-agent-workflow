@@ -16,7 +16,7 @@ Try the riskiest interaction in the target client early. Test the actual built p
 
 ## Build and embed
 
-Use the project's source and supported packager. Preserve manual template edits and reconcile differences before replacing anything. Verify the inputs and require a successful build of the affected set before syncing. A failed build can leave a fresh page beside a stale engine or version file. Obtain SHA-256 from each verified output independently of its destination. For a byte-preserving template use the optional read-only comparison from the project root.
+A [component](project-components.md) that declares `embed` puts its files into 1C templates with [component-embed](component-embedding.md); do not copy them by hand. Otherwise use the project's source and supported packager. Preserve manual template edits and reconcile differences before replacing anything. Verify the inputs and require a successful build of the affected set before syncing. A failed build can leave a fresh page beside a stale engine or version file. Obtain SHA-256 from each verified output independently of its destination. For a byte-preserving template use the optional read-only comparison from the project root.
 
 ```powershell
 & .\.agents\skills\1c-workflow\scripts\test-embedded-template.ps1 `

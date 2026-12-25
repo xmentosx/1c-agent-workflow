@@ -25,6 +25,7 @@ Run `list-components -ComponentPath <file>` before editing when ownership is unc
 - `src/cf` belongs to the branch infobase. Every other 1C configuration needs its own infobase: configure it as an [auxiliary contour](auxiliary-contours.md). `contour` is needed only when several contours load the same path; `@branch` names the branch infobase. An extension can share the base of its configuration, two configurations cannot.
 - Commands, artifacts and projects without 1C: [standalone projects](standalone-projects.md). Boundaries between HTML, Native API, services and 1C: [mixed components](mixed-components.md).
 - `integration` marks a check that runs whenever one of its dependencies changes.
+- `embed` puts built pages and add-ins into 1C templates: [embedding](component-embedding.md).
 
 - Processors, reports and configurations without sources: [work without branches](base-work.md).
 
@@ -66,7 +67,7 @@ powershell -ExecutionPolicy Bypass -File .\.agents\skills\1c-workflow\scripts\ru
 
 - Each component has one source owner: `git`, `onec-storage` or `local`. Storage commands never touch a Git component.
 - An extension with its own storage is transferred from its extension branch by the same `lock-config-repository-objects` and `repository-transfer` steps: [Extension transfer](verification-result.md#extension-transfer). A second configuration or a Designer-only object still goes through Designer.
-- In a separate repository commit there first, then run `component-pin` and commit `project.json`. `component-publish` shows what would be pushed and pushes only with `-ConfirmComponentPush`, after the user agrees.
+- In a separate repository commit there first, then run `component-pin` and commit `project.json`. It records the commit for every component of the same working copy. `component-publish` shows what would be pushed and pushes only with `-ConfirmComponentPush`, after the user agrees.
 - `component-inputs` prints one identity for the project and all pinned commits. A build passes it back as `-ExpectedInputIdentity` to prove that it uses the same sources.
 - When Git owns `src/cf`, external parts must be restored in a fresh clone, or the owner changes between Git and storage: [Git components](component-git-source.md).
 - GitLab, Jenkins, a remote MCP or the internet may be unavailable. Continue every local step and report only the missing external proof.

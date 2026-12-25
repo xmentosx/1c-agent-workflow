@@ -232,6 +232,10 @@ function Get-ItlComponentRouteEvidence {
             if (-not $evidence.fresh) { return [pscustomobject]@{ status = 'stale'; reason = 'Source or artifacts changed after the last run.' } }
             $reason = [string](Get-StateValue -State $evidence -Name 'error' -Default '')
             if (-not $reason -and $evidence.testStatus -eq 'not-declared') { $reason = 'No test commands are declared.' }
+            if ($evidence.status -in @('passed', 'partial')) {
+                $gap = Get-ItlEmbeddingGap -Component $Component -Evidence $evidence
+                if ($gap) { return [pscustomobject]@{ status = 'partial'; reason = (@($reason, $gap | Where-Object { $_ }) -join ' ') } }
+            }
             return [pscustomobject]@{ status = [string]$evidence.status; reason = $reason }
         }
         'contour' {
@@ -282,7 +286,7 @@ function Get-ItlComponentStatusReport {
         baseCommit = $selection.baseCommit
         components = @(foreach ($entry in $selection.entries) {
             $evidence = Get-ItlComponentEvidence -Component $entry.component -State $state
-            [pscustomobject][ordered]@{
+            $item = [ordered]@{
                 componentId = [string]$entry.component.componentId
                 kind = [string]$entry.component.kind
                 changed = $entry.changed
@@ -294,6 +298,9 @@ function Get-ItlComponentStatusReport {
                 checkStatus = $evidence.status
                 reason = $evidence.reason
             }
+            $embedding = Get-ItlEmbeddingState -Component $entry.component
+            if ($null -ne $embedding) { $item['embedding'] = $embedding }
+            [pscustomobject]$item
         })
         unownedChanges = @($selection.unownedChanges | Select-Object -First 20)
         unownedChangeCount = @($selection.unownedChanges).Count
