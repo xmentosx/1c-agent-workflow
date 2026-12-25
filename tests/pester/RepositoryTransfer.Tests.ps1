@@ -1295,6 +1295,132 @@ Describe 'Repository transfer stages' {
         @($native.calls) | Should -Contain '/LoadConfigFromFiles'
     }
 
+    It 'accepts foreign versions by history and compares the versions only when history leaves doubt: <Case>' -TestCases @(
+        @{ Case = 'чужие объекты'; Versions = @(@{ version = 8; changed = @('ОбщийМодуль.Сосед') }, @{ version = 9; added = @('Справочник.Новый'); changed = @('Конфигурация.Тест') }); Compared = $false; Conflict = $false }
+        @{ Case = 'пропущена версия'; Versions = @(@{ version = 9; changed = @('ОбщийМодуль.Сосед') }); Compared = $true; Conflict = $false }
+        @{ Case = 'версия без состава'; Versions = @(@{ version = 8 }, @{ version = 9; changed = @('ОбщийМодуль.Сосед') }); Compared = $true; Conflict = $false }
+        @{ Case = 'непонятное имя'; Versions = @(@{ version = 8; changed = @('Общий модуль.Сосед') }, @{ version = 9; changed = @('ОбщийМодуль.Сосед') }); Compared = $true; Conflict = $false }
+        @{ Case = 'владелец формы'; Versions = @(@{ version = 8; changed = @('Обработка.Проверка') }, @{ version = 9; changed = @('ОбщийМодуль.Сосед') }); Compared = $true; Conflict = $false }
+        @{ Case = 'сама форма'; Versions = @(@{ version = 8; changed = @('Обработка.Проверка.Форма.Основная') }, @{ version = 9; changed = @('ОбщийМодуль.Сосед') }); Compared = $true; Conflict = $true }
+    ) {
+        param($Case, $Versions, $Compared, $Conflict)
+        $native = New-TransferNative "история $Case"
+        foreach ($step in @(@{ RepositoryTransferStep = 'prepare'; RepositoryTransferMode = 'review' }, @{ RepositoryTransferStep = 'approve'; RepositoryTransferDecidedBy = 'human' })) {
+            Invoke-TransferStep $native.root $native $step
+        }
+        $native.latest = 9
+        $native.history = @(foreach ($item in $Versions) { [pscustomobject]@{ version = $item.version; user = 'Коллега'; comment = ''; added = @($item['added'] | Where-Object { $_ }); changed = @($item['changed'] | Where-Object { $_ }); deleted = @() } })
+        if ($Conflict) { $native.compare['7>9|repository-7-vs-9'] = @($script:FormObject) }
+        $native.calls.Clear()
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep = 'apply' }
+        ($native.calls -contains 'compare:7>9|repository-7-vs-9') | Should -Be $Compared
+        if ($Conflict) {
+            $native.error | Should -Match '^REPOSITORY_TRANSFER_SCOPE_CHANGED'
+            $native.calls | Should -Not -Contain '/LoadConfigFromFiles'
+        } else {
+            $native.error | Should -BeNullOrEmpty
+            Get-TransferStage $native | Should -Be 'applied'
+        }
+    }
+
+    It 'leaves a possible root overlap to the comparison: <Case>' -TestCases @(
+        @{ Case = 'корень изменён'; Added = @(); Changed = @('Конфигурация.Тест'); Disjoint = $false }
+        @{ Case = 'объект добавлен'; Added = @('Справочник.Новый'); Changed = @(); Disjoint = $false }
+        @{ Case = 'корень не затронут'; Added = @('Справочник.Чужой.Форма.Новая'); Changed = @('ОбщийМодуль.Сосед'); Disjoint = $true }
+    ) {
+        param($Case, $Added, $Changed, $Disjoint)
+        & {
+            . $script:TransferHelper -ProjectRoot $TestDrive -Action help *> $null
+            Set-StrictMode -Version Latest
+            $script:reads = 0
+            $version = [pscustomobject]@{ version = 8; added = $Added; changed = $Changed; deleted = @() }
+            function Get-RepositoryTransferVersions { $script:reads++; $version }
+            $scope = @{ objects = @('ОбщийМодуль.Задача'); fullObjects = @(); rootRequired = $true }
+            Test-RepositoryTransferHistoryDisjoint -Scope $scope -Before 7 -After 8 -WorkRoot $TestDrive | Should -Be $Disjoint
+            # The report that named the latest version is not requested again.
+            Get-RepositoryTransferLatestVersion -Hint 7 -WorkRoot $TestDrive | Should -Be 8
+            $script:reads = 0
+            Test-RepositoryTransferHistoryDisjoint -Scope $scope -Before 7 -After 8 -WorkRoot $TestDrive | Should -Be $Disjoint
+            $script:reads | Should -Be 0
+        }
+    }
+
+    It 'commits right after the load when the smoke passed in the branch infobase, also after a disjoint version' {
+        $native = New-TransferNative 'ранний сценарий'
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep = 'prepare'; RepositoryTransferMode = 'review' }
+        $native.state.repositoryTransfer.nextAction | Should -Match 'дымовой сценарий в ИБ ветки'
+        $native.calls.Clear()
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep = 'smoke'; RepositoryTransferSmoke = 'passed'; RepositoryTransferComment = 'документ проведён' }
+        $native.error | Should -BeNullOrEmpty
+        Get-TransferStage $native | Should -Be 'prepared'
+        # Neither infobase is opened to record an observation.
+        $native.calls | Should -BeNullOrEmpty
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep = 'approve'; RepositoryTransferDecidedBy = 'human' }
+        $native.state.repositoryTransfer.nextAction | Should -Be 'apply'
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep = 'apply' }
+        Get-TransferStage $native | Should -Be 'smoke-passed'
+        $native.state.repositoryTransfer.earlySmoke.result | Should -Be 'passed'
+        $native.report | Should -Match 'документ проведён'
+        $native.latest = 8; $native.versionAfterCommit = 9
+        $native.history = @(
+            [pscustomobject]@{ version = 8; user = 'Коллега'; comment = ''; added = @(); changed = @('Справочник.Зависимость'); deleted = @() }
+            [pscustomobject]@{ version = 9; user = 'Разработчик'; comment = 'Задача'; added = @(); changed = @($script:FormObject); deleted = @() }
+        )
+        foreach ($report in @('0|received-8-vs-cf', '0|resume-main-vs-cf')) { $native.compare[$report] = @('Справочник.Зависимость') }
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep = 'commit'; RepositoryTransferComment = 'Задача' }
+        $native.error | Should -BeNullOrEmpty
+        Get-TransferStage $native | Should -Be 'committed'
+        $native.state.repositoryTransfer.committedVersion | Should -Be 9
+    }
+
+    It 'does not accept the smoke of another CF' {
+        $native = New-TransferNative 'другой CF'
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep = 'prepare'; RepositoryTransferMode = 'auto' }
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep = 'smoke'; RepositoryTransferSmoke = 'passed' }
+        [IO.File]::WriteAllText($native.cfPath, 'rebuilt configuration')
+        $native.cfSha = (Get-FileHash -LiteralPath $native.cfPath).Hash
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep = 'smoke'; RepositoryTransferSmoke = 'passed' }
+        $native.error | Should -Match '^REPOSITORY_TRANSFER_MATERIAL_CHANGED'
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep = 'prepare'; RepositoryTransferMode = 'auto' }
+        $native.state.repositoryTransfer.smoke | Should -BeNullOrEmpty
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep = 'approve'; RepositoryTransferDecidedBy = 'agent' }
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep = 'apply' }
+        Get-TransferStage $native | Should -Be 'applied'
+    }
+
+    It 'keeps the connected infobase smoke for an update handler and names its reason' {
+        $native = New-TransferNative 'обработчик'
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep = 'prepare'; RepositoryTransferMode = 'auto' }
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep = 'smoke'; RepositoryTransferSmoke = 'connected' }
+        $native.error | Should -Match '^REPOSITORY_TRANSFER_COMMENT_REQUIRED'
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep = 'smoke'; RepositoryTransferSmoke = 'connected'; RepositoryTransferComment = 'обработчик 5.0.3.112' }
+        $native.state.repositoryTransfer.earlySmoke.result | Should -Be 'connected'
+        $native.report | Should -Match 'обработчик 5\.0\.3\.112'
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep = 'approve'; RepositoryTransferDecidedBy = 'agent' }
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep = 'apply' }
+        Get-TransferStage $native | Should -Be 'applied'
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep = 'commit'; RepositoryTransferComment = 'Задача' }
+        $native.error | Should -Match '^REPOSITORY_TRANSFER_STAGE'
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep = 'smoke'; RepositoryTransferSmoke = 'connected'; RepositoryTransferComment = 'ещё раз' }
+        $native.error | Should -Match '^REPOSITORY_TRANSFER_SMOKE_REQUIRED'
+    }
+
+    It 'defers a transfer whose smoke failed before the load without touching the connected infobase' {
+        $native = New-TransferNative 'ранний отказ'
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep = 'prepare'; RepositoryTransferMode = 'review' }
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep = 'approve'; RepositoryTransferDecidedBy = 'human' }
+        $native.calls.Clear()
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep = 'smoke'; RepositoryTransferSmoke = 'failed'; RepositoryTransferComment = 'нет движений' }
+        $native.error | Should -BeNullOrEmpty
+        Get-TransferStage $native | Should -Be 'deferred'
+        $native.calls | Should -BeNullOrEmpty
+        $native.report | Should -Match 'нет движений'
+        # The own changes are still approved, so a repeated prepare asks nobody.
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep = 'prepare'; RepositoryTransferMode = 'review' }
+        Get-TransferStage $native | Should -Be 'approved'
+        $native.state.repositoryTransfer.nextAction | Should -Match 'дымовой сценарий в ИБ ветки'
+    }
+
     It 'returns the infobase after a failed smoke, defers the branch and resumes an interrupted return' {
         $native = New-TransferNative 'возврат'
         foreach ($step in @(@{ RepositoryTransferStep = 'prepare'; RepositoryTransferMode = 'auto' }, @{ RepositoryTransferStep = 'approve'; RepositoryTransferDecidedBy = 'agent' }, @{ RepositoryTransferStep = 'apply' }, @{ RepositoryTransferStep = 'smoke'; RepositoryTransferSmoke = 'failed' })) {
