@@ -1,0 +1,64 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Completion rules of a product, profile, project or installed project",
+  "type": "object",
+  "properties": {
+    "comments": { "$ref": "#/definitions/switch" },
+    "help": { "$ref": "#/definitions/switch" },
+    "delivery": {
+      "type": "object",
+      "properties": {
+        "mode": { "$ref": "#/definitions/mode" },
+        "message": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[^\\r\\n]+$" }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "mantis": {
+      "type": "object",
+      "properties": {
+        "mode": { "$ref": "#/definitions/mode" },
+        "documents": { "type": "boolean" },
+        "replies": { "type": "boolean" },
+        "resolve": { "type": "boolean" }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "kbUser": { "$ref": "#/definitions/book" },
+    "kbTech": { "$ref": "#/definitions/book" },
+    "extra": { "type": "array", "items": { "$ref": "#/definitions/extra" }, "maxItems": 20 }
+  },
+  "required": [],
+  "additionalProperties": false,
+  "definitions": {
+    "mode": { "type": "string", "enum": ["required", "off"] },
+    "switch": {
+      "type": "object",
+      "properties": { "mode": { "$ref": "#/definitions/mode" } },
+      "required": [],
+      "additionalProperties": false
+    },
+    "book": {
+      "type": "object",
+      "properties": {
+        "mode": { "$ref": "#/definitions/mode" },
+        "bookId": { "type": "integer", "minimum": 1 },
+        "contentsPageId": { "type": "integer", "minimum": 1 },
+        "rulesPageId": { "type": "integer", "minimum": 1 }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "extra": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "pattern": "^[a-z0-9][a-z0-9._-]*$" },
+        "mode": { "$ref": "#/definitions/mode" },
+        "text": { "type": "string", "minLength": 1, "maxLength": 512 }
+      },
+      "required": ["id"],
+      "additionalProperties": false
+    }
+  }
+}

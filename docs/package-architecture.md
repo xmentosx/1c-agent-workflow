@@ -1073,6 +1073,51 @@ the checked one and names every reviewed object; root transfers keep the full
 read-back and receive. A difference on the repository server would surface at
 the next transfer. No state, lock or barrier is added.
 
+On 2026-12-25 the user approved [task completion rules](../openspec/changes/add-task-completion-policy/design.md#architecture-checkpoint).
+What a project requires at the end of a task and who approves it are separate:
+the catalog and `project.json` own the first, `.dev.env` of the workplace the
+second. The transfer, Mantis and knowledge base keep their owners; the only new
+owner is one ignored completion record per issue in the main folder. Delivery
+and completion wait for an issue when the project uses Mantis. Continuation:
+link it, create it with consent, or skip it explicitly at that delivery; the
+interrupted operation then resumes. A wrong rule stops only the completion of a
+task. `auto` removes a planned approval, never a check, a right or a protected
+branch. No service, lock or elevation. Rollback: the previous workflow ignores
+the `completion` fields, the settings and the record.
+
+On 2026-12-25 the user approved [a shorter transfer queue](../openspec/changes/shorten-repository-transfer-queue/design.md),
+because on 24 December five transfers held the connected infobase for seven
+hours. The first stage keeps the same transfer owner. The smoke scenario belongs
+to the CF and runs in the branch infobase before `apply`; an update handler or a
+restructuring still runs it after the load. Repository history proves that newer
+versions stay outside the scope; an incomplete history or a possible overlap
+falls back to the version comparison. Projects of one computer with the same
+connected infobase share the queue. Each worktree registers itself in the
+existing machine registry home, tickets live there, and one lock covers the
+admission until the admitted operation is visible in its lifecycle record.
+Branch records stay the only durable state. A refresh leaves the queue once it
+has captured `master`. The second stage lets the change model carry an accepted
+result over master input through its ordinary registration: the patch of the
+branch itself is unchanged, incoming paths inside its objects have a declared
+check, and a check with changed inputs runs again. The accepted record names the
+master commit it was compared with. The accepted risk is a dependency that no
+check declares. The third stage lets a configuration branch be prepared on the
+approved result of the branch ahead in the same project. Its base is a Git commit
+over `master` with only the configuration of that result; the branch state and the
+transfer record name it, and the predecessor's own record stays the only source of
+its progress. Such a refresh and `prepare` do not touch the connected infobase, so
+they take neither the turn nor the main worktree lock. `apply` waits for the
+predecessor and confirms its version before the load. The next refresh merges with
+that base named as an ancestor of the new `master`: a delivered predecessor adds no
+conflicts, a dropped one leaves the branch. The merge unites independent additions
+and removals in the object list of the configuration root.
+Continuation of the new barriers: an unreadable project is
+named, and the same command passes after access is restored; a deleted folder
+leaves the list. An unconfirmed predecessor returns the branch to
+`refresh-dev-branch -RefreshFromTransferQueue` before anything is loaded.
+Projects on an older package do not take part. Rollback: remove
+the shared folder, the early smoke and the queue refresh; records without the new fields stay readable.
+
 ## 1C source byte-preservation policy
 
 Git is transport for platform-generated `src/cf/**`, `src/cfe/**`, and optional auxiliary `src/configs/**` files, not their line-ending formatter. Installed projects carry a managed `.gitattributes` block with `-text` for these trees, so checkout, worktree creation, branch transfer, and result assembly preserve the bytes emitted by 1C even when global `core.autocrlf=true`.

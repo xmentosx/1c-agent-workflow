@@ -33,6 +33,7 @@ itldev/*:
   /itl-lock-objects
   /itl-repository-commit-review
   /itl-repository-commit-auto
+  /itl-finish
   /itl-result
   /itl-litemode <mode>
 ```
@@ -48,6 +49,7 @@ For Codex, use the generated `$itl*` skills for routine installed-project action
 - `branch-lifecycle.md`: Git/worktree rules, new configuration or extension branches, extension bootstrap/dump, branch context activation, base update, refresh, list, switch, and advanced close.
 - `verification-result.md`: `/itl-check`, `verify-dev-branch`, Vanessa Automation `TESTMANAGER -> TESTCLIENT`, `VANESSA_TEST_FOREIGN_WAIT_MODE=warn`, event-log baselines, `/itl-result`, result manifests, and `verificationPolicy`.
 - `dev-branch-development.md`: choose a development mode or handle pending extension setup inside an existing `itldev/*` worktree; after classification it routes directly to one quick-fix, direct full-cycle, or OpenSpec reference.
+- `task-completion.md`: the Mantis issue of a task, required items, approvals and `/itl-finish`.
 - `advanced-actions.md`: helper catalog and diagnostics-only actions.
 
 Open only the matching topic file. Do not load the whole reference set for normal lifecycle execution.

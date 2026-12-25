@@ -616,6 +616,34 @@
       "tests": ["tests/pester/SetupWizard.Tests.ps1"]
     },
     {
+      "id": "task-completion",
+      "owner": "completion rules of the catalog and the project, and the approval settings",
+      "gate": "targeted",
+      "budgetSeconds": 120,
+      "primaryTest": "tests/pester/TaskCompletion.Tests.ps1",
+      "paths": [
+        ".agents/skills/1c-workflow/scripts/lib/agent-1c.task-completion.ps1",
+        ".agents/skills/1c-workflow/scripts/lib/agent-1c.task-record.ps1",
+        "templates/product-project-registry/schemas/completion.schema.json",
+        "tests/pester/TaskCompletion.Tests.ps1",
+        "tests/pester/TaskRecord.Tests.ps1"
+      ],
+      "reuseInputPaths": [
+        "tests/quality-contracts.json",
+        "docs/itl-workflow/DEV-ENV-REFERENCE.ru.md",
+        "templates/dev.env.example",
+        "scripts/git-path-list.ps1",
+        ".agents/skills/1c-workflow/scripts/agent-1c.ps1",
+        ".agents/skills/1c-workflow/scripts/lib/agent-1c.core.ps1",
+        ".agents/skills/1c-workflow/scripts/lib/agent-1c.product-catalog.ps1",
+        ".agents/skills/1c-workflow/scripts/lib/agent-1c.product-project.ps1",
+        ".agents/skills/1c-workflow/scripts/lib/agent-1c.product-project-context.ps1",
+        ".agents/skills/1c-workflow/scripts/lib/agent-1c.product-project-runtime.ps1",
+        ".agents/skills/1c-workflow/scripts/lib/agent-1c.vibecoding1c-mcp.ps1"
+      ],
+      "tests": ["tests/pester/TaskCompletion.Tests.ps1", "tests/pester/TaskRecord.Tests.ps1"]
+    },
+    {
       "id": "project-panel",
       "owner": "browser page of a ready project: state as data, commands started from the page, settings, workflow versions and the shortcut",
       "gate": "targeted",
@@ -2352,10 +2380,34 @@
         ".agents/skills/1c-workflow/scripts/agent-1c.ps1",
         ".agents/skills/1c-workflow/scripts/lib/agent-1c.core.ps1",
         ".agents/skills/1c-workflow/scripts/lib/agent-1c.lifecycle.ps1",
+        ".agents/skills/1c-workflow/scripts/lib/agent-1c.repository-transfer-chain.ps1",
         ".agents/skills/1c-workflow/scripts/lib/agent-1c.repository-transfer.ps1",
         ".agents/skills/1c-workflow/scripts/lib/agent-1c.repository-transfer-target.ps1"
       ],
       "tests": ["tests/pester/RepositoryTransferQueue.Tests.ps1"]
+    },
+    {
+      "id": "repository-transfer-chain",
+      "owner": "base, turn and confirmation of a branch prepared on an approved predecessor",
+      "gate": "targeted",
+      "budgetSeconds": 120,
+      "primaryTest": "tests/pester/RepositoryTransferChain.Tests.ps1",
+      "paths": [
+        ".agents/skills/1c-workflow/scripts/lib/agent-1c.repository-transfer-chain.ps1",
+        "tests/pester/RepositoryTransferChain.Tests.ps1"
+      ],
+      "reuseInputPaths": [
+        "tests/quality-contracts.json",
+        "tests/pester/TestSupport.ps1",
+        ".agents/skills/1c-workflow/scripts/agent-1c.ps1",
+        ".agents/skills/1c-workflow/scripts/lib/agent-1c.core.ps1",
+        ".agents/skills/1c-workflow/scripts/lib/agent-1c.lifecycle.ps1",
+        ".agents/skills/1c-workflow/scripts/lib/agent-1c.verification-selection.ps1",
+        ".agents/skills/1c-workflow/scripts/lib/agent-1c.repository-transfer.ps1",
+        ".agents/skills/1c-workflow/scripts/lib/agent-1c.repository-transfer-queue.ps1",
+        ".agents/skills/1c-workflow/scripts/lib/agent-1c.repository-transfer-target.ps1"
+      ],
+      "tests": ["tests/pester/RepositoryTransferChain.Tests.ps1"]
     },
     {
       "id": "lifecycle",
@@ -2883,6 +2935,7 @@
       "release": { "tests": ["tests/pester/ReleaseGate.Tests.ps1", "tests/pester/ReleaseRouting.Tests.ps1", "tests/pester/ReleaseOrchestration.Tests.ps1", "tests/pester/DevelopManifestContinuation.Tests.ps1", "tests/pester/E2EClientSelection.Tests.ps1", "tests/pester/ReleaseSnapshotContinuation.Tests.ps1", "tests/pester/ReleaseAdmission.Tests.ps1"] },
       "source-mode": { "tests": ["tests/pester/SourceRepositoryUpdateMode.Tests.ps1"] },
       "review-scope": { "tests": ["tests/pester/ReviewScope.Tests.ps1"] },
+      "task-completion": { "tests": ["tests/pester/TaskCompletion.Tests.ps1", "tests/pester/TaskRecord.Tests.ps1"] },
       "component-model": { "tests": ["tests/pester/ComponentProjectModel.Tests.ps1"] },
       "component-lifecycle": { "tests": ["tests/pester/ComponentLifecycle.Tests.ps1", "tests/pester/ComponentPilots.Tests.ps1"] },
       "component-build": { "tests": ["tests/pester/ComponentBuild.Tests.ps1", "tests/pester/StandaloneProject.Tests.ps1"] },
@@ -3009,6 +3062,7 @@
       "reset-dev-branch": "refresh",
       "lock-config-repository-objects": "core",
       "repository-transfer": "core",
+      "task-completion": "task-completion",
       "export-dev-branch-result": "core",
       "get-review-scope": "review-scope",
       "close-dev-branch": "core",
@@ -3047,6 +3101,17 @@
       "VerificationRepairMaxAttempts": "repair-session",
       "VerificationRepairGrantSource": "repair-session",
       "CleanupDryRun": "core",
+      "TaskCompletionStep": "task-completion",
+      "TaskIssue": "task-completion",
+      "TaskTitle": "task-completion",
+      "TaskText": "task-completion",
+      "TaskMantisSkipped": "task-completion",
+      "TaskMantisProject": "task-completion",
+      "TaskItem": "task-completion",
+      "TaskResult": "task-completion",
+      "ApprovalDelivery": "task-completion",
+      "ApprovalKb": "task-completion",
+      "ApprovalMantis": "task-completion",
       "ReviewPurpose": "review-scope",
       "ReviewRange": "review-scope",
       "ReviewSince": "review-scope",
@@ -3175,7 +3240,7 @@
       "check-dev-branch", "close-dev-branch", "delete-dev-branch", "export-dev-branch-result", "fork-dev-branch", "init-dev-branch-extension", "init-project", "lock-config-repository-objects", "new-dev-branch", "new-extension-dev-branch", "refresh-all-dev-branches", "refresh-dev-branch", "refresh-dev-branch-lite", "reset-dev-branch", "status", "sync-dev-branches", "sync-master", "update-workflow"
     ],
     "boundary": [
-      "acknowledge-event-log-errors", "activate-dev-branch-context", "adopt-dev-worktree", "attest-verification-suites", "begin-one-off-proof", "begin-verification-change", "begin-verification-repair", "check-auxiliary-contour", "check-tools", "clean-artifacts", "cleanup-interrupted-vanessa-run", "complete-one-off-proof", "complete-verification-change", "configure-auxiliary-contour", "configure-dev-branch-unsafe-action-protection", "configure-web-publication", "context-benchmark", "deploy-and-test", "detect-apache", "detect-web-publication", "doctor", "dump-auxiliary-contour", "dump-dev-branch-extension", "export-auxiliary-contour-result", "extend-verification-repair", "get-dev-workspace-close-plan", "get-dev-workspace-plan", "get-review-scope", "getconfigfiles", "help", "initialize-dev-branch-runtime", "install-agent-browser", "install-ui-tools", "install-vanessa-automation", "install-windows-mcp", "install-yaxunit", "itl-litemode", "itl-repository-mode", "itl-switch-client", "list-components", "component-page", "project-panel", "open-infobase", "component-delivery-plan", "component-delivery-prepare", "component-delivery-report", "component-pin", "component-set", "component-provider-transition", "component-restore", "component-build", "component-embed", "component-package", "init-external-file", "component-publish", "component-status", "component-inputs", "component-update", "check-components", "export-component-result", "list-dev-branches", "list-platforms", "loadfrom1cbase", "openspec-archive-change", "openspec-context", "openspec-new-change", "provision-openspec-cli", "publish-dev-branch", "release-e2e-config-repository-lock-roundtrip", "release-e2e-config-roundtrip", "release-e2e-extension-smoke", "release-e2e-prepare-ondemand", "release-e2e-restore", "release-e2e-snapshot", "repair-dev-branch-tooling", "repository-transfer", "remove-auxiliary-contour", "reset-auxiliary-contour", "set-dev-branch-extension", "set-dev-workspace-deregistration", "start-vanessa-profile", "status-auxiliary-contours", "status-vanessa-profile", "stop-dev-branch-test-clients", "stop-vanessa-profile", "switch-dev-branch", "switch-master", "sync-client-mcp", "ui-tools-status", "update-ai-rules", "update-auxiliary-contour", "update-dev-branch-base", "update-workflow-branch", "update1cbase", "validate", "validate-test-classification", "verify-dev-branch", "vibecoding1c-mcp-ensure-model", "vibecoding1c-mcp-refresh-registry", "vibecoding1c-mcp-rotate-keys", "vibecoding1c-mcp-select", "vibecoding1c-mcp-setup", "vibecoding1c-mcp-start", "vibecoding1c-mcp-status", "vibecoding1c-mcp-stop", "vibecoding1c-mcp-update", "vibecoding1c-mcp-write-client-config", "window-helper-restart", "window-helper-status", "window-helper-stop", "window-hide", "window-show"
+      "acknowledge-event-log-errors", "activate-dev-branch-context", "adopt-dev-worktree", "attest-verification-suites", "begin-one-off-proof", "begin-verification-change", "begin-verification-repair", "check-auxiliary-contour", "check-tools", "clean-artifacts", "cleanup-interrupted-vanessa-run", "complete-one-off-proof", "complete-verification-change", "configure-auxiliary-contour", "configure-dev-branch-unsafe-action-protection", "configure-web-publication", "context-benchmark", "deploy-and-test", "detect-apache", "detect-web-publication", "doctor", "dump-auxiliary-contour", "dump-dev-branch-extension", "export-auxiliary-contour-result", "extend-verification-repair", "get-dev-workspace-close-plan", "get-dev-workspace-plan", "get-review-scope", "getconfigfiles", "help", "initialize-dev-branch-runtime", "install-agent-browser", "install-ui-tools", "install-vanessa-automation", "install-windows-mcp", "install-yaxunit", "itl-litemode", "itl-repository-mode", "itl-switch-client", "list-components", "component-page", "project-panel", "open-infobase", "component-delivery-plan", "component-delivery-prepare", "component-delivery-report", "component-pin", "component-set", "component-provider-transition", "component-restore", "component-build", "component-package", "component-embed", "init-external-file", "component-publish", "component-status", "component-inputs", "component-update", "check-components", "export-component-result", "list-dev-branches", "list-platforms", "loadfrom1cbase", "openspec-archive-change", "openspec-context", "openspec-new-change", "provision-openspec-cli", "publish-dev-branch", "release-e2e-config-repository-lock-roundtrip", "release-e2e-config-roundtrip", "release-e2e-extension-smoke", "release-e2e-prepare-ondemand", "release-e2e-restore", "release-e2e-snapshot", "repair-dev-branch-tooling", "repository-transfer", "task-completion", "remove-auxiliary-contour", "reset-auxiliary-contour", "set-dev-branch-extension", "set-dev-workspace-deregistration", "start-vanessa-profile", "status-auxiliary-contours", "status-vanessa-profile", "stop-dev-branch-test-clients", "stop-vanessa-profile", "switch-dev-branch", "switch-master", "sync-client-mcp", "ui-tools-status", "update-ai-rules", "update-auxiliary-contour", "update-dev-branch-base", "update-workflow-branch", "update1cbase", "validate", "validate-test-classification", "verify-dev-branch", "vibecoding1c-mcp-ensure-model", "vibecoding1c-mcp-refresh-registry", "vibecoding1c-mcp-rotate-keys", "vibecoding1c-mcp-select", "vibecoding1c-mcp-setup", "vibecoding1c-mcp-start", "vibecoding1c-mcp-status", "vibecoding1c-mcp-stop", "vibecoding1c-mcp-update", "vibecoding1c-mcp-write-client-config", "window-helper-restart", "window-helper-status", "window-helper-stop", "window-hide", "window-show"
     ]
   }
 }

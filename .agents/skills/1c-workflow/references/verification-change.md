@@ -15,13 +15,14 @@ Short path:
 2. Edit the draft: replace every `DRAFT:` reason with your impact decision (keep, change or drop the proposed check), give each uncovered path a sufficient check, and add the task description and source (or `requirementPaths`) and every criterion. The helper refuses a remaining `DRAFT:` reason.
 3. Run `begin-verification-change -VerificationEvidencePath <draft>`, then the normal `/itl-check`, then `complete-verification-change`.
 
-You choose the proof; the helper runs exactly what the plan selects. Helper proposals are candidates, not requirements: keep a suite only when this change needs its observation in the base, never "just in case". Each decision is yours and is shown in the check report.
+You choose the proof. The helper runs the Vanessa suites the plan selects, plus `always` and unsettled ones. YAxUnit is not selected by the plan: all default-fast groups run together whenever their last passed result does not cover the current inputs and loaded infobase, so any loaded edit repeats them. Helper proposals are candidates, not requirements: keep a suite only when this change needs its observation in the base, never "just in case". Each decision is yours and is shown in the check report.
 
 - A retained acceptance suite whose obligation covers a changed branch path must be decided: keep it as a check, or declare it in `retainedDispositions` as `unaffected` with your reason. A plan that does neither is refused (`VERIFICATION_CHANGE_SUITE_UNDECIDED`). Explicit diagnostic suites are never selected by a check and need no decision; `retainedDispositions` naming one is refused (`VERIFICATION_CHANGE_SUITE_INVALID`).
 - The base is the last accepted increment, else the last successful check, else the last observed run that recorded a receipt for every suite of its plan (even a failed one), else the branch start. Suites without a passed receipt there (`unsettledSuiteIds` in the preview) are required until they pass or the user attests them (`attest-verification-suites`, `verification-suite-selection.md`) and cannot be declared `unaffected` (`VERIFICATION_CHANGE_UNSETTLED_REQUIRED`); the same holds for a suite that failed in this change.
 - The branch start and master input are the accepted base and run nothing by themselves. The draft marks branch paths master also changed (`draftMasterOverlapPaths`) and proposes, as `DRAFT:` dispositions, suites whose area both master and the branch changed (`draftOverlapSuiteIds`); `systemCoveredPaths.importedPaths` lists all master input for implicit dependencies such as shared modules. You decide.
 - A changed branch feature file selects its suite. The goal is working configuration behavior, not a working test: when this change does not need that suite's observation, declare it `unaffected` with your reason. Only an `always` suite cannot be excluded. A changed shared Vanessa support file, verification owner or pinned runtime is only reported in the check's selection reason: earlier accepted results stay valid, and the suites you select exercise the changed support. The catalog `always` policy is kept.
 - When no runtime observation is needed (a comment, a message text), give the path a one-off check with `admissibleProof: ["loaded-target"]` and say why. The check's own load, Enterprise update and event-log evidence prove it; `begin-one-off-proof` is not used for it.
+- A plan broader than the edit needs can be narrowed while the change is `pending`: remove the suite from `checks`, declare it `unaffected` with your reason and register the plan again; `removedCheckIds` lists what left. An omitted decision or a removed one-off check is refused (`VERIFICATION_CHANGE_CHECK_PENDING`, naming each check and its next step), and so is a suite that failed or has the `always` policy.
 - A full acceptance run on request: list every acceptance suite as `run`.
 
 Read `draftHints` alongside the draft. It samples matching paths and effective
@@ -72,9 +73,9 @@ source in this same runtime record. Do not invent an OpenSpec change.
 Use actual project paths and the helper's exact path list, including deletions
 and uncommitted edits. Each path needs a reason and sufficient current checks.
 Paths the helper reports under `systemCoveredPaths` (unchanged imports from the
-accepted master ancestor, workflow-owned verification code and a changed pinned
-verification runtime in `.agent-1c/dependency-lock.json`) need no entry: the
-normal check runs the complete existing acceptance set for them. A retained
+accepted master ancestor, workflow-owned verification code, a changed pinned
+verification runtime in `.agent-1c/dependency-lock.json` and the platform's dump
+cursor `ConfigDumpInfo.xml`) need no entry. A retained
 group or suite also covers its own test modules or features.
 Instead of creating a new observation, `checks` may reference an existing
 acceptance `suiteId` or default-fast `groupId`; use its existing obligation id in `checkIds`. A named explicit diagnostic run can supply a current one-off JUnit receipt; diagnostic status alone does not close acceptance.
@@ -84,9 +85,20 @@ registration itself, line-ending repair included, only when the tree alone
 changed: the plan, requirements, assessor and target are unchanged, the
 unaccepted delta has exactly the plan's `paths`, and the change is still
 `pending`. It prints the rebound tree and the repaired files. A new or vanished
-path, an edited plan or requirement, a changed assessor or an accepted change
-still stops with `VERIFICATION_CHANGE_STALE`; update the plan and repeat
-`begin-verification-change` as before.
+path, an edited plan or requirement, a changed assessor or an own edit after
+acceptance still stops with `VERIFICATION_CHANGE_STALE`; update the plan and
+repeat `begin-verification-change` as before.
+
+After a refresh brought master input into an accepted change, `/itl-check`
+carries the accepted result itself; write no new plan. It requires that the
+branch's own edits are the same and that every incoming path inside an object of
+the branch is covered by an accepted check. A check runs again only when its
+declared inputs changed. The load, the database update and the event log are
+always checked. The output lists carried and repeated checks; then run
+`complete-verification-change`. `Accepted checks are not carried: <reason>` means
+the ordinary plan is needed. Declare as inputs the shared modules a check really
+depends on: an undeclared dependency does not repeat it. A result accepted before
+this package version records no master commit and needs one ordinary plan.
 
 The agent owns semantic sufficiency and impact analysis. In this same plan,
 choose the least costly sufficient combination of existing or new checks for
@@ -137,7 +149,9 @@ recovery rules. Decide whether to retain a test separately under
 
 ## Execute and accept
 
-Run the normal unfiltered `/itl-check` against the current branch copy. The
+Run the normal unfiltered `/itl-check` against the current branch copy.
+"Unfiltered" means no feature, tag or module filter arguments, not every
+suite: the registered plan sets the scope. The
 existing runner, applicability, event-log and load checks stay authoritative.
 If a selected observation needs Vanessa UI, finish the necessary client
 preparation on the current loaded base before `begin-one-off-proof`. The

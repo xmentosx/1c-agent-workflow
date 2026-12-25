@@ -1103,6 +1103,10 @@ function Get-VerificationAcceptedMasterInput {
         # necessarily accepted; multiple merge bases do not establish one source.
         $acceptedCommit = $(if ($workplaceBase) { $workplaceBase } else { ([string](Get-GitOutput @('merge-base', '--all', $masterTip, $branchHead))).Trim() })
         if ($acceptedCommit -notmatch '^[a-f0-9]{40}$') { throw 'No unique accepted master ancestor.' }
+        if (-not $workplaceBase -and (Get-Command Get-RepositoryTransferChainCommit -ErrorAction SilentlyContinue)) {
+            $chainCommit = Get-RepositoryTransferChainCommit
+            if ($chainCommit) { $acceptedCommit = $chainCommit }
+        }
         $roots = @((Get-ExportPath), (Get-ExtensionsPath) | ForEach-Object {
             (Get-VerificationRepoRelativePath -Path (Resolve-ProjectPath $_)).TrimEnd('/')
         } | Sort-Object -Unique)
@@ -1285,8 +1289,10 @@ function New-VerificationCumulativeSelectionPlanCore {
 
     $allFiles = @($ApplicationFeatureFiles | Sort-Object -Unique)
     $catalog = Read-VerificationSuiteCatalog -ApplicationFeatureFiles $allFiles
+    $carriedTree = ''
     if ((Get-VerificationModel) -eq 'change') {
         $active = Read-VerificationChange
+        if ($null -ne (Get-VerificationCatalogValue -Value $active -Name 'carriedFrom' -Default $null)) { $carriedTree = [string]$active.tree }
         if ($null -ne $active) {
             $catalog.obligations = @($catalog.obligations | Where-Object retention -eq 'retained') + @($active.checks | Where-Object retention -eq 'one-off')
         }
@@ -1503,6 +1509,9 @@ function New-VerificationCumulativeSelectionPlanCore {
             continue
         }
         if (Test-VerificationConfigurationMetadataPath -Path $changedPath -FileName "Configuration.xml") {
+            # A carried result keeps the branch's own edits of the shared root; a
+            # suite that declares the root as its input reruns through its receipt.
+            if ($carriedTree -ceq $currentTree) { continue }
             $fullReasons.Add("Shared configuration metadata changed at '$changedPath'; the complete acceptance set is required.")
             continue
         }
@@ -1541,7 +1550,9 @@ function New-VerificationCumulativeSelectionPlanCore {
     # A full-suite reason may not conceal another, branch-owned unclassified
     # path. Evaluate the entire delta before deciding whether execution is ready.
     if ($classificationReasons.Count -gt 0) { return (& $newClassificationRequiredPlan ($classificationReasons -join '; ')) }
-    if ($acceptedMasterInput.importedPaths.Count -gt 0) {
+    # A carried result already established that master input leaves the branch's own
+    # changes intact; suites with changed inputs or owners are selected above.
+    if ($acceptedMasterInput.importedPaths.Count -gt 0 -and $carriedTree -cne $currentTree) {
         $fullReasons.Add("Accepted master input at '$($acceptedMasterInput.acceptedCommit)' requires complete existing acceptance coverage; imported paths=$($acceptedMasterInput.importedPaths.Count). No new master tests were authored.")
     }
     if ($legacyPathCount -gt 0) {

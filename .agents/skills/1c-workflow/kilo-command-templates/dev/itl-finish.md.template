@@ -1,0 +1,20 @@
+---
+description: Завершить задачу ветки по правилам проекта
+agent: code
+---
+
+Use only in an active ready `itldev/*` worktree. The command brings the current task to its end: comments and help, delivery, documentation, Mantis. The project rules decide which items are required; the approval settings decide what the human approves.
+
+<!-- ITL_LONG_RUN -->
+
+Start or continue the completion. Add `-ApprovalDelivery`, `-ApprovalKb` or `-ApprovalMantis` with `ask` or `auto` only for what the user said about this run:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\.agents\skills\1c-workflow\scripts\run-itl-command.ps1 -- -Action task-completion -TaskCompletionStep start
+```
+
+1. On `TASK_ISSUE_REQUIRED` ask the question from `requiredAction` once, act on the answer and repeat the command. Automatic approval never answers it.
+2. Read `.agents/skills/1c-workflow/references/task-completion.md` and carry out the unfinished items of `userReport` in its order. Before you continue an interrupted run, compare the external systems with the report.
+3. Record each result with `-TaskCompletionStep record -TaskItem <item> -TaskResult done|not-applicable|skipped -TaskText "<proof, reason or the user's words>"`. Continue independent items when one waits for the user.
+
+Finish with the last `userReport` verbatim, links to the version, articles and issue, and the next action if something remains. Never report an unfinished item as done.
