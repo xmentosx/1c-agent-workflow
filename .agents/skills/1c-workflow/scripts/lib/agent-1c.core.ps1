@@ -1300,7 +1300,9 @@ function Wait-Agent1cLockSet {
             }
             for ($index = $handles.Count - 1; $index -ge 0; $index--) { $handles[$index].stream.Dispose() }
             $handles = @()
-            $conflict = if ($null -ne $turn) { [string]$turn.message } else { New-Agent1cLifecycleConflictMessage -RequestedAction $RequestedAction -WorktreePath $blocked.worktreePath }
+            $conflict = if ($null -ne $turn) { [string]$turn.message }
+            elseif ($blocked.kind -ceq 'repository-transfer-admission') { "another operation is entering the queue of the source infobase; lock='$($blocked.lockPath)'" }
+            else { New-Agent1cLifecycleConflictMessage -RequestedAction $RequestedAction -WorktreePath $blocked.worktreePath }
             if ($timer.Elapsed.TotalSeconds -ge $TimeoutSeconds) {
                 if ($null -ne $turn) {
                     Set-RunFailureContext -Category 'execution-conflict' -RequiredAction 'Повторите ту же команду. Место в очереди помещения сохраняется.'
@@ -1414,8 +1416,11 @@ function Enter-Agent1cLifecycleOperation {
     $preparedScopes = @{}
     $turnWait = @{}
     $transferTicket = $null
+    $admissionLock = $null
     if ((Get-Command Test-RepositoryTransferTurnRequired -CommandType Function -ErrorAction SilentlyContinue) -and
         (Test-RepositoryTransferTurnRequired -RequestedAction $RequestedAction)) {
+        Register-RepositoryTransferMember
+        $admissionLock = Get-RepositoryTransferAdmissionLock
         $transferTicket = Open-RepositoryTransferTicket -RequestedAction $RequestedAction
         $limits = Get-RepositoryTransferQueueLimits
         $turnWait = @{ Admit = { Get-RepositoryTransferTurnBlock -RequestedAction $RequestedAction -Ticket $transferTicket }; AdmitPollSeconds = $limits.pollSeconds }
@@ -1433,6 +1438,7 @@ function Enter-Agent1cLifecycleOperation {
                 }
                 [pscustomobject]@{ worktreePath = $scope; lockPath = $lockPath; share = [IO.FileShare]::Read; kind = "lifecycle" }
             }
+            if ($null -ne $admissionLock) { $admissionLock }
         }
     } finally {
         # The admitted operation is visible through its locks and lifecycle record.
@@ -1485,6 +1491,11 @@ function Enter-Agent1cLifecycleOperation {
     $script:LifecycleOperationId = $operationIdValue
     $script:LifecycleOperationOwnerPid = $PID
     Write-Agent1cLifecycleOperationRecord -Path $primaryStatePath -Record $record
+    if ($null -ne $admissionLock) {
+        @($handles | Where-Object { $_.lockPath -ceq $admissionLock.lockPath }) | ForEach-Object { $_.stream.Dispose() }
+        $handles = @($handles | Where-Object { $_.lockPath -cne $admissionLock.lockPath })
+        $script:LifecycleOperationHandles = $handles
+    }
     foreach ($scope in $scopes) {
         if ($scope -ceq $script:ProjectRoot) {
             continue

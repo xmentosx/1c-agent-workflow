@@ -23355,6 +23355,7 @@ function Invoke-RefreshDevBranchCore {
                 Set-RunStage -Stage "refresh.master" -Detail "Synchronizing master and ensuring a compatible branch seed."
                 Sync-Master -SeedPolicy "EnsureCompatible"
             }
+            Set-RepositoryTransferSourceReleased
             if ((Get-CurrentBranch) -ne $state.devBranch) {
                 Invoke-Git @("checkout", $state.devBranch)
             }
@@ -23384,6 +23385,7 @@ function Invoke-RefreshDevBranchCore {
             -ConflictStage "refresh.merge-conflicts"
     }
 
+    Set-RepositoryTransferSourceReleased
     $state = Read-DevBranchState -Name $DevBranchName
     $mergeTransaction = Assert-DevBranchLifecycleMergePostMerge -State $state -Operation $OperationName
     $targetMasterCommit = [string]$mergeTransaction.targetCommit
@@ -23557,6 +23559,7 @@ function Refresh-AllDevBranches {
     Assert-CleanGit
     Set-RunStage -Stage "refresh-all.master" -Detail "Synchronizing master once before refreshing active branches."
     Sync-Master -NoDelegate -SeedPolicy "Rebuild"
+    Set-RepositoryTransferSourceReleased
     $masterCommit = Get-CurrentCommit
     Enter-Agent1cMainReadPhase
     $currentMasterCommit = Get-CurrentCommit
