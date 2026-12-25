@@ -35,7 +35,9 @@
       "recallRelevance": {
         "CHUNKS": {
           "measure": "distance",
-          "max": 0.4
+          "max": 0.4,
+          "servicePartPenalty": 0.06,
+          "sameFactMax": 0.2
         }
       }
     }
