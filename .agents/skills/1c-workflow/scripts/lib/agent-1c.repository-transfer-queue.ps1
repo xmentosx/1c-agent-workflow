@@ -35,10 +35,18 @@ function Test-RepositoryTransferTurnRequired {
     # component, every other action for the project source. An incomplete setup is
     # reported by the action itself before its first 1C launch.
     param([string]$RequestedAction)
+    $script:RepositoryTransferChainAdmitted = $false
     if (-not (Test-RepositoryTransferNeedsSourceTurn -RequestedAction $RequestedAction)) { return $false }
     if ($RequestedAction -eq 'repository-transfer') {
         try { if (Select-RepositoryTransferTarget -State (Read-DevBranchState -Name $DevBranchName)) { return $true } }
         catch { return $false }
+    }
+    $mayRestOnQueue = if ($RequestedAction -eq 'refresh-dev-branch') { [bool](Get-Variable -Name RefreshFromTransferQueue -ValueOnly -ErrorAction SilentlyContinue) }
+        else { $RequestedAction -eq 'repository-transfer' -and (Get-RepositoryTransferRequestedStep) -eq 'prepare' }
+    if ($mayRestOnQueue) {
+        # Without a readable state or queue the command takes the ordinary turn.
+        try { if (Test-RepositoryTransferChainAdmission -RequestedAction $RequestedAction -State (Read-DevBranchState -Name $DevBranchName)) { return $false } }
+        catch { Write-Host "The transfer queue is not used as a base: $($_.Exception.Message)" }
     }
     return [bool](Get-SourceUsesRepository)
 }
@@ -125,6 +133,7 @@ function Get-RepositoryTransferForeignMembers {
 
 function Get-RepositoryTransferPeers {
     # One entry per worktree of this project and of the other projects of the infobase.
+    param([switch]$OwnOnly)
     $own = @{}
     foreach ($worktree in @(Get-GitWorktrees)) {
         if (-not $worktree.path) { continue }
@@ -132,6 +141,7 @@ function Get-RepositoryTransferPeers {
         $own[(Get-RepositoryTransferComparablePath $root)] = $true
         Read-RepositoryTransferPeer -Root $root
     }
+    if ($OwnOnly) { return }
     $own[(Get-RepositoryTransferComparablePath (Resolve-Agent1cFullPath -Path $script:ProjectRoot))] = $true
     foreach ($member in @(Get-RepositoryTransferForeignMembers -Own $own)) {
         Read-RepositoryTransferPeer -Root $member.root -Foreign -ReadsSource $member.readsSource
@@ -309,6 +319,8 @@ function Get-RepositoryTransferTurnBlock {
         return [pscustomobject]@{ worktreePath = $peer.root; message = "the source infobase is held by the transfer of '$($peer.branch)' at stage '$stage'$(if ($peer.isForeign) { " in another project '$($peer.root)'" })" }
     }
     if ($null -ne $Ticket) {
+        $waiting = Get-RepositoryTransferChainBlock -Record (@($peers | Where-Object isSelf) | Select-Object -First 1).record -Peers $peers
+        if ($null -ne $waiting) { return $waiting }
         $first = @(Get-RepositoryTransferTickets) | Select-Object -First 1
         if ($null -ne $first -and [string]$first.id -cne $Ticket.id) {
             return [pscustomobject]@{ worktreePath = [string]$first.worktreePath; message = "the transfer of '$($first.branch)' was approved earlier and goes first" }

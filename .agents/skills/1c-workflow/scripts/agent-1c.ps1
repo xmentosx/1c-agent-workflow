@@ -234,6 +234,8 @@ param(
     [string]$InterruptedVanessaRunParamsPath = "",
     [string]$InterruptedVanessaTestPorts = "",
     [string]$ExpectedMasterCommit = "",
+    # Refresh onto the approved result of the last branch waiting for its transfer.
+    [switch]$RefreshFromTransferQueue,
     [ValidateRange(1, 2)][int]$MaxParallelBranches = 2,
     [ValidateRange(1, 4)][int]$MaxParallelWorkflowBranches = 3,
     [string]$WorkflowBranchRequestPath = ""
@@ -477,6 +479,7 @@ function Get-Agent1cReexecArguments {
     Add-Agent1cReexecArgument -Arguments $arguments -Name "BootstrapWorkflowCommit" -Value $BootstrapWorkflowCommit
     Add-Agent1cReexecArgument -Arguments $arguments -Name "BootstrapWorkflowSource" -Value $BootstrapWorkflowSource
     Add-Agent1cReexecArgument -Arguments $arguments -Name "ExpectedMasterCommit" -Value $ExpectedMasterCommit
+    Add-Agent1cReexecArgument -Arguments $arguments -Name "RefreshFromTransferQueue" -Value $RefreshFromTransferQueue
     Add-Agent1cReexecArgument -Arguments $arguments -Name "MaxParallelBranches" -Value $(if ($MaxParallelBranches -ne 2) { $MaxParallelBranches } else { $null })
     Add-Agent1cReexecArgument -Arguments $arguments -Name "MaxParallelWorkflowBranches" -Value $(if ($MaxParallelWorkflowBranches -ne 3) { $MaxParallelWorkflowBranches } else { $null })
     Add-Agent1cReexecArgument -Arguments $arguments -Name "WorkflowBranchRequestPath" -Value $WorkflowBranchRequestPath
@@ -598,6 +601,7 @@ $script:Agent1cModuleFiles = @(
     "agent-1c.repository-transfer-target.ps1",
     "agent-1c.repository-transfer.ps1",
     "agent-1c.repository-transfer-queue.ps1",
+    "agent-1c.repository-transfer-chain.ps1",
     "agent-1c.verification-modes.ps1",
     "agent-1c.workplace.ps1",
     "agent-1c.legacy-bridges.ps1",

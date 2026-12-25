@@ -1083,7 +1083,10 @@ function Get-Agent1cLifecycleOperationLockScopes {
         }
     }
     if ($RequestedAction -in @("fork-dev-branch", "refresh-dev-branch", "refresh-all-dev-branches", "lock-config-repository-objects", "repository-transfer", "release-e2e-config-repository-lock-roundtrip", "close-dev-branch", "sync-master")) {
-        $candidatePaths += Get-MainWorktreePath
+        # A step on an approved predecessor reads neither the connected infobase nor
+        # the main worktree, so it does not wait for the transfer that uses them.
+        $chained = Get-Variable -Name RepositoryTransferChainAdmitted -Scope Script -ErrorAction SilentlyContinue
+        if ($null -eq $chained -or -not $chained.Value) { $candidatePaths += Get-MainWorktreePath }
     }
 
     $seen = @{}

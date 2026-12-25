@@ -1103,6 +1103,10 @@ function Get-VerificationAcceptedMasterInput {
         # necessarily accepted; multiple merge bases do not establish one source.
         $acceptedCommit = $(if ($workplaceBase) { $workplaceBase } else { ([string](Get-GitOutput @('merge-base', '--all', $masterTip, $branchHead))).Trim() })
         if ($acceptedCommit -notmatch '^[a-f0-9]{40}$') { throw 'No unique accepted master ancestor.' }
+        if (-not $workplaceBase -and (Get-Command Get-RepositoryTransferChainCommit -ErrorAction SilentlyContinue)) {
+            $chainCommit = Get-RepositoryTransferChainCommit
+            if ($chainCommit) { $acceptedCommit = $chainCommit }
+        }
         $roots = @((Get-ExportPath), (Get-ExtensionsPath) | ForEach-Object {
             (Get-VerificationRepoRelativePath -Path (Resolve-ProjectPath $_)).TrimEnd('/')
         } | Sort-Object -Unique)
