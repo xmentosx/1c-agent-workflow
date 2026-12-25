@@ -193,13 +193,9 @@ function Get-ItlTaskMantisRoutes {
     # Projects of the catalog where a new issue may be created, by kind of work.
     try {
         . Import-ItlProductProject
-        $binding = Get-ItlProductProjectBinding
-        $snapshot = if ($binding) { Read-ItlLocalProductCatalog } else { $null }
-        if (-not $snapshot) { return [ordered]@{} }
-        $preferences = ConvertTo-Vibecoding1cMcpHashtable (Read-ItlProductProjectSetting selection)
-        $snapshot = (Get-ItlProductProjectEffectiveSnapshot $snapshot $preferences).snapshot
-        $context = Resolve-ItlProductContext -Snapshot $snapshot -ProjectId ([string]$binding.projectId) -ProfileId ([string](Get-ItlCatalogField $binding 'profileId' '')) -Overrides (Get-ItlCatalogField $preferences 'overrides' @{})
-        return (ConvertTo-ItlTaskTable (Get-ItlCatalogField (Get-ItlCatalogField $context.links['mantis'] 'value') 'createRoutes' ([ordered]@{})))
+        $product = Get-ItlTaskProductContext
+        if (-not $product) { return [ordered]@{} }
+        return (ConvertTo-ItlTaskTable (Get-ItlCatalogField (Get-ItlCatalogField $product.context.links['mantis'] 'value') 'createRoutes' ([ordered]@{})))
     } catch { return [ordered]@{} }
 }
 

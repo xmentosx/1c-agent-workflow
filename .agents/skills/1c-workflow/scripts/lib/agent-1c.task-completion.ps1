@@ -138,6 +138,23 @@ function Resolve-ItlCompletionRules {
     }
 }
 
+function Get-ItlTaskProductContext {
+    # The project of the downloaded catalog copy, or nothing for a project outside the catalog.
+    # The caller loads Import-ItlProductProject first: its functions live in that scope.
+    $binding = Get-ItlProductProjectBinding
+    if (-not $binding) { return $null }
+    $projectId = [string]$binding.projectId
+    $snapshot = Read-ItlLocalProductCatalog
+    if (-not $snapshot) {
+        throw "COMPLETION_RULES_CATALOG_UNAVAILABLE: the catalog copy with the rules of '$projectId' cannot be read. Nothing was skipped. Run -Action vibecoding1c-mcp-select -CatalogAction sync and repeat."
+    }
+    $preferences = ConvertTo-Vibecoding1cMcpHashtable (Read-ItlProductProjectSetting selection)
+    $snapshot = (Get-ItlProductProjectEffectiveSnapshot $snapshot $preferences).snapshot
+    $context = Resolve-ItlProductContext -Snapshot $snapshot -ProjectId $projectId -ProfileId ([string](Get-ItlCatalogField $binding 'profileId' '')) -Overrides (Get-ItlCatalogField $preferences 'overrides' @{})
+    if ($context.productId -cne $binding.productId) { throw 'CATALOG_PRODUCT_CHANGED: registry and tracked base product disagree; choose the project again before using its completion rules.' }
+    return [pscustomobject]@{ projectId = $projectId; snapshot = $snapshot; context = $context }
+}
+
 function Get-ItlTaskCompletionRules {
     # Reads the already downloaded catalog copy, never the network. The rules have
     # their own hash and never enter the MCP client settings.
@@ -146,17 +163,11 @@ function Get-ItlTaskCompletionRules {
     $mantis = ''
     $projectId = ''
     $revision = ''
-    $binding = Get-ItlProductProjectBinding
-    if ($binding) {
-        $projectId = [string]$binding.projectId
-        $snapshot = Read-ItlLocalProductCatalog
-        if (-not $snapshot) {
-            throw "COMPLETION_RULES_CATALOG_UNAVAILABLE: the catalog copy with the rules of '$projectId' cannot be read. Nothing was skipped. Run -Action vibecoding1c-mcp-select -CatalogAction sync and repeat."
-        }
-        $preferences = ConvertTo-Vibecoding1cMcpHashtable (Read-ItlProductProjectSetting selection)
-        $snapshot = (Get-ItlProductProjectEffectiveSnapshot $snapshot $preferences).snapshot
-        $context = Resolve-ItlProductContext -Snapshot $snapshot -ProjectId $projectId -ProfileId ([string](Get-ItlCatalogField $binding 'profileId' '')) -Overrides (Get-ItlCatalogField $preferences 'overrides' @{})
-        if ($context.productId -cne $binding.productId) { throw 'CATALOG_PRODUCT_CHANGED: registry and tracked base product disagree; choose the project again before using its completion rules.' }
+    $product = Get-ItlTaskProductContext
+    if ($product) {
+        $projectId = $product.projectId
+        $snapshot = $product.snapshot
+        $context = $product.context
         $revision = [string]$snapshot.catalogRevision
         foreach ($level in @(@('product', 'products', $context.productId), @('profile', 'profiles', $context.profileId), @('project', 'projects', $projectId))) {
             if (-not $level[2]) { continue }

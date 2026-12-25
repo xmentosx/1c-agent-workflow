@@ -162,6 +162,19 @@
         { Assert-ItlCatalogRecordCompletion @{ productId = 'pm5' } 'products' } | Should -Not -Throw
     }
 
+    It 'names the Mantis project for a new issue from the catalog' {
+        . (Join-Path $RepoRoot '.agents/skills/1c-workflow/scripts/lib/agent-1c.task-record.ps1')
+        $catalog = New-CompletionCatalog
+        $catalog.products[0].links.mantis.createRoutes = @{ bug = 609 }
+        Publish-CompletionCatalog $registry $catalog
+        Set-CompletionProject 'pm5-dev' 'pm5'
+        (Get-ItlTaskMantisRoutes)['bug'] | Should -Be 609
+        Set-CompletionProject 'plain-dev' 'plain'
+        (Get-ItlTaskMantisRoutes).Count | Should -Be 0
+        Set-CompletionProject '' ''
+        (Get-ItlTaskMantisRoutes).Count | Should -Be 0
+    }
+
     It 'stops instead of skipping items when the catalog copy is missing' {
         Set-CompletionProject 'pm5-dev' 'pm5'
         { Get-ItlTaskCompletionRules } | Should -Throw 'COMPLETION_RULES_CATALOG_UNAVAILABLE:*pm5-dev*Nothing was skipped*'
