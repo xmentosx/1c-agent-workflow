@@ -2,7 +2,9 @@
 # source infobase (openspec queue-repository-transfers). The branch transfer records
 # remain the only durable state: a transfer owns the source infobase from its load
 # until master is updated or the infobase is returned. Waiting reuses the lifecycle
-# lock wait, so nothing is held while a branch waits for its turn.
+# lock wait, so nothing is held while a branch waits for its turn. Projects of one
+# computer that work through the same infobase find each other in a shared folder
+# beside the 1C session registry; the folder keeps no stages of its own.
 
 function Get-RepositoryTransferQueueLimits {
     $lifecycle = Get-Agent1cLockWaitTimeoutSeconds
@@ -59,44 +61,129 @@ function Get-RepositoryTransferSourceKey {
     try { return (Get-RepositoryTransferComparablePath ([string](Get-RepositoryTransferInfoBase).path)) } catch { return '' }
 }
 
-function Get-RepositoryTransferPeers {
-    # One entry per worktree: its own transfer record and its live lifecycle operation.
+function Get-RepositoryTransferPathHash {
+    param([string]$Path)
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { return [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes((Get-RepositoryTransferComparablePath $Path)))).Replace('-', '').Substring(0, 24).ToLowerInvariant() }
+    finally { $sha.Dispose() }
+}
+
+function Get-RepositoryTransferSharedRoot {
+    # One folder per connected infobase, common to all projects of this computer.
     $source = Get-RepositoryTransferSourceKey
-    $self = Get-RepositoryTransferComparablePath (Resolve-Agent1cFullPath -Path $script:ProjectRoot)
+    if (-not $source) { return '' }
+    return (Join-Path (Get-ItlPortRegistryHome) ('repository-transfer-queue\' + (Get-RepositoryTransferPathHash $source)))
+}
+
+function Register-RepositoryTransferMember {
+    # Every worktree names itself before it can take a turn. It writes only its own
+    # file, so the list needs no lock and no access to another project's repository.
+    $shared = Get-RepositoryTransferSharedRoot
+    if (-not $shared) { return }
+    $root = Resolve-Agent1cFullPath -Path $script:ProjectRoot
+    $readsSource = $false
+    if (Get-SourceUsesRepository) {
+        try { $readsSource = (Get-RepositoryTransferComparablePath ([string](Get-SourceInfoBasePath))) -ceq (Get-RepositoryTransferSourceKey) } catch { }
+    }
+    $path = Join-Path $shared "members\$(Get-RepositoryTransferPathHash $root).json"
+    try {
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $path) | Out-Null
+        Write-Utf8TextAtomic -Path $path -Value ([ordered]@{ root = $root; readsSource = $readsSource } | ConvertTo-Json)
+    } catch {
+        Set-RunFailureContext -Category 'execution-conflict' -RequiredAction "Восстановите запись в каталог '$shared' или задайте ITL_PORT_REGISTRY_HOME с одним и тем же доступным каталогом во всех проектах этой ИБ, затем повторите команду."
+        throw "REPOSITORY_TRANSFER_SHARED_QUEUE_UNAVAILABLE: cannot register '$root' in '$shared'. $($_.Exception.Message)"
+    }
+}
+
+function Stop-RepositoryTransferUnreadablePeer {
+    param([string]$Root, [string]$Reason)
+    Set-RunFailureContext -Category 'execution-conflict' -RequiredAction "Восстановите доступ к каталогу '$Root' и повторите ту же команду. Если проекта больше нет, удалите этот каталог полностью: тогда он выйдет из очереди сам."
+    throw "REPOSITORY_TRANSFER_PEER_UNAVAILABLE: '$Root' works through the same source infobase, but its transfer state cannot be read. $Reason"
+}
+
+function Get-RepositoryTransferForeignMembers {
+    # Worktrees of other projects. A deleted worktree leaves the list; a disconnected
+    # drive does not, because its transfer may still hold the infobase.
+    param([hashtable]$Own)
+    $shared = Get-RepositoryTransferSharedRoot
+    if (-not $shared) { return }
+    foreach ($file in @(Get-ChildItem -LiteralPath (Join-Path $shared 'members') -Filter '*.json' -File -ErrorAction SilentlyContinue)) {
+        $member = Read-Agent1cLifecycleOperationRecord -Path $file.FullName -ExistingPublication
+        if ($null -eq $member) {
+            if (-not (Test-Path -LiteralPath $file.FullName)) { continue }
+            Stop-RepositoryTransferUnreadablePeer -Root $file.FullName -Reason 'Its queue entry is damaged.'
+        }
+        $root = [string]$member['root']
+        if ($Own.ContainsKey((Get-RepositoryTransferComparablePath $root))) { continue }
+        if (-not [IO.Directory]::Exists($root)) {
+            if ([IO.Directory]::Exists([IO.Path]::GetPathRoot($root))) { Remove-Item -LiteralPath $file.FullName -Force -ErrorAction SilentlyContinue; continue }
+            Stop-RepositoryTransferUnreadablePeer -Root $root -Reason 'Its drive is not available.'
+        }
+        [pscustomobject]@{ root = $root; readsSource = [bool]$member['readsSource'] }
+    }
+}
+
+function Get-RepositoryTransferPeers {
+    # One entry per worktree of this project and of the other projects of the infobase.
+    $own = @{}
     foreach ($worktree in @(Get-GitWorktrees)) {
         if (-not $worktree.path) { continue }
         $root = [IO.Path]::GetFullPath([string]$worktree.path)
-        $states = Join-Path $root '.agent-1c\dev-branches'
-        $record = $null
-        $branch = ''
-        $elsewhere = $false
-        foreach ($file in @(Get-ChildItem -LiteralPath $states -Filter '*.json' -File -ErrorAction SilentlyContinue)) {
-            try { $state = Read-DevBranchStateFile -Path $file.FullName }
+        $own[(Get-RepositoryTransferComparablePath $root)] = $true
+        Read-RepositoryTransferPeer -Root $root
+    }
+    $own[(Get-RepositoryTransferComparablePath (Resolve-Agent1cFullPath -Path $script:ProjectRoot))] = $true
+    foreach ($member in @(Get-RepositoryTransferForeignMembers -Own $own)) {
+        Read-RepositoryTransferPeer -Root $member.root -Foreign -ReadsSource $member.readsSource
+    }
+}
+
+function Read-RepositoryTransferPeer {
+    # The transfer record of one worktree and its live lifecycle operation.
+    param([string]$Root, [switch]$Foreign, [bool]$ReadsSource = $true)
+    $source = Get-RepositoryTransferSourceKey
+    $self = Get-RepositoryTransferComparablePath (Resolve-Agent1cFullPath -Path $script:ProjectRoot)
+    $files = try { [IO.Directory]::GetFiles((Join-Path $Root '.agent-1c\dev-branches'), '*.json') } catch {
+        if ($Foreign -and $_.Exception.GetBaseException() -isnot [IO.DirectoryNotFoundException]) { Stop-RepositoryTransferUnreadablePeer -Root $Root -Reason $_.Exception.GetBaseException().Message }
+    }
+    $record = $null
+    $branch = ''
+    $elsewhere = $false
+    foreach ($path in @($files | Where-Object { $_ })) {
+        $state = $null
+        for ($attempt = 1; $null -eq $state; $attempt++) {
+            try { $state = Read-DevBranchStateFile -Path $path }
             catch {
-                Write-Warning "REPOSITORY_TRANSFER_PEER_UNREADABLE: '$($file.FullName)' was not checked. $($_.Exception.Message)"
-                continue
+                # The owner may be replacing the file at this moment.
+                if ($Foreign -and $attempt -lt 5) { Start-Sleep -Milliseconds 200; continue }
+                if ($Foreign) { Stop-RepositoryTransferUnreadablePeer -Root $Root -Reason "'$path': $($_.Exception.Message)" }
+                Write-Warning "REPOSITORY_TRANSFER_PEER_UNREADABLE: '$path' was not checked. $($_.Exception.Message)"
+                break
             }
-            # A copied state describes another worktree; only its owner is current.
-            $owner = [string](Get-StateValue -State $state -Name 'worktreePath' -Default $root)
-            if ((Get-RepositoryTransferComparablePath $owner) -cne (Get-RepositoryTransferComparablePath $root)) { continue }
-            if (Get-StateValue -State $state -Name 'closedAt' -Default '') { continue }
-            $candidate = Get-RepositoryTransferRecord -State $state
-            if ($null -eq $candidate) { continue }
-            $target = [string](Get-RepositoryTransferValue -Record $candidate -Name 'sourceInfoBasePath' -Default '')
-            if ($target -and $source -and (Get-RepositoryTransferComparablePath $target) -cne $source) { $elsewhere = $true; continue }
-            $record = $candidate
-            $branch = [string](Get-StateValue -State $state -Name 'devBranch' -Default $file.BaseName)
         }
-        $operation = Read-Agent1cLifecycleOperationRecord -Path (Get-Agent1cLifecycleOperationStatePath -WorktreePath $root)
-        [pscustomobject]@{
-            root = $root
-            isSelf = ((Get-RepositoryTransferComparablePath $root) -ceq $self)
-            branch = $branch
-            record = $record
-            elsewhere = ($elsewhere -and $null -eq $record)
-            operation = $operation
-            live = (Test-RepositoryTransferOperationLive -Operation $operation)
-        }
+        if ($null -eq $state) { continue }
+        # A copied state describes another worktree; only its owner is current.
+        $owner = [string](Get-StateValue -State $state -Name 'worktreePath' -Default $Root)
+        if ((Get-RepositoryTransferComparablePath $owner) -cne (Get-RepositoryTransferComparablePath $Root)) { continue }
+        if (Get-StateValue -State $state -Name 'closedAt' -Default '') { continue }
+        $candidate = Get-RepositoryTransferRecord -State $state
+        if ($null -eq $candidate) { continue }
+        $target = [string](Get-RepositoryTransferValue -Record $candidate -Name 'sourceInfoBasePath' -Default '')
+        if ($target -and $source -and (Get-RepositoryTransferComparablePath $target) -cne $source) { $elsewhere = $true; continue }
+        $record = $candidate
+        $branch = [string](Get-StateValue -State $state -Name 'devBranch' -Default ([IO.Path]::GetFileNameWithoutExtension($path)))
+    }
+    $operation = Read-Agent1cLifecycleOperationRecord -Path (Get-Agent1cLifecycleOperationStatePath -WorktreePath $Root)
+    [pscustomobject]@{
+        root = $Root
+        isSelf = ((Get-RepositoryTransferComparablePath $Root) -ceq $self)
+        isForeign = [bool]$Foreign
+        readsSource = $ReadsSource
+        branch = $branch
+        record = $record
+        elsewhere = ($elsewhere -and $null -eq $record)
+        operation = $operation
+        live = (Test-RepositoryTransferOperationLive -Operation $operation)
     }
 }
 
@@ -111,7 +198,35 @@ function Test-RepositoryTransferOperationLive {
 }
 
 function Get-RepositoryTransferTicketRoot {
-    return (Join-Path (Get-MainWorktreePath) '.agent-1c\locks\repository-transfer-queue')
+    $shared = Get-RepositoryTransferSharedRoot
+    return $(if ($shared) { Join-Path $shared 'tickets' } else { '' })
+}
+
+function Get-RepositoryTransferAdmissionLock {
+    # Projects hold different lifecycle locks. This one covers only the admission
+    # itself, until the admitted operation is visible in its lifecycle record.
+    $shared = Get-RepositoryTransferSharedRoot
+    if (-not $shared) { return $null }
+    return [pscustomobject]@{ worktreePath = $script:ProjectRoot; lockPath = (Join-Path $shared 'admission.lock'); share = [IO.FileShare]::Read; kind = 'repository-transfer-admission' }
+}
+
+function Set-RepositoryTransferSourceReleased {
+    # The rest of a refresh works with the branch infobase and the captured master.
+    $variable = Get-Variable -Name LifecycleOperationRecord -Scope Script -ErrorAction SilentlyContinue
+    if ($null -eq $variable -or $null -eq $variable.Value) { return }
+    $variable.Value['sourceReleasedAt'] = (Get-Date).ToString('o')
+    Write-Agent1cLifecycleOperationRecord -Path $script:LifecycleOperationStatePath -Record $variable.Value
+}
+
+function Test-RepositoryTransferPeerUsesSource {
+    # A native phase drops the lifecycle locks while its operation continues, and
+    # an operation of another project never shares them.
+    param([object]$Peer, [bool]$OwnBase)
+    if (-not $Peer.live -or ($Peer.operation.Contains('sourceReleasedAt') -and $Peer.operation['sourceReleasedAt'])) { return $false }
+    if (-not $Peer.isForeign -and [string]$Peer.operation['status'] -ne 'waiting-execution') { return $false }
+    if ([string]$Peer.operation['action'] -eq 'repository-transfer') { return -not $Peer.elsewhere }
+    $readsSource = $(if ($Peer.isForeign) { $Peer.readsSource } else { -not $OwnBase })
+    return $readsSource -and [string]$Peer.operation['action'] -in @('refresh-dev-branch', 'refresh-all-dev-branches', 'sync-master')
 }
 
 function Open-RepositoryTransferTicket {
@@ -123,6 +238,7 @@ function Open-RepositoryTransferTicket {
     $record = Get-RepositoryTransferRecord -State $state
     if ([string](Get-RepositoryTransferValue -Record $record -Name 'stage' -Default '') -ne 'approved' -or (Test-RepositoryTransferHoldsSource $record)) { return $null }
     $root = Get-RepositoryTransferTicketRoot
+    if (-not $root) { return $null }
     New-Item -ItemType Directory -Force -Path $root | Out-Null
     $id = [guid]::NewGuid().ToString('N')
     $approvedAt = [string](Get-RepositoryTransferValue -Record $record -Name 'approvedAt' -Default ([string](Get-RepositoryTransferValue -Record $record -Name 'updatedAt' -Default (Get-Date).ToString('o'))))
@@ -141,7 +257,9 @@ function Open-RepositoryTransferTicket {
 function Get-RepositoryTransferTickets {
     # Ordered by approval; the id only makes equal times deterministic.
     $source = Get-RepositoryTransferSourceKey
-    $tickets = @(foreach ($file in @(Get-ChildItem -LiteralPath (Get-RepositoryTransferTicketRoot) -Filter '*.json' -File -ErrorAction SilentlyContinue)) {
+    $root = Get-RepositoryTransferTicketRoot
+    if (-not $root) { return @() }
+    $tickets = @(foreach ($file in @(Get-ChildItem -LiteralPath $root -Filter '*.json' -File -ErrorAction SilentlyContinue)) {
         $stream = $null
         try {
             $stream = [IO.File]::Open($file.FullName, [IO.FileMode]::Open, [IO.FileAccess]::Read, ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
@@ -176,10 +294,7 @@ function Get-RepositoryTransferTurnBlock {
     $peers = @(Get-RepositoryTransferPeers)
     if (@($peers | Where-Object { $_.isSelf -and (Test-RepositoryTransferHoldsSource $_.record) }).Count) { return $null }
     foreach ($peer in @($peers | Where-Object { -not $_.isSelf })) {
-        # A native phase drops the lifecycle locks while its operation continues.
-        if ($peer.live -and [string]$peer.operation['status'] -eq 'waiting-execution' -and
-            (([string]$peer.operation['action'] -eq 'repository-transfer' -and -not $peer.elsewhere) -or
-            (-not $ownBase -and [string]$peer.operation['action'] -in @('refresh-dev-branch', 'refresh-all-dev-branches', 'sync-master')))) {
+        if (Test-RepositoryTransferPeerUsesSource -Peer $peer -OwnBase $ownBase) {
             return [pscustomobject]@{ worktreePath = $peer.root; message = "the source infobase is used by '$($peer.operation['action'])' in '$($peer.root)'" }
         }
         if (-not (Test-RepositoryTransferHoldsSource $peer.record)) { continue }
@@ -191,7 +306,7 @@ function Get-RepositoryTransferTurnBlock {
             Set-RunFailureContext -Category 'execution-conflict' -RequiredAction "В каталоге '$($peer.root)' выполните repository-transfer -RepositoryTransferStep $next, затем повторите исходную команду здесь. Если этот шаг потребует решения человека, сообщите о нём и не повторяйте."
             throw "REPOSITORY_TRANSFER_TURN_STALLED: branch '$($peer.branch)' holds the source infobase at stage '$stage' without activity since $updated."
         }
-        return [pscustomobject]@{ worktreePath = $peer.root; message = "the source infobase is held by the transfer of '$($peer.branch)' at stage '$stage'" }
+        return [pscustomobject]@{ worktreePath = $peer.root; message = "the source infobase is held by the transfer of '$($peer.branch)' at stage '$stage'$(if ($peer.isForeign) { " in another project '$($peer.root)'" })" }
     }
     if ($null -ne $Ticket) {
         $first = @(Get-RepositoryTransferTickets) | Select-Object -First 1
@@ -204,18 +319,26 @@ function Get-RepositoryTransferTurnBlock {
 
 function Add-RepositoryTransferQueueLines {
     param([System.Collections.Generic.List[string]]$Lines)
-    $peers = @(Get-RepositoryTransferPeers)
+    try { $peers = @(Get-RepositoryTransferPeers) }
+    catch {
+        $Lines.Add('')
+        $Lines.Add("Очередь помещения не прочитана: $($_.Exception.Message)")
+        return
+    }
+    # Branch names repeat between projects, so another project's branch names its folder.
+    $own = @($peers | Where-Object { -not $_.isForeign } | ForEach-Object { Get-RepositoryTransferComparablePath $_.root })
+    $title = { param([string]$Branch, [string]$Root) $(if ((Get-RepositoryTransferComparablePath $Root) -in $own) { $Branch } else { "$Branch, другой проект: $Root" }) }
     $holder = @($peers | Where-Object { Test-RepositoryTransferHoldsSource $_.record }) | Select-Object -First 1
     $tickets = @(Get-RepositoryTransferTickets)
     $deferred = @($peers | Where-Object { [string](Get-RepositoryTransferValue -Record $_.record -Name 'stage' -Default '') -eq 'deferred' })
     if ($null -eq $holder -and -not $tickets.Count -and -not $deferred.Count) { return }
     $Lines.Add('')
     $Lines.Add('Очередь помещения')
-    if ($null -ne $holder) { $Lines.Add("- Сейчас: $($holder.branch), этап $($holder.record.stage)") }
+    if ($null -ne $holder) { $Lines.Add("- Сейчас: $(& $title $holder.branch $holder.root), этап $($holder.record.stage)") }
     $position = 0
-    foreach ($ticket in $tickets) { $position++; $Lines.Add("- Ждёт, место ${position}: $($ticket.branch)") }
+    foreach ($ticket in $tickets) { $position++; $Lines.Add("- Ждёт, место ${position}: $(& $title $ticket.branch $ticket.worktreePath)") }
     foreach ($peer in $deferred) {
         $reason = [string](Get-RepositoryTransferValue -Record $peer.record -Name 'lastError' -Default '')
-        $Lines.Add("- Отложена: $($peer.branch)$(if ($reason) { ". $reason" })")
+        $Lines.Add("- Отложена: $(& $title $peer.branch $peer.root)$(if ($reason) { ". $reason" })")
     }
 }

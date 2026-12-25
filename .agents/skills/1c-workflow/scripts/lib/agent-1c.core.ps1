@@ -1302,7 +1302,9 @@ function Wait-Agent1cLockSet {
             }
             for ($index = $handles.Count - 1; $index -ge 0; $index--) { $handles[$index].stream.Dispose() }
             $handles = @()
-            $conflict = if ($null -ne $turn) { [string]$turn.message } else { New-Agent1cLifecycleConflictMessage -RequestedAction $RequestedAction -WorktreePath $blocked.worktreePath }
+            $conflict = if ($null -ne $turn) { [string]$turn.message }
+            elseif ($blocked.kind -ceq 'repository-transfer-admission') { "another operation is entering the queue of the source infobase; lock='$($blocked.lockPath)'" }
+            else { New-Agent1cLifecycleConflictMessage -RequestedAction $RequestedAction -WorktreePath $blocked.worktreePath }
             if ($timer.Elapsed.TotalSeconds -ge $TimeoutSeconds) {
                 if ($null -ne $turn) {
                     Set-RunFailureContext -Category 'execution-conflict' -RequiredAction 'Повторите ту же команду. Место в очереди помещения сохраняется.'
@@ -1416,8 +1418,11 @@ function Enter-Agent1cLifecycleOperation {
     $preparedScopes = @{}
     $turnWait = @{}
     $transferTicket = $null
+    $admissionLock = $null
     if ((Get-Command Test-RepositoryTransferTurnRequired -CommandType Function -ErrorAction SilentlyContinue) -and
         (Test-RepositoryTransferTurnRequired -RequestedAction $RequestedAction)) {
+        Register-RepositoryTransferMember
+        $admissionLock = Get-RepositoryTransferAdmissionLock
         $transferTicket = Open-RepositoryTransferTicket -RequestedAction $RequestedAction
         $limits = Get-RepositoryTransferQueueLimits
         $turnWait = @{ Admit = { Get-RepositoryTransferTurnBlock -RequestedAction $RequestedAction -Ticket $transferTicket }; AdmitPollSeconds = $limits.pollSeconds }
@@ -1435,6 +1440,7 @@ function Enter-Agent1cLifecycleOperation {
                 }
                 [pscustomobject]@{ worktreePath = $scope; lockPath = $lockPath; share = [IO.FileShare]::Read; kind = "lifecycle" }
             }
+            if ($null -ne $admissionLock) { $admissionLock }
         }
     } finally {
         # The admitted operation is visible through its locks and lifecycle record.
@@ -1487,6 +1493,11 @@ function Enter-Agent1cLifecycleOperation {
     $script:LifecycleOperationId = $operationIdValue
     $script:LifecycleOperationOwnerPid = $PID
     Write-Agent1cLifecycleOperationRecord -Path $primaryStatePath -Record $record
+    if ($null -ne $admissionLock) {
+        @($handles | Where-Object { $_.lockPath -ceq $admissionLock.lockPath }) | ForEach-Object { $_.stream.Dispose() }
+        $handles = @($handles | Where-Object { $_.lockPath -cne $admissionLock.lockPath })
+        $script:LifecycleOperationHandles = $handles
+    }
     foreach ($scope in $scopes) {
         if ($scope -ceq $script:ProjectRoot) {
             continue
@@ -1926,6 +1937,38 @@ function Get-EnvValue {
     }
 
     return $Default
+}
+
+function Get-ItlOwnPatchSha256 {
+    # Identity of the edits between two commits or trees, without line positions:
+    # it stays the same when only other content around the edits changes.
+    param([Parameter(Mandatory)][string]$From, [Parameter(Mandatory)][string]$To, [Parameter(Mandatory)][string[]]$PathSpec, [Parameter(Mandatory)][string]$WorkRoot)
+    $git = (Get-Command git -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+    New-Item -ItemType Directory -Force -Path $WorkRoot | Out-Null
+    $path = Join-Path $WorkRoot ('delta-' + [guid]::NewGuid().ToString('N') + '.patch')
+    try {
+        $diff = Invoke-ItlNativeProcessCapture -FilePath $git -Arguments (@(
+            '-C', $script:ProjectRoot, '-c', 'core.quotepath=false', 'diff', '--no-ext-diff', '--no-textconv', '--no-color', '--no-renames',
+            '--unified=0', '--binary', "--output=$path", $From, $To, '--'
+        ) + $PathSpec) -TimeoutSeconds 120
+        if ($diff.exitCode -ne 0 -or -not (Test-Path -LiteralPath $path -PathType Leaf)) {
+            throw "OWN_CHANGES_UNREADABLE: Git could not list the branch changes since $From. $($diff.stderr)"
+        }
+        # Latin-1 keeps every source byte distinct; content lines never start with these headers.
+        $latin = [Text.Encoding]::GetEncoding(28591)
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try {
+            foreach ($line in [IO.File]::ReadLines($path, $latin)) {
+                if ($line.StartsWith('index ', [StringComparison]::Ordinal) -or $line.StartsWith('@@ ', [StringComparison]::Ordinal)) { continue }
+                $bytes = $latin.GetBytes($line + "`n")
+                [void]$sha.TransformBlock($bytes, 0, $bytes.Length, $null, 0)
+            }
+            [void]$sha.TransformFinalBlock([byte[]]@(), 0, 0)
+            return [BitConverter]::ToString($sha.Hash).Replace('-', '').ToLowerInvariant()
+        } finally { $sha.Dispose() }
+    } finally {
+        Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+    }
 }
 
 function Get-Setting {

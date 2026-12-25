@@ -1073,6 +1073,27 @@ the checked one and names every reviewed object; root transfers keep the full
 read-back and receive. A difference on the repository server would surface at
 the next transfer. No state, lock or barrier is added.
 
+On 2026-12-25 the user approved [a shorter transfer queue](../openspec/changes/shorten-repository-transfer-queue/design.md),
+because on 24 December five transfers held the connected infobase for seven
+hours. The first stage keeps the same transfer owner. The smoke scenario belongs
+to the CF and runs in the branch infobase before `apply`; an update handler or a
+restructuring still runs it after the load. Repository history proves that newer
+versions stay outside the scope; an incomplete history or a possible overlap
+falls back to the version comparison. Projects of one computer with the same
+connected infobase share the queue. Each worktree registers itself in the
+existing machine registry home, tickets live there, and one lock covers the
+admission until the admitted operation is visible in its lifecycle record.
+Branch records stay the only durable state. A refresh leaves the queue once it
+has captured `master`. The second stage lets the change model carry an accepted
+result over master input through its ordinary registration: the patch of the
+branch itself is unchanged, incoming paths inside its objects have a declared
+check, and a check with changed inputs runs again. The accepted record names the
+master commit it was compared with. The accepted risk is a dependency that no
+check declares. Continuation of the new barrier: an unreadable project is
+named, and the same command passes after access is restored; a deleted folder
+leaves the list. Projects on an older package do not take part. Rollback: remove
+the shared folder and the early smoke; records without the new fields stay readable.
+
 ## 1C source byte-preservation policy
 
 Git is transport for platform-generated `src/cf/**`, `src/cfe/**`, and optional auxiliary `src/configs/**` files, not their line-ending formatter. Installed projects carry a managed `.gitattributes` block with `-text` for these trees, so checkout, worktree creation, branch transfer, and result assembly preserve the bytes emitted by 1C even when global `core.autocrlf=true`.

@@ -1331,3 +1331,159 @@ Describe 'Automatic re-registration of an unchanged plan in check-dev-branch' {
         }
     }
 }
+
+Describe 'Accepted result after a refresh' {
+    BeforeAll {
+        function Enter-RefreshFixture {
+            # A branch whose accepted result rests on two suites and one observation.
+            param([string]$Name, [scriptblock]$Body)
+            $root = Join-Path $TestDrive "Обновление ветки $Name"
+            New-ChangeFixture $root -WithoutCatalog
+            & git -C $root config core.autocrlf false
+            foreach ($module in 'Свой', 'Общий', 'Отчёты', 'Чужой') {
+                New-Item -ItemType Directory -Force -Path (Join-Path $root "src/cf/CommonModules/$module/Ext") | Out-Null
+                [IO.File]::WriteAllText((Join-Path $root "src/cf/CommonModules/$module/Ext/Module.bsl"), "// $module`n`n`n`n// конец`n", [Text.UTF8Encoding]::new($false))
+            }
+            [IO.File]::WriteAllText((Join-Path $root 'src/cf/Configuration.xml'), "<Objects>`n<A/>`n<B/>`n<C/>`n<D/>`n</Objects>`n", [Text.UTF8Encoding]::new($false))
+            [IO.File]::WriteAllText((Join-Path $root 'src/cf/ConfigDumpInfo.xml'), "<Dump/>`n", [Text.UTF8Encoding]::new($false))
+            [IO.File]::WriteAllText((Join-Path $root 'tests/features/Orders.feature'), "Функционал: Orders UI`nСценарий: Create order`nКогда Данные готовы`n", [Text.UTF8Encoding]::new($false))
+            [IO.File]::WriteAllText((Join-Path $root 'tests/features/Reports.feature'), "Функционал: Reports UI`nСценарий: Show report`nКогда Данные готовы`n", [Text.UTF8Encoding]::new($false))
+            $catalog = @{ schemaVersion = 1; suites = @(
+                @{ id = 'orders'; purpose = 'acceptance'; featurePaths = @('tests/features/Orders.feature'); ownerPaths = @('src/cf/CommonModules/Свой/Ext/Module.bsl', 'src/cf/CommonModules/Общий/Ext/Module.bsl') }
+                @{ id = 'reports'; purpose = 'acceptance'; featurePaths = @('tests/features/Reports.feature'); ownerPaths = @('src/cf/CommonModules/Отчёты/Ext/Module.bsl') }
+            ) }
+            [IO.File]::WriteAllText((Join-Path $root 'tests/verification-suites.branch.json'), ($catalog | ConvertTo-Json -Depth 6), [Text.UTF8Encoding]::new($false))
+            & git -C $root add -- .; & git -C $root commit -qm 'configuration'
+            & git -C $root checkout -q -b itldev/change
+            $script:RefreshBody = $Body
+            Enter-ChangeFixture $root {
+                function Get-DevBranchKind { param($State) 'configuration' }
+                function Get-DevBranchResultTransferBaseCommit { param($State) (Get-GitOutput @('rev-parse', 'master')).Trim() }
+                function Set-RefreshSource { param([string]$Path, [string]$Old, [string]$New) $full = Join-Path $root $Path; Write-Utf8TextAtomic -Path $full -Value ((Read-Utf8Text -Path $full).Replace($Old, $New)) }
+                function Set-RefreshLoaded {
+                    # The load, the database update and the event log of an ordinary check.
+                    $script:ChangeTestState.lastConfigDesignerFingerprint = (Get-ConfigSourceFingerprint -ExportPath 'src/cf').fingerprint
+                    Set-CurrentEventEvidence
+                }
+                function Invoke-RefreshMerge {
+                    param([scriptblock]$Master)
+                    & git -C $root checkout -q master
+                    . $Master
+                    & git -C $root add -- .; & git -C $root commit -qm 'other work'
+                    & git -C $root checkout -q itldev/change
+                    & git -C $root merge -q --no-edit master
+                    $LASTEXITCODE | Should -Be 0
+                }
+                function Invoke-RefreshCarry { return (@(& { Update-VerificationChangeForCurrentTree -State $script:ChangeTestState | Out-Null } 6>&1 | ForEach-Object { [string]$_ }) -join "`n") }
+                $own = 'src/cf/CommonModules/Свой/Ext/Module.bsl'
+                Set-RefreshSource $own '// Свой' '// Свой исправлен'
+                Set-RefreshSource 'src/cf/Configuration.xml' '<A/>' "<A/>`n<Own/>"
+                Set-RefreshSource 'src/cf/ConfigDumpInfo.xml' '<Dump/>' '<Dump own="1"/>'
+                & git -C $root commit -qam 'own change'
+                $plan = @{
+                    taskId = 'feature'; requirementPaths = @('requirements.md')
+                    checks = @(@{ suiteId = 'orders' }, @{ suiteId = 'reports' }, @{ id = 'seen'; expectedResult = 'Seen in the form'; inputPaths = @($own, 'src/cf/Configuration.xml', 'src/cf/other.bsl'); admissibleProof = @('runtime-observation') })
+                    paths = @(@{ path = $own; checkIds = @('vanessa/orders', 'seen'); reason = 'Changed behavior.' }, @{ path = 'src/cf/Configuration.xml'; checkIds = @('seen'); reason = 'New object.' })
+                    criteria = @(@{ id = 'AC-01'; expectedResult = 'Current result'; decision = 'check'; checkIds = @('vanessa/orders') }, @{ id = 'AC-02'; expectedResult = 'Web acceptance'; decision = 'check'; checkIds = @('vanessa/reports') })
+                    retainedDispositions = @()
+                }
+                if ($script:RefreshSeenInputs) { $plan.checks[2].inputPaths = $script:RefreshSeenInputs; $plan.paths[1].checkIds = @('seen-root'); $plan.checks += @{ id = 'seen-root'; expectedResult = 'Loaded'; inputPaths = @('src/cf/Configuration.xml'); admissibleProof = @('loaded-target') } }
+                $plan.criteria += @{ id = 'AC-03'; expectedResult = 'Seen in the form'; decision = 'check'; checkIds = @('seen') }
+                Write-Utf8TextAtomic -Path (Join-Path $root 'evidence/plan.json') -Value ($plan | ConvertTo-Json -Depth 10)
+                Start-VerificationChange -EvidencePath 'evidence/plan.json' | Out-Null
+                Set-RefreshLoaded
+                Set-CurrentObservation seen
+                $run = Join-Path $root 'evidence/run'
+                Write-Utf8TextAtomic -Path (Join-Path $run 'junit.xml') -Value '<testsuites><testsuite tests="1" failures="0" errors="0" skipped="0"><testcase name="Create order" classname="Orders UI" /></testsuite><testsuite tests="1" failures="0" errors="0" skipped="0"><testcase name="Show report" classname="Reports UI" /></testsuite></testsuites>'
+                Complete-VerificationSelectionProof -Plan (Get-ItlVanessaVerificationSelectionPlan -YAxUnitVerificationPlanned) -State $script:ChangeTestState -RunDirectory $run
+                (Complete-VerificationChange).changeStatus | Should -BeExactly 'accepted'
+                $script:RefreshAccepted = Read-VerificationChange
+                . $script:RefreshBody
+            }
+        }
+        $script:RefreshSeenInputs = @('src/cf/CommonModules/Свой/Ext/Module.bsl')
+    }
+
+    It 'carries the accepted result over independent work without a scenario, twice in a row' {
+        Enter-RefreshFixture 'независимая' {
+            Invoke-RefreshMerge {
+                Set-RefreshSource 'src/cf/CommonModules/Чужой/Ext/Module.bsl' '// Чужой' '// Чужой изменён'
+                Set-RefreshSource 'src/cf/Configuration.xml' '<D/>' "<D/>`n<Other/>"
+            }
+            $output = Invoke-RefreshCarry
+            foreach ($id in 'vanessa/orders', 'vanessa/reports', 'seen') { $output | Should -Match ([regex]::Escape($id)) }
+            $carried = Read-VerificationChange
+            $carried.status | Should -BeExactly 'pending'
+            $carried.tree | Should -BeExactly (Get-VerificationSelectionEffectiveTree)
+            $carried.carriedFrom.tree | Should -BeExactly $script:RefreshAccepted.tree
+            @($carried.criteria | Where-Object decision -cne 'unaffected').Count | Should -Be 0
+
+            # The database still has to be loaded and its event log read.
+            (Get-VerificationChangeAssessment -State $script:ChangeTestState -Fingerprint (Get-VerificationFingerprint)).passed | Should -BeFalse
+            Set-RefreshLoaded
+            $selection = Get-ItlVanessaVerificationSelectionPlan -YAxUnitVerificationPlanned
+            $selection.mode | Should -BeExactly 'reuse'
+            @($selection.selectedSuiteIds).Count | Should -Be 0
+
+            # Another refresh may arrive before the carried result is completed.
+            Invoke-RefreshMerge { Set-RefreshSource 'src/cf/CommonModules/Чужой/Ext/Module.bsl' '// конец' '// ещё правка' }
+            Invoke-RefreshCarry | Out-Null
+            Set-RefreshLoaded
+            $assessment = Get-VerificationChangeAssessment -State $script:ChangeTestState -Fingerprint (Get-VerificationFingerprint)
+            $assessment.passed | Should -BeTrue -Because (@($assessment.issues) + @($assessment.oneOffIssues) -join '; ')
+            $completed = Complete-VerificationChange
+            $completed.taskAccepted | Should -BeTrue
+            (Read-VerificationChange).masterCommit | Should -BeExactly (Get-GitOutput @('rev-parse', 'master')).Trim()
+        }
+    }
+
+    It 'observes again only the check whose input changed' {
+        Enter-RefreshFixture 'вход проверки' {
+            Invoke-RefreshMerge { Set-RefreshSource 'src/cf/CommonModules/Общий/Ext/Module.bsl' '// Общий' '// Общий изменён' }
+            Invoke-RefreshCarry | Out-Null
+            Set-RefreshLoaded
+            $selection = Get-ItlVanessaVerificationSelectionPlan -YAxUnitVerificationPlanned
+            $selection.selectedSuiteIds | Should -Be @('orders')
+            $criteria = (Read-VerificationChange).criteria
+            ($criteria | Where-Object id -eq 'AC-01').decision | Should -BeExactly 'check'
+            ($criteria | Where-Object id -eq 'AC-03').decision | Should -BeExactly 'unaffected'
+        }
+    }
+
+    It 'repeats the covering checks when master changed the same module' {
+        Enter-RefreshFixture 'тот же модуль' {
+            Invoke-RefreshMerge { Set-RefreshSource 'src/cf/CommonModules/Свой/Ext/Module.bsl' '// конец' '// конец коллеги' }
+            Invoke-RefreshCarry | Out-Null
+            Set-RefreshLoaded
+            (Get-ItlVanessaVerificationSelectionPlan -YAxUnitVerificationPlanned).selectedSuiteIds | Should -Be @('orders')
+            $assessment = Get-VerificationChangeAssessment -State $script:ChangeTestState -Fingerprint (Get-VerificationFingerprint)
+            $assessment.passed | Should -BeFalse
+            (Read-VerificationChange).checks.id | Should -Contain 'seen'
+        }
+    }
+
+    It 'does not carry <Case>' -TestCases @(
+        @{ Case = 'an edit of the branch' }, @{ Case = 'an uncovered part of a branch object' }, @{ Case = 'a changed verification owner' }
+    ) {
+        param($Case)
+        $script:RefreshCase = $Case
+        Enter-RefreshFixture $Case {
+            Invoke-RefreshMerge {
+                Set-RefreshSource 'src/cf/CommonModules/Чужой/Ext/Module.bsl' '// Чужой' '// Чужой изменён'
+                if ($script:RefreshCase -eq 'an uncovered part of a branch object') { Write-Utf8TextAtomic -Path (Join-Path $root 'src/cf/CommonModules/Свой.xml') -Value '<Module/>' }
+                if ($script:RefreshCase -eq 'a changed verification owner') { Write-Utf8TextAtomic -Path (Join-Path $root '.agents/skills/1c-workflow/scripts/lib/agent-1c.vanessa.ps1') -Value '# new' }
+            }
+            if ($script:RefreshCase -eq 'an edit of the branch') { Set-RefreshSource 'src/cf/CommonModules/Свой/Ext/Module.bsl' 'исправлен' 'исправлен иначе' }
+            Invoke-RefreshCarry | Should -Match 'not carried'
+            (Read-VerificationChange).runToken | Should -BeExactly $script:RefreshAccepted.runToken
+            { Assert-VerificationChangeReady -State $script:ChangeTestState } | Should -Throw '*VERIFICATION_CHANGE_STALE*'
+        }
+    }
+
+    It 'needs no decision for the dump cursor and accepts an older plan that has one' {
+        Enter-RefreshFixture 'курсор выгрузки' {
+            @($script:RefreshAccepted.systemInput.platformPaths) | Should -Be @('src/cf/ConfigDumpInfo.xml')
+            $script:RefreshAccepted.paths.path | Should -Not -Contain 'src/cf/ConfigDumpInfo.xml'
+        }
+    }
+}
