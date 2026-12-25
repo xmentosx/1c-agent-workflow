@@ -1265,7 +1265,7 @@ try {
         # A note is knowledge, not a work log; the project choice routes product areas.
         $remember.description | Should -Match 'One fact up to 600 characters.*Never save progress, runs, SHAs, line numbers'
         $remember.description | Should -Match 'Choose dataset_name by future audience and lifetime: project for recurring project knowledge'
-        $remember.description | Should -Match 'task for user decisions expiring this cycle'
+        $remember.description | Should -Match 'task only for a permission or exception.*no specification or decision record yet'
         $recallTool=@($lines[1].result.tools|Where-Object name -EQ recall)[0]
         $recallTool.description | Should -Match 'Before designing or first editing a 1C topic.*already covered in this chat.*new areas/objects.*by tool/action before tests or stand setup.*by symptom before retrying'
         $remember.inputSchema.properties.title.description | Should -Not -BeNullOrEmpty

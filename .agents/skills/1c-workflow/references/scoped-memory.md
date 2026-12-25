@@ -203,10 +203,15 @@ Other installations can still use the shared note.
 | `organization` | Confirmed knowledge across projects and products (platform, BSP, tooling, company conventions), never client, project or configuration data. Organizational `standing` needs explicit user direction. |
 | `workplace` | A lasting personal practice of the developer across tasks. |
 | `host` | A verified fact about this machine, such as the platform version or tool location. |
-| `task` | Only the user's decisions and permissions for the current cycle, such as an approved exception or a chosen release version. Never a run result or interim state. |
+| `task` | A permission or exception of the current cycle, or a user decision that has no specification or decision record yet. Never a decision such a file already holds, a run result or interim state. |
 
-Choose the audience that will need the decision after a reset. Keep a design
-choice limited to a current iteration in task. For settled behavior, check
+Write a design decision of the task, with its reason, straight into the
+specification or decision record (`docs/adr`) the task keeps, and correct it
+there. A copy in memory is not corrected with the file and later contradicts
+it. A small task without such files keeps the decision in task, so that it
+survives chat compaction; retire the note once a file holds the decision.
+
+Choose the audience that will need the decision after a reset. For settled behavior, check
 the accepted specification first. Record a reusable gap in project, including
 the confirmed area for base-product rules. Generalize proven tool behavior
 across products in organization and remove project-specific data. Do not
@@ -281,8 +286,8 @@ close enough to state the same fact (`sameFactMax` of the qualified profile):
 update the older one and retire the new one if they do. `guidance` points out a
 missing title, an ITL defect note without `incidentKey` or outside
 `organization`, and a project note without `knowledgeArea`. These are advice; the
-note is saved either way. When a decision enters the specification, retire its
-task note.
+note is saved either way. When a decision enters the specification or a decision
+record, retire its task note.
 The informational memory line of `/itl-check` lists up to eight titles of notes
 saved from this copy in the current cycle with their level, newest first, from
 local sources only, so the agent reviews them before completion.
