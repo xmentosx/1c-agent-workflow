@@ -317,8 +317,8 @@ when that content changes. It is not a waiver for an algorithm that can be
 tested locally. The agent owns this classification and runs
 `validate-test-classification` before the final check; it does not ask the user
 to author a catalog or choose a test framework. Catalog decisions do not create
-new test processes or per-file reports. The normal check still runs all fast
-YAxUnit groups in one session and keeps its final unfiltered verification.
+new test processes or per-file reports. The normal check runs the YAxUnit
+groups the current change needs in one session (`yaxunit-tests.md`).
 
 When `tests/yaxunit` contains exported test `Module.bsl` files, commit
 `tests/yaxunit-suites.branch.json` (or the genuinely shared variant). Every
@@ -353,7 +353,7 @@ when test modules register themselves through exported `ИсполняемыеС
 `default-fast` groups must either be referenced by ordinary registration or
 provide their own exported `ИсполняемыеСценарии` in a discoverable common
 module. The latter needs a runnable client or server context and must not set
-`ServerCall=true`. All fast groups run together in one ordinary YAxUnit session.
+`ServerCall=true`. Groups needed by one check share one YAxUnit session.
 `explicit-benchmark` modules must be separate common modules and must not be
 referenced by any `registrationPaths` or export their own
 `ИсполняемыеСценарии`; they run only through an explicit project benchmark

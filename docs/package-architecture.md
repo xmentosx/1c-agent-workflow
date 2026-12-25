@@ -962,6 +962,29 @@ one-off and load proof are unaffected; no coordinator, lock or migration; one
 on-demand helper action. Rollback: the old helper treats `attested` as
 unsettled and runs the suite.
 
+Architecture checkpoint approved by the user on 2026-12-25, replacing the
+2026-11-16 default for covering suites: in the `change` model retained coverage
+runs only when the plan names it with the result the edit could change. Path
+ownership cannot narrow a check in a large module: in PM5 one card form module
+(1796 lines) is covered by 9 of 10 Vanessa suites (about 35 minutes) and any
+loaded edit repeated all YAxUnit groups (398-624 s), while one test module takes
+36-43 s including startup. The draft offers covering suites and groups as
+candidates next to the changed procedures; an omitted one is reported, not
+refused. `always`, unsettled and changed-test coverage still runs. YAxUnit
+groups are selected the same way, run in one session and keep a receipt each
+under `yaxunit-groups` beside the component receipt, which only a complete run
+may pass; groups registered by another module keep the complete run. No final
+complete run is required (the user's decision: the parts were already observed);
+acceptance and the result report list suites and groups whose inputs changed
+after their last pass, without blocking. A plan that both runs and excludes a
+suite is refused, because the old receipt would close its criteria without a
+run; the continuation is to keep one of the two. The owner stays the existing
+verification-change/selection pair and YAxUnit runner; no coordinator, lock,
+migration or always-on context. `cumulative` is unchanged. Rollback reverts the
+commit: the old helper ignores group receipts and repeats the complete YAxUnit
+run, and open plans are registered again. Accepted risk: a regression in a
+covering suite the agent wrongly left out is found only when that suite next runs.
+
 Architecture checkpoint approved by the user on 2026-11-19: the check duration
 journal, which until then never changed a check, now also sets the default
 Vanessa run budget. Green PM5 runs of 2700-3500 s (itldev/branch4,

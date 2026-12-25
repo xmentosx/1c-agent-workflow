@@ -11,27 +11,29 @@ permission and repair budgets remain independent.
 
 Short path:
 
-1. Run `begin-verification-change` without a path. It returns the unaccepted delta and writes `draftPlanPath`: retained suites/groups whose obligations already cover a changed path are proposed with a `DRAFT:` reason, and `draftUncoveredPaths` lists the rest.
-2. Edit the draft: replace every `DRAFT:` reason with your impact decision (keep, change or drop the proposed check), give each uncovered path a sufficient check, and add the task description and source (or `requirementPaths`) and every criterion. The helper refuses a remaining `DRAFT:` reason.
+1. Run `begin-verification-change` without a path. It returns the unaccepted delta and writes `draftPlanPath`. Its `checks` hold only what runs anyway (`always`, unsettled, a changed test source). Every other retained suite or group covering a changed path is listed in `candidates` with its expected result and last time; `changedMethods` names the procedures you edited.
+2. Edit the draft. Compare `changedMethods` with each candidate's expected result. Move to `checks` only a candidate whose result this edit can change, with a `reason` naming that result. Replace every path's `DRAFT:` reason and give it a sufficient check; add the task description and source (or `requirementPaths`) and every criterion.
 3. Run `begin-verification-change -VerificationEvidencePath <draft>`, then the normal `/itl-check`, then `complete-verification-change`.
 
-You choose the proof. The helper runs the Vanessa suites the plan selects, plus `always` and unsettled ones. YAxUnit is not selected by the plan: all default-fast groups run together whenever their last passed result does not cover the current inputs and loaded infobase, so any loaded edit repeats them. Helper proposals are candidates, not requirements: keep a suite only when this change needs its observation in the base, never "just in case". Each decision is yours and is shown in the check report.
+Retained coverage does not run by default. Covering a changed file is no reason to run a suite: a large module is covered by most suites, while one edit usually concerns one result. The helper runs the Vanessa suites and YAxUnit groups the plan names, plus `always` suites and suites or groups that failed or whose own test source changed. Each decision is yours and is shown in the check report.
 
-- A retained acceptance suite whose obligation covers a changed branch path must be decided: keep it as a check, or declare it in `retainedDispositions` as `unaffected` with your reason. A plan that does neither is refused (`VERIFICATION_CHANGE_SUITE_UNDECIDED`). Explicit diagnostic suites are never selected by a check and need no decision; `retainedDispositions` naming one is refused (`VERIFICATION_CHANGE_SUITE_INVALID`).
+- A suite or group in `checks` needs its own `reason` (`VERIFICATION_CHANGE_CHECK_REASON_MISSING`); "covers this file" or "just in case" is not one. One reason repeated for several is reported in `planWarnings`. A covering suite left out needs no decision; `notSelectedSuiteIds` and the check report list it.
+- `retainedDispositions` `unaffected` stays for a suite that would otherwise run or whose passed criterion you keep. A plan that both runs and excludes a suite is refused (`VERIFICATION_CHANGE_SUITE_CONTRADICTORY`): keep one. Explicit diagnostic suites are never selected by a check; naming one is refused (`VERIFICATION_CHANGE_SUITE_INVALID`).
+- YAxUnit runs the required groups in one session (`yaxunit-tests.md`) and keeps a result per group; without a required group it is not started.
 - The base is the last accepted increment, else the last successful check, else the last observed run that recorded a receipt for every suite of its plan (even a failed one), else the branch start. Suites without a passed receipt there (`unsettledSuiteIds` in the preview) are required until they pass or the user attests them (`attest-verification-suites`, `verification-suite-selection.md`) and cannot be declared `unaffected` (`VERIFICATION_CHANGE_UNSETTLED_REQUIRED`); the same holds for a suite that failed in this change.
-- The branch start and master input are the accepted base and run nothing by themselves. The draft marks branch paths master also changed (`draftMasterOverlapPaths`) and proposes, as `DRAFT:` dispositions, suites whose area both master and the branch changed (`draftOverlapSuiteIds`); `systemCoveredPaths.importedPaths` lists all master input for implicit dependencies such as shared modules. You decide.
+- The branch start and master input are the accepted base and run nothing by themselves. The draft marks branch paths master also changed (`draftMasterOverlapPaths`) and candidates whose area both master and the branch changed (`masterChangedItsArea`, `draftOverlapSuiteIds`); `systemCoveredPaths.importedPaths` lists all master input for implicit dependencies such as shared modules. You decide.
 - A changed branch feature file selects its suite. The goal is working configuration behavior, not a working test: when this change does not need that suite's observation, declare it `unaffected` with your reason. Only an `always` suite cannot be excluded. A changed shared Vanessa support file, verification owner or pinned runtime is only reported in the check's selection reason: earlier accepted results stay valid, and the suites you select exercise the changed support. The catalog `always` policy is kept.
 - When no runtime observation is needed (a comment, a message text), give the path a one-off check with `admissibleProof: ["loaded-target"]` and say why. The check's own load, Enterprise update and event-log evidence prove it; `begin-one-off-proof` is not used for it.
-- A plan broader than the edit needs can be narrowed while the change is `pending`: remove the suite from `checks`, declare it `unaffected` with your reason and register the plan again; `removedCheckIds` lists what left. An omitted decision or a removed one-off check is refused (`VERIFICATION_CHANGE_CHECK_PENDING`, naming each check and its next step), and so is a suite that failed or has the `always` policy.
-- A full acceptance run on request: list every acceptance suite as `run`.
+- A plan broader than the edit needs can be narrowed while the change is `pending`: remove the suite or group from `checks` and register the plan again; `removedCheckIds` lists what left. A failed suite or group stays required until it passes. A removed one-off check is refused (`VERIFICATION_CHANGE_CHECK_PENDING`).
+- No complete run is required before handing over the task. `complete-verification-change` returns `outdatedCoverage`: suites and groups whose area changed after their last pass, with the last suite time. Run only those whose result the later edits can change. It never blocks acceptance.
+- A complete acceptance run only on the user's request: name every acceptance suite with that reason, and pass `-ExplicitVerificationComponent yaxunit` for all YAxUnit groups.
 
 Read `draftHints` alongside the draft. It samples matching paths and effective
 input patterns (including the test itself), changed features, expected results
 and mandatory reasons. Consult the indicated catalog for full details. Counts
 do not establish impact. In a shared module, changing save success handling
-calls for the retained save test. For a separate rounding fix, justify
-`unaffected` for that test when allowed and cover the calculation with the
-appropriate unit group. When the expected result concerns visible UI, obtain
+calls for the retained save test. For a separate rounding fix, leave that
+test out and cover the calculation with the appropriate unit group. When the expected result concerns visible UI, obtain
 a client observation even for a text change.
 
 The rest of this section and the next one explain the record and how to choose checks for uncovered paths.
@@ -75,10 +77,11 @@ and uncommitted edits. Each path needs a reason and sufficient current checks.
 Paths the helper reports under `systemCoveredPaths` (unchanged imports from the
 accepted master ancestor, workflow-owned verification code, a changed pinned
 verification runtime in `.agent-1c/dependency-lock.json` and the platform's dump
-cursor `ConfigDumpInfo.xml`) need no entry. A retained
+cursor `ConfigDumpInfo.xml`) need no entry and
+select nothing by themselves. A retained
 group or suite also covers its own test modules or features.
 Instead of creating a new observation, `checks` may reference an existing
-acceptance `suiteId` or default-fast `groupId`; use its existing obligation id in `checkIds`. A named explicit diagnostic run can supply a current one-off JUnit receipt; diagnostic status alone does not close acceptance.
+acceptance `suiteId` or default-fast `groupId` with your `reason`; use its existing obligation id in `checkIds`. A named explicit diagnostic run can supply a current one-off JUnit receipt; diagnostic status alone does not close acceptance.
 
 After an edit within the recorded plan, `check-dev-branch` repeats this same
 registration itself, line-ending repair included, only when the tree alone

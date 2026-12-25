@@ -1780,6 +1780,58 @@ function Add-VerificationComponentEvidenceUpdates {
     $Updates['lastVerificationComponentEvidence'] = [pscustomobject]$receipts
 }
 
+function Get-VerificationGroupReceipts {
+    param([AllowNull()][object]$State)
+    $receipts = Get-StateValue -State $State -Name 'lastVerificationComponentEvidence' -Default $null
+    $record = Get-VerificationCatalogValue -Value $receipts -Name 'yaxunit-groups' -Default $null
+    if ([int](Get-VerificationCatalogValue -Value $record -Name 'schemaVersion' -Default 0) -ne 1) { return @() }
+    return @($record.groups)
+}
+
+function Add-VerificationGroupEvidenceUpdates {
+    # One receipt per YAxUnit group, next to the component receipt, which only
+    # a complete run may pass. Other groups keep their own last receipt.
+    param([hashtable]$Updates, [object]$State, [object[]]$Results, [string[]]$ArtifactPaths)
+    if (@($Results).Count -eq 0) { return }
+    $catalog = Read-YAxUnitSuiteCatalog -ModuleFiles @(Get-YAxUnitModuleFiles)
+    $tree = Get-VerificationSelectionEffectiveTree
+    $artifacts = @(New-VerificationArtifactReferences -Paths $ArtifactPaths)
+    $groups = @(Get-VerificationGroupReceipts -State $State | Where-Object { [string]$_.id -cnotin @($Results.id) })
+    foreach ($result in $Results) {
+        $obligation = @($catalog.obligations | Where-Object { [string](Get-VerificationCatalogValue -Value $_ -Name 'groupId' -Default '') -ceq $result.id })[0]
+        $groups += [pscustomobject]@{
+            id = $result.id; status = $result.status; tests = $result.tests
+            obligationHash = Get-VerificationOneOffObligationHash -Obligation $obligation
+            inputIdentity = Get-VerificationObligationInputIdentity -Obligation $obligation -Treeish $tree
+            runtimeIdentity = Get-VerificationRelevantDependencyLockFingerprint -Treeish $tree
+            targetIdentity = (Get-VerificationChangeTarget -State $State -ReadOnly).unbound
+            checkerIdentity = Get-VerificationOneOffCheckerIdentity -ProofType 'yaxunit-junit'
+            artifacts = @(if ($result.status -ceq 'passed') { $artifacts })
+            observedAt = (Get-Date).ToUniversalTime().ToString('o')
+        }
+    }
+    $receipts = [ordered]@{}
+    $existing = if ($Updates.ContainsKey('lastVerificationComponentEvidence')) { $Updates['lastVerificationComponentEvidence'] } else { Get-StateValue -State $State -Name 'lastVerificationComponentEvidence' -Default $null }
+    if ($null -ne $existing) { foreach ($property in $existing.PSObject.Properties) { $receipts[$property.Name] = $property.Value } }
+    # Retention keeps the reports named by `artifacts` of every component.
+    $receipts['yaxunit-groups'] = [pscustomobject]@{ schemaVersion = 1; component = 'yaxunit-groups'; groups = $groups; artifacts = @($groups | ForEach-Object { $_.artifacts } | Where-Object { $_ }) }
+    $Updates['lastVerificationComponentEvidence'] = [pscustomobject]$receipts
+}
+
+function Test-VerificationGroupReceiptCurrent {
+    param([object]$Receipt, [object]$Obligation, [object]$State, [string]$Tree)
+    try {
+        if ([string]$Receipt.status -cne 'passed' -or
+            [string]$Receipt.obligationHash -cne (Get-VerificationOneOffObligationHash -Obligation $Obligation) -or
+            [string]$Receipt.inputIdentity -cne (Get-VerificationObligationInputIdentity -Obligation $Obligation -Treeish $Tree) -or
+            [string]$Receipt.runtimeIdentity -cne (Get-VerificationRelevantDependencyLockFingerprint -Treeish $Tree) -or
+            [string]$Receipt.targetIdentity -cne (Get-VerificationChangeTarget -State $State -ReadOnly).unbound -or
+            [string]$Receipt.checkerIdentity -cne (Get-VerificationOneOffCheckerIdentity -ProofType 'yaxunit-junit')) { return $false }
+        Assert-VerificationArtifactReferences -Artifacts @($Receipt.artifacts)
+        return $true
+    } catch { return $false }
+}
+
 function Test-YAxUnitIndependentFeatureEdit {
     param([string]$Previous, [string]$Current)
 
@@ -1833,11 +1885,21 @@ function Assert-VerificationComponentEvidence {
     $receipts = Get-StateValue -State $State -Name 'lastVerificationComponentEvidence' -Default $null
     $receipt = Get-VerificationCatalogValue -Value $receipts -Name $Component -Default $null
     $proofType = if ($Component -eq 'event-log') { 'event-log' } else { 'yaxunit-junit' }
+    $needs = "'$Component' needs"
+    if ($Component -ceq 'yaxunit') {
+        # The change plan selects groups. A current complete run still proves
+        # all of them; otherwise every required group needs its own receipt.
+        $scope = Get-VerificationChangeGroupScope -State $State
+        if ($null -ne $scope) {
+            if ($scope.pendingGroupIds.Count -eq 0) { return }
+            $needs = "YAxUnit groups $($scope.pendingGroupIds -join ', ') need"
+        }
+    }
     if ($null -eq $receipt -or [int]$receipt.schemaVersion -ne 1 -or [string]$receipt.status -cne 'passed' -or
         [string]$receipt.component -cne $Component -or
         [string]$receipt.loadedBaseIdentity -cne (Get-VerificationLoadedBaseIdentity -State $State) -or
         [string]$receipt.checkerIdentity -cne (Get-VerificationOneOffCheckerIdentity -ProofType $proofType)) {
-        throw "VERIFICATION_COMPONENT_PROOF_PENDING: '$Component' needs current evidence for the exact loaded target."
+        throw "VERIFICATION_COMPONENT_PROOF_PENDING: $needs current evidence for the exact loaded target."
     }
     if (-not [string]::Equals([string]$receipt.inputFingerprint, $Fingerprint, [StringComparison]::Ordinal)) {
         $independent = $false
@@ -1846,7 +1908,7 @@ function Assert-VerificationComponentEvidence {
             catch { $independent = $false }
         }
         if (-not $independent) {
-            throw "VERIFICATION_COMPONENT_PROOF_PENDING: '$Component' needs current evidence for the exact loaded target."
+            throw "VERIFICATION_COMPONENT_PROOF_PENDING: $needs current evidence for the exact loaded target."
         }
     }
     Assert-VerificationArtifactReferences -Artifacts @($receipt.artifacts)
@@ -1872,9 +1934,6 @@ function Test-VerificationComponentEvidenceReusable {
     param([object]$State, [string]$Component)
     $itlSampleClock = if ($env:ITL_CHECK_PROFILE -eq '1' -and (Test-Path variable:script:ItlCheckProfile) -and $script:ItlCheckProfile) { [Diagnostics.Stopwatch]::StartNew() }
     try {
-    $receipts = Get-StateValue -State $State -Name 'lastVerificationComponentEvidence' -Default $null
-    $receipt = Get-VerificationCatalogValue -Value $receipts -Name $Component -Default $null
-    if ($null -eq $receipt -or [string](Get-VerificationCatalogValue -Value $receipt -Name 'status' -Default '') -cne 'passed') { return $false }
     try {
         Assert-VerificationComponentEvidence -State $State -Component $Component -Fingerprint (Get-VerificationFingerprint)
         return $true

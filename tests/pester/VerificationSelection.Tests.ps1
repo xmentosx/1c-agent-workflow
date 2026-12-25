@@ -899,7 +899,10 @@ Describe "Branch-first verification suite selection" {
             function Get-ItlVerificationExecutionDecision { param([string]$Component) [pscustomobject]@{ component = $Component; run = ($Component -eq 'yaxunit'); reason = 'test' } }
             function Test-ItlFullVerificationProofEligible { $false }
             function Assert-VerificationClassificationReady {}
-            function Invoke-YAxUnitVerification { param($State) $script:YAxUnitRuns++ }
+            function Invoke-YAxUnitVerification { param($State, [string[]]$GroupIds = @()) $script:YAxUnitRuns++; $script:YAxUnitGroups = $GroupIds }
+            # The change plan's own selection is covered by its runner tests.
+            $script:Scope = $null
+            function Get-VerificationChangeGroupScope { param($State) $script:Scope }
             function Run-DevBranchTests { throw 'Vanessa is outside this fixture' }
             function Get-VerificationState { [pscustomobject]@{ status = 'passed'; isFreshPassed = $true } }
             $updates = @{}
@@ -910,12 +913,14 @@ Describe "Branch-first verification suite selection" {
             $run = {
                 param([string]$Case, [string[]]$Explicit = @())
                 $script:YAxUnitRuns = 0
+                $script:YAxUnitGroups = @()
                 Start-ItlCheckTiming
                 Invoke-ItlVerificationCycle -Trigger command -ExplicitComponents $Explicit 6>$null
                 $runs[$Case] = [pscustomobject]@{
                     runs = $script:YAxUnitRuns
                     reused = [bool](Get-StateValue -State (Get-ItlCheckTimingSnapshot) -Name 'yaxunitReused' -Default $false)
                     skipped = @($script:State.lastVerificationSkippedComponents)
+                    groups = @($script:YAxUnitGroups)
                     duration = Format-DevBranchCheckDurationText -Timing (Get-ItlCheckTimingSnapshot)
                 }
             }
@@ -933,6 +938,11 @@ Describe "Branch-first verification suite selection" {
             $script:State.lastVerificationComponentEvidence = [pscustomobject]@{ yaxunit = $passedReceipt }
             [IO.File]::AppendAllText($junit, ' ')
             & $run 'changed report'
+            $script:Scope = [pscustomobject]@{ requiredGroupIds = @(); pendingGroupIds = @() }
+            & $run 'no group selected'
+            $script:Scope = [pscustomobject]@{ requiredGroupIds = @('calc', 'other'); pendingGroupIds = @('calc') }
+            & $run 'one group due'
+            & $run 'all groups named' @('yaxunit')
             $runs
         }
 
@@ -944,6 +954,13 @@ Describe "Branch-first verification suite selection" {
             $result[$case].runs | Should -Be 1 -Because $case
             $result[$case].reused | Should -BeFalse -Because $case
         }
+        $result['no group selected'].runs | Should -Be 0
+        $result['no group selected'].reused | Should -BeFalse
+        $result['no group selected'].skipped | Should -Not -Contain 'yaxunit'
+        $result['one group due'].runs | Should -Be 1
+        $result['one group due'].groups | Should -Be @('calc')
+        $result['all groups named'].runs | Should -Be 1
+        @($result['all groups named'].groups).Count | Should -Be 0
     }
 
     It 'assesses a one-off-only branch without inventing a Vanessa test run' {

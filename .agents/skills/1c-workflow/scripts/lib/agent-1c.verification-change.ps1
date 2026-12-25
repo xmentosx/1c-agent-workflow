@@ -192,6 +192,12 @@ function Get-VerificationChangeChecks {
         if ($suiteId -or $groupId) {
             $bound = @(if ($suiteId) { $catalog.obligations | Where-Object { $_.suiteId -ceq $suiteId } } else { $yax.obligations | Where-Object { $_.groupId -ceq $groupId } })
             if ($bound.Count -ne 1 -or $bound[0].retention -cne 'retained') { throw 'VERIFICATION_CHANGE_RETAINED_UNKNOWN: reference an existing retained suiteId or groupId; do not invent its result.' }
+            # Retained coverage runs only by the agent's decision, so every
+            # entry says which observed result this edit could change.
+            $owner = if ($suiteId) { "suite '$suiteId'" } else { "YAxUnit group '$groupId'" }
+            $reason = ([string](Get-VerificationCatalogValue -Value $check -Name 'reason' -Default '')).Trim()
+            if (-not $reason) { throw "VERIFICATION_CHANGE_CHECK_REASON_MISSING: $owner has no reason. Add 'reason' naming the expected result this edit could change, or remove the check: retained coverage outside the plan does not run and needs no decision. Then repeat begin-verification-change." }
+            if ($reason.StartsWith('DRAFT:', [StringComparison]::OrdinalIgnoreCase)) { throw "VERIFICATION_CHANGE_DRAFT_UNREVIEWED: $owner still has a DRAFT reason; name the expected result this edit could change or remove the check, then repeat begin-verification-change." }
             $entry = @(if ($suiteId) { $catalog.suites | Where-Object id -CEQ $suiteId } else { $yax.groups | Where-Object id -CEQ $groupId })
             if ($entry.Count -ne 1 -or $entry[0].purpose -notin @('acceptance','default-fast')) { throw 'VERIFICATION_CHANGE_RETAINED_EXPLICIT: reference normal acceptance/default-fast coverage, or capture the existing named diagnostic run through a current one-off JUnit receipt. Its diagnostic status alone cannot accept the task.' }
             $result += $bound[0]
@@ -265,11 +271,57 @@ function Get-VerificationDraftSuiteHints {
     }
 }
 
+function Get-VerificationDraftFileSeconds {
+    # Last recorded seconds of the named feature files. The journal is keyed by
+    # title, so a title shared by two files has no attributable time.
+    param([string[]]$Files = @(), [hashtable]$History = @{})
+    $result = [pscustomobject]@{ known = 0; seconds = 0.0 }
+    if ($Files.Count -eq 0 -or $History.Count -eq 0) { return $result }
+    $titles = @($Files | ForEach-Object { Get-VanessaFeatureTitle -Path $_ } | Where-Object { $_ })
+    foreach ($group in @($titles | Group-Object)) {
+        if ($group.Count -ne 1 -or -not $History.ContainsKey($group.Name)) { continue }
+        $last = $History[$group.Name][-1]
+        if ([double]::IsInfinity($last) -or [double]::IsNaN($last)) { continue }
+        $result.seconds += $last
+        $result.known++
+    }
+    return $result
+}
+
+function Get-VerificationDraftChangedMethods {
+    # A path pattern names a whole module; the agent decides by the procedures
+    # the edit touched. Advisory: an unreadable diff leaves the path out.
+    param([string]$BaseTree, [string[]]$ChangedPaths)
+    $result = [ordered]@{}
+    if (-not $BaseTree) { return $result }
+    foreach ($path in @($ChangedPaths | Where-Object { $_ -match '(?i)\.bsl$' } | Select-Object -First 40)) {
+        $full = Resolve-ProjectPath $path
+        if (-not (Test-Path -LiteralPath $full -PathType Leaf)) { continue }
+        $changedLines = Get-DevBranchEventLogChangedLines -Base $BaseTree -Path $path
+        if ($changedLines.Count -eq 0) { continue }
+        $names = [Collections.Generic.List[string]]::new()
+        $method = '<module>'
+        $number = 0
+        foreach ($line in @((Read-Utf8Text -Path $full) -split '\r?\n')) {
+            $number++
+            $declaration = [regex]::Match($line, '(?i)^\s*(?:(?:Асинх|Async)\s+)?(?:Процедура|Функция|Procedure|Function)\s+([\p{L}_][\p{L}\p{N}_]*)')
+            if ($declaration.Success) { $method = $declaration.Groups[1].Value }
+            if ($changedLines.Contains($number) -and $line.Trim() -and -not $names.Contains($method)) { $names.Add($method) }
+            if ($line -match '(?i)^\s*(?:КонецПроцедуры|КонецФункции|EndProcedure|EndFunction)(?![\p{L}\p{N}_])') { $method = '<module>' }
+        }
+        if ($names.Count -gt 20) { $result[$path] = @($names | Select-Object -First 20) + @("... $($names.Count - 20) more") }
+        elseif ($names.Count -gt 0) { $result[$path] = @($names) }
+    }
+    return $result
+}
+
 function New-VerificationChangeDraftPlan {
-    # A starting point, not a decision: retained coverage whose obligation
-    # inputPaths already cover a changed path is proposed with a DRAFT reason
-    # the agent must replace; every other path is listed as uncovered.
-    param([object]$Catalog, [string[]]$ChangedPaths, [AllowNull()][object]$Previous, [string[]]$MasterSidePaths = @(), [string[]]$ImportedPaths = @())
+    # A starting point, not a decision. Retained coverage of a changed path is
+    # listed under `candidates` and does not run; only a suite or group the
+    # helper requires anyway is already a check. The agent moves a candidate to
+    # `checks` with its own reason or gives the path another sufficient check.
+    param([object]$Catalog, [string[]]$ChangedPaths, [AllowNull()][object]$Previous, [string[]]$MasterSidePaths = @(), [string[]]$ImportedPaths = @(),
+        [string[]]$UnsettledSuiteIds = @(), [string]$BaseTree = '', [AllowNull()][object]$State = $null)
     $hits = @{}
     $yax = Read-YAxUnitSuiteCatalog -ModuleFiles @(Get-YAxUnitModuleFiles)
     $retained = @()
@@ -278,17 +330,26 @@ function New-VerificationChangeDraftPlan {
     foreach ($obligation in @(if ($valid) { Get-VerificationCatalogValue -Value $catalog -Name obligations -Default @() })) {
         $suiteId = [string](Get-VerificationCatalogValue -Value $obligation -Name suiteId -Default '')
         if ($suiteId -and [string]$obligation.retention -ceq 'retained' -and $suiteId -cin $acceptance) {
-            $retained += [pscustomobject]@{ id = [string]$obligation.id; kind = 'suiteId'; owner = $suiteId; inputPaths = @($obligation.inputPaths) }
+            $retained += [pscustomobject]@{ id = [string]$obligation.id; kind = 'suiteId'; owner = $suiteId; inputPaths = @($obligation.inputPaths); expectedResult = [string]$obligation.expectedResult }
         }
     }
     foreach ($obligation in @(Get-VerificationCatalogValue -Value $yax -Name obligations -Default @())) {
         $groupId = [string](Get-VerificationCatalogValue -Value $obligation -Name groupId -Default '')
         $group = @(Get-VerificationCatalogValue -Value $yax -Name groups -Default @() | Where-Object { [string]$_.id -ceq $groupId })
         if ($groupId -and [string]$obligation.retention -ceq 'retained' -and $group.Count -eq 1 -and [string]$group[0].purpose -ceq 'default-fast') {
-            $retained += [pscustomobject]@{ id = [string]$obligation.id; kind = 'groupId'; owner = $groupId; inputPaths = @($obligation.inputPaths) }
+            $retained += [pscustomobject]@{ id = [string]$obligation.id; kind = 'groupId'; owner = $groupId; inputPaths = @($obligation.inputPaths); expectedResult = [string]$obligation.expectedResult }
         }
     }
-    $checks = [ordered]@{}; $paths = @(); $uncovered = @()
+    # The helper runs these whatever the plan says: the draft shows them as
+    # checks so the agent does not spend a decision on them.
+    $required = @(
+        @(if ($valid) { Get-VerificationCatalogValue -Value $catalog -Name suites -Default @() | Where-Object { $_.purpose -eq 'acceptance' -and (Get-VerificationCatalogValue -Value $_ -Name always -Default $false) } | ForEach-Object { "suiteId:$($_.id)" } }) +
+        @($UnsettledSuiteIds | ForEach-Object { "suiteId:$_" }) +
+        @(if ($valid) { Get-VerificationCatalogValue -Value $catalog -Name assignments -Default @() | Where-Object { $_.purpose -eq 'acceptance' -and $_.path -cin $ChangedPaths } | ForEach-Object { "suiteId:$($_.suiteId)" } }) +
+        @(Get-VerificationCatalogValue -Value $yax -Name assignments -Default @() | Where-Object { $_.purpose -eq 'default-fast' -and $_.path -cin $ChangedPaths } | ForEach-Object { "groupId:$($_.groupId)" }) +
+        @(Get-VerificationGroupReceipts -State $State | Where-Object { [string]$_.status -cne 'passed' } | ForEach-Object { "groupId:$($_.id)" })
+    )
+    $checks = [ordered]@{}; $paths = @(); $uncovered = @(); $candidates = [ordered]@{}
     $bothSides = @($ChangedPaths | Where-Object { $_ -cin $MasterSidePaths })
     foreach ($path in $ChangedPaths) {
         $overlap = if ($path -cin $bothSides) { ' Master changed it too: check the merged result.' } else { '' }
@@ -304,22 +365,41 @@ function New-VerificationChangeDraftPlan {
             }
             $item
         })
-        if ($covering.Count -eq 0) { $uncovered += $path; continue }
-        foreach ($item in $covering) { $checks["$($item.kind):$($item.owner)"] = [ordered]@{ $item.kind = $item.owner } }
-        $names = (@($covering | ForEach-Object { "$($_.kind -replace 'Id$','') '$($_.owner)'" }) -join ', ')
-        $paths += [ordered]@{ path = $path; checkIds = @($covering.id); reason = "DRAFT: retained $names covers this path.$overlap Keep required suites (always or unsettled). For optional suites justify running or excluding them and choose sufficient proof." }
-    }
-    # A suite whose area master and the branch both changed is proposed for
-    # the agent's decision; master input alone proposes nothing.
-    $overlapSuites = [ordered]@{}
-    foreach ($item in @($retained | Where-Object kind -eq 'suiteId')) {
-        $p = @($item.inputPaths)
-        $masterHit = @($ImportedPaths | Where-Object { $i = $_; @($p | Where-Object { Test-VerificationRepoPathPattern -Path $i -Pattern $_ }).Count -gt 0 })
-        $branchHit = @($ChangedPaths | Where-Object { $b = $_; @($p | Where-Object { Test-VerificationRepoPathPattern -Path $b -Pattern $_ }).Count -gt 0 })
-        if ($masterHit.Count -gt 0 -and $branchHit.Count -gt 0 -and -not $checks.Contains("suiteId:$($item.owner)")) {
-            $overlapSuites[$item.owner] = [ordered]@{ suiteId = $item.owner; decision = 'run'; reason = "DRAFT: master ($($masterHit -join ', ')) and the branch ($($branchHit -join ', ')) both changed this suite's area. Run it only if the merged behavior needs observation for this change; otherwise unaffected with your reason." }
+        if ($covering.Count -eq 0) { $uncovered += $path }
+        $running = @()
+        foreach ($item in $covering) {
+            $key = "$($item.kind):$($item.owner)"
+            if ($key -cin $required) {
+                $checks[$key] = [ordered]@{ $item.kind = $item.owner; reason = 'Required: always policy, an unsettled result or a changed test source.' }
+                $running += $item.id
+                continue
+            }
+            if (-not $candidates.Contains($key)) { $candidates[$key] = [ordered]@{ $item.kind = $item.owner; checkId = $item.id; expectedResult = $item.expectedResult; lastSeconds = $null; pathCount = 0; paths = @() } }
+            $candidates[$key].pathCount++
+            if ($candidates[$key].pathCount -le 3) { $candidates[$key].paths += $path }
         }
+        $names = (@($covering | Where-Object { "$($_.kind):$($_.owner)" -cnotin $required } | ForEach-Object { "$($_.kind -replace 'Id$','') '$($_.owner)'" }) -join ', ')
+        $paths += [ordered]@{ path = $path; checkIds = $running; reason = "DRAFT: $(if ($names) { "not run by default: $names. " })Give the least sufficient check for this edit and your reason; loaded-target is enough when no runtime result can change.$overlap" }
     }
+    # A suite whose area master and the branch both changed is marked for the
+    # agent's decision; master input alone marks nothing.
+    $overlapSuites = @()
+    $history = @{}
+    try { if ($candidates.Count -gt 0) { $history = Get-ItlCheckFeatureDurations -State $State } } catch { $history = @{} }
+    foreach ($item in @($retained | Where-Object kind -eq 'suiteId')) {
+        $key = "suiteId:$($item.owner)"
+        if (-not $candidates.Contains($key)) { continue }
+        $p = @($item.inputPaths)
+        if (@($ImportedPaths | Where-Object { $i = $_; @($p | Where-Object { Test-VerificationRepoPathPattern -Path $i -Pattern $_ }).Count -gt 0 }).Count -gt 0) {
+            $overlapSuites += $item.owner
+            $candidates[$key].masterChangedItsArea = $true
+        }
+        $duration = Get-VerificationDraftFileSeconds -Files @($catalog.assignments | Where-Object { $_.suiteId -ceq $item.owner } | ForEach-Object { [string]$_.fullPath }) -History $history
+        if ($duration.known) { $candidates[$key].lastSeconds = [Math]::Round($duration.seconds, 1) }
+    }
+    $changedMethods = [ordered]@{}
+    try { $changedMethods = Get-VerificationDraftChangedMethods -BaseTree $BaseTree -ChangedPaths $ChangedPaths }
+    catch { Write-Verbose "Changed procedures unavailable: $($_.Exception.Message)" }
     $taskId = [string](Get-VerificationCatalogValue -Value $Previous -Name taskId -Default '')
     if (-not $taskId) {
         $branchName = [string](Get-Variable -Name DevBranchName -ValueOnly -ErrorAction SilentlyContinue)
@@ -330,12 +410,13 @@ function New-VerificationChangeDraftPlan {
         taskId = $taskId; taskDescription = ''; sourceReference = ''
         requirementPaths = @(Get-VerificationCatalogValue -Value $Previous -Name requirements -Default @() | ForEach-Object path)
         checks = @($checks.Values); paths = $paths
-        criteria = @(Get-VerificationCatalogValue -Value $Previous -Name criteria -Default @()); retainedDispositions = @($overlapSuites.Values)
+        criteria = @(Get-VerificationCatalogValue -Value $Previous -Name criteria -Default @()); retainedDispositions = @()
+        candidates = @($candidates.Values); changedMethods = $changedMethods
     }
     $draftPath = Join-Path (Get-VerificationSelectionStateRoot) 'change-plan.draft.json'
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $draftPath) | Out-Null
     Write-Utf8TextAtomic -Path $draftPath -Value (($draft | ConvertTo-Json -Depth 10) + "`n")
-    return [pscustomobject]@{ hits = $hits; path = (Get-VerificationRepoRelativePath -Path $draftPath); uncoveredPaths = @($uncovered); masterOverlapPaths = @($bothSides); overlapSuiteIds = @($overlapSuites.Keys) }
+    return [pscustomobject]@{ hits = $hits; path = (Get-VerificationRepoRelativePath -Path $draftPath); uncoveredPaths = @($uncovered); masterOverlapPaths = @($bothSides); overlapSuiteIds = @($overlapSuites) }
 }
 
 function Read-VerificationChangePlan {
@@ -392,11 +473,13 @@ function Start-VerificationChange {
         } catch { $masterSide = @() }
         # The draft is a convenience: an unreadable catalog leaves the preview intact.
         $catalog = $null
+        $unsettled = @()
         try {
             $catalog = Read-VerificationSuiteCatalog -ApplicationFeatureFiles @(Get-VanessaApplicationFeatureFiles -FeaturePath (Get-VanessaVerificationFeaturesPath))
-            $draft = New-VerificationChangeDraftPlan -Catalog $catalog -ChangedPaths $decide -Previous $previous -MasterSidePaths $masterSide -ImportedPaths @($system.importedPaths)
+            $unsettled = @(try { Get-VerificationChangeUnsettledSuites -AcceptanceSuiteIds @(Get-VerificationChangeAcceptanceSuiteIds -Catalog $catalog) } catch { @() })
+            $draft = New-VerificationChangeDraftPlan -Catalog $catalog -ChangedPaths $decide -Previous $previous -MasterSidePaths $masterSide -ImportedPaths @($system.importedPaths) `
+                -UnsettledSuiteIds $unsettled -BaseTree $base -State $state
         } catch { $draft = [pscustomobject]@{ path = ''; uncoveredPaths = $decide; issue = $_.Exception.Message } }
-        $unsettled = @(try { Get-VerificationChangeUnsettledSuites -AcceptanceSuiteIds @(Get-VerificationChangeAcceptanceSuiteIds -Catalog $catalog) } catch { @() })
         $hints = @()
         if ($draft.path -and (Get-VerificationCatalogValue -Value $catalog -Name valid -Default $false)) {
             try { $hints = @(Get-VerificationDraftSuiteHints -Catalog $catalog -Hits $draft.hits -ChangedPaths $decide -Unsettled $unsettled) }
@@ -413,8 +496,8 @@ function Start-VerificationChange {
             draftUncoveredPaths=$draft.uncoveredPaths
             draftMasterOverlapPaths=@(Get-VerificationCatalogValue -Value $draft -Name masterOverlapPaths -Default @())
             draftOverlapSuiteIds=@(Get-VerificationCatalogValue -Value $draft -Name overlapSuiteIds -Default @())
-            draftNote=$(if ($draft.path) { 'Agent: complete this draft yourself; do not hand it to the user, who answers only unclear requirements. Keep its taskId and criteria, replace every DRAFT reason, decide each uncovered path, add the task description, source and criteria, then pass it as -VerificationEvidencePath.' } else { "No draft: $($draft.issue) Prepare the plan manually." })
-            systemCoveredPaths=[pscustomobject]@{acceptedMasterCommit=$system.acceptedMasterCommit;importedPaths=$system.importedPaths;verificationOwnerPaths=$system.verificationOwnerPaths;platformPaths=$system.platformPaths;reason='No impact decision: master input is the accepted base and the verification owner runs every suite; overlaps with branch changes are proposed in the draft.'}
+            draftNote=$(if ($draft.path) { 'Agent: complete this draft yourself; do not hand it to the user, who answers only unclear requirements. Its candidates do not run by default: compare changedMethods with each expectedResult and move to checks, with your reason, only what this edit can change. Keep its taskId and criteria, replace every DRAFT reason, give each path a sufficient check, add the task description, source and criteria, then pass it as -VerificationEvidencePath.' } else { "No draft: $($draft.issue) Prepare the plan manually." })
+            systemCoveredPaths=[pscustomobject]@{acceptedMasterCommit=$system.acceptedMasterCommit;importedPaths=$system.importedPaths;verificationOwnerPaths=$system.verificationOwnerPaths;platformPaths=$system.platformPaths;reason='No impact decision: master input is the accepted base and the verification owner selects nothing by itself; overlaps with branch changes are marked in the draft.'}
             taskId=(Get-VerificationCatalogValue -Value $previous -Name taskId -Default '')
             criteria=@(Get-VerificationCatalogValue -Value $previous -Name criteria -Default @())
             requirementPaths=@(Get-VerificationCatalogValue -Value $previous -Name requirements -Default @() | ForEach-Object path)
@@ -471,9 +554,8 @@ function Start-VerificationChange {
     if (@($coverage | Where-Object { [string]$_.path -cnotin $changed }).Count -gt 0) {
         throw 'VERIFICATION_CHANGE_SCOPE_CHANGED: path decisions must describe exactly the helper-owned unaccepted delta, including deletions and uncommitted edits.'
     }
-    # A retained acceptance suite covering a branch change runs by default;
-    # leaving it out needs the agent's explicit unaffected decision and reason.
-    # Registration and execution decide the same acceptance set.
+    # Retained coverage runs only by decision. A suite the plan leaves out is
+    # reported as not selected; it needs no disposition.
     $suiteCatalog = Read-VerificationSuiteCatalog -ApplicationFeatureFiles @(Get-VanessaApplicationFeatureFiles -FeaturePath (Get-VanessaVerificationFeaturesPath))
     $acceptance = @(Get-VerificationChangeAcceptanceSuiteIds -Catalog $suiteCatalog)
     $dispositions = @(Get-VerificationCatalogValue -Value $plan -Name 'retainedDispositions' -Default @())
@@ -481,17 +563,11 @@ function Start-VerificationChange {
     if ($notAcceptance.Count -gt 0) {
         throw "VERIFICATION_CHANGE_SUITE_INVALID: retainedDispositions name $((@($notAcceptance) | ForEach-Object { "'$_'" }) -join ', '), which are not retained acceptance suites. Remove them: a check never selects an explicit diagnostic suite, so it needs no decision."
     }
-    $decidedSuites = @(@($checks | ForEach-Object { [string](Get-VerificationCatalogValue -Value $_ -Name 'suiteId' -Default '') }) +
-        @($dispositions | ForEach-Object { [string]$_.suiteId }) | Where-Object { $_ })
-    $undecided = @()
-    foreach ($obligation in @(Get-VerificationCatalogValue -Value $suiteCatalog -Name 'obligations' -Default @() | Where-Object { $_.retention -ceq 'retained' -and [string](Get-VerificationCatalogValue -Value $_ -Name 'suiteId' -Default '') -cin $acceptance })) {
-        $covers = @($changed | Where-Object { $p = $_; $p -cnotin $system.paths -and @($obligation.inputPaths | Where-Object { Test-VerificationRepoPathPattern -Path $p -Pattern $_ }).Count -gt 0 })
-        if ($covers.Count -gt 0 -and [string]$obligation.suiteId -cnotin $decidedSuites) {
-            $undecided += "'$($obligation.suiteId)' ($($covers[0])$(if ($covers.Count -gt 1) { " and $($covers.Count - 1) more" }))"
-        }
-    }
-    if ($undecided.Count -gt 0) {
-        throw "VERIFICATION_CHANGE_SUITE_UNDECIDED: retained suites cover changed paths: $(($undecided | Sort-Object -Unique) -join '; '). Keep each as a check (suiteId) or declare retainedDispositions run|unaffected with your reason."
+    $runSuites = @(Get-VerificationDeclaredSuiteIds ([pscustomobject]@{ checks = $checks; retainedDispositions = $dispositions }))
+    $contradictory = @($dispositions | Where-Object { $_.decision -eq 'unaffected' -and [string]$_.suiteId -cin $runSuites } | ForEach-Object { "'$($_.suiteId)'" } | Sort-Object -Unique)
+    if ($contradictory.Count -gt 0) {
+        # It would not run, while its old receipt closed the criteria naming it.
+        throw "VERIFICATION_CHANGE_SUITE_CONTRADICTORY: the plan both runs and excludes $($contradictory -join ', '). Remove the unaffected disposition to run the suite, or remove its check and give its paths and criteria another sufficient check; then repeat begin-verification-change."
     }
     $requirements = @(New-VerificationArtifactReferences -Paths @(Get-VerificationCatalogValue -Value $plan -Name requirementPaths -Default @() | ForEach-Object { Resolve-ProjectPath ([string]$_) }))
     if ($null -ne $previous -and [string]$previous.taskId -ceq [string]$plan.taskId) {
@@ -566,7 +642,7 @@ function Start-VerificationChange {
     }
     Assert-VerificationChangeSuiteExclusions -SuiteIds @($dispositions | Where-Object decision -eq 'unaffected' | ForEach-Object { [string]$_.suiteId }) -Catalog $suiteCatalog
     $removedChecks = @(if ($null -ne $previous -and $previous.status -eq 'pending') { $previous.checks | Where-Object { $_.id -notin @($checks.id) } })
-    Assert-VerificationChangeRemovedChecks -Checks $removedChecks -DecidedSuiteIds @($dispositions | ForEach-Object { [string]$_.suiteId })
+    Assert-VerificationChangeRemovedChecks -Checks $removedChecks
     $acceptedArtifact = Get-VerificationCatalogValue -Value $previous -Name 'acceptedArtifact' -Default $null
     $value = [pscustomobject][ordered]@{
         schemaVersion=1; model='change'; taskId=[string]$plan.taskId; status='pending'; runToken=[guid]::NewGuid().ToString('N')
@@ -587,6 +663,11 @@ function Start-VerificationChange {
     # Reported only; the persisted record and its scope identity stay unchanged.
     $value | Add-Member -NotePropertyName lineEndingRepairedPaths -NotePropertyValue $lineEndingRepairs
     $value | Add-Member -NotePropertyName removedCheckIds -NotePropertyValue @($removedChecks | ForEach-Object { [string]$_.id })
+    $value | Add-Member -NotePropertyName notSelectedSuiteIds -NotePropertyValue @(Get-VerificationChangeCoveringSuiteIds -Catalog $suiteCatalog -ChangedPaths @($changed | Where-Object { $_ -cnotin $system.paths }) | Where-Object { $_ -cnotin $runSuites })
+    $sameReasons = @(@($plan.checks | Where-Object { (Get-VerificationCatalogValue -Value $_ -Name suiteId -Default '') -or (Get-VerificationCatalogValue -Value $_ -Name groupId -Default '') }) + @($dispositions | Where-Object decision -eq 'run') |
+        Group-Object { ([string]$_.reason -replace '\s+', ' ').Trim() } | Where-Object { $_.Name -and $_.Count -gt 1 -and $_.Name -notlike 'Required:*' } | ForEach-Object {
+            (@($_.Group | ForEach-Object { "$(Get-VerificationCatalogValue -Value $_ -Name suiteId -Default '')$(Get-VerificationCatalogValue -Value $_ -Name groupId -Default '')" }) -join ', ') })
+    $value | Add-Member -NotePropertyName planWarnings -NotePropertyValue @($sameReasons | ForEach-Object { "One reason repeats for $_`: decide each separately and drop those whose expected result this edit cannot change." })
     try {
         $scope = Get-VerificationDeclaredVanessaScope -Catalog $suiteCatalog -Change $value -State $state
         if ($scope) { $value | Add-Member -NotePropertyName declaredVanessaScope -NotePropertyValue $scope }
@@ -699,7 +780,8 @@ function Get-VerificationChangeCarryPlan {
         requirementPaths = @($accepted.requirements | ForEach-Object { [string]$_.path })
         checks = @(@($checks | ForEach-Object {
             $suite = [string](Get-VerificationCatalogValue -Value $_ -Name suiteId -Default ''); $group = [string](Get-VerificationCatalogValue -Value $_ -Name groupId -Default '')
-            if ($suite) { @{suiteId=$suite} } elseif ($group) { @{groupId=$group} } else { $_ }
+            $why = if ([string]$_.id -cin $affected) { 'Master input changed the declared inputs of this accepted check.' } else { 'Carried with the accepted result; its declared inputs are unchanged.' }
+            if ($suite) { @{suiteId=$suite;reason=$why} } elseif ($group) { @{groupId=$group;reason=$why} } else { $_ }
         }) + @($load))
         paths = @($decide | ForEach-Object {
             $path = $_
@@ -770,27 +852,62 @@ function Assert-VerificationChangeSuiteExclusions {
 }
 
 function Assert-VerificationChangeRemovedChecks {
-    # A pending plan may be narrowed by an explicit decision, never by omission.
-    # A retained suite needs a disposition, whose exclusion rule above keeps
-    # failures. Every default-fast YAxUnit group runs whatever the plan names.
-    # Nothing but the plan remembers a one-off check, so it stays.
-    param([object[]]$Checks = @(), [string[]]$DecidedSuiteIds = @())
-    if (@($Checks).Count -eq 0) { return }
-    $groupIds = @(if (@($Checks | Where-Object { Get-VerificationCatalogValue -Value $_ -Name groupId -Default '' }).Count -gt 0) {
-        Get-VerificationCatalogValue -Value (Read-YAxUnitSuiteCatalog -ModuleFiles @(Get-YAxUnitModuleFiles)) -Name groups -Default @() | Where-Object purpose -eq 'default-fast' | ForEach-Object { [string]$_.id }
-    })
-    $blocking = @(foreach ($check in $Checks) {
-        $suiteId = [string](Get-VerificationCatalogValue -Value $check -Name suiteId -Default '')
-        $groupId = [string](Get-VerificationCatalogValue -Value $check -Name groupId -Default '')
-        if ($suiteId) {
-            if ($suiteId -cnotin $DecidedSuiteIds) { "'$($check.id)' (suite '$suiteId': keep it in checks, or declare it in retainedDispositions as unaffected with your reason)" }
-        } elseif ($groupId) {
-            if ($groupId -cnotin $groupIds) { "'$($check.id)' (YAxUnit group '$groupId' is no longer default-fast: restore it in its catalog and put it back in checks)" }
-        } else { "'$($check.id)' (one-off check: put it back in checks and observe it)" }
-    })
+    # A pending plan may drop retained coverage: it does not run by default, and
+    # a failed suite or group stays required by its own receipt. Nothing but the
+    # plan remembers a one-off check, so it stays until observed.
+    param([object[]]$Checks = @())
+    $blocking = @($Checks | Where-Object {
+        -not (Get-VerificationCatalogValue -Value $_ -Name suiteId -Default '') -and -not (Get-VerificationCatalogValue -Value $_ -Name groupId -Default '')
+    } | ForEach-Object { "'$($_.id)'" })
     if ($blocking.Count -gt 0) {
-        throw "VERIFICATION_CHANGE_CHECK_PENDING: the pending plan's checks cannot disappear by omission: $($blocking -join '; '). Update the plan and repeat begin-verification-change."
+        throw "VERIFICATION_CHANGE_CHECK_PENDING: one-off checks of the pending plan cannot disappear by omission: $($blocking -join ', '). Put them back in checks, observe them, and repeat begin-verification-change."
     }
+}
+
+function Get-VerificationChangeCoveringSuiteIds {
+    param([Parameter(Mandatory = $true)][object]$Catalog, [string[]]$ChangedPaths = @())
+    $acceptance = @(Get-VerificationChangeAcceptanceSuiteIds -Catalog $Catalog)
+    return @(foreach ($obligation in @(Get-VerificationCatalogValue -Value $Catalog -Name obligations -Default @())) {
+        $suiteId = [string](Get-VerificationCatalogValue -Value $obligation -Name suiteId -Default '')
+        if ([string]$obligation.retention -cne 'retained' -or $suiteId -cnotin $acceptance) { continue }
+        # One match decides; a large branch has thousands of paths.
+        $covers = $false
+        foreach ($pattern in @($obligation.inputPaths)) {
+            foreach ($path in $ChangedPaths) { if (Test-VerificationRepoPathPattern -Path $path -Pattern $pattern) { $covers = $true; break } }
+            if ($covers) { break }
+        }
+        if ($covers) { $suiteId }
+    })
+}
+
+function Get-VerificationChangeGroupScope {
+    # The YAxUnit groups the current change must observe, the same way as its
+    # Vanessa suites: groups the plan names, groups whose own test module
+    # changed and groups without a passed result. Pending ones have no receipt
+    # for their current inputs. $null leaves the complete run to its owner.
+    param([Parameter(Mandatory = $true)][object]$State)
+    if ((Get-VerificationModel) -ne 'change' -or -not (Test-YAxUnitSuitePresent)) { return $null }
+    $change = Read-VerificationChange
+    if ($null -eq $change) { return $null }
+    $catalog = Read-YAxUnitSuiteCatalog -ModuleFiles @(Get-YAxUnitModuleFiles)
+    if (-not $catalog.classificationComplete) { return $null }
+    $fast = @($catalog.groups | Where-Object purpose -eq 'default-fast' | ForEach-Object { [string]$_.id })
+    $tree = Get-VerificationSelectionEffectiveTree
+    $changed = @(Get-VerificationSelectionChangedPaths -BaseTree ([string]$change.baseTree) -CurrentTree $tree)
+    $imported = @((Get-VerificationAcceptedMasterInput -ChangedPaths $changed -CurrentTree $tree).importedPaths)
+    $receipts = @(Get-VerificationGroupReceipts -State $State)
+    $ids = @(
+        @($change.checks | ForEach-Object { [string](Get-VerificationCatalogValue -Value $_ -Name groupId -Default '') }) +
+        @($catalog.assignments | Where-Object { $_.path -cin $changed -and $_.path -cnotin $imported } | ForEach-Object { [string]$_.groupId }) +
+        @($receipts | Where-Object { [string]$_.status -cne 'passed' } | ForEach-Object { [string]$_.id })
+    )
+    $required = @($fast | Where-Object { $_ -cin $ids })
+    $pending = @(foreach ($id in $required) {
+        $receipt = @($receipts | Where-Object { [string]$_.id -ceq $id })
+        $obligation = @($catalog.obligations | Where-Object { [string](Get-VerificationCatalogValue -Value $_ -Name groupId -Default '') -ceq $id })[0]
+        if ($receipt.Count -ne 1 -or -not (Test-VerificationGroupReceiptCurrent -Receipt $receipt[0] -Obligation $obligation -State $State -Tree $tree)) { $id }
+    })
+    return [pscustomobject]@{ requiredGroupIds = $required; pendingGroupIds = $pending }
 }
 
 function Get-VerificationDeclaredSuiteIds {
@@ -811,22 +928,9 @@ function Get-VerificationDeclaredVanessaScope {
     $ids = @(Get-VerificationDeclaredSuiteIds $Change)
     if (-not $explicit.Count -and -not $ids.Count) { return }
     $files = @($Catalog.assignments | Where-Object { $_.suiteId -cin $ids } | Select-Object -ExpandProperty fullPath -Unique)
-    $known = 0
-    $seconds = 0.0
-    if ($files.Count) {
-        $history = Get-ItlCheckFeatureDurations -State $State
-        if ($history.Count) {
-            # The journal is keyed by title. Do not assign a shared timing twice.
-            $titles = @($files | ForEach-Object { Get-VanessaFeatureTitle -Path $_ } | Where-Object { $_ })
-            foreach ($group in @($titles | Group-Object)) {
-                if ($group.Count -ne 1 -or -not $history.ContainsKey($group.Name)) { continue }
-                $last = $history[$group.Name][-1]
-                if ([double]::IsInfinity($last) -or [double]::IsNaN($last)) { continue }
-                $seconds += $last
-                $known++
-            }
-        }
-    }
+    $duration = Get-VerificationDraftFileSeconds -Files $files -History $(if ($files.Count) { Get-ItlCheckFeatureDurations -State $State } else { @{} })
+    $known = $duration.known
+    $seconds = $duration.seconds
     return [ordered]@{
         declaredFiles = $files.Count
         unknownDurationFiles = $files.Count - $known
@@ -874,7 +978,7 @@ function Get-VerificationChangeRequiredSuites {
     # A recorded failed or partial suite stays required until it passes.
     foreach ($id in @(Get-VerificationChangeUnsettledSuites -AcceptanceSuiteIds $acceptance)) { $ids.Add($id) }
     $required = @($ids | Where-Object { $_ -cin $acceptance -and $_ -cnotin $unaffected } | Sort-Object -Unique)
-    return [pscustomobject]@{ suiteIds = $required; unaffectedSuiteIds = $unaffected; infrastructureReasons = $infrastructure }
+    return [pscustomobject]@{ suiteIds = $required; unaffectedSuiteIds = $unaffected; infrastructureReasons = $infrastructure; branchPaths = @($changed | Where-Object { $_ -cnotin $imported }) }
 }
 
 function Get-VerificationChangeSelectionPlan {
@@ -904,9 +1008,11 @@ function Get-VerificationChangeSelectionPlan {
     $Plan.selectedSuiteIds = $run
     $Plan.selectedFeatureFiles = @($catalog.assignments | Where-Object { $_.suiteId -in $run } | Select-Object -ExpandProperty fullPath -Unique)
     $Plan.mode = if ($run.Count -eq 0) { 'reuse' } elseif ($run.Count -lt @($Plan.acceptanceSuiteIds).Count) { 'incremental' } else { 'full' }
+    $notSelected = @(Get-VerificationChangeCoveringSuiteIds -Catalog $catalog -ChangedPaths $required.branchPaths | Where-Object { $_ -cnotin $required.suiteIds -and $_ -cnotin $required.unaffectedSuiteIds })
     $Plan.reason = "Change plan selects suites: $(if ($required.suiteIds.Count) { $required.suiteIds -join ', ' } else { '<none>' }); running: $(if ($run.Count) { $run -join ', ' } else { '<none>' })." +
         $(if ($required.infrastructureReasons.Count) { ' Reported, not selected: ' + ($required.infrastructureReasons -join ' ') } else { '' }) +
         $(if ($required.unaffectedSuiteIds.Count) { " Excluded by the agent: $($required.unaffectedSuiteIds -join ', ')." } else { '' }) +
+        $(if ($notSelected.Count) { " Cover the changed files but not selected: $($notSelected -join ', ')." } else { '' }) +
         $(if ($null -ne (Get-VerificationCatalogValue -Value $change -Name carriedFrom -Default $null)) { " Carried from the accepted result: $(@($required.suiteIds | Where-Object { $_ -cnotin $run }) -join ', ')." } else { '' })
     $Plan | Add-Member -NotePropertyName changeRequiredSuiteIds -NotePropertyValue @($required.suiteIds) -Force
     return $Plan
@@ -970,8 +1076,10 @@ function Complete-VerificationChange {
             $proof = @(Read-VerificationSelectionProof | ForEach-Object suiteEvidence | Where-Object id -eq $check.suiteId)[0]
             $inputs = @($proofPath) + @($proof.artifacts | ForEach-Object { Resolve-ProjectPath ([string]$_.path) })
         } else {
-            $proofPath = Join-Path (Get-VerificationSelectionStateRoot) ('changes/' + [string]$change.runToken + '/yaxunit.json')
-            $proof = Get-StateValue -State (Get-StateValue -State $state -Name 'lastVerificationComponentEvidence' -Default $null) -Name yaxunit -Default $null
+            # A complete run and a run of the selected groups settle the same receipt.
+            $proofPath = Join-Path (Get-VerificationSelectionStateRoot) ('changes/' + [string]$change.runToken + "/yaxunit-$($check.groupId).json")
+            $proof = @(Get-VerificationGroupReceipts -State $state | Where-Object { [string]$_.id -ceq [string]$check.groupId -and [string]$_.status -ceq 'passed' })[0]
+            if ($null -eq $proof) { $proof = Get-StateValue -State (Get-StateValue -State $state -Name 'lastVerificationComponentEvidence' -Default $null) -Name yaxunit -Default $null }
             Write-Utf8TextAtomic -Path $proofPath -Value ($proof | ConvertTo-Json -Depth 10)
             $inputs = @($proofPath) + @($proof.artifacts | ForEach-Object { Resolve-ProjectPath ([string]$_.path) })
         }
@@ -999,5 +1107,12 @@ function Complete-VerificationChange {
     Invoke-Git @('update-ref','--create-reflog',$sourceRef,[string]$change.tree)
     $change.acceptedArtifact=@(New-VerificationArtifactReferences -Paths @($history))[0]
     Write-Utf8TextAtomic -Path (Get-VerificationChangePath) -Value (($change | ConvertTo-Json -Depth 16) + "`n")
-    return [pscustomobject]@{model='change';changeStatus='accepted';taskId=$change.taskId;taskAccepted=$change.taskAccepted;remaining=@($change.criteria | Where-Object { -not $_.passed } | ForEach-Object id)}
+    $result = [pscustomobject]@{model='change';changeStatus='accepted';taskId=$change.taskId;taskAccepted=$change.taskAccepted;remaining=@($change.criteria | Where-Object { -not $_.passed } | ForEach-Object id)}
+    # Information before hand-over, never a condition of acceptance.
+    $outdated = @((Get-ItlBranchSuiteCoverageSummary -State $state).outdated)
+    if ($outdated.Count -gt 0) {
+        $result | Add-Member -NotePropertyName outdatedCoverage -NotePropertyValue $outdated
+        $result | Add-Member -NotePropertyName outdatedCoverageNote -NotePropertyValue 'The area of these suites and groups changed after their last pass. Before handing over the whole task run only those whose expected result the later edits could change; a complete run needs the user''s request.'
+    }
+    return $result
 }

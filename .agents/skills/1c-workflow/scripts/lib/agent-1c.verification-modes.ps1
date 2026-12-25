@@ -1035,19 +1035,32 @@ function Invoke-ItlVerificationCycle {
     # Unchanged inputs and loaded target make a passed YAxUnit result current;
     # a named or filtered request still runs it. The assessment below accepts
     # the same receipt, so a reused component is not a skipped one.
+    # In the change model the plan selects the groups; naming the component
+    # requests the complete run.
     $yaxunitNamed = $ExplicitComponents -contains 'yaxunit' -or $ExplicitComponents -contains 'all'
-    if ($yaxunit.run -and -not $yaxunitNamed -and -not (Test-ItlYAxUnitDiagnosticScope) -and
-        (Test-VerificationComponentEvidenceReusable -State $state -Component 'yaxunit')) {
-        $yaxunit.run = $false
-        $yaxunit | Add-Member -NotePropertyName reused -NotePropertyValue $true -Force
-        $yaxunit.reason = 'the passed YAxUnit result covers the same inputs, loaded infobase and checker'
-        Set-ItlCheckTimingValue -Name yaxunitReused -Value $true
-        Write-Host "Verification component yaxunit: REUSE ($($yaxunit.reason)); YAxUnit was not started."
+    $yaxunitScope = $null
+    if ($yaxunit.run -and -not $yaxunitNamed -and -not (Test-ItlYAxUnitDiagnosticScope)) {
+        $yaxunitScope = Get-VerificationChangeGroupScope -State $state
+        if (Test-VerificationComponentEvidenceReusable -State $state -Component 'yaxunit') {
+            $yaxunit.run = $false
+            $yaxunit | Add-Member -NotePropertyName reused -NotePropertyValue $true -Force
+            if ($null -ne $yaxunitScope -and $yaxunitScope.requiredGroupIds.Count -eq 0) {
+                $yaxunit.reason = 'the change plan selects no YAxUnit group'
+                Set-ItlCheckTimingValue -Name yaxunitGroups -Value 'не выбраны планом'
+                Write-Host "Verification component yaxunit: NOT SELECTED ($($yaxunit.reason)); YAxUnit was not started."
+            } else {
+                $yaxunit.reason = 'the passed YAxUnit result covers the same inputs, loaded infobase and checker'
+                Set-ItlCheckTimingValue -Name yaxunitReused -Value $true
+                Write-Host "Verification component yaxunit: REUSE ($($yaxunit.reason)); YAxUnit was not started."
+            }
+        } elseif ($null -ne $yaxunitScope) {
+            Set-ItlCheckTimingValue -Name yaxunitGroups -Value ($yaxunitScope.pendingGroupIds -join ', ')
+        }
     }
     $ItlVerificationTreeRead = $null
     if ($yaxunit.run) {
         $componentStarted = Get-Date
-        try { Invoke-YAxUnitVerification -State $state | Out-Null }
+        try { Invoke-YAxUnitVerification -State $state -GroupIds @(if ($null -ne $yaxunitScope) { $yaxunitScope.pendingGroupIds }) | Out-Null }
         finally { Set-ItlCheckTimingValue -Name yaxunitMs -Value ([int64]((Get-Date) - $componentStarted).TotalMilliseconds) }
         $state = Read-DevBranchState -Name $DevBranchName
     }
@@ -1222,7 +1235,7 @@ function Start-ItlCheckTiming {
     }
     $script:ItlCheckTiming = [ordered]@{
         startedAt = Get-Date; platformMs = $null; yaxunitMs = $null; vanessaMs = $null
-        selectionMode = ''; selectionReason = ''; yaxunitReused = $false
+        selectionMode = ''; selectionReason = ''; yaxunitReused = $false; yaxunitGroups = ''
     }
 }
 
@@ -1239,7 +1252,7 @@ function Get-ItlCheckTimingSnapshot {
         totalMs = [int64]((Get-Date) - [datetime]$timing.startedAt).TotalMilliseconds
         platformMs = $timing.platformMs; yaxunitMs = $timing.yaxunitMs; vanessaMs = $timing.vanessaMs
         selectionMode = [string]$timing.selectionMode; selectionReason = [string]$timing.selectionReason
-        yaxunitReused = [bool]$timing['yaxunitReused']
+        yaxunitReused = [bool]$timing['yaxunitReused']; yaxunitGroups = [string]$timing['yaxunitGroups']
     }
 }
 
@@ -1326,15 +1339,32 @@ function Get-ItlCheckFeatureDurations {
 }
 
 function Get-ItlBranchSuiteCoverageSummary {
-    # Information only: acceptance suites with no passed receipt in this branch
-    # and the last passed full selection of this branch from the journal.
+    # Information only: acceptance suites with no passed receipt in this branch,
+    # suites and groups whose inputs changed after their last pass, and the last
+    # passed full selection of this branch from the journal.
     param([AllowNull()][object]$State)
-    $summary = [ordered]@{ neverRan = @(); lastFullAt = '' }
+    $summary = [ordered]@{ neverRan = @(); outdated = @(); lastFullAt = '' }
     try {
         $catalog = Read-VerificationSuiteCatalog -ApplicationFeatureFiles @(Get-VanessaApplicationFeatureFiles -FeaturePath (Get-VanessaVerificationFeaturesPath))
         $acceptance = @($catalog.assignments | Where-Object purpose -eq 'acceptance' | Select-Object -ExpandProperty suiteId -Unique)
         $passed = @(Get-VerificationCatalogValue -Value (Read-VerificationSelectionProof) -Name 'suiteEvidence' -Default @() | Where-Object { [string]$_.status -ceq 'passed' } | ForEach-Object { [string]$_.id })
         $summary.neverRan = @($acceptance | Where-Object { $_ -cnotin $passed })
+        $tree = Get-VerificationSelectionEffectiveTree
+        $history = Get-ItlCheckFeatureDurations -State $State
+        $outdated = @(foreach ($receipt in @(Get-VerificationCatalogValue -Value (Read-VerificationSelectionProof) -Name 'suiteEvidence' -Default @())) {
+            $id = [string]$receipt.id
+            $obligation = @($catalog.obligations | Where-Object { [string](Get-VerificationCatalogValue -Value $_ -Name 'suiteId' -Default '') -ceq $id })
+            if ($id -cnotin $passed -or $id -cnotin $acceptance -or $obligation.Count -ne 1 -or
+                [string]$receipt.inputIdentity -ceq (Get-VerificationObligationInputIdentity -Obligation $obligation[0] -Treeish $tree)) { continue }
+            $duration = Get-VerificationDraftFileSeconds -Files @($catalog.assignments | Where-Object { $_.suiteId -ceq $id } | ForEach-Object { [string]$_.fullPath }) -History $history
+            [pscustomobject]@{ suiteId = $id; lastSeconds = $(if ($duration.known) { [Math]::Round($duration.seconds, 1) } else { $null }) }
+        })
+        $units = Read-YAxUnitSuiteCatalog -ModuleFiles @(Get-YAxUnitModuleFiles)
+        $outdated += @(foreach ($receipt in @(Get-VerificationGroupReceipts -State $State | Where-Object { [string]$_.status -ceq 'passed' })) {
+            $obligation = @($units.obligations | Where-Object { [string](Get-VerificationCatalogValue -Value $_ -Name 'groupId' -Default '') -ceq [string]$receipt.id })
+            if ($obligation.Count -eq 1 -and [string]$receipt.inputIdentity -cne (Get-VerificationObligationInputIdentity -Obligation $obligation[0] -Treeish $tree)) { [pscustomobject]@{ groupId = [string]$receipt.id } }
+        })
+        $summary.outdated = $outdated
     } catch { }
     try {
         $path = Get-ItlCheckHistoryPath -State $State

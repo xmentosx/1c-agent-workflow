@@ -1113,8 +1113,57 @@ function Write-YAxUnitSlowdownWarning {
     }
 }
 
+function Get-YAxUnitGroupModuleNames {
+    # Modules to pass to filter.modules for the named groups. YAxUnit loads
+    # exported ИсполняемыеСценарии of a named module only, so a group whose
+    # tests another module registers cannot be isolated: an empty result
+    # keeps the complete run.
+    param([object]$Catalog, [string[]]$GroupIds)
+    $registrations = @($Catalog.registrationPaths | ForEach-Object { Read-Utf8Text -Path (Resolve-ProjectPath ([string]$_)) })
+    $names = @()
+    foreach ($id in $GroupIds) {
+        $modules = @($Catalog.assignments | Where-Object { $_.groupId -ceq $id })
+        $own = @($modules | Where-Object { Test-YAxUnitExecutableScenariosExport -ModulePath ([string]$_.path) })
+        if ($own.Count -eq 0 -or @($modules | Where-Object { Test-YAxUnitRegistrationReference -ModulePath ([string]$_.path) -RegistrationTexts $registrations }).Count -gt 0) { return @() }
+        $names += @($own | ForEach-Object { Get-YAxUnitModuleNameFromPath -Path ([string]$_.path) })
+    }
+    if (@($names | Where-Object { -not $_ }).Count -gt 0) { return @() }
+    return @($names | Select-Object -Unique)
+}
+
+function Get-YAxUnitGroupResults {
+    # Settle each group from its own test cases, so a failed run keeps the
+    # groups that fully passed. -Complete: the unfiltered run passed as a whole,
+    # which also proves groups whose cases carry a registration module's name.
+    param([string]$ReportPath, [object]$Catalog, [string[]]$GroupIds, [AllowNull()][object]$Coverage, [switch]$Complete)
+    $document = New-Object System.Xml.XmlDocument
+    $document.Load($ReportPath)
+    $tests = @{}; $failed = @{}
+    foreach ($suite in @($document.SelectNodes("//*[local-name()='testsuite']"))) {
+        $module = ([string]$suite.GetAttribute('classname')).Split('.')[0]
+        foreach ($case in @($suite.SelectNodes("*[local-name()='testcase']"))) {
+            $name = ([string]$case.GetAttribute('classname')).Split('.')[0]
+            if (-not $name) { $name = $module }
+            $tests[$name] = 1 + [int]$tests[$name]
+            if (@($case.SelectNodes("*[local-name()='failure' or local-name()='error']")).Count -gt 0) { $failed[$name] = $true }
+        }
+        if ((ConvertTo-IntOrDefault -Value $suite.GetAttribute('failures')) + (ConvertTo-IntOrDefault -Value $suite.GetAttribute('errors')) -gt 0) { $failed[$module] = $true }
+    }
+    $missing = @(if ($null -ne $Coverage) { $Coverage.missingModules | ForEach-Object { [string]$_.name } })
+    return @(foreach ($id in $GroupIds) {
+        $modules = @($Catalog.assignments | Where-Object { $_.groupId -ceq $id } | ForEach-Object { Get-YAxUnitModuleNameFromPath -Path ([string]$_.path) } | Where-Object { $_ })
+        $observed = 0
+        foreach ($module in $modules) { $observed += [int]$tests[$module] }
+        $status = if (@($modules | Where-Object { $failed.ContainsKey($_) }).Count -gt 0) { 'failed' }
+            elseif (@($modules | Where-Object { $_ -in $missing }).Count -gt 0) { 'partial' }
+            elseif ($observed -gt 0 -or ($Complete -and $missing.Count -eq 0)) { 'passed' } else { 'partial' }
+        [pscustomobject]@{ id = $id; status = $status; tests = $observed }
+    })
+}
+
 function Invoke-YAxUnitVerification {
-    param([Parameter(Mandatory = $true)][object]$State)
+    # -GroupIds: the groups the current change plan needs, in one session.
+    param([Parameter(Mandatory = $true)][object]$State, [string[]]$GroupIds = @())
 
     # A module filter makes this run diagnostic: it records no YAxUnit evidence;
     # a one-off JUnit receipt is the only way its result can close a criterion.
@@ -1154,6 +1203,17 @@ function Invoke-YAxUnitVerification {
     $entry = Get-YAxUnitPinnedEntry
 
     $summary = $null
+    # Group receipts belong to the change model; a named module run has none.
+    $groupCatalog = $null
+    $groupModules = @()
+    if (-not $diagnostic -and (Get-VerificationModel) -eq 'change') {
+        $groupCatalog = Read-YAxUnitSuiteCatalog -ModuleFiles @(Get-YAxUnitModuleFiles)
+        if (-not $groupCatalog.classificationComplete) { $groupCatalog = $null }
+        elseif ($GroupIds.Count -gt 0) { $groupModules = @(Get-YAxUnitGroupModuleNames -Catalog $groupCatalog -GroupIds $GroupIds) }
+    }
+    $scoped = $groupModules.Count -gt 0
+    $settledIds = @(if ($scoped) { $GroupIds } elseif ($null -ne $groupCatalog) { $groupCatalog.groups | Where-Object purpose -eq 'default-fast' | ForEach-Object { [string]$_.id } })
+    $scopeText = if ($scoped) { " for groups $($GroupIds -join ', ')" } else { '' }
 
     try {
         $State = Ensure-ProjectTestsReady -State $State -TrustCurrentProof:$diagnostic
@@ -1161,6 +1221,7 @@ function Invoke-YAxUnitVerification {
 
         $filter = [ordered]@{ extensions = @($testsExtensionName) }
         if ($diagnostic) { $filter.modules = @($moduleFilter | ForEach-Object { [string]$_.name }) }
+        elseif ($scoped) { $filter.modules = $groupModules }
         $config = [ordered]@{
             filter = $filter
             reportFormat = "jUnit"
@@ -1174,7 +1235,7 @@ function Invoke-YAxUnitVerification {
         }
         Write-Utf8TextAtomic -Path $configPath -Value (($config | ConvertTo-Json -Depth 10) + [Environment]::NewLine)
         $timeoutSeconds = ConvertTo-IntOrDefault -Value (Get-EnvValue -Name "YAXUNIT_TEST_TIMEOUT_SECONDS" -Default 1800) -Default 1800
-        Set-RunStage -Stage "yaxunit.run" -Detail $(if ($diagnostic) { "Running diagnostic YAxUnit modules: $(@($filter.modules) -join ', ')." } else { "Running YAxUnit verification." })
+        Set-RunStage -Stage "yaxunit.run" -Detail $(if ($diagnostic) { "Running diagnostic YAxUnit modules: $(@($filter.modules) -join ', ')." } else { "Running YAxUnit verification$scopeText." })
         $runClock = [Diagnostics.Stopwatch]::StartNew()
         try {
             Invoke-Enterprise `
@@ -1206,9 +1267,14 @@ function Invoke-YAxUnitVerification {
         }
         $coverage = Get-YAxUnitRunCoverage -Summary $summary -LogPath $yaxunitLogPath -ExtensionName $testsExtensionName
         $yaxunitStatus = if ($coverage.status -eq 'partial') { 'partial' } else { 'passed' }
+        $groupResults = @(if ($settledIds.Count -gt 0) { Get-YAxUnitGroupResults -ReportPath $reportPath -Catalog $groupCatalog -GroupIds $settledIds -Coverage $coverage -Complete:(-not $scoped) })
+        $silent = @(if ($scoped -and $yaxunitStatus -eq 'passed') { $groupResults | Where-Object status -cne 'passed' | ForEach-Object id })
+        if ($silent.Count -gt 0) {
+            throw "ITL_YAXUNIT_GROUP_EMPTY: groups $($silent -join ', ') reported no executed test. Register their tests in exported ИсполняемыеСценарии or correct modulePaths in the YAxUnit catalog, then repeat the original command. Report: $reportPath"
+        }
         $passedUpdates = @{
             lastYAxUnitStatus = $yaxunitStatus
-            lastYAxUnitReason = $(if ($yaxunitStatus -eq 'partial') { 'The test loader reported a module initialization failure.' } else { 'JUnit report passed.' })
+            lastYAxUnitReason = $(if ($yaxunitStatus -eq 'partial') { 'The test loader reported a module initialization failure.' } else { "JUnit report passed$scopeText." })
             lastYAxUnitCoverage = $coverage
             lastYAxUnitTestAt = (Get-Date).ToString("o")
             lastYAxUnitReportPath = $reportPath
@@ -1221,9 +1287,11 @@ function Invoke-YAxUnitVerification {
             lastYAxUnitVersion = [string]$entry.version
             lastYAxUnitArtifactSha256 = ([string]$entry.sha256).ToLowerInvariant()
         }
-        Add-VerificationComponentEvidenceUpdates -Updates $passedUpdates -State $State -Component 'yaxunit' -Status $yaxunitStatus -ArtifactPaths @($reportPath)
+        # Only a complete run may pass the component receipt.
+        if (-not $scoped -or $yaxunitStatus -ne 'passed') { Add-VerificationComponentEvidenceUpdates -Updates $passedUpdates -State $State -Component 'yaxunit' -Status $yaxunitStatus -ArtifactPaths @($reportPath) }
+        Add-VerificationGroupEvidenceUpdates -Updates $passedUpdates -State $State -Results $groupResults -ArtifactPaths @($reportPath)
         Update-DevBranchState -State $State -Updates $passedUpdates
-        Write-Host "YAxUnit verification ${yaxunitStatus}: tests=$($summary.tests), skipped=$($summary.skipped). Report: $reportPath"
+        Write-Host "YAxUnit verification ${yaxunitStatus}${scopeText}: tests=$($summary.tests), skipped=$($summary.skipped). Report: $reportPath"
         return [pscustomobject]@{ status = $yaxunitStatus; tests = $summary.tests; reportPath = $reportPath }
     } catch {
         $failure = $_
@@ -1236,6 +1304,15 @@ function Invoke-YAxUnitVerification {
             lastYAxUnitLogPath = $yaxunitLogPath
         }
         Add-VerificationComponentEvidenceUpdates -Updates $failedUpdates -State $State -Component 'yaxunit' -Status 'failed'
+        # A selected group that never reported stays required until it passes; a
+        # complete run without a readable report says nothing about any group.
+        if ($null -eq $summary -and $scoped) {
+            Add-VerificationGroupEvidenceUpdates -Updates $failedUpdates -State $State -ArtifactPaths @() `
+                -Results @($GroupIds | ForEach-Object { [pscustomobject]@{ id = $_; status = 'failed'; tests = 0 } })
+        } elseif ($null -ne $summary -and $settledIds.Count -gt 0) {
+            Add-VerificationGroupEvidenceUpdates -Updates $failedUpdates -State $State -ArtifactPaths @($reportPath) `
+                -Results @(Get-YAxUnitGroupResults -ReportPath $reportPath -Catalog $groupCatalog -GroupIds $settledIds -Coverage $failedUpdates.lastYAxUnitCoverage)
+        }
         Update-DevBranchState -State $State -Updates $failedUpdates
         } catch { Write-Warning "Could not persist YAxUnit failure state: $($_.Exception.Message)" } }
         Set-RunFailureContextFromMessage -Message $failure.Exception.Message -RequestedAction "check-dev-branch"

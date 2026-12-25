@@ -736,6 +736,16 @@ Describe 'YAxUnit test iteration loop' {
             $config = Read-Utf8Text -Path $configPath | ConvertFrom-Json
             $script:loopRuns.Add([pscustomobject]@{ config = $config; timeoutSeconds = $TimeoutSeconds })
             switch ($script:loopRunMode) {
+                'modules' {
+                    # Real reports name the module in classname; run what the filter allows.
+                    $names = if ($config.filter.PSObject.Properties['modules']) { @($config.filter.modules) } else { @('ТестРасчёта', 'ТестДругой') }
+                    $suites = foreach ($name in $names) {
+                        $bad = $name -in $script:loopFailedModules
+                        "<testsuite name=`"$name`" classname=`"$name`" tests=`"1`" failures=`"$([int]$bad)`" errors=`"0`" skipped=`"0`"><testcase name=`"Случай`" classname=`"$name.Случай`">$(if ($bad) { '<failure message="Ожидалось 1"/>' })</testcase></testsuite>"
+                    }
+                    [IO.Directory]::CreateDirectory((Split-Path -Parent $config.reportPath)) | Out-Null
+                    [IO.File]::WriteAllText($config.reportPath, "<testsuites>$($suites -join '')</testsuites>", [Text.UTF8Encoding]::new($false))
+                }
                 'timeout' { Write-LoopJunit -Path $config.reportPath -Cases 3 -Partial; throw "1C Enterprise timed out after $TimeoutSeconds seconds. PID: 42. Log: C:\Логи 1С\run.log" }
                 'fail' { Write-LoopJunit -Path $config.reportPath -Cases 2 -Failure }
                 'partial-discovery' {
@@ -811,6 +821,107 @@ Describe 'YAxUnit test iteration loop' {
         $script:loopRuns[0].config.filter.PSObject.Properties.Name | Should -Be @('extensions')
         $script:loopUpdates[-1].lastYAxUnitStatus | Should -BeExactly 'passed'
         Should -Invoke Ensure-ProjectTestsReady -Times 1 -Exactly -ParameterFilter { -not $TrustCurrentProof }
+    }
+
+    Context 'Groups selected by the change plan' {
+        BeforeAll {
+            function Add-LoopUpdates {
+                # The fixture records updates; a group receipt must survive the next run.
+                foreach ($name in $script:loopUpdates[-1].Keys) { $script:loopState | Add-Member -NotePropertyName $name -NotePropertyValue $script:loopUpdates[-1][$name] -Force }
+            }
+            function Get-LoopGroupStatus {
+                $result = @{}
+                foreach ($item in @(Get-VerificationGroupReceipts -State $script:loopState)) { $result[$item.id] = $item.status }
+                return $result
+            }
+            function Set-LoopChange {
+                param([string[]]$GroupIds)
+                $script:loopChange = [pscustomobject]@{ baseTree = (Get-VerificationSelectionEffectiveTree -Fresh); checks = @($GroupIds | Where-Object { $_ } | ForEach-Object { [pscustomobject]@{ id = "yaxunit/$_"; groupId = $_ } }) }
+            }
+        }
+        BeforeEach {
+            $script:loopRunMode = 'modules'
+            $script:loopFailedModules = @()
+            foreach ($name in @('Расчёт', 'Другой')) { Write-Utf8Text -Path (Join-Path $script:ProjectRoot "src/cf/CommonModules/$name/Ext/Module.bsl") -Value "Процедура $name() Экспорт`nКонецПроцедуры" }
+            $groups = @(foreach ($item in @(@('calc', 'ТестРасчёта', 'Расчёт'), @('other', 'ТестДругой', 'Другой'))) {
+                @{ id = $item[0]; purpose = 'default-fast'; modulePaths = @("tests/yaxunit/CommonModules/$($item[1])/Ext/Module.bsl"); ownerPaths = @("src/cf/CommonModules/$($item[2])/Ext/Module.bsl") }
+            })
+            Write-Utf8Text -Path (Join-Path $script:ProjectRoot 'tests/yaxunit-suites.branch.json') -Value (@{ schemaVersion = 1; registrationPaths = @(); groups = $groups } | ConvertTo-Json -Depth 8)
+            Mock Read-VerificationChange { $script:loopChange }
+            Set-LoopChange -GroupIds 'calc'
+        }
+
+        It 'runs only the selected group and keeps its result until its own inputs change' {
+            $scope = Get-VerificationChangeGroupScope -State $script:loopState
+            @($scope.pendingGroupIds) | Should -Be @('calc')
+            { Assert-VerificationComponentEvidence -State $script:loopState -Component yaxunit -Fingerprint current } | Should -Throw '*VERIFICATION_COMPONENT_PROOF_PENDING*calc*'
+            (Invoke-YAxUnitVerification -State $script:loopState -GroupIds $scope.pendingGroupIds).status | Should -BeExactly 'passed'
+            @($script:loopRuns[-1].config.filter.modules) | Should -Be @('ТестРасчёта')
+            Add-LoopUpdates
+            # A partial run never becomes the complete component receipt.
+            $script:loopState.lastVerificationComponentEvidence.PSObject.Properties['yaxunit'] | Should -BeNullOrEmpty
+            { Assert-VerificationComponentEvidence -State $script:loopState -Component yaxunit -Fingerprint current } | Should -Not -Throw
+
+            Write-Utf8Text -Path (Join-Path $script:ProjectRoot 'src/cf/CommonModules/Другой/Ext/Module.bsl') -Value 'Процедура Другой() Экспорт Правка = 1; КонецПроцедуры'
+            @((Get-VerificationChangeGroupScope -State $script:loopState).pendingGroupIds).Count | Should -Be 0
+            Write-Utf8Text -Path (Join-Path $script:ProjectRoot 'src/cf/CommonModules/Расчёт/Ext/Module.bsl') -Value 'Процедура Расчёт() Экспорт Правка = 1; КонецПроцедуры'
+            @((Get-VerificationChangeGroupScope -State $script:loopState).pendingGroupIds) | Should -Be @('calc')
+        }
+
+        It 'selects no group for an unnamed production edit, but always a group whose test module changed' {
+            Set-LoopChange
+            Write-Utf8Text -Path (Join-Path $script:ProjectRoot 'src/cf/CommonModules/Расчёт/Ext/Module.bsl') -Value 'Процедура Расчёт() Экспорт Правка = 1; КонецПроцедуры'
+            @((Get-VerificationChangeGroupScope -State $script:loopState).requiredGroupIds).Count | Should -Be 0
+            { Assert-VerificationComponentEvidence -State $script:loopState -Component yaxunit -Fingerprint current } | Should -Not -Throw
+            [IO.File]::AppendAllText((Join-Path $script:ProjectRoot 'tests/yaxunit/CommonModules/ТестДругой/Ext/Module.bsl'), "// новый случай`n")
+            @((Get-VerificationChangeGroupScope -State $script:loopState).pendingGroupIds) | Should -Be @('other')
+        }
+
+        It 'settles each group of a failed complete run and keeps the failed one required outside the plan' {
+            $script:loopFailedModules = @('ТестДругой')
+            { Invoke-YAxUnitVerification -State $script:loopState } | Should -Throw '*ITL_YAXUNIT_TESTS_FAILED*'
+            $script:loopRuns[-1].config.filter.PSObject.Properties.Name | Should -Be @('extensions')
+            Add-LoopUpdates
+            $script:loopState.lastVerificationComponentEvidence.yaxunit.status | Should -BeExactly 'failed'
+            (Get-LoopGroupStatus).calc | Should -BeExactly 'passed'
+            (Get-LoopGroupStatus).other | Should -BeExactly 'failed'
+            $scope = Get-VerificationChangeGroupScope -State $script:loopState
+            @($scope.requiredGroupIds) | Should -Be @('calc', 'other')
+            @($scope.pendingGroupIds) | Should -Be @('other')
+
+            $script:loopFailedModules = @()
+            Invoke-YAxUnitVerification -State $script:loopState -GroupIds $scope.pendingGroupIds | Out-Null
+            Add-LoopUpdates
+            @((Get-VerificationChangeGroupScope -State $script:loopState).pendingGroupIds).Count | Should -Be 0
+        }
+
+        It 'does not pass a selected group that timed out or executed no test' {
+            $script:loopRunMode = 'timeout'
+            { Invoke-YAxUnitVerification -State $script:loopState -GroupIds 'calc' } | Should -Throw '*ITL_YAXUNIT_TIMEOUT*'
+            Add-LoopUpdates
+            (Get-LoopGroupStatus).calc | Should -BeExactly 'failed'
+            # The report names no module of the group.
+            $script:loopRunMode = 'pass'
+            { Invoke-YAxUnitVerification -State $script:loopState -GroupIds 'calc' } | Should -Throw '*ITL_YAXUNIT_GROUP_EMPTY: groups calc*'
+            Add-LoopUpdates
+            (Get-LoopGroupStatus).calc | Should -BeExactly 'partial'
+        }
+
+        It 'keeps the complete run when another module registers the tests of a group' {
+            $path = Join-Path $script:ProjectRoot 'tests/yaxunit/CommonModules/ТестРасчёта/Ext/Module.bsl'
+            Write-Utf8Text -Path $path -Value 'Процедура Случай() Экспорт КонецПроцедуры'
+            Write-Utf8Text -Path (Join-Path $script:ProjectRoot 'tests/yaxunit/CommonModules/ТестДругой/Ext/Module.bsl') -Value "Процедура ИсполняемыеСценарии() Экспорт`nТестРасчёта.Случай();`nКонецПроцедуры"
+            $catalogPath = Join-Path $script:ProjectRoot 'tests/yaxunit-suites.branch.json'
+            $catalog = Read-Utf8Text -Path $catalogPath | ConvertFrom-Json
+            $catalog.registrationPaths = @('tests/yaxunit/CommonModules/ТестДругой/Ext/Module.bsl')
+            $catalog.groups = @($catalog.groups | Where-Object id -eq 'calc')
+            Write-Utf8Text -Path $catalogPath -Value ($catalog | ConvertTo-Json -Depth 8)
+            Invoke-YAxUnitVerification -State $script:loopState -GroupIds 'calc' | Out-Null
+            $script:loopRuns[-1].config.filter.PSObject.Properties.Name | Should -Be @('extensions')
+            Add-LoopUpdates
+            $script:loopState.lastVerificationComponentEvidence.yaxunit.status | Should -BeExactly 'passed'
+            (Get-LoopGroupStatus).calc | Should -BeExactly 'passed'
+        }
     }
 
     It 'rejects an unknown module before 1C and refuses a filter in a repair session' {
