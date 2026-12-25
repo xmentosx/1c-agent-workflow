@@ -45,6 +45,10 @@ function Get-VerificationChangeScopeIdentity {
     if ($unbound) { $value.unboundTargetIdentity=$unbound }
     $system=Get-VerificationCatalogValue -Value $Change -Name systemInput -Default $null
     if ($null -ne $system) { $value.systemInput=[ordered]@{acceptedMasterCommit=[string]$system.acceptedMasterCommit;importedPaths=@($system.importedPaths);verificationOwnerPaths=@($system.verificationOwnerPaths)} }
+    $platform=@(Get-VerificationCatalogValue -Value $system -Name platformPaths -Default @())
+    if ($platform.Count -gt 0) { $value.systemInput.platformPaths=$platform }
+    $carried=Get-VerificationCatalogValue -Value $Change -Name carriedFrom -Default $null
+    if ($null -ne $carried) { $value.carriedFrom=[ordered]@{tree=[string]$carried.tree;masterCommit=[string]$carried.masterCommit;acceptedMasterCommit=[string]$carried.acceptedMasterCommit} }
     return (Get-VerificationSelectionSha256 -Text ($value|ConvertTo-Json -Depth 16 -Compress))
 }
 
@@ -213,14 +217,16 @@ function Get-VerificationChangeChecks {
 function Get-VerificationChangeSystemInput {
     # Accepted master imports and workflow-owned verification code are not branch
     # work: master input is the accepted base and a verification-owner change
-    # selects every suite, so the impact plan needs no per-path decision.
+    # selects every suite, so the impact plan needs no per-path decision. The dump
+    # cursor is written by the platform and describes no behavior.
     param([string[]]$ChangedPaths, [string]$CurrentTree)
     $master = Get-VerificationAcceptedMasterInput -ChangedPaths $ChangedPaths -CurrentTree $CurrentTree
     $owners = @($ChangedPaths | Where-Object { $_ -cin @(Get-VerificationOwnerPaths) })
     $imported = @($master.importedPaths)
+    $platform = @($ChangedPaths | Where-Object { $_ -cnotin $imported -and (Test-VerificationConfigurationMetadataPath -Path $_ -FileName 'ConfigDumpInfo.xml') })
     return [pscustomobject][ordered]@{
         acceptedMasterCommit = $(if ($imported.Count -gt 0) { [string]$master.acceptedCommit } else { '' })
-        importedPaths = $imported; verificationOwnerPaths = $owners; paths = @($imported + $owners)
+        importedPaths = $imported; verificationOwnerPaths = $owners; platformPaths = $platform; paths = @($imported + $owners + $platform)
     }
 }
 
@@ -364,7 +370,7 @@ function Read-VerificationChangePlan {
 }
 
 function Start-VerificationChange {
-    param([string]$EvidencePath = '')
+    param([string]$EvidencePath = '', [AllowNull()][object]$CarriedFrom = $null)
     if ((Get-VerificationModel) -cne 'change') { throw 'VERIFICATION_CHANGE_MODEL: select ITL_VERIFICATION_MODEL=change before preparing a change plan.' }
     $state = Read-DevBranchState -Name $DevBranchName
     Assert-DevelopmentBranchWorktreeContext -State $state -Operation 'begin-verification-change'
@@ -408,7 +414,7 @@ function Start-VerificationChange {
             draftMasterOverlapPaths=@(Get-VerificationCatalogValue -Value $draft -Name masterOverlapPaths -Default @())
             draftOverlapSuiteIds=@(Get-VerificationCatalogValue -Value $draft -Name overlapSuiteIds -Default @())
             draftNote=$(if ($draft.path) { 'Agent: complete this draft yourself; do not hand it to the user, who answers only unclear requirements. Keep its taskId and criteria, replace every DRAFT reason, decide each uncovered path, add the task description, source and criteria, then pass it as -VerificationEvidencePath.' } else { "No draft: $($draft.issue) Prepare the plan manually." })
-            systemCoveredPaths=[pscustomobject]@{acceptedMasterCommit=$system.acceptedMasterCommit;importedPaths=$system.importedPaths;verificationOwnerPaths=$system.verificationOwnerPaths;reason='No impact decision: master input is the accepted base and the verification owner runs every suite; overlaps with branch changes are proposed in the draft.'}
+            systemCoveredPaths=[pscustomobject]@{acceptedMasterCommit=$system.acceptedMasterCommit;importedPaths=$system.importedPaths;verificationOwnerPaths=$system.verificationOwnerPaths;platformPaths=$system.platformPaths;reason='No impact decision: master input is the accepted base and the verification owner runs every suite; overlaps with branch changes are proposed in the draft.'}
             taskId=(Get-VerificationCatalogValue -Value $previous -Name taskId -Default '')
             criteria=@(Get-VerificationCatalogValue -Value $previous -Name criteria -Default @())
             requirementPaths=@(Get-VerificationCatalogValue -Value $previous -Name requirements -Default @() | ForEach-Object path)
@@ -574,7 +580,9 @@ function Start-VerificationChange {
     if (-not $target.identity) { $value | Add-Member -NotePropertyName unboundTargetIdentity -NotePropertyValue $target.unbound }
     if (@($system.paths).Count -gt 0) {
         $value | Add-Member -NotePropertyName systemInput -NotePropertyValue ([pscustomobject][ordered]@{acceptedMasterCommit=$system.acceptedMasterCommit;importedPaths=@($system.importedPaths);verificationOwnerPaths=@($system.verificationOwnerPaths)})
+        if (@($system.platformPaths).Count -gt 0) { $value.systemInput | Add-Member -NotePropertyName platformPaths -NotePropertyValue @($system.platformPaths) }
     }
+    if ($null -ne $CarriedFrom) { $value | Add-Member -NotePropertyName carriedFrom -NotePropertyValue $CarriedFrom }
     $value | Add-Member -NotePropertyName scopeIdentity -NotePropertyValue (Get-VerificationChangeScopeIdentity -Change $value)
     Write-Utf8TextAtomic -Path (Get-VerificationChangePath) -Value (($value | ConvertTo-Json -Depth 16) + "`n")
     # Reported only; the persisted record and its scope identity stay unchanged.
@@ -594,6 +602,7 @@ function Get-VerificationChangeRebindAssessment {
     $tree = Get-VerificationSelectionEffectiveTree
     $result = [pscustomobject]@{eligible=$false; tree=$tree; reason=''}
     if ([string]$Change.tree -ceq $tree) { $result.reason='tree unchanged'; return $result }
+    if ($null -ne (Get-VerificationCatalogValue -Value $Change -Name carriedFrom -Default $null)) { $result.reason='the carried plan was derived from other sources'; return $result }
     if ([string]$Change.status -cne 'pending') { $result.reason="change status is '$([string]$Change.status)'"; return $result }
     if ([string]$Change.checkerIdentity -cne (Get-VerificationChangeCheckerIdentity)) { $result.reason='verification assessor changed'; return $result }
     try {
@@ -617,12 +626,119 @@ function Get-VerificationChangeRebindAssessment {
     return $result
 }
 
+function Get-VerificationChangeCarryPlan {
+    # A refresh that brings only other people's work keeps the accepted result: the
+    # branch's own edits are the same, and a check reruns only when its declared
+    # inputs changed. Anything undecided returns a reason and the ordinary route.
+    param([Parameter(Mandatory=$true)][object]$Change)
+    $result = [pscustomobject]@{plan=$null; from=$null; rerun=@(); kept=@(); reason=''}
+    $tree = Get-VerificationSelectionEffectiveTree
+    $carriedBefore = $null -ne (Get-VerificationCatalogValue -Value $Change -Name carriedFrom -Default $null)
+    if ([string]$Change.tree -ceq $tree) { $result.reason='tree unchanged'; return $result }
+    if ([string]$Change.status -cne 'accepted' -and -not $carriedBefore) { $result.reason='no accepted result'; return $result }
+    if ([string]$Change.checkerIdentity -cne (Get-VerificationChangeCheckerIdentity)) { $result.reason='verification assessor changed'; return $result }
+    $accepted = Read-VerificationChangeAcceptedRecord -Change $Change
+    $before = [string](Get-VerificationCatalogValue -Value $accepted -Name masterCommit -Default '')
+    if ($before -notmatch '^[a-f0-9]{40}$') { $result.reason='the accepted record names no master commit'; return $result }
+    $changed = @(Get-VerificationSelectionChangedPaths -BaseTree ([string]$accepted.tree) -CurrentTree $tree)
+    $master = Get-VerificationAcceptedMasterInput -ChangedPaths $changed -CurrentTree $tree
+    if (-not $master.available -or [string]$master.acceptedCommit -ceq $before) { $result.reason='no new master input'; return $result }
+    $system = Get-VerificationChangeSystemInput -ChangedPaths $changed -CurrentTree $tree
+    if (@($system.verificationOwnerPaths).Count -gt 0) { $result.reason='the verification owner or its runtime changed'; return $result }
+
+    $scopes = @(Get-VerificationFingerprintScopePaths | ForEach-Object { ([string]$_ -replace '\\','/').Trim('/') } | Where-Object { $_ } | Sort-Object -Unique)
+    $metadata = Get-VerificationConfigurationMetadataRoots
+    $pathSpec = @($scopes | ForEach-Object { ":(literal)$_" }) + @($metadata.configurationRoots | ForEach-Object { ":(exclude,literal)$_/ConfigDumpInfo.xml" }) +
+        @($metadata.extensionRoots | ForEach-Object { ":(exclude,glob)$_/**/ConfigDumpInfo.xml" })
+    $work = Get-VerificationSelectionStateRoot
+    if ((Get-ItlOwnPatchSha256 -From $before -To ([string]$accepted.tree) -PathSpec $pathSpec -WorkRoot $work) -cne
+        (Get-ItlOwnPatchSha256 -From ([string]$master.acceptedCommit) -To $tree -PathSpec $pathSpec -WorkRoot $work)) {
+        $result.reason='the changes of the branch itself differ from the accepted ones'; return $result
+    }
+
+    # Both sides of one metadata object may interact; a declared check must own them.
+    $roots = @(@($metadata.extensionRoots) + @($metadata.configurationRoots) | Where-Object { $_ } | Sort-Object Length -Descending)
+    $owner = {
+        param([string]$Path)
+        foreach ($root in $roots) {
+            if (-not $Path.StartsWith("$root/", [StringComparison]::OrdinalIgnoreCase)) { continue }
+            $parts = @($Path.Substring($root.Length + 1).Split('/'))
+            if ($root -ceq $metadata.primaryExtensionsRoot -and $parts.Count -gt 1) { $root = "$root/$($parts[0])"; $parts = @($parts | Select-Object -Skip 1) }
+            return ((@($root) + @($parts | Select-Object -First 2)) -join '/') -replace '\.xml$', ''
+        }
+        return $Path
+    }
+    $shared = { param([string]$Path) (Test-VerificationConfigurationMetadataPath -Path $Path -FileName 'Configuration.xml') -or (Test-VerificationConfigurationMetadataPath -Path $Path -FileName 'ConfigDumpInfo.xml') }
+    $own = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $masterTree = ([string](Get-GitOutput @('rev-parse', "$($master.acceptedCommit)^{tree}"))).Trim()
+    foreach ($path in @(Get-VerificationSelectionChangedPaths -BaseTree $masterTree -CurrentTree $tree)) { if (-not (& $shared $path)) { [void]$own.Add((& $owner $path)) } }
+    $covers = { param($Check, [string]$Path) @($Check.inputPaths | Where-Object { Test-VerificationRepoPathPattern -Path $Path -Pattern $_ }).Count -gt 0 }
+    $loadId = 'carried-load'
+    $priorChecks = @($accepted.checks | Where-Object { [string]$_.id -cne $loadId })
+    foreach ($path in $changed) {
+        if ((& $shared $path) -or -not $own.Contains((& $owner $path))) { continue }
+        if (@($priorChecks | Where-Object { & $covers $_ $path }).Count -eq 0) { $result.reason="'$path' changed in an object of the branch and no accepted check covers it"; return $result }
+    }
+
+    $affected = @($priorChecks | Where-Object {
+        (Get-VerificationObligationInputIdentity -Obligation $_ -Treeish ([string]$accepted.tree)) -cne (Get-VerificationObligationInputIdentity -Obligation $_ -Treeish $tree)
+    } | ForEach-Object { [string]$_.id })
+    # Retained coverage keeps its own receipt; an unchanged one-off observation
+    # stays in the accepted record.
+    $checks = @($priorChecks | Where-Object { [string]$_.id -cin $affected -or $_.retention -cne 'one-off' -or (Test-VerificationLoadedTargetObligation -Obligation $_) })
+    $decide = @($changed | Where-Object { $_ -cnotin @($system.paths) })
+    $loadInputs = @(@("$(@($metadata.configurationRoots)[0])/Configuration.xml") + @($decide | Where-Object { & $shared $_ }) | Sort-Object -Unique)
+    $load = [pscustomobject]@{id=$loadId;expectedResult='The refreshed configuration loads and updates without new event-log errors';inputPaths=$loadInputs;admissibleProof=@('loaded-target')}
+    $reason = "The branch's own changes equal the accepted result; master input $before..$($master.acceptedCommit) leaves the declared inputs unchanged."
+    $source = Read-Utf8Text -Path (Resolve-ProjectPath ([string]$accepted.planArtifact.path)) | ConvertFrom-Json
+    Assert-VerificationArtifactReferences -Artifacts @($accepted.planArtifact)
+    $result.plan = [ordered]@{
+        taskId = [string]$accepted.taskId
+        taskDescription = [string](Get-VerificationCatalogValue -Value $source -Name taskDescription -Default '')
+        sourceReference = [string](Get-VerificationCatalogValue -Value $source -Name sourceReference -Default '')
+        requirementPaths = @($accepted.requirements | ForEach-Object { [string]$_.path })
+        checks = @(@($checks | ForEach-Object {
+            $suite = [string](Get-VerificationCatalogValue -Value $_ -Name suiteId -Default ''); $group = [string](Get-VerificationCatalogValue -Value $_ -Name groupId -Default '')
+            if ($suite) { @{suiteId=$suite} } elseif ($group) { @{groupId=$group} } else { $_ }
+        }) + @($load))
+        paths = @($decide | ForEach-Object {
+            $path = $_
+            @{path=$path;checkIds=@(@($checks) + @($load) | Where-Object { & $covers $_ $path } | ForEach-Object { [string]$_.id });reason='Master input merged with unchanged own changes; the covering checks observe the result.'}
+        })
+        criteria = @($accepted.criteria | ForEach-Object {
+            $ids = @(Get-VerificationCatalogValue -Value $_ -Name checkIds -Default @())
+            if ($_.decision -ceq 'pending') { @{id=$_.id;expectedResult=$_.expectedResult;decision='pending'} }
+            elseif (@($ids | Where-Object { $_ -cin $affected }).Count -gt 0) { @{id=$_.id;expectedResult=$_.expectedResult;decision='check';checkIds=@($ids | Where-Object { $_ -cin @($checks.id) })} }
+            else { @{id=$_.id;expectedResult=$_.expectedResult;decision='unaffected';reason=$reason} }
+        })
+        retainedDispositions = @(Get-VerificationCatalogValue -Value $accepted -Name retainedDispositions -Default @())
+    }
+    $result.from = [pscustomobject][ordered]@{tree=[string]$accepted.tree;masterCommit=$before;acceptedMasterCommit=[string]$master.acceptedCommit}
+    $result.rerun = $affected
+    $result.kept = @($priorChecks | ForEach-Object { [string]$_.id } | Where-Object { $_ -cnotin $affected })
+    return $result
+}
+
 function Update-VerificationChangeForCurrentTree {
     # check-dev-branch entry only: repeat the same registration as
     # begin-verification-change -VerificationEvidencePath <unchanged plan>.
     param([Parameter(Mandatory=$true)][object]$State, [string[]]$RepairedPaths = @())
     $change = Read-VerificationChange
     if ($null -eq $change) { return $null }
+    $carry = $null
+    try {
+        $carry = Get-VerificationChangeCarryPlan -Change $change
+        if ($null -ne $carry.plan) {
+            $path = Join-Path (Get-VerificationSelectionStateRoot) ('changes/carried-' + (Get-VerificationSelectionEffectiveTree) + '.json')
+            Write-Utf8TextAtomic -Path $path -Value (($carry.plan | ConvertTo-Json -Depth 12) + "`n")
+            $updated = Start-VerificationChange -EvidencePath (Get-VerificationRepoRelativePath -Path $path) -CarriedFrom $carry.from
+            Write-Host "Accepted checks carried over master input $($carry.from.masterCommit)..$($carry.from.acceptedMasterCommit): $(if ($carry.kept.Count) { $carry.kept -join ', ' } else { '<none>' }); inputs changed, observed again: $(if ($carry.rerun.Count) { $carry.rerun -join ', ' } else { '<none>' })."
+            return $updated
+        }
+    } catch {
+        $carry = [pscustomobject]@{reason=$_.Exception.Message}
+    }
+    if ([string]$change.status -ceq 'accepted' -and $carry.reason -cne 'tree unchanged') { Write-Host "Accepted checks are not carried: $($carry.reason)." }
     $assessment = Get-VerificationChangeRebindAssessment -Change $change -State $State
     if (-not $assessment.eligible) { return $null }
     $updated = Start-VerificationChange -EvidencePath ([string]$change.planArtifact.path)
@@ -758,7 +874,8 @@ function Get-VerificationChangeSelectionPlan {
     $Plan.mode = if ($run.Count -eq 0) { 'reuse' } elseif ($run.Count -lt @($Plan.acceptanceSuiteIds).Count) { 'incremental' } else { 'full' }
     $Plan.reason = "Change plan selects suites: $(if ($required.suiteIds.Count) { $required.suiteIds -join ', ' } else { '<none>' }); running: $(if ($run.Count) { $run -join ', ' } else { '<none>' })." +
         $(if ($required.infrastructureReasons.Count) { ' Reported, not selected: ' + ($required.infrastructureReasons -join ' ') } else { '' }) +
-        $(if ($required.unaffectedSuiteIds.Count) { " Excluded by the agent: $($required.unaffectedSuiteIds -join ', ')." } else { '' })
+        $(if ($required.unaffectedSuiteIds.Count) { " Excluded by the agent: $($required.unaffectedSuiteIds -join ', ')." } else { '' }) +
+        $(if ($null -ne (Get-VerificationCatalogValue -Value $change -Name carriedFrom -Default $null)) { " Carried from the accepted result: $(@($required.suiteIds | Where-Object { $_ -cnotin $run }) -join ', ')." } else { '' })
     $Plan | Add-Member -NotePropertyName changeRequiredSuiteIds -NotePropertyValue @($required.suiteIds) -Force
     return $Plan
 }
@@ -837,6 +954,9 @@ function Complete-VerificationChange {
             $archived += @(New-VerificationArtifactReferences -Paths @($copy))
     }
     $change | Add-Member -NotePropertyName observedArtifacts -NotePropertyValue $archived -Force
+    # The next refresh compares the branch's own changes against this ancestor.
+    $master=Get-VerificationAcceptedMasterInput -ChangedPaths @() -CurrentTree ([string]$change.tree)
+    if ($master.available) { $change | Add-Member -NotePropertyName masterCommit -NotePropertyValue ([string]$master.acceptedCommit) -Force }
     $change.status='accepted'
     $change.taskAccepted=@($change.criteria | Where-Object { -not $_.passed }).Count -eq 0
     $history = Join-Path (Get-VerificationSelectionStateRoot) ('changes/' + [string]$change.runToken + '.json')

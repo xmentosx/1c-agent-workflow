@@ -439,17 +439,26 @@ Share the returned answers HTML. Reread after a stale token. Only “испра�
 
 ### Transfer queue
 
-One transfer at a time owns the connected infobase, from `apply` until `update-master` or `release`. `prepare`, `apply`, `/itl-refresh` and `sync-master` of other branches wait and continue by themselves in approval order. Waiting is normal: keep the command running. After `REPOSITORY_TRANSFER_TURN_TIMEOUT` repeat the same command. `repository-transfer -RepositoryTransferStep status` works at any time and lists the holder, the waiting branches and the deferred ones.
+One transfer at a time owns the connected infobase, from `apply` until `update-master` or `release`. `prepare`, `apply`, `/itl-refresh` and `sync-master` of other branches wait and continue by themselves in approval order. Projects of this computer with the same connected infobase share the queue; the status names the folder of another project's branch. Waiting is normal: keep the command running. After `REPOSITORY_TRANSFER_TURN_TIMEOUT` repeat the same command. `repository-transfer -RepositoryTransferStep status` works at any time and lists the holder, the waiting branches and the deferred ones.
 
 - When `apply` or `prepare` stops because a newer version touches the same objects, continue without the human: `/itl-refresh`, resolve conflicts, lock added objects, run the affected checks, export, `prepare`. An approval of unchanged own changes is kept and the stage is `approved` again. Show the comparison again only at `prepared`.
-- After a failed smoke, an unavailable smoke without a decision, or an applied mismatch you cannot fix at once, run `release` immediately. It returns the infobase to the repository version and keeps the captures; before `/UpdateDBCfg` it uses the database configuration, afterwards a reverse load. Then fix the branch and prepare again. Never leave the infobase held while waiting for a person.
+- `REPOSITORY_TRANSFER_PEER_UNAVAILABLE` names a project of the same infobase whose state cannot be read. Restore access to that folder and repeat the command. Never edit the queue files.
+- After a failed smoke in the connected infobase, an unavailable smoke without a decision, or an applied mismatch you cannot fix at once, run `release` immediately. It returns the infobase to the repository version and keeps the captures; before `/UpdateDBCfg` it uses the database configuration, afterwards a reverse load. Then fix the branch and prepare again. Never leave the infobase held while waiting for a person.
 - When the branch changed only a form's module, only that module is transferred. The report names forms whose other content differs in the CF: those differences stay out of the repository, and `apply` proves that the rest of the form equals the repository version.
 - After 1C reports a successful commit, `commit` checks the history and finishes without downloading the version when it directly follows the checked one and holds every reviewed object. A transfer with the configuration root is always read back and received.
 - `REPOSITORY_TRANSFER_TURN_STALLED` names a branch that stopped for an hour and its next step. Run that exact step in the named worktree, then repeat your own command. If the step needs a human decision, report it.
 
+### Smoke before the load
+
+The connected infobase is shared, so observe the change in the branch infobase: it holds the CF of this transfer. After `prepare`, without waiting for the approval, state the role, data and expected observation, run a short user-mode scenario there and record `smoke -RepositoryTransferSmoke passed|failed -RepositoryTransferComment "<evidence>"`. Reuse a scenario of the current `/itl-check` that already shows the behavior on this CF.
+
+- When the transfer adds an update handler or restructures existing data, record `smoke -RepositoryTransferSmoke connected -RepositoryTransferComment "<handler or restructuring>"`. The scenario then runs after the load. A new object or attribute without a data conversion is not a restructuring of existing data.
+- `failed` defers the transfer: the connected infobase was never occupied and needs no `release`. Fix the branch, run the affected checks, export and `prepare`.
+- The record belongs to the CF. After a rebuild repeat the scenario; a foreign version that does not touch the scope keeps it.
+
 ### After transfer approval
 
-Execute `apply`. At `smoke-skipped` continue directly to commit. At `applied` state the role, data and expected observation, run a short user-mode scenario in the updated source infobase, and record `smoke -RepositoryTransferSmoke passed|failed|unavailable -RepositoryTransferComment "<evidence>"`. Fix recoverable failures and continue. If no safe equivalent exists, report the specific blocker and obtain the required decision.
+Execute `apply`. At `smoke-passed` or `smoke-skipped` continue directly to commit. At `applied` state the role, data and expected observation, run a short user-mode scenario in the updated source infobase, and record `smoke -RepositoryTransferSmoke passed|failed|unavailable -RepositoryTransferComment "<evidence>"`. Fix recoverable failures and continue. If no safe equivalent exists, report the specific blocker and obtain the required decision.
 
 Run `commit -RepositoryTransferComment "<short description of the changes>"`, then `update-master`. The helper adds the number and the title of the issue linked to the branch. The transfer authorizes one `execute_write` with one `operation_id`. List completed items and disclose skipped or failed checks. Set «Решено» only when `task-completion` shows no other unfinished item ([task completion](task-completion.md)). Run `complete -RepositoryTransferMantis done|partial|failed`, or `complete -RepositoryTransferMantis skipped` without an issue. Inside `/itl-finish` skip the Mantis write here and use `partial`: the answers follow the documents.
 

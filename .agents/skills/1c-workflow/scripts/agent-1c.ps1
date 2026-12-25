@@ -16,7 +16,7 @@ param(
     [string]$RepositoryTransferMode = '',
     [ValidateSet('', 'human', 'agent')]
     [string]$RepositoryTransferDecidedBy = '',
-    [ValidateSet('', 'passed', 'failed', 'unavailable')]
+    [ValidateSet('', 'passed', 'failed', 'unavailable', 'connected')]
     [string]$RepositoryTransferSmoke = '',
     [ValidateSet('', 'done', 'partial', 'skipped', 'failed')]
     [string]$RepositoryTransferMantis = '',
