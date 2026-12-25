@@ -490,7 +490,7 @@ Describe 'Diagnostic selector input boundary' {
             function Read-VerificationSuiteCatalog {param($ApplicationFeatureFiles) [pscustomobject]@{valid=$true;obligations=@([pscustomobject]@{id='coverage';suiteId='retained';retention='retained';inputPaths=@('src/cf/**')});suites=@([pscustomobject]@{id='retained';purpose='acceptance'})}}
             function Read-YAxUnitSuiteCatalog {param($ModuleFiles) [pscustomobject]@{groups=@()}}
             function Get-YAxUnitModuleFiles { @() }
-            @(Get-VerificationChangeChecks -Plan ([pscustomobject]@{checks=@([pscustomobject]@{suiteId='retained'})}))[0].id | Should -BeExactly coverage
+            @(Get-VerificationChangeChecks -Plan ([pscustomobject]@{checks=@([pscustomobject]@{suiteId='retained';reason='The edit changes this result.'})}))[0].id | Should -BeExactly coverage
             $script:ActiveAuxiliaryVanessaContext=[pscustomobject]@{featuresPath='aux/Сценарии'}
             Get-VanessaVerificationFeaturesPath | Should -BeExactly 'aux/Сценарии'
         }

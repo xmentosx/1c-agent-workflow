@@ -14566,6 +14566,7 @@ function Write-DevBranchVerificationRunUserReport {
     $duration = Format-DevBranchCheckDurationText -Timing $timing
     if ($duration) { Add-RunUserReportLine -Lines $lines -Label 'Длительность' -Value $duration }
     if ($null -ne $timing -and $timing.selectionReason) { Add-RunUserReportLine -Lines $lines -Label 'Выбор наборов Vanessa' -Value $timing.selectionReason }
+    if ($null -ne $timing -and $timing.yaxunitGroups) { Add-RunUserReportLine -Lines $lines -Label 'Группы YAxUnit' -Value $timing.yaxunitGroups }
     Write-AndSetRunUserReport -Lines $lines -PlatformPreparation $PlatformPreparation
     } finally { if ($itlSampleClock) { Add-ItlCheckSample -Name 'Write-DevBranchVerificationRunUserReport' -Timer $itlSampleClock } }
 }
@@ -25003,6 +25004,11 @@ function Export-DevBranchResult {
         # Information for the person accepting the result; it never blocks export.
         $coverage = Get-ItlBranchSuiteCoverageSummary -State $state
         if (@($coverage.neverRan).Count -gt 0) { Add-RunUserReportLine -Lines $reportLines -Label 'Наборы Vanessa без прогона в ветке' -Value (@($coverage.neverRan) -join ', ') }
+        if (@($coverage.outdated).Count -gt 0) {
+            Add-RunUserReportLine -Lines $reportLines -Label 'Код менялся после последнего прогона' -Value ((@($coverage.outdated) | ForEach-Object {
+                if ($_.PSObject.Properties['groupId']) { "$($_.groupId) (YAxUnit)" } elseif ($null -ne $_.lastSeconds) { "$($_.suiteId) ($([int][Math]::Round([double]$_.lastSeconds)) с)" } else { [string]$_.suiteId }
+            }) -join ', ')
+        }
         Add-RunUserReportLine -Lines $reportLines -Label 'Полный приёмочный набор в ветке' -Value $(if ($coverage.lastFullAt) { "последний раз пройден $($coverage.lastFullAt)" } else { 'не запускался' })
     }
     $acknowledgedEventLog = @((Get-DevBranchEventLogAcknowledgements -State $state).Values)

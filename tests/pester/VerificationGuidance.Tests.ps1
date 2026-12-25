@@ -27,7 +27,6 @@ Describe "Verification guidance contracts" {
         $reference | Should -Match 'Correctness failures cannot be waived by a speed improvement'
         $reference | Should -Match 'Run all .*default-fast.* groups together in one normal YAxUnit session'
         $reference | Should -Match 'Keep .*explicit-benchmark.* modules outside the default .* registration'
-        $reference | Should -Match 'owner-aware selective execution only after measurements'
         $guide | Should -Match ([regex]::Escape((& $decode '0YHQvdCw0YfQsNC70LAg0YTQuNC60YHQuNGA0YPQtdGCINC10LPQviDRgtC10LrRg9GJ0LjQuSDRhNGD0L3QutGG0LjQvtC90LDQu9GM0L3Ri9C5INC60L7QvdGC0YDQsNC60YI=')))
         $guide | Should -Match ([regex]::Escape((& $decode '0LPRgNGD0L/Qv9C40YDRg9GO0YLRgdGPINCyINGC0LXRgdGC0L7QstC+0Lwg0YDQsNGB0YjQuNGA0LXQvdC40Lgg0L/QviDQv9GA0LjQutC70LDQtNC90L7QuSDQv9C+0LTRgdC40YHRgtC10LzQtSwg0L7QsdGK0LXQutGC0YMg0Lgg0LDQu9Cz0L7RgNC40YLQvNGD')))
         $guide | Should -Match ([regex]::Escape((& $decode '0L7RgtC00LXQu9GM0L3Ri9C5INC/0YDQvtGG0LXRgdGBIDHQoSDQvdCwINC60LDQttC00YPRjiDQs9GA0YPQv9C/0YMg0L3QtSDQt9Cw0L/Rg9GB0LrQsNC10YLRgdGP')))

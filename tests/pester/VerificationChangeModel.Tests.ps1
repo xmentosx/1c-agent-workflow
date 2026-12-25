@@ -191,7 +191,7 @@ Describe 'Change mode recovery and reuse boundaries' {
         Enter-ChangeFixture $root {
             Write-Utf8TextAtomic -Path (Join-Path $root 'src/cf/current.bsl') -Value 'Current UI fix'
             $file=Write-CurrentPlan -Id existing-result
-            $plan=Read-Utf8Text -Path (Join-Path $root $file)|ConvertFrom-Json; $plan.checks=@(@{suiteId='existing'})
+            $plan=Read-Utf8Text -Path (Join-Path $root $file)|ConvertFrom-Json; $plan.checks=@(@{suiteId='existing';reason='The edit can change the existing result the suite observes.'})
             Write-Utf8TextAtomic -Path (Join-Path $root $file) -Value ($plan|ConvertTo-Json -Depth 10)
             Start-VerificationChange -EvidencePath $file | Out-Null
             $script:ChangeLoadReached=$false
@@ -361,7 +361,7 @@ Describe 'Change mode recovery and reuse boundaries' {
             $changePlan = @{
                 taskId = 'shared-test-change'
                 requirementPaths = @('requirements.md')
-                checks = @(@{ suiteId = 'orders' }, @{ suiteId = 'reports' })
+                checks = @(@{ suiteId = 'orders'; reason = 'Order creation uses the changed fixture.' }, @{ suiteId = 'reports'; reason = 'AC-02 needs the current report result.' })
                 paths = @(@{ path = $sharedInput; checkIds = @('vanessa/orders'); reason = 'Order creation uses this shared fixture.' })
                 criteria = @(
                     @{ id = 'AC-01'; expectedResult = 'Current result'; decision = 'check'; checkIds = @('vanessa/orders') }
@@ -406,35 +406,44 @@ Describe 'Change mode recovery and reuse boundaries' {
         }
     }
 
-    It 'runs a covering suite by default, refuses its silent omission and honours an explicit exclusion in a fresh branch' {
+    It 'leaves an unnamed covering suite out, reports it and runs it only for a named reason' {
         $root=Join-Path $TestDrive 'Покрывающий набор с пробелами'; New-ChangeFixture $root -Retained
         Enter-ChangeFixture $root {
             Write-Utf8TextAtomic -Path (Join-Path $root 'src/cf/current.bsl') -Value 'Current fix'
             $file=Write-CurrentPlan
-            { Start-VerificationChange -EvidencePath $file } | Should -Throw "*VERIFICATION_CHANGE_SUITE_UNDECIDED: retained suites cover changed paths: 'existing' (src/cf/current.bsl)*"
-            # Excluded with a reason and no prior pass: nothing runs, and readiness
-            # does not demand the suite's receipt.
-            $plan=Read-Utf8Text -Path (Join-Path $root $file)|ConvertFrom-Json
-            $plan.retainedDispositions=@([pscustomobject]@{suiteId='existing';decision='unaffected';reason='Only a message text changed; the UI suite observes no text.'})
-            Write-Utf8TextAtomic -Path (Join-Path $root $file) -Value ($plan|ConvertTo-Json -Depth 10)
-            Start-VerificationChange -EvidencePath $file | Out-Null
+            # Omitted without a decision: nothing runs, readiness does not demand
+            # the suite's receipt, and the omission stays visible.
+            $registered=Start-VerificationChange -EvidencePath $file
+            @($registered.notSelectedSuiteIds) | Should -Be @('existing')
+            (Read-VerificationChange).PSObject.Properties.Name | Should -Not -Contain 'notSelectedSuiteIds'
             $selection=Get-ItlVanessaVerificationSelectionPlan
             $selection.mode | Should -BeExactly 'reuse'
             @($selection.selectedSuiteIds).Count | Should -Be 0
-            $selection.reason | Should -Match 'agent: existing\b'
+            $selection.reason | Should -Match 'not selected: existing\b'
             $script:ChangeTestState.lastConfigDesignerFingerprint=(Get-ConfigSourceFingerprint -ExportPath 'src/cf').fingerprint
             Set-CurrentObservation first; Set-CurrentEventEvidence
             (Complete-VerificationChange).changeStatus | Should -BeExactly 'accepted'
         }
         $kept=Join-Path $TestDrive 'Покрывающий набор оставлен'; New-ChangeFixture $kept -Retained
         Enter-ChangeFixture $kept {
-            # Kept: the suite has no receipt in this fresh branch, so it runs.
+            # Named: the suite has no receipt in this fresh branch, so it runs.
             Write-Utf8TextAtomic -Path (Join-Path $kept 'src/cf/current.bsl') -Value 'Current fix'
             $file=Write-CurrentPlan
             $plan=Read-Utf8Text -Path (Join-Path $kept $file)|ConvertFrom-Json
-            $plan.checks+=@([pscustomobject]@{suiteId='existing'})
+            $one=$plan.checks[0]
+            foreach($case in @(@{reason='';code='VERIFICATION_CHANGE_CHECK_REASON_MISSING'},@{reason='DRAFT: covers this path';code='VERIFICATION_CHANGE_DRAFT_UNREVIEWED'})){
+                $plan.checks=@($one,[pscustomobject]@{suiteId='existing';reason=$case.reason})
+                Write-Utf8TextAtomic -Path (Join-Path $kept $file) -Value ($plan|ConvertTo-Json -Depth 10)
+                { Start-VerificationChange -EvidencePath $file } | Should -Throw "*$($case.code): suite 'existing'*"
+            }
+            $plan.checks=@($one,[pscustomobject]@{suiteId='existing';reason='The edit can change the existing result the suite observes.'})
+            # Excluded at once: it would not run while its old receipt closed criteria.
+            $plan.retainedDispositions=@([pscustomobject]@{suiteId='existing';decision='unaffected';reason='Observes no changed text.'})
             Write-Utf8TextAtomic -Path (Join-Path $kept $file) -Value ($plan|ConvertTo-Json -Depth 10)
-            Start-VerificationChange -EvidencePath $file | Out-Null
+            { Start-VerificationChange -EvidencePath $file } | Should -Throw "*VERIFICATION_CHANGE_SUITE_CONTRADICTORY*'existing'*"
+            $plan.retainedDispositions=@()
+            Write-Utf8TextAtomic -Path (Join-Path $kept $file) -Value ($plan|ConvertTo-Json -Depth 10)
+            @((Start-VerificationChange -EvidencePath $file).notSelectedSuiteIds).Count | Should -Be 0
             @((Get-ItlVanessaVerificationSelectionPlan).selectedSuiteIds) | Should -Be @('existing')
         }
     }
@@ -466,9 +475,7 @@ Describe 'Change mode recovery and reuse boundaries' {
             @(Get-VerificationDeclaredInputScopes) | Should -Be @('tests/probes/kanban html/src')
             Write-Utf8TextAtomic -Path (Join-Path $root 'src/cf/current.bsl') -Value 'Current fix'
             $file=Write-CurrentPlan
-            $message=try { Start-VerificationChange -EvidencePath $file | Out-Null; '' } catch { $_.Exception.Message }
-            $message | Should -BeLike "*VERIFICATION_CHANGE_SUITE_UNDECIDED: retained suites cover changed paths: 'existing' (src/cf/current.bsl).*"
-            $message | Should -Not -Match 'diagnostic'
+            @((Start-VerificationChange -EvidencePath $file).notSelectedSuiteIds) | Should -Be @('existing')
             $plan=Read-Utf8Text -Path (Join-Path $root $file)|ConvertFrom-Json
             $plan.retainedDispositions=@(
                 [pscustomobject]@{suiteId='existing';decision='unaffected';reason='Only a message text changed; the UI suite observes no text.'},
@@ -476,7 +483,7 @@ Describe 'Change mode recovery and reuse boundaries' {
             Write-Utf8TextAtomic -Path (Join-Path $root $file) -Value ($plan|ConvertTo-Json -Depth 10)
             { Start-VerificationChange -EvidencePath $file } | Should -Throw "*VERIFICATION_CHANGE_SUITE_INVALID: retainedDispositions name 'diagnostic'*"
             $plan.retainedDispositions=@($plan.retainedDispositions|Where-Object suiteId -ne 'diagnostic')
-            $plan.checks+=@([pscustomobject]@{suiteId='probe'})
+            $plan.checks+=@([pscustomobject]@{suiteId='probe';reason='The probe result depends on this branch.'})
             Write-Utf8TextAtomic -Path (Join-Path $root $file) -Value ($plan|ConvertTo-Json -Depth 10)
             Start-VerificationChange -EvidencePath $file | Out-Null
             $selection=Get-ItlVanessaVerificationSelectionPlan
@@ -489,7 +496,7 @@ Describe 'Change mode recovery and reuse boundaries' {
         }
     }
 
-    It 'narrows a pending plan by an explicit suite exclusion but keeps failures and one-off checks' {
+    It 'narrows a pending plan by omission or exclusion but keeps failures and one-off checks' {
         $root=Join-Path $TestDrive 'Сужение плана с пробелами'; New-ChangeFixture $root -Retained
         Enter-ChangeFixture $root {
             Write-Utf8TextAtomic -Path (Join-Path $root 'src/cf/current.bsl') -Value 'Display format edit'
@@ -497,7 +504,7 @@ Describe 'Change mode recovery and reuse boundaries' {
                 param([switch]$Suite,[string]$Decision='',[string]$Reason='Only a display format changed; the suite asserts no dates.',[string]$OneOff='first')
                 $file=Write-CurrentPlan -Id $OneOff
                 $plan=Read-Utf8Text -Path (Join-Path $root $file)|ConvertFrom-Json
-                if($Suite){$plan.checks+=@([pscustomobject]@{suiteId='existing'})}
+                if($Suite){$plan.checks+=@([pscustomobject]@{suiteId='existing';reason='The edit can change the existing result the suite observes.'})}
                 if($Decision){$plan.retainedDispositions=@([pscustomobject]@{suiteId='existing';decision=$Decision;reason=$Reason})}
                 Write-Utf8TextAtomic -Path (Join-Path $root $file) -Value ($plan|ConvertTo-Json -Depth 10)
                 return $file
@@ -513,12 +520,16 @@ Describe 'Change mode recovery and reuse boundaries' {
             @($broadSelection.selectedSuiteIds) | Should -Be @('existing')
             $broad=Read-Utf8Text -Path (Get-VerificationChangePath)
 
-            { Start-VerificationChange -EvidencePath (Set-Plan) } | Should -Throw "*VERIFICATION_CHANGE_SUITE_UNDECIDED*'existing'*"
             { Start-VerificationChange -EvidencePath (Set-Plan -Decision unaffected -Reason '') } | Should -Throw '*VERIFICATION_CHANGE_SUITE_INVALID*'
             { Start-VerificationChange -EvidencePath (Set-Plan -Decision unaffected -OneOff second) } | Should -Throw "*VERIFICATION_CHANGE_CHECK_PENDING*'first'*"
             Set-SuiteReceipt failed
             { Start-VerificationChange -EvidencePath (Set-Plan -Decision unaffected) } | Should -Throw "*VERIFICATION_CHANGE_UNSETTLED_REQUIRED*'existing'*"
             Read-Utf8Text -Path (Get-VerificationChangePath) | Should -BeExactly $broad
+
+            # Omission drops the named check, not the failure: the suite still runs.
+            @((Start-VerificationChange -EvidencePath (Set-Plan)).removedCheckIds) | Should -Be @('existing-result')
+            @((Get-ItlVanessaVerificationSelectionPlan).selectedSuiteIds) | Should -Be @('existing')
+            Start-VerificationChange -EvidencePath (Set-Plan -Suite) | Out-Null
 
             Set-SuiteReceipt passed
             $narrow=Start-VerificationChange -EvidencePath (Set-Plan -Decision unaffected)
@@ -535,30 +546,42 @@ Describe 'Change mode recovery and reuse boundaries' {
         }
     }
 
-    It 'requires a decision for a removed suite that covers no changed path' {
-        $root=Join-Path $TestDrive 'Набор без изменённых путей'; New-ChangeFixture $root -Retained
+    It 'reports suites whose area changed after their last pass when a later increment is accepted' {
+        $root=Join-Path $TestDrive 'Устаревший прогон с пробелами'; New-ChangeFixture $root -Retained
         Enter-ChangeFixture $root {
-            Write-Utf8TextAtomic -Path (Join-Path $root 'src/cf/other.bsl') -Value 'Other edit'
-            $file=Write-CurrentPlan -Path 'src/cf/other.bsl'
+            function Get-YAxUnitProductionApplicability { param($Catalog,$State,[switch]$ReadOnly,$OneOffObligations) [pscustomobject]@{classificationComplete=$true;issues=@();decisions=@()} }
+            Write-Utf8TextAtomic -Path (Join-Path $root 'src/cf/current.bsl') -Value 'First edit'
+            $script:ChangeTestState.lastConfigDesignerFingerprint=(Get-ConfigSourceFingerprint -ExportPath 'src/cf').fingerprint
+            $file=Write-CurrentPlan
             $plan=Read-Utf8Text -Path (Join-Path $root $file)|ConvertFrom-Json
-            $plan.checks+=@([pscustomobject]@{suiteId='existing'})
+            $plan.checks+=@([pscustomobject]@{suiteId='existing';reason='The first edit changes the existing result.'})
             Write-Utf8TextAtomic -Path (Join-Path $root $file) -Value ($plan|ConvertTo-Json -Depth 10)
             Start-VerificationChange -EvidencePath $file | Out-Null
-            # No changed path is covered, so only the pending-check rule can notice the omission.
-            { Start-VerificationChange -EvidencePath (Write-CurrentPlan -Path 'src/cf/other.bsl') } | Should -Throw "*VERIFICATION_CHANGE_CHECK_PENDING*suite 'existing'*retainedDispositions*unaffected*"
+            Write-Utf8TextAtomic -Path (Join-Path $root 'evidence/run/junit.xml') -Value '<testsuite tests="1" failures="0" errors="0" skipped="0"><testcase name="Existing result" classname="Existing UI" /></testsuite>'
+            Complete-VerificationSelectionProof -Plan (Get-ItlVanessaVerificationSelectionPlan) -State $script:ChangeTestState -RunDirectory (Join-Path $root 'evidence/run')
+            Write-Utf8TextAtomic -Path (Get-ItlCheckHistoryPath -State $script:ChangeTestState) -Value '{"vanessaFeatureSeconds":{"Existing UI":12.5}}'
+            Set-CurrentObservation first; Set-CurrentEventEvidence
+            (Complete-VerificationChange).PSObject.Properties.Name | Should -Not -Contain 'outdatedCoverage'
+
+            Write-Utf8TextAtomic -Path (Join-Path $root 'src/cf/current.bsl') -Value 'Second edit'
+            $script:ChangeTestState.lastConfigDesignerFingerprint=(Get-ConfigSourceFingerprint -ExportPath 'src/cf').fingerprint
+            Start-VerificationChange -EvidencePath (Write-CurrentPlan -Id second) | Out-Null
+            Set-CurrentObservation second; Set-CurrentEventEvidence
+            $later=Complete-VerificationChange
+            # Information only: the increment is accepted without the suite.
+            $later.changeStatus | Should -BeExactly 'accepted'
+            @($later.outdatedCoverage.suiteId) | Should -Be @('existing')
+            $later.outdatedCoverage[0].lastSeconds | Should -Be 12.5
         }
     }
 
-    It 'lets a pending plan drop a YAxUnit group only while the group still runs by default (<Purpose>)' -TestCases @(@{Purpose='default-fast'},@{Purpose='explicit-benchmark'}) {
-        param($Purpose)
+    It 'lets a pending plan drop retained coverage but not a one-off check' {
         & {
             . (Join-Path (Split-Path -Parent $helperPath) 'lib/agent-1c.verification-change.ps1')
             function Get-VerificationCatalogValue { param($Value,$Name,$Default) $p=$Value.PSObject.Properties[$Name]; if($null -eq $p){$Default}else{$p.Value} }
-            function Get-YAxUnitModuleFiles { @() }
-            function Read-YAxUnitSuiteCatalog { param($ModuleFiles) [pscustomobject]@{groups=@([pscustomobject]@{id='calc';purpose=$Purpose})} }
-            $check=[pscustomobject]@{id='calc-result';groupId='calc'}
-            if($Purpose -eq 'default-fast'){ { Assert-VerificationChangeRemovedChecks -Checks @($check) } | Should -Not -Throw }
-            else { { Assert-VerificationChangeRemovedChecks -Checks @($check) } | Should -Throw "*VERIFICATION_CHANGE_CHECK_PENDING*group 'calc'*" }
+            $retained=@([pscustomobject]@{id='calc-result';groupId='calc'},[pscustomobject]@{id='existing-result';suiteId='existing'})
+            { Assert-VerificationChangeRemovedChecks -Checks $retained } | Should -Not -Throw
+            { Assert-VerificationChangeRemovedChecks -Checks @($retained+[pscustomobject]@{id='observed'}) } | Should -Throw "*VERIFICATION_CHANGE_CHECK_PENDING*'observed'*"
         }
     }
 
@@ -643,10 +666,10 @@ Describe 'Change mode recovery and reuse boundaries' {
         }
     }
 
-    It 'drafts covering retained checks for review and refuses an unreviewed draft' {
+    It 'drafts covering retained checks as candidates with the changed procedures and refuses an unreviewed draft' {
         $root=Join-Path $TestDrive 'Черновик плана с пробелами'; New-ChangeFixture $root -Retained
         Enter-ChangeFixture $root {
-            Write-Utf8TextAtomic -Path (Join-Path $root 'src/cf/current.bsl') -Value 'Current fix'
+            Write-Utf8TextAtomic -Path (Join-Path $root 'src/cf/current.bsl') -Value "Процедура Пересчитать() Экспорт`n`tСумма = 1;`nКонецПроцедуры`n"
             Write-Utf8TextAtomic -Path (Join-Path $root 'src/cf/other.bsl') -Value 'Other fix'
             $preview=Start-VerificationChange
             $preview.draftNote | Should -Match '^Agent:'
@@ -655,19 +678,23 @@ Describe 'Change mode recovery and reuse boundaries' {
             $preview.draftPlanPath | Should -BeExactly '.agent-1c/verification-selection/change-plan.draft.json'
             Test-Path -LiteralPath (Get-VerificationChangePath) | Should -BeFalse
             $draft=Read-Utf8Text -Path (Join-Path $root $preview.draftPlanPath)|ConvertFrom-Json
-            @($draft.checks).Count | Should -Be 1
-            $draft.checks[0].suiteId | Should -BeExactly 'existing'
-            @($draft.paths).Count | Should -Be 1
-            $draft.paths[0].path | Should -BeExactly 'src/cf/current.bsl'
-            @($draft.paths[0].checkIds) | Should -Be @('existing-result')
-            $draft.paths[0].reason | Should -Match '^DRAFT: retained suite ''existing'' covers this path'
+            # Covering coverage is offered, never selected.
+            @($draft.checks).Count | Should -Be 0
+            @($draft.candidates.suiteId) | Should -Be @('existing')
+            $draft.candidates[0].checkId | Should -BeExactly 'existing-result'
+            $draft.candidates[0].expectedResult | Should -BeExactly 'Existing result is correct'
+            @($draft.changedMethods.'src/cf/current.bsl') | Should -Be @('Пересчитать')
+            @($draft.paths.path) | Should -Be @('src/cf/current.bsl','src/cf/other.bsl')
+            @($draft.paths | Where-Object { @($_.checkIds).Count -or $_.reason -notlike 'DRAFT:*' }).Count | Should -Be 0
             $draft.taskId | Should -Match '^[a-z0-9][a-z0-9._-]*$'
 
             # Completing only the task fields still leaves the helper's reason unreviewed.
             $draft.taskDescription='Fix current and other results'; $draft.sourceReference='Named user request'
             $draft.criteria=@([pscustomobject]@{id='AC-01';expectedResult='Current result';decision='check';checkIds=@('existing-result','other-result')})
+            $draft.checks+=@([pscustomobject]@{suiteId='existing';reason='Recalculation changes the observed result.'})
+            $draft.paths[0].checkIds=@('existing-result')
             $draft.checks+=@([pscustomobject]@{id='other-result';expectedResult='Other result is correct';inputPaths=@('src/cf/other.bsl');admissibleProof=@('runtime-observation')})
-            $draft.paths+=@([pscustomobject]@{path='src/cf/other.bsl';checkIds=@('other-result');reason='Observe the changed other result once.'})
+            $draft.paths[1].checkIds=@('other-result'); $draft.paths[1].reason='Observe the changed other result once.'
             Write-Utf8TextAtomic -Path (Join-Path $root 'evidence/draft.json') -Value ($draft|ConvertTo-Json -Depth 10)
             { Start-VerificationChange -EvidencePath 'evidence/draft.json' } | Should -Throw "*VERIFICATION_CHANGE_DRAFT_UNREVIEWED: 'src/cf/current.bsl'*"
             $draft.paths[0].reason='Current result changed; the existing UI suite observes it.'
@@ -726,7 +753,7 @@ Describe 'Change mode recovery and reuse boundaries' {
             $p.paths[0].checkIds=@('yaxunit/missing')
             Write-Utf8TextAtomic -Path (Join-Path $root $file) -Value ($p|ConvertTo-Json -Depth 10)
             { Start-VerificationChange -EvidencePath $file } | Should -Throw "*VERIFICATION_CHANGE_CHECK_UNKNOWN: '$module' references undeclared check ids 'yaxunit/missing'. Declared check ids: 'first'.*"
-            $p.checks=@($p.checks[0],@{groupId='current'})
+            $p.checks=@($p.checks[0],@{groupId='current';reason='The group gained a case.'})
             $p.paths[0].checkIds=@('first')
             Write-Utf8TextAtomic -Path (Join-Path $root $file) -Value ($p|ConvertTo-Json -Depth 10)
             { Start-VerificationChange -EvidencePath $file } | Should -Throw "*VERIFICATION_CHANGE_PATH_UNCOVERED: 'first' does not cover '$module'. Checks whose inputPaths cover it: 'yaxunit/current'.*"
@@ -910,7 +937,7 @@ Describe 'Change mode recovery and reuse boundaries' {
             $file=Write-CurrentPlan -Id existing-result
             $plan=Read-Utf8Text -Path (Join-Path $root $file)|ConvertFrom-Json
             $plan.criteria[1].expectedResult='Migrate records from the previous release'
-            $plan.checks=@(@{suiteId='existing'})
+            $plan.checks=@(@{suiteId='existing';reason='The edit can change the existing result the suite observes.'})
             Write-Utf8TextAtomic -Path (Join-Path $root $file) -Value ($plan|ConvertTo-Json -Depth 10)
             $first=Start-VerificationChange -EvidencePath $file
             $first.declaredVanessaScope.declaredFiles | Should -Be 1
@@ -950,7 +977,7 @@ Describe 'Change mode recovery and reuse boundaries' {
             Write-Utf8TextAtomic -Path (Join-Path $root 'src/cf/current.bsl') -Value 'Current UI fix'
             $script:ChangeTestState.lastConfigDesignerFingerprint=(Get-ConfigSourceFingerprint -ExportPath 'src/cf').fingerprint
             $file=Write-CurrentPlan -Id existing-result
-            $p=Read-Utf8Text -Path (Join-Path $root $file)|ConvertFrom-Json; $p.checks=@(@{suiteId='existing'})
+            $p=Read-Utf8Text -Path (Join-Path $root $file)|ConvertFrom-Json; $p.checks=@(@{suiteId='existing';reason='The edit can change the existing result the suite observes.'})
             Write-Utf8TextAtomic -Path (Join-Path $root $file) -Value ($p|ConvertTo-Json -Depth 10)
             Start-VerificationChange -EvidencePath $file | Out-Null
             Set-CurrentEventEvidence
@@ -1382,7 +1409,7 @@ Describe 'Accepted result after a refresh' {
                 & git -C $root commit -qam 'own change'
                 $plan = @{
                     taskId = 'feature'; requirementPaths = @('requirements.md')
-                    checks = @(@{ suiteId = 'orders' }, @{ suiteId = 'reports' }, @{ id = 'seen'; expectedResult = 'Seen in the form'; inputPaths = @($own, 'src/cf/Configuration.xml', 'src/cf/other.bsl'); admissibleProof = @('runtime-observation') })
+                    checks = @(@{ suiteId = 'orders'; reason = 'The own edit changes the created order.' }, @{ suiteId = 'reports'; reason = 'AC-02 needs the current report.' }, @{ id = 'seen'; expectedResult = 'Seen in the form'; inputPaths = @($own, 'src/cf/Configuration.xml', 'src/cf/other.bsl'); admissibleProof = @('runtime-observation') })
                     paths = @(@{ path = $own; checkIds = @('vanessa/orders', 'seen'); reason = 'Changed behavior.' }, @{ path = 'src/cf/Configuration.xml'; checkIds = @('seen'); reason = 'New object.' })
                     criteria = @(@{ id = 'AC-01'; expectedResult = 'Current result'; decision = 'check'; checkIds = @('vanessa/orders') }, @{ id = 'AC-02'; expectedResult = 'Web acceptance'; decision = 'check'; checkIds = @('vanessa/reports') })
                     retainedDispositions = @()
