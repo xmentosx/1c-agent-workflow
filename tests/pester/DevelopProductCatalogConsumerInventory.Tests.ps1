@@ -29,6 +29,8 @@ Describe 'Product catalog validation consumers' {
             '.agents/skills/1c-workflow/scripts/lib/agent-1c.product-project-ui.ps1:Save-ItlProductProjectDraft:Assert-ItlProductCatalog',
             '.agents/skills/1c-workflow/scripts/lib/agent-1c.product-project.ps1:Save-ItlCatalogRecord:Assert-ItlProductCatalog',
             '.agents/skills/1c-workflow/scripts/lib/agent-1c.product-project.ps1:Save-ItlCatalogRecord:Read-ItlProductCatalogSnapshot',
+            # Reached only by an explicit completion of a task.
+            '.agents/skills/1c-workflow/scripts/lib/agent-1c.task-completion.ps1:Get-ItlTaskCompletionRules:Resolve-ItlProductContext',
             '.agents/skills/1c-workflow/scripts/lib/agent-1c.vibecoding1c-mcp.ps1:Read-Vibecoding1cProductContext:Read-ItlProductCatalogSnapshot',
             '.agents/skills/1c-workflow/scripts/lib/agent-1c.vibecoding1c-mcp.ps1:Read-Vibecoding1cProductContext:Resolve-ItlProductContext'
         )

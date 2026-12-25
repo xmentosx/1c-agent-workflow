@@ -1073,6 +1073,18 @@ the checked one and names every reviewed object; root transfers keep the full
 read-back and receive. A difference on the repository server would surface at
 the next transfer. No state, lock or barrier is added.
 
+On 2026-12-25 the user approved [task completion rules](../openspec/changes/add-task-completion-policy/design.md#architecture-checkpoint).
+What a project requires at the end of a task and who approves it are separate:
+the catalog and `project.json` own the first, `.dev.env` of the workplace the
+second. The transfer, Mantis and knowledge base keep their owners; the only new
+owner is one ignored completion record per issue in the main folder. Delivery
+and completion wait for an issue when the project uses Mantis. Continuation:
+link it, create it with consent, or skip it explicitly at that delivery; the
+interrupted operation then resumes. A wrong rule stops only the completion of a
+task. `auto` removes a planned approval, never a check, a right or a protected
+branch. No service, lock or elevation. Rollback: the previous workflow ignores
+the `completion` fields, the settings and the record.
+
 ## 1C source byte-preservation policy
 
 Git is transport for platform-generated `src/cf/**`, `src/cfe/**`, and optional auxiliary `src/configs/**` files, not their line-ending formatter. Installed projects carry a managed `.gitattributes` block with `-text` for these trees, so checkout, worktree creation, branch transfer, and result assembly preserve the bytes emitted by 1C even when global `core.autocrlf=true`.
