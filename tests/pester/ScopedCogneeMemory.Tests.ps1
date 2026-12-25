@@ -1306,6 +1306,20 @@ try {
     }
 
     # improve-scoped-memory-adoption
+    It 'keeps memory working when lifecycle evidence outgrows a memory record' {
+        $state=Read-ItlMemoryJson $b.cycleStatePath
+        $state['eventLogAcknowledgements']=@(1..130|ForEach-Object {@{signature="s$_";reason=('ж'*1100)}})
+        Write-Utf8TextAtomic $b.cycleStatePath ($state|ConvertTo-Json -Depth 20)
+        (Get-Item -LiteralPath $b.cycleStatePath).Length | Should -BeGreaterThan 262144
+        {Assert-ItlMemoryBindingCurrent $b} | Should -Not -Throw
+        {Sync-ItlMemoryContext} | Should -Not -Throw
+        $held=Read-ItlMemoryJson (Get-ItlMemoryPath binding $b.projectRoot)
+        {Invoke-ItlMemoryStatus $held -LocalOnly} | Should -Not -Throw
+        # A reset in the same large file still stops memory.
+        $state['resetStatus']='resetting'
+        Write-Utf8TextAtomic $b.cycleStatePath ($state|ConvertTo-Json -Depth 20)
+        {Assert-ItlMemoryBindingCurrent $b} | Should -Throw '*MEMORY_STALE_CONTEXT*'
+    }
     It 'tells a busy, an oversized and a damaged private record apart' {
         $path=Get-ItlMemoryPath continuation $b.identity.workspaceId
         $null=Update-ItlMemoryJson $path {param($old) return @{projectId=$b.context.projectId;cycleId=$b.cycleId;goal='цель задачи'}}
