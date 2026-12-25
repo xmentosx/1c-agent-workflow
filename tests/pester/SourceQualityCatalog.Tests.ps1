@@ -1448,6 +1448,42 @@ function Initialize-WorkflowPesterContext {
         @($modules | Where-Object { $_ -notin $text.paths }) | Should -BeNullOrEmpty
     }
 
+    It 'gives repeated load text the value of its own loop and reports every line it cannot resolve' {
+        $text = @'
+$lib = Join-Path $PSScriptRoot 'lib'
+foreach ($name in @('один.ps1')) { . (Join-Path $lib $name) }
+foreach ($name in @('two.ps1')) { . (Join-Path $lib $name) }
+$twice = Join-Path $lib 'old.ps1'; $twice = Join-Path $lib 'new.ps1'; . $twice
+. (Join-Path $lib (Get-Name))
+. (Join-Path $lib (Get-Name))
+foreach ($name in $names) { . (Join-Path $lib $name) }
+'@
+        $result = Get-QualityScriptStaticReferences -RelativePath 'каталог с пробелом/entry.ps1' -Text $text -LoadsOnly
+        @($result.includes) | Should -Be @(@('каталог с пробелом/lib/two.ps1', 'каталог с пробелом/lib/один.ps1') | Sort-Object)
+        @($result.unresolved | ForEach-Object { $_.line }) | Should -Be @(5, 6, 7)
+        @($result.unresolved | ForEach-Object { $_.prefix } | Sort-Object -Unique) | Should -Be @('каталог с пробелом/lib')
+    }
+
+    It 'follows a test that is both a root and data of another test, in either order' {
+        $root = Join-Path $TestDrive 'Корни с пробелом'
+        $files = [ordered]@{
+            'tests/pester/First.Tests.ps1' = "Get-Content (Join-Path `$PSScriptRoot 'Second.Tests.ps1')"
+            'tests/pester/Second.Tests.ps1' = ". (Join-Path `$PSScriptRoot '../../tools/помощник.ps1')"
+            'tools/помощник.ps1' = "'one'"
+        }
+        foreach ($path in $files.Keys) {
+            $target = Join-Path $root $path
+            [void][IO.Directory]::CreateDirectory((Split-Path $target))
+            [IO.File]::WriteAllText($target, $files[$path], [Text.UTF8Encoding]::new($true))
+        }
+        $index = New-QualityTrackedScriptIndex -Paths @($files.Keys)
+        $first = 'tests/pester/First.Tests.ps1'; $second = 'tests/pester/Second.Tests.ps1'
+        (Get-QualityStaticInputClosure -RepositoryRoot $root -Index $index -Roots @($first)).paths | Should -Be @($first, $second)
+        foreach ($roots in @(@($first, $second), @($second, $first))) {
+            (Get-QualityStaticInputClosure -RepositoryRoot $root -Index $index -Roots $roots).paths | Should -Be @($first, $second, 'tools/помощник.ps1')
+        }
+    }
+
     It 'rejects an anchored load it cannot resolve and accepts the literal list that replaces it' {
         $root = Join-Path $TestDrive 'Статические входы с пробелом'
         foreach ($path in @('tests/pester/Alpha.Tests.ps1', 'scripts/библиотека с пробелом/помощник.ps1')) {

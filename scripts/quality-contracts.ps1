@@ -391,11 +391,16 @@ function Get-Agent1cSemanticModel {
     }
     }
 
-    $shared = New-Object System.Text.StringBuilder($Text)
-    foreach ($span in @($spans | Sort-Object start -Descending)) {
-        [void]$shared.Remove([int]$span.start, [int]$span.length)
-        [void]$shared.Insert([int]$span.start, [string]$span.marker)
+    # One forward pass: replacing spans inside a megabyte of text is quadratic.
+    $shared = New-Object System.Text.StringBuilder($Text.Length)
+    $position = 0
+    foreach ($span in @($spans | Sort-Object start)) {
+        # A dispatch inside a function already belongs to that function's text.
+        if ($span.start -lt $position) { continue }
+        [void]$shared.Append($Text, $position, $span.start - $position).Append([string]$span.marker)
+        $position = $span.start + $span.length
     }
+    [void]$shared.Append($Text, $position, $Text.Length - $position)
     return [pscustomobject]@{
         valid = $true
         reason = ""
@@ -543,10 +548,7 @@ function Get-Agent1cEntrypointProbeInventory {
         $tokens = $null; $errors = $null
         $ast = [Management.Automation.Language.Parser]::ParseFile($path, [ref]$tokens, [ref]$errors)
         if (@($errors).Count -gt 0) { throw "Unable to parse entrypoint probe test '$relativePath': $($errors[0].Message)" }
-        foreach ($command in @($ast.FindAll({
-            param($node)
-            $node -is [Management.Automation.Language.CommandAst] -and $node.GetCommandName() -ceq 'Invoke-Agent1cEntrypointProbe'
-        }, $true))) {
+        foreach ($command in @($ast.FindAll((Get-QualityStaticAstPredicate -Kind probes), $true))) {
             $arguments = @{}
             for ($index = 1; $index -lt $command.CommandElements.Count; $index++) {
                 $element = $command.CommandElements[$index]
@@ -593,14 +595,14 @@ function Join-QualityStaticPath {
     param([string]$Base, [string]$Child)
     if ($Child -match '^[A-Za-z]:|^[\\/]{2}|[*?$`]') { return $null }
     $segments = [System.Collections.Generic.List[string]]::new()
-    foreach ($part in @(($Base + '/' + $Child) -split '[\\/]+')) {
+    foreach ($part in ($Base + '/' + $Child).Split([char[]]'\/')) {
         if (-not $part -or $part -eq '.') { continue }
         if ($part -eq '..') {
             if ($segments.Count -eq 0) { return $null }
             $segments.RemoveAt($segments.Count - 1)
             continue
         }
-        $segments.Add($part) | Out-Null
+        $segments.Add($part)
     }
     return ($segments -join '/')
 }
@@ -673,7 +675,17 @@ function Resolve-QualityStaticValue {
     # Only paths anchored at the analysed file ($PSScriptRoot, $PSCommandPath,
     # $MyInvocation.MyCommand.Path) are repository inputs. Other roots are
     # runtime values (target project, fixture, parameter) and stay unknown.
-    if ($null -eq $Node -or $Depth -gt 24) { return $null }
+    # Parentheses and single-element pipelines only wrap a value.
+    while ($true) {
+        if ($null -eq $Node -or $Depth -gt 24) { return $null }
+        if ($Node -is [Management.Automation.Language.ParenExpressionAst]) { $Node = $Node.Pipeline }
+        elseif ($Node -is [Management.Automation.Language.CommandExpressionAst]) { $Node = $Node.Expression }
+        elseif ($Node -is [Management.Automation.Language.PipelineAst]) {
+            if ($Node.PipelineElements.Count -ne 1) { return $null }
+            $Node = $Node.PipelineElements[0]
+        } else { break }
+        $Depth++
+    }
     $next = $Depth + 1
     switch ($Node.GetType().Name) {
         'StringConstantExpressionAst' { return New-QualityStaticValue text @([string]$Node.Value) }
@@ -721,12 +733,6 @@ function Resolve-QualityStaticValue {
             return Resolve-QualityStaticValue -Node $Node.Child -Context $Context -Depth $next
         }
         'ForEachStatementAst' { return Resolve-QualityStaticValue -Node $Node.Condition -Context $Context -Depth $next }
-        'ParenExpressionAst' { return Resolve-QualityStaticValue -Node $Node.Pipeline -Context $Context -Depth $next }
-        'CommandExpressionAst' { return Resolve-QualityStaticValue -Node $Node.Expression -Context $Context -Depth $next }
-        'PipelineAst' {
-            if (@($Node.PipelineElements).Count -ne 1) { return $null }
-            return Resolve-QualityStaticValue -Node $Node.PipelineElements[0] -Context $Context -Depth $next
-        }
         'StatementBlockAst' {
             if (@($Node.Statements).Count -ne 1) { return $null }
             return Resolve-QualityStaticValue -Node $Node.Statements[0] -Context $Context -Depth $next
@@ -800,7 +806,7 @@ function Resolve-QualityStaticValue {
     $elements = @($Node.CommandElements)
     for ($index = 1; $index -lt $elements.Count; $index++) {
         $element = $elements[$index]
-        if ($element -isnot [Management.Automation.Language.CommandParameterAst]) { $positional.Add($element) | Out-Null; continue }
+        if ($element -isnot [Management.Automation.Language.CommandParameterAst]) { $positional.Add($element); continue }
         $parameter = ([string]$element.ParameterName).ToLowerInvariant()
         $valueName = @(foreach ($candidate in $valueParameters[$key]) { if ($candidate.StartsWith($parameter, [StringComparison]::Ordinal)) { $candidate } })
         $switchName = @(foreach ($candidate in $switchParameters[$key]) { if ($candidate.StartsWith($parameter, [StringComparison]::Ordinal)) { $candidate } })
@@ -836,7 +842,7 @@ function Resolve-QualityStaticValue {
 }
 
 function Get-QualityStaticAstPredicate {
-    param([Parameter(Mandatory = $true)][ValidateSet('loads', 'references', 'bindings')][string]$Kind)
+    param([Parameter(Mandatory = $true)][ValidateSet('loads', 'references', 'bindings', 'probes')][string]$Kind)
     $cache = Get-Variable -Name qualityStaticAstPredicates -Scope Script -ErrorAction SilentlyContinue
     if (-not $cache -or $null -eq $cache.Value) { $script:qualityStaticAstPredicates = @{} }
     if ($script:qualityStaticAstPredicates.ContainsKey($Kind)) { return $script:qualityStaticAstPredicates[$Kind] }
@@ -864,6 +870,10 @@ function Get-QualityStaticAstPredicate {
             $expression::TypeIs($first, [Management.Automation.Language.ScriptBlockExpressionAst]))
         $body = $expression::AndAlso($expression::TypeIs($parameter, [Management.Automation.Language.CommandAst]),
             $expression::OrElse($expression::AndAlso($operator, $expression::Not($literal)), $named))
+    } elseif ($Kind -eq 'probes') {
+        $command = [Management.Automation.Language.CommandAst]
+        $body = $expression::AndAlso($expression::TypeIs($parameter, $command), $expression::Equal(
+            $expression::Call($expression::Convert($parameter, $command), $command.GetMethod('GetCommandName')), $expression::Constant('Invoke-Agent1cEntrypointProbe')))
     } elseif ($Kind -eq 'references') {
         # Expressions that can name a repository script: Join-Path, a Combine
         # call, an interpolated script path, or a member of the shared context
@@ -929,11 +939,14 @@ function Get-QualityStaticDefinitionText {
 }
 
 function Get-QualityStaticBindings {
-    param([Parameter(Mandatory = $true)][object]$Ast, [AllowEmptyCollection()][object[]]$Nodes, [switch]$IncludeAppended)
+    param([Parameter(Mandatory = $true)][object]$Ast, [AllowEmptyCollection()][object[]]$Nodes, [switch]$IncludeAppended, [switch]$SingleValue)
     # Bind only names the given nodes read, then the names their definitions
     # read, until no new name appears. A name maps to every definition in the
     # file; a parameter or an appended value is a null definition. Read the
     # result through its enumerator: a variable may be called 'keys' or 'count'.
+    # SingleValue serves a reader that treats a reassigned name as unknown: what
+    # its definitions read is then irrelevant. A loop condition is always
+    # followed, because the enclosing loop binds its variable by position.
     $pattern = Get-QualityStaticReadPattern
     $bindings = @{}
     $pending = @(foreach ($node in $Nodes) { foreach ($match in [regex]::Matches([string]$node.Extent.Text, $pattern)) { $match.Groups[1].Value } })
@@ -946,7 +959,6 @@ function Get-QualityStaticBindings {
         $bindingNames = $script:qualityStaticAstPredicates['bindingNames']
         $bindingNames.Clear()
         foreach ($name in $names) { foreach ($scope in @('', 'script:', 'global:', 'local:', 'private:')) { [void]$bindingNames.Add($scope + $name) } }
-        $pending = @()
         foreach ($node in @($Ast.FindAll($predicate, $true))) {
             $value = $null
             if ($node -is [Management.Automation.Language.AssignmentStatementAst]) {
@@ -963,8 +975,14 @@ function Get-QualityStaticBindings {
             if ($name.IndexOf(':') -ge 0) { $name = $name -replace '^(?i:script|global|local|private|using):', '' }
             if (-not $bindings.ContainsKey($name)) { $bindings[$name] = [System.Collections.Generic.List[object]]::new() }
             $bindings[$name].Add($value)
-            if ($null -ne $value) { $pending += @(foreach ($match in [regex]::Matches((Get-QualityStaticDefinitionText $value), $pattern)) { $match.Groups[1].Value }) }
         }
+        $pending = @(foreach ($name in $names) {
+            if (-not $bindings.ContainsKey($name)) { continue }
+            foreach ($value in $bindings[$name]) {
+                if ($null -eq $value -or ($SingleValue -and $bindings[$name].Count -ne 1 -and $value -isnot [Management.Automation.Language.ForEachStatementAst])) { continue }
+                foreach ($match in [regex]::Matches((Get-QualityStaticDefinitionText $value), $pattern)) { $match.Groups[1].Value }
+            }
+        })
     }
     return $bindings
 }
@@ -1009,24 +1027,9 @@ function Get-QualityScriptStaticReferences {
     $ast = [Management.Automation.Language.Parser]::ParseInput($Text.TrimStart([char]0xfeff), [ref]$tokens, [ref]$errors)
     if (@($errors).Count -gt 0) { return $empty }
     $file = $RelativePath.Replace('\', '/')
-    $loads = @($ast.FindAll((Get-QualityStaticAstPredicate -Kind loads), $true))
-    $references = @()
-    if (-not $LoadsOnly -and $file -like 'tests/pester/*' -and $file -notin @(Get-QualityPesterSharedInputPaths)) {
-        $predicate = Get-QualityStaticAstPredicate -Kind references
-        $referenceNames = $script:qualityStaticAstPredicates['referenceNames']
-        $referenceNames.Clear()
-        foreach ($name in @('Join-Path', 'Combine') + @($ContextMembers.Keys)) { [void]$referenceNames.Add($name) }
-        $references = @($ast.FindAll($predicate, $true))
-    }
-    if ($loads.Count + $references.Count -eq 0) { return $empty }
-    $bindings = Get-QualityStaticBindings -Ast $ast -Nodes @($loads + $references)
-    $context = New-QualityStaticContext -File $file -Members $ContextMembers
-    # A reassigned or parameter-bound name has no single static value.
-    foreach ($binding in $bindings.GetEnumerator()) { if ($binding.Value.Count -eq 1 -and $null -ne $binding.Value[0]) { $context.variables[$binding.Key] = @($binding.Value[0]) } }
-    $includes = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-    $unresolved = [System.Collections.Generic.List[object]]::new()
-    foreach ($node in $loads) {
-        # A load is a dot-source, a call, or a child PowerShell -File script.
+    # A load is a dot-source, a call, or a child PowerShell -File script. Only
+    # its target can name a file; the arguments never do.
+    $loads = @(foreach ($node in $ast.FindAll((Get-QualityStaticAstPredicate -Kind loads), $true)) {
         $target = $null
         if ([string]$node.GetCommandName() -match '(?i)^(powershell|pwsh)(\.exe)?$') {
             $elements = @($node.CommandElements)
@@ -1036,8 +1039,47 @@ function Get-QualityScriptStaticReferences {
         } elseif ([string]$node.InvocationOperator -in @('Dot', 'Ampersand')) {
             $target = $node.CommandElements[0]
         }
-        if ($null -eq $target) { continue }
-        $value = Resolve-QualityStaticValue -Node $target -Context $context
+        if ($null -ne $target) { @{ node = $node; target = $target } }
+    })
+    $references = @()
+    if (-not $LoadsOnly -and $file -like 'tests/pester/*' -and $file -notin @(Get-QualityPesterSharedInputPaths)) {
+        $predicate = Get-QualityStaticAstPredicate -Kind references
+        $referenceNames = $script:qualityStaticAstPredicates['referenceNames']
+        $referenceNames.Clear()
+        foreach ($name in @('Join-Path', 'Combine') + @($ContextMembers.Keys)) { [void]$referenceNames.Add($name) }
+        $references = @($ast.FindAll($predicate, $true))
+    }
+    if ($loads.Count + $references.Count -eq 0) { return $empty }
+    $bindings = Get-QualityStaticBindings -Ast $ast -Nodes @(foreach ($load in $loads) { $load.target }) -SingleValue
+    $context = New-QualityStaticContext -File $file -Members $ContextMembers
+    # A reassigned or parameter-bound name has no single static value.
+    $loops = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($binding in $bindings.GetEnumerator()) {
+        if ($binding.Value.Count -eq 1 -and $null -ne $binding.Value[0]) { $context.variables[$binding.Key] = @($binding.Value[0]) }
+        foreach ($value in $binding.Value) { if ($value -is [Management.Automation.Language.ForEachStatementAst]) { [void]$loops.Add($binding.Key); break } }
+    }
+    $resolved = [System.Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
+    $pattern = [regex]::new((Get-QualityStaticReadPattern))
+    $anchor = [regex]::new('(?i)PSScriptRoot|PSCommandPath|MyInvocation|Initialize-WorkflowPesterContext')
+    $includes = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $unresolved = [System.Collections.Generic.List[object]]::new()
+    foreach ($load in $loads) {
+        $node = $load.node
+        $expression = [string]$load.target.Extent.Text
+        $value = $null
+        if (-not $resolved.TryGetValue($expression, [ref]$value)) {
+            $anchored = $anchor.IsMatch($expression)
+            $looped = $false
+            foreach ($match in $pattern.Matches($expression)) {
+                $name = $match.Groups[1].Value
+                if ($loops.Contains($name)) { $looped = $true; break }
+                if ($context.variables.ContainsKey($name)) { $anchored = $true }
+            }
+            # Only an anchor or a bound name can lead to this repository.
+            if ($anchored -or $looped) { $value = Resolve-QualityStaticValue -Node $load.target -Context $context }
+            # Repeated text has one value unless a loop variable gives it more.
+            if (-not $looped) { $resolved[$expression] = $value }
+        }
         if ($null -eq $value) { continue }
         if ($value.kind -eq 'path') {
             foreach ($path in @($value.values | Where-Object { ([string]$_) -like '*.ps1' })) { [void]$includes.Add([string]$path) }
@@ -1049,6 +1091,7 @@ function Get-QualityScriptStaticReferences {
         # Most paths in a test belong to its fixture. Resolve only expressions
         # that can reach both this repository and a script, and only the
         # definitions of a name that can.
+        $bindings = Get-QualityStaticBindings -Ast $ast -Nodes $references
         $definitions = @{}
         $unknown = @()
         $loops = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
@@ -1157,7 +1200,7 @@ function New-QualityTrackedScriptIndex {
         while ($directory.Contains('/')) { $directory = $directory.Substring(0, $directory.LastIndexOf('/')); [void]$directories.Add($directory) }
         [void]$directories.Add('')
     }
-    return [pscustomobject]@{ scripts = $byKey; directories = $directories; analyses = @{}; closures = @{}; contextMembers = $null; loadsOnly = [bool]$LoadsOnly }
+    return [pscustomobject]@{ scripts = $byKey; directories = $directories; analyses = @{}; contextMembers = $null; loadsOnly = [bool]$LoadsOnly }
 }
 
 function Get-QualityStaticScriptAnalysis {
@@ -1195,37 +1238,31 @@ function Get-QualityStaticInputClosure {
     )
     # The single owner of statically loaded shard inputs. Every consumer of
     # shard identity (Targeted, Full, Develop static, preview, plan) and the
-    # catalog validation call this function; none keeps its own copy. Each
-    # root's closure is computed once per index and then merged natively.
+    # catalog validation call this function; none keeps its own copy. All roots
+    # share one traversal, so a script is followed once, not once per root.
     $paths = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    $followed = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    $queue = New-Object System.Collections.Generic.Queue[string]
     $unresolved = New-Object System.Collections.Generic.List[object]
     $excluded = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
     foreach ($path in @($Exclusions)) { [void]$excluded.Add(([string]$path).Replace('\', '/')) }
-    $exclusionKey = (@($excluded | Sort-Object) -join [char]0) + [char]1
     foreach ($root in @($Roots)) {
         $tracked = $Index.scripts[([string]$root).Replace('\', '/').ToLowerInvariant()]
-        if (-not $tracked) { continue }
-        $closureKey = $exclusionKey + $tracked
-        if (-not $Index.closures.ContainsKey($closureKey)) {
-            $visited = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
-            $queue = New-Object System.Collections.Generic.Queue[string]
-            $rootUnresolved = New-Object System.Collections.Generic.List[object]
-            [void]$visited.Add($tracked); $queue.Enqueue($tracked)
-            while ($queue.Count -gt 0) {
-                $analysis = Get-QualityStaticScriptAnalysis -RepositoryRoot $RepositoryRoot -Source $queue.Dequeue() -Index $Index
-                foreach ($include in @($analysis.includes)) {
-                    # Untracked or external files (installed modules, runtime copies) are not repository inputs.
-                    $next = $Index.scripts[([string]$include).ToLowerInvariant()]
-                    # An excluded script is entered only as a root (a declared input).
-                    # Another test file that a test names is data; its own loads never run there.
-                    if ($next -and -not $excluded.Contains($next) -and $visited.Add($next) -and $next -notlike 'tests/pester/*.Tests.ps1') { $queue.Enqueue($next) }
-                }
-                foreach ($item in @($analysis.unresolved)) { if ($Index.directories.Contains([string]$item.prefix)) { $rootUnresolved.Add($item) | Out-Null } }
-            }
-            $Index.closures[$closureKey] = [pscustomobject]@{ paths = $visited; unresolved = @($rootUnresolved | ForEach-Object { $_ }) }
+        if ($tracked -and $followed.Add($tracked)) { [void]$paths.Add($tracked); $queue.Enqueue($tracked) }
+    }
+    while ($queue.Count -gt 0) {
+        $source = $queue.Dequeue()
+        $analysis = $Index.analyses[$source]
+        if ($null -eq $analysis) { $analysis = Get-QualityStaticScriptAnalysis -RepositoryRoot $RepositoryRoot -Source $source -Index $Index }
+        foreach ($include in $analysis.includes) {
+            # Untracked or external files (installed modules, runtime copies) are not repository inputs.
+            $next = $Index.scripts[([string]$include).ToLowerInvariant()]
+            # An excluded script is entered only as a root (a declared input).
+            if (-not $next -or $excluded.Contains($next)) { continue }
+            # Another test file that a test names is data; its own loads never run there.
+            if ($paths.Add($next) -and $next -notlike 'tests/pester/*.Tests.ps1' -and $followed.Add($next)) { $queue.Enqueue($next) }
         }
-        $paths.UnionWith($Index.closures[$closureKey].paths)
-        foreach ($item in @($Index.closures[$closureKey].unresolved)) { $unresolved.Add($item) | Out-Null }
+        foreach ($item in $analysis.unresolved) { if ($Index.directories.Contains([string]$item.prefix)) { $unresolved.Add($item) } }
     }
     $distinct = @($unresolved | Sort-Object source, line, text -Unique)
     return [pscustomobject]@{
@@ -1240,13 +1277,13 @@ function Get-QualityContractStaticInputRoots {
     # Contract scripts and reuse inputs are executed by their tests. Another
     # contract's test file matched by a broad pattern is data (for example a
     # policy reading every test), so only listed tests are roots.
-    $scripts = @($Index.scripts.Values)
+    $scripts = @($Index.scripts.Values | Where-Object { $_ -notlike 'tests/pester/*.Tests.ps1' })
     $roots = @(Get-QualityPesterSharedInputPaths)
-    foreach ($contract in @($Catalog.contracts)) {
-        $declared = @(@($contract.paths) + @(Get-QualityContractReuseInputPaths -Contract $contract) | ForEach-Object { ([string]$_).Replace('\', '/') })
-        $roots += @($contract.tests | ForEach-Object { ([string]$_).Replace('\', '/') })
-        $roots += @(Select-QualityPaths -Paths $scripts -Pattern $declared | Where-Object { $_ -notlike 'tests/pester/*.Tests.ps1' })
-    }
+    $declared = @(foreach ($contract in @($Catalog.contracts)) {
+        foreach ($path in @($contract.paths) + @(Get-QualityContractReuseInputPaths -Contract $contract)) { ([string]$path).Replace('\', '/') }
+    })
+    $roots += @($Catalog.contracts | ForEach-Object { $_.tests } | ForEach-Object { ([string]$_).Replace('\', '/') })
+    $roots += @(Select-QualityPaths -Paths $scripts -Pattern @($declared | Sort-Object -Unique))
     $semantic = Get-QualityPesterSemanticInputBindings -Catalog $Catalog
     return @(@($roots) + @($semantic.paths) | Sort-Object -Unique)
 }
@@ -1359,8 +1396,8 @@ function Test-QualityContractCatalog {
         }
         if ([string]$contract.primaryTest -notin @($contract.tests | ForEach-Object { [string]$_ })) { throw "Quality contract '$($contract.id)' primaryTest must be present in tests." }
         foreach ($test in @($contract.tests)) {
-            $testPath = Join-Path $RepositoryRoot ([string]$test).Replace('/', '\')
-            if (-not (Test-Path -LiteralPath $testPath -PathType Leaf)) { throw "Quality contract '$($contract.id)' references missing test '$test'." }
+            $testPath = $RepositoryRoot + '\' + ([string]$test).Replace('/', '\')
+            if (-not [IO.File]::Exists($testPath)) { throw "Quality contract '$($contract.id)' references missing test '$test'." }
         }
     }
     $allowedPesterExternalInputs = @(Get-QualityPesterExternalInputNames)
