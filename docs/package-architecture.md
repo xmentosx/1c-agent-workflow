@@ -1084,7 +1084,12 @@ connected infobase share the queue. Each worktree registers itself in the
 existing machine registry home, tickets live there, and one lock covers the
 admission until the admitted operation is visible in its lifecycle record.
 Branch records stay the only durable state. A refresh leaves the queue once it
-has captured `master`. Continuation of the new barrier: an unreadable project is
+has captured `master`. The second stage lets the change model carry an accepted
+result over master input through its ordinary registration: the patch of the
+branch itself is unchanged, incoming paths inside its objects have a declared
+check, and a check with changed inputs runs again. The accepted record names the
+master commit it was compared with. The accepted risk is a dependency that no
+check declares. Continuation of the new barrier: an unreadable project is
 named, and the same command passes after access is restored; a deleted folder
 leaves the list. Projects on an older package do not take part. Rollback: remove
 the shared folder and the early smoke; records without the new fields stay readable.

@@ -1937,6 +1937,38 @@ function Get-EnvValue {
     return $Default
 }
 
+function Get-ItlOwnPatchSha256 {
+    # Identity of the edits between two commits or trees, without line positions:
+    # it stays the same when only other content around the edits changes.
+    param([Parameter(Mandatory)][string]$From, [Parameter(Mandatory)][string]$To, [Parameter(Mandatory)][string[]]$PathSpec, [Parameter(Mandatory)][string]$WorkRoot)
+    $git = (Get-Command git -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+    New-Item -ItemType Directory -Force -Path $WorkRoot | Out-Null
+    $path = Join-Path $WorkRoot ('delta-' + [guid]::NewGuid().ToString('N') + '.patch')
+    try {
+        $diff = Invoke-ItlNativeProcessCapture -FilePath $git -Arguments (@(
+            '-C', $script:ProjectRoot, '-c', 'core.quotepath=false', 'diff', '--no-ext-diff', '--no-textconv', '--no-color', '--no-renames',
+            '--unified=0', '--binary', "--output=$path", $From, $To, '--'
+        ) + $PathSpec) -TimeoutSeconds 120
+        if ($diff.exitCode -ne 0 -or -not (Test-Path -LiteralPath $path -PathType Leaf)) {
+            throw "OWN_CHANGES_UNREADABLE: Git could not list the branch changes since $From. $($diff.stderr)"
+        }
+        # Latin-1 keeps every source byte distinct; content lines never start with these headers.
+        $latin = [Text.Encoding]::GetEncoding(28591)
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try {
+            foreach ($line in [IO.File]::ReadLines($path, $latin)) {
+                if ($line.StartsWith('index ', [StringComparison]::Ordinal) -or $line.StartsWith('@@ ', [StringComparison]::Ordinal)) { continue }
+                $bytes = $latin.GetBytes($line + "`n")
+                [void]$sha.TransformBlock($bytes, 0, $bytes.Length, $null, 0)
+            }
+            [void]$sha.TransformFinalBlock([byte[]]@(), 0, 0)
+            return [BitConverter]::ToString($sha.Hash).Replace('-', '').ToLowerInvariant()
+        } finally { $sha.Dispose() }
+    } finally {
+        Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+    }
+}
+
 function Get-Setting {
     param(
         [string]$EnvName,

@@ -2497,32 +2497,8 @@ function Get-RepositoryTransferDeltaSha256 {
     # The branch's own configuration changes against its recorded base, without line
     # positions. A refresh that only brings other people's work keeps this value.
     param([object]$Scope, [string]$Head, [string]$WorkRoot)
-    $git = (Get-Command git -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
     $export = ([string](Get-RepositoryTransferTarget).exportPath).Replace('\', '/').TrimEnd('/')
-    $path = Join-Path $WorkRoot ('delta-' + [guid]::NewGuid().ToString('N') + '.patch')
-    try {
-        $diff = Invoke-ItlNativeProcessCapture -FilePath $git -Arguments @(
-            '-C', $script:ProjectRoot, '-c', 'core.quotepath=false', 'diff', '--no-ext-diff', '--no-textconv', '--no-color', '--no-renames',
-            '--unified=0', '--binary', "--output=$path", [string]$Scope.baseCommit, $Head, '--', $export, ":(exclude)$export/ConfigDumpInfo.xml"
-        ) -TimeoutSeconds 120
-        if ($diff.exitCode -ne 0 -or -not (Test-Path -LiteralPath $path -PathType Leaf)) {
-            throw "REPOSITORY_TRANSFER_DELTA_UNREADABLE: Git could not list the branch changes since $($Scope.baseCommit). $($diff.stderr)"
-        }
-        # Latin-1 keeps every source byte distinct; content lines never start with these headers.
-        $latin = [Text.Encoding]::GetEncoding(28591)
-        $sha = [Security.Cryptography.SHA256]::Create()
-        try {
-            foreach ($line in [IO.File]::ReadLines($path, $latin)) {
-                if ($line.StartsWith('index ', [StringComparison]::Ordinal) -or $line.StartsWith('@@ ', [StringComparison]::Ordinal)) { continue }
-                $bytes = $latin.GetBytes($line + "`n")
-                [void]$sha.TransformBlock($bytes, 0, $bytes.Length, $null, 0)
-            }
-            [void]$sha.TransformFinalBlock([byte[]]@(), 0, 0)
-            return [BitConverter]::ToString($sha.Hash).Replace('-', '').ToLowerInvariant()
-        } finally { $sha.Dispose() }
-    } finally {
-        Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
-    }
+    return (Get-ItlOwnPatchSha256 -From ([string]$Scope.baseCommit) -To $Head -PathSpec @($export, ":(exclude)$export/ConfigDumpInfo.xml") -WorkRoot $WorkRoot)
 }
 
 function Get-RepositoryTransferCarriedApproval {
