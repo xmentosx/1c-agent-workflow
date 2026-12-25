@@ -2633,7 +2633,7 @@ exit 0
         # client-specific wording, so no template repeats a timeout rule.
         $templateRoot = Join-Path $RepoRoot ".agents\skills\1c-workflow\kilo-command-templates"
         $longTemplates = @(Get-ChildItem -LiteralPath $templateRoot -Recurse -File -Filter "itl*.md.template" |
-            Where-Object { (Get-Content -Encoding UTF8 -Raw $_.FullName) -match '<!-- ITL_LONG_RUN -->' })
+            Where-Object { (Get-Content -Encoding UTF8 -Raw $_.FullName) -match '<!-- ITL_LONG_RUN' })
         $longTemplateNames = [string[]]@($longTemplates.Name)
         [Array]::Sort($longTemplateNames, [StringComparer]::Ordinal)
         # The renderer's limit table owns which commands are long; derive the marker
@@ -2651,11 +2651,24 @@ exit 0
         $expectedLongTemplates = [string[]]@($longRunLimits.Keys | ForEach-Object { "$_.template" } | Where-Object { $_ -in $templateNames } | Sort-Object -Unique)
         [Array]::Sort($expectedLongTemplates, [StringComparer]::Ordinal)
         $expectedLongTemplates.Count | Should -BeGreaterThan 0
-        @($longTemplateNames) | Should -Be @($expectedLongTemplates)
+        $ownLimitTemplates = @($longTemplates | Where-Object { (Get-Content -Encoding UTF8 -Raw $_.FullName) -match '(?m)^<!-- ITL_LONG_RUN limit=[1-9]\d{0,5} -->\r?$' } | ForEach-Object Name)
+        @($longTemplateNames | Where-Object { $_ -notin $ownLimitTemplates }) | Should -Be @($expectedLongTemplates)
+        # An installed project is updated by its previous helper, which renders these
+        # templates after the new files are in place. It throws unless the plain marker
+        # appears in exactly the commands it knows (develop 98aa3176 and earlier), and the
+        # finished update is then reported as failed. Never extend this list: a new
+        # long command carries its own limit.
+        $previousReleaseLongCommands = @('itl-check', 'itl-fork-branch', 'itl-lock-objects', 'itl-new-config-branch', 'itl-new-extension-branch',
+            'itl-refresh', 'itl-refresh-all', 'itl-refresh-lite', 'itl-repository-commit-auto', 'itl-repository-commit-review', 'itl-reset-branch',
+            'itl-result', 'itl-sync-branches', 'itl-sync-master', 'itl-update-workflow', 'itl-verify-fix')
+        $plainMarkerCommands = @(Get-ChildItem -LiteralPath $templateRoot -Recurse -File -Filter "itl*.md.template" |
+            Where-Object { (Get-Content -Encoding UTF8 -Raw $_.FullName) -match '(?m)^<!-- ITL_LONG_RUN -->(?=\r?$)' } |
+            ForEach-Object { $_.Name -replace '\.md\.template$', '' } | Sort-Object)
+        $plainMarkerCommands | Should -Be $previousReleaseLongCommands -Because 'the helper of an earlier release finishes the update with these templates'
         foreach ($template in @(Get-ChildItem -LiteralPath $templateRoot -Recurse -File -Filter "itl*.md.template")) {
             $text = Get-Content -Encoding UTF8 -Raw $template.FullName
             $text | Should -Not -Match "timeout_ms" -Because $template.Name
-            ([regex]::Matches($text, '<!-- ITL_LONG_RUN -->')).Count | Should -BeLessOrEqual 1
+            ([regex]::Matches($text, '<!-- ITL_LONG_RUN')).Count | Should -BeLessOrEqual 1
         }
 
         $renderRoot = Join-Path ([IO.Path]::GetTempPath()) ("itl-long-run-render-" + [guid]::NewGuid().ToString("N"))
