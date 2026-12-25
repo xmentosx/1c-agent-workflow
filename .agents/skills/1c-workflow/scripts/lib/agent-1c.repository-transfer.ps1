@@ -13,6 +13,10 @@ $script:RepositoryTransferHistoryLabels = @{
 # Versions already read by this command; a created repository version never changes.
 $script:RepositoryTransferHistory = $null
 
+function Import-ItlTaskRecord {
+    if (-not (Test-Path -LiteralPath 'Function:\Resolve-ItlTask')) { . (Join-Path $PSScriptRoot 'agent-1c.task-record.ps1') }
+}
+
 function ConvertFrom-RepositoryTransferCompareReport {
     # /CompareCfg -ReportType Full -ReportFormat txt: legend lines, then a tree
     # "<tabs>- [***|-->|<--|^]Name". Depth 1 is the configuration; depth 2 holds
@@ -1615,6 +1619,11 @@ function Add-RepositoryTransferStatusLines {
     }
     $resultLabel = if (Get-RepositoryTransferValue -Record $Record -Name 'extensionName' -Default '') { 'CFE' } else { 'CF' }
     foreach ($line in @(Get-RepositoryTransferTargetLines -Record $Record)) { $Lines.Add($line) | Out-Null }
+    $task = Get-RepositoryTransferValue -Record $Record -Name 'task'
+    $taskIssue = [string](Get-RepositoryTransferValue -Record $task -Name 'issue' -Default '')
+    $taskSkip = [string](Get-RepositoryTransferValue -Record $task -Name 'skipWords' -Default '')
+    if ($taskIssue) { Add-RunUserReportLine -Lines $Lines -Label 'Обращение' -Value "$taskIssue$(if ($task.title) { ": $($task.title)" })" }
+    elseif ($taskSkip) { Add-RunUserReportLine -Lines $Lines -Label 'Обращение' -Value "без Mantis по решению пользователя: «$taskSkip»" }
     $chain = Get-RepositoryTransferValue -Record $Record -Name 'predecessor'
     if ($null -ne $chain) {
         $confirmed = Get-RepositoryTransferValue -Record $chain -Name 'version'
@@ -1624,7 +1633,7 @@ function Add-RepositoryTransferStatusLines {
         @('Этап', 'stage'), @('Режим просмотра', 'mode'), @('Попытка', 'attempt'), @('Версия хранилища при просмотре', 'baseVersion'), @('Полученная версия хранилища', 'sourceVersion'),
         @($resultLabel, 'cfPath'), @("SHA-256 $resultLabel", 'cfSha256'),
         @('Проверки ветки при подготовке', 'verificationSummary'),
-        @('Решение', 'decision'), @('Дымовая проверка', 'smoke'), @('Созданная версия', 'committedVersion'), @('Подтверждение версии', 'commitProof'), @('master', 'masterCommit'), @('Mantis', 'mantis'), @('Ошибка', 'lastError'))) {
+        @('Текст версии', 'commitComment'), @('Решение', 'decision'), @('Дымовая проверка', 'smoke'), @('Созданная версия', 'committedVersion'), @('Подтверждение версии', 'commitProof'), @('master', 'masterCommit'), @('Mantis', 'mantis'), @('Ошибка', 'lastError'))) {
         $value = [string](Get-RepositoryTransferValue -Record $Record -Name $pair[1] -Default '')
         if ($pair[1] -eq 'verificationSummary' -and $value -match '^Как есть по решению пользователя\. (?<status>[a-z-]+)(?:;|$)') {
             # Old transfers stored the technical verifier diagnostic in this field.
@@ -1730,7 +1739,7 @@ function Format-RepositoryTransferDecisionOptions {
 }
 
 function Write-RepositoryTransferReport {
-    param([string]$Title, [object]$Record, [switch]$Queue)
+    param([string]$Title, [object]$Record, [switch]$Queue, [string]$Question = '')
     $stage = [string](Get-RepositoryTransferValue -Record $Record -Name 'stage' -Default 'not-started')
     $next = [string](Get-RepositoryTransferValue -Record $Record -Name 'nextAction' -Default '')
     Set-RunStage -Stage "repository-transfer.$stage" -Detail $next
@@ -1749,6 +1758,10 @@ function Write-RepositoryTransferReport {
         $lines.Add('')
         $lines.Add('Варианты дальнейших действий')
         foreach ($option in @($situation | ForEach-Object { Format-RepositoryTransferDecisionOptions -Situation $_ } | Select-Object -Unique)) { $lines.Add("- $option") }
+    }
+    if ($Question) {
+        $lines.Add('')
+        $lines.Add($Question)
     }
     if ($Queue) { Add-RepositoryTransferQueueLines -Lines $lines }
     Write-AndSetRunUserReport -Lines $lines
@@ -1775,7 +1788,7 @@ function Get-RepositoryTransferNextAction {
         'smoke-skipped' { return 'commit с комментарием версии (помещение как есть по решению пользователя)' }
         'committing' { return 'commit (сверит историю хранилища)' }
         'committed' { return 'update-master' }
-        'master-updated' { return 'запишите итог в Mantis или пропустите: complete' }
+        'master-updated' { return 'запишите итог в Mantis или пропустите: complete; остальные пункты задачи покажет task-completion' }
         'returned' { return 'исправьте ветку по замечаниям, затем /itl-check, /itl-result и повторите команду переноса' }
         default { return '' }
     }
@@ -1790,13 +1803,17 @@ function Set-RepositoryTransferStage {
 
 function Invoke-RepositoryTransferPrepare {
     param([object]$State, [object]$Existing)
-    if (-not $RepositoryTransferMode) { throw 'REPOSITORY_TRANSFER_MODE_REQUIRED: pass -RepositoryTransferMode review or auto.' }
     $existingStage = [string](Get-RepositoryTransferValue -Record $Existing -Name 'stage' -Default '')
     if ($existingStage -in @('applying', 'applied', 'smoke-passed', 'smoke-skipped', 'committing', 'committed', 'master-updated', 'releasing')) {
         throw "REPOSITORY_TRANSFER_IN_PROGRESS: the transfer is at stage '$existingStage'. Continue it with: $(Get-RepositoryTransferNextAction -Stage $existingStage -Mode ([string](Get-RepositoryTransferValue -Record $Existing -Name 'mode' -Default '')))."
     }
     $applied = if ($existingStage -in @('smoke-failed', 'smoke-unavailable', 'returned', 'prepared', 'approved')) { Get-RepositoryTransferValue -Record $Existing -Name 'applied' -Default $null } else { $null }
     if ($null -ne $applied) { Assert-RepositoryTransferReviewedTarget -Record (ConvertTo-RepositoryTransferHashtable -Value $Existing) }
+    # Before any 1C launch: the number belongs to the text of the version.
+    . Import-ItlTaskRecord
+    $taskBinding = Resolve-ItlTask -State $State -Transfer $Existing -SkipWords $TaskMantisSkipped -NewDelivery -Repeat 'repository-transfer -RepositoryTransferStep prepare'
+    $State = Read-DevBranchState -Name $DevBranchName
+    if (-not $RepositoryTransferMode) { $RepositoryTransferMode = Get-ItlTaskDeliveryMode -Binding $taskBinding -State $State }
     $workRoot = Get-RepositoryTransferWorkRoot -State $State
     Set-RunStage -Stage 'repository-transfer.result' -Detail 'Checking the CF identity and selected verification route.'
     $result = Get-RepositoryTransferCheckedResult -State $State -AsIs:$RepositoryTransferAsIs
@@ -1853,6 +1870,7 @@ function Invoke-RepositoryTransferPrepare {
         }
         $review.baselineSha256 = (Get-FileHash -LiteralPath $baseline -Algorithm SHA256).Hash
         $record = New-RepositoryTransferReviewRecord -State $State -Existing $Existing -Applied $applied -Scope $scope -Result $result -Latest $latest -Attempt $attempt -ReviewRoot $reviewRoot -Review $review -Chain $chain
+        $record['task'] = New-ItlTransferTask -Binding $taskBinding
         $carried = Get-RepositoryTransferCarriedApproval -Existing $Existing -Record $record
         if ($null -ne $carried) {
             $record['approval'] = $carried
@@ -2347,6 +2365,33 @@ function Unlock-RepositoryTransferCommittedObjects {
     }
 }
 
+function Get-RepositoryTransferCommitComment {
+    param([object]$State, [Collections.IDictionary]$Record)
+    . Import-ItlTaskRecord
+    # A transfer prepared by an earlier workflow has no task and keeps the text it was given.
+    $task = ConvertTo-ItlTaskTable $Record['task']
+    if ($null -eq $task) { $text = $RepositoryTransferComment }
+    else {
+        $binding = Get-ItlTaskBinding $State
+        if ($null -ne $binding -and $binding['issue'] -and $binding['id'] -cne $task['id']) {
+            $task = New-ItlTransferTask -Binding $binding
+            $Record['task'] = $task
+        }
+        $text = Format-ItlTaskDeliveryText -Task $task -Summary $RepositoryTransferComment
+    }
+    if (-not $text) { throw 'REPOSITORY_TRANSFER_COMMENT_REQUIRED: pass a short description of the changes in -RepositoryTransferComment; the issue number and title are added by the helper.' }
+    return $text
+}
+
+function Save-RepositoryTransferTaskDelivery {
+    # The version already exists, so a failure here never repeats or undoes the commit.
+    try {
+        . Import-ItlTaskRecord
+        $current = Read-DevBranchState -Name $DevBranchName
+        Save-ItlTransferDelivery -State $current -Transfer (Get-RepositoryTransferRecord -State $current)
+    } catch { Write-Warning "ITL task completion: the created version is not recorded yet. The next step or task-completion records it. $($_.Exception.Message)" }
+}
+
 function Invoke-RepositoryTransferCommit {
     param([object]$State, [object]$Existing)
     $record = ConvertTo-RepositoryTransferHashtable -Value $Existing
@@ -2364,8 +2409,7 @@ function Invoke-RepositoryTransferCommit {
     }
     $workRoot = Get-RepositoryTransferWorkRoot -State $State
     if ([string]$record['stage'] -ne 'committing') {
-        if (-not $RepositoryTransferComment) { throw 'REPOSITORY_TRANSFER_COMMENT_REQUIRED: pass -RepositoryTransferComment "<issue>: <title>" or a short task description.' }
-        $record['commitComment'] = $RepositoryTransferComment
+        $record['commitComment'] = Get-RepositoryTransferCommitComment -State $State -Record $record
     } else {
         $found = @(Find-RepositoryTransferCommittedVersion -Record $record -WorkRoot $workRoot)
         if ($record['committedVersion']) {
@@ -2434,6 +2478,7 @@ function Complete-RepositoryTransferCommit {
         $Record['commitProof'] = 'успех помещения сообщила 1С, состав версии совпал; содержимое с сервера повторно не читалось'
         $Record['applied'] = $null
         Set-RepositoryTransferStage -State $State -Record $Record -Stage 'committed'
+        Save-RepositoryTransferTaskDelivery
         Write-RepositoryTransferReport -Title "Перенос в хранилище: создана версия $($Version.version)" -Record $Record
         return
     }
@@ -2487,6 +2532,7 @@ function Complete-RepositoryTransferCommit {
     $Record['committedVersion'] = [int]$Version.version
     $Record['applied'] = $null
     Set-RepositoryTransferStage -State $State -Record $Record -Stage 'committed'
+    Save-RepositoryTransferTaskDelivery
     Write-RepositoryTransferReport -Title "Перенос в хранилище: создана версия $($Version.version)" -Record $Record
 }
 
@@ -2528,6 +2574,7 @@ function Invoke-RepositoryTransferComplete {
     $record = ConvertTo-RepositoryTransferHashtable -Value $Existing
     Assert-RepositoryTransferStage -Record $record -Allowed @('master-updated') -Step 'complete'
     if ($RepositoryTransferMantis -notin @('done', 'partial', 'skipped', 'failed')) { throw 'REPOSITORY_TRANSFER_MANTIS_REQUIRED: pass -RepositoryTransferMantis done, partial, skipped or failed.' }
+    Save-RepositoryTransferTaskDelivery
     $record['mantis'] = "$RepositoryTransferMantis$(if ($RepositoryTransferComment) { ": $RepositoryTransferComment" })"
     $record['completedAt'] = (Get-Date).ToString('o')
     if ($RepositoryTransferMantis -eq 'failed') {
@@ -2836,7 +2883,11 @@ function Invoke-RepositoryTransfer {
     $state = Assert-RepositoryTransferBranch
     $existing = Get-RepositoryTransferRecord -State $state
     switch ($RepositoryTransferStep) {
-        'status' { Write-RepositoryTransferReport -Title 'Перенос в хранилище: статус' -Record $existing -Queue; return }
+        'status' {
+            . Import-ItlTaskRecord
+            Write-RepositoryTransferReport -Title 'Перенос в хранилище: статус' -Record $existing -Queue -Question (Get-ItlTaskQuestionForDelivery -State $state -Transfer $existing)
+            return
+        }
         'checks' {
             $verification = Get-VerificationState -State $state
             $lines = [System.Collections.Generic.List[string]]::new()

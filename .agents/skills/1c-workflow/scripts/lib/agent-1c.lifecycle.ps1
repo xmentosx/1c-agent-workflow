@@ -23492,6 +23492,8 @@ function Reset-DevBranch {
             $leftovers = Invoke-ItlBranchResetLeftoverCleanup -ProjectRoot $script:ProjectRoot -MainRoot (Get-MainWorktreePath) `
                 -SafeBranchName ([string]$state.safeDevBranchName) -StartedAt ([datetime](Get-StateValue -State $state -Name 'resetStartedAt' -Default ([datetime]::UtcNow.ToString('o'))))
             $completion = @{ resetStatus = "complete"; resetPhase = "complete"; resetCompletedAt = (Get-Date).ToString("o"); resetLeftoverCleanup = $leftovers }
+            # The issue belonged to the previous task; its unfinished items stay in the main folder.
+            $completion['taskCompletion'] = $null
             $completion['resultTransferBaseline'] = New-DevBranchResultTransferBaseline -State $state -Operation 'reset-dev-branch' -BaseCommit $masterCommit -CompletedHead ([string]$state.resetNewHead) -CompletedAt $completion.resetCompletedAt
             Add-PendingDevBranchMergeClearUpdates -Updates $completion
             $memoryComplete=Get-ItlMemoryCycleUpdates $state complete
@@ -25673,6 +25675,7 @@ function Show-Help {
         Write-ItlActiveClientCommandText @commandClient "  /itl-lock-objects"
         Write-ItlActiveClientCommandText @commandClient "  /itl-repository-commit-review"
         Write-ItlActiveClientCommandText @commandClient "  /itl-repository-commit-auto"
+        Write-ItlActiveClientCommandText @commandClient "  /itl-finish"
         Write-ItlActiveClientCommandText @commandClient "  /itl-result"
         Write-ItlActiveClientCommandText @commandClient "  /itl-update-workflow"
         Write-ItlActiveClientCommandText @commandClient "  /itl-litemode <mode>"

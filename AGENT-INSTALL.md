@@ -455,6 +455,7 @@ In an `itldev/*` development worktree, show only:
 /itl-lock-objects
 /itl-repository-commit-review
 /itl-repository-commit-auto
+/itl-finish
 /itl-result
 ```
 
@@ -501,6 +502,7 @@ $itl-reset-branch
 $itl-lock-objects
 $itl-repository-commit-review
 $itl-repository-commit-auto
+$itl-finish
 $itl-result
 $itl-litemode
 ```

@@ -12,6 +12,7 @@ tmp/
 temp/
 .tx/
 .agent-1c/dev-branches/
+.agent-1c/completion/
 .agent-1c/event-log-baselines/
 .agent-1c/event-log-cursors/
 .agent-1c/event-log-signature-cache/
@@ -75,6 +76,7 @@ __pycache__/
 .agents/skills/itl-lock-objects/
 .agents/skills/itl-repository-commit-review/
 .agents/skills/itl-repository-commit-auto/
+.agents/skills/itl-finish/
 .agents/skills/itl-update-workflow/
 .agents/skills/itl-check/
 .agents/skills/itl-refresh/

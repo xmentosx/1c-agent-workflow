@@ -18,6 +18,8 @@ Use sibling `itldev/*` worktrees and only the state-proven copied branch infobas
 
 Source `REPOSITORY_PATH` never requires source lock/commit for local edits or verification in ready unbound branch copies. This overrides generic repository activation. Explicit source operations retain repository discipline; see [repository capture](.agents/skills/1c-workflow/references/branch-lifecycle.md#repository-capture).
 
+Where project rules use Mantis, link the issue of a new task before changing product code; if unknown, ask once, postponing is allowed until delivery. Finish a task with `/itl-finish`. For both follow [task completion](.agents/skills/1c-workflow/references/task-completion.md).
+
 Pending extension branches ask Empty/CFE, name, and optional path, then initialize internally there. Never give PowerShell; blocked actions return `EXTENSION_INIT_REQUIRED`.
 
 `ITL_YAXUNIT_TESTING`, `ITL_VANESSA_TESTING`, `ITL_CHECK_EVENT_LOG`: `auto|manual|off` (`auto`). For algorithms, recovery, or optimization affecting 1C logic, reading `yaxunit-tests.md` is mandatory, including its applicable boundary matrix, optimization invariants, test grouping, and benchmark cadence. Choose sufficient proof under `verification-change.md`; classify changed tests and post-adoption BSL under `verification-suite-selection.md`, including sufficient one-off proof and separate retention decisions. Integration/UI uses managed Vanessa; complex changes may need both layers for distinct risks. Preserve approved checks; resolve gaps yourself before `/itl-check`.

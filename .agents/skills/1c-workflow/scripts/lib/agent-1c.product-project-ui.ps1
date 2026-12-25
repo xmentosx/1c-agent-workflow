@@ -24,6 +24,10 @@ function Save-ItlProductProjectDraft {
     $field=Get-ItlCatalogRecordKey $Collection;$id=[string](Get-ItlCatalogField $Record $field)
     $prospective=Set-ItlCatalogRecord $Snapshot.catalog $Collection $Record
     $null=Assert-ItlProductCatalog $prospective $Snapshot.relations $Snapshot.registry
+    if($null -ne (Get-ItlCatalogField $Record 'completion')){
+        . (Join-Path $PSScriptRoot 'agent-1c.task-completion.ps1')
+        Assert-ItlCatalogRecordCompletion $Record $Collection
+    }
     $originalPreferences=Read-ItlProductProjectSetting selection
     $preferences=ConvertTo-Vibecoding1cMcpHashtable $originalPreferences
     $allPending=@(ConvertTo-Vibecoding1cMcpArray (Get-ItlCatalogField $preferences 'pendingCatalogRecords' @()))

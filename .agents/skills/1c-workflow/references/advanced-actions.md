@@ -192,6 +192,7 @@ refresh-all-dev-branches
 reset-dev-branch
 lock-config-repository-objects
 repository-transfer
+task-completion
 export-dev-branch-result
 get-review-scope
 close-dev-branch

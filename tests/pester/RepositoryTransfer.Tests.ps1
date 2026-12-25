@@ -133,7 +133,11 @@
             }
             function Invoke-ConfigRepositoryObjectOperation { param($Operation, $ObjectListPath) $Native.calls.Add($Operation) | Out-Null }
             function Sync-Master { param([string]$SeedPolicy, [switch]$SkipRepositoryUpdate) $Native.calls.Add("sync-master:$SkipRepositoryUpdate") | Out-Null }
-            function Get-EnvValue { param([string]$Name, [object]$Default = $null) if ($Name -eq 'REPOSITORY_USER') { 'Разработчик' } else { $Default } }
+            function Get-EnvValue { param([string]$Name, [object]$Default = $null) if ($Name -eq 'REPOSITORY_USER') { 'Разработчик' } elseif ($Native.ContainsKey('settings') -and $Native.settings.ContainsKey($Name)) { $Native.settings[$Name] } else { $Default } }
+            if ($Native.ContainsKey('completion')) {
+                $script:Config = "{ `"completion`": $($Native.completion) }" | ConvertFrom-Json
+                function Get-MainWorktreePath { $Root }
+            }
             function Write-AndSetRunUserReport { param($Lines) $Native.report = ($Lines -join "`n") }
             try { Invoke-RepositoryTransfer; $Native.error = '' } catch { $Native.error = $_.Exception.Message }
         }
@@ -1655,6 +1659,56 @@ Describe 'Repository transfer stages' {
         @($native.calls | Select-Object -Last 4) | Should -Be @(
             '/ConfigurationRepositoryUpdateCfg', 'compare:0|received-9-vs-cf', 'compare:9|received-9-vs-cf.basis', '/UpdateDBCfg'
         )
+    }
+
+    It 'asks for the Mantis issue before 1C starts, then the same transfer reaches one version with number and title: <Mode>' -TestCases @(
+        @{ Mode = 'review' }, @{ Mode = 'auto' }, @{ Mode = 'setting' }
+    ) {
+        param($Mode)
+        $native = New-TransferNative "обращение $Mode"
+        $native.completion = '{ "mantis": { "mode": "required" } }'
+        $native.settings = @{ ITL_APPROVAL_DELIVERY = 'auto'; ITL_APPROVAL_KB = 'auto'; ITL_APPROVAL_MANTIS = 'auto' }
+        $prepare = @{ RepositoryTransferStep = 'prepare' }
+        if ($Mode -ne 'setting') { $prepare.RepositoryTransferMode = $Mode }
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep = 'status' }
+        $native.report | Should -Match '-TaskCompletionStep link'
+        Invoke-TransferStep $native.root $native $prepare
+        $native.error | Should -Match '^TASK_ISSUE_REQUIRED'
+        $native.failureAction | Should -Match '-TaskMantisSkipped'
+        @($native.calls) | Should -BeNullOrEmpty -Because 'no lock, export or comparison starts without the answer'
+        $native.state | Add-Member -NotePropertyName taskCompletion -NotePropertyValue ([pscustomobject]@{ id = 'a' * 32; issue = '63075'; title = 'Отчёт "Продажи" не строится'; skipWords = ''; postponed = ''; create = $null; at = (Get-Date).ToString('o') }) -Force
+        Invoke-TransferStep $native.root $native $prepare
+        $native.error | Should -BeNullOrEmpty
+        $native.state.repositoryTransfer.mode | Should -BeExactly $(if ($Mode -eq 'review') { 'review' } else { 'auto' })
+        foreach ($step in @(@{ RepositoryTransferStep = 'approve'; RepositoryTransferDecidedBy = $(if ($Mode -eq 'review') { 'human' } else { 'agent' }) }, @{ RepositoryTransferStep = 'apply' }, @{ RepositoryTransferStep = 'smoke'; RepositoryTransferSmoke = 'passed' })) {
+            Invoke-TransferStep $native.root $native $step
+            $native.error | Should -BeNullOrEmpty
+        }
+        $text = '63075: Отчёт «Продажи» не строится. Исправлен отбор по складу'
+        $native.history = @([pscustomobject]@{ version = 8; user = 'Разработчик'; comment = $text; added = @(); changed = @($script:FormObject); deleted = @() })
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep = 'commit'; RepositoryTransferComment = 'Исправлен отбор по складу' }
+        $native.error | Should -BeNullOrEmpty
+        $native.arguments['/ConfigurationRepositoryCommit'] | Should -Contain $text
+        $native.report | Should -Match ([regex]::Escape($text))
+        $saved = Get-Content -LiteralPath (Join-Path $native.root '.agent-1c/completion/63075.json') -Raw -Encoding utf8 | ConvertFrom-Json
+        $saved.deliveries.configuration.version | Should -BeExactly '8'
+        $saved.deliveries.configuration.text | Should -BeExactly $text
+    }
+
+    It 'finds the version by its full text after the answer of the commit was lost' {
+        $native = New-TransferNative 'обрыв с обращением'
+        $native.completion = '{ "mantis": { "mode": "required" } }'
+        $native.state | Add-Member -NotePropertyName taskCompletion -NotePropertyValue ([pscustomobject]@{ id = 'b' * 32; issue = '63075'; title = 'Заголовок'; skipWords = ''; postponed = ''; create = $null; at = (Get-Date).ToString('o') }) -Force
+        foreach ($step in @(@{ RepositoryTransferStep = 'prepare'; RepositoryTransferMode = 'auto' }, @{ RepositoryTransferStep = 'approve'; RepositoryTransferDecidedBy = 'agent' }, @{ RepositoryTransferStep = 'apply' }, @{ RepositoryTransferStep = 'smoke'; RepositoryTransferSmoke = 'passed' })) { Invoke-TransferStep $native.root $native $step }
+        $native.state.repositoryTransfer.stage = 'committing'
+        $native.state.repositoryTransfer | Add-Member -NotePropertyName commitComment -NotePropertyValue '63075: Заголовок. Исправлен отбор' -Force
+        $native.calls.Clear()
+        $native.history = @([pscustomobject]@{ version = 8; user = 'Разработчик'; comment = '63075: Заголовок. Исправлен отбор'; added = @(); changed = @($script:FormObject); deleted = @() })
+        Invoke-TransferStep $native.root $native @{ RepositoryTransferStep = 'commit'; RepositoryTransferComment = 'другое описание' }
+        $native.error | Should -BeNullOrEmpty
+        @($native.calls) | Should -Not -Contain '/ConfigurationRepositoryCommit'
+        $saved = Get-Content -LiteralPath (Join-Path $native.root '.agent-1c/completion/63075.json') -Raw -Encoding utf8 | ConvertFrom-Json
+        $saved.deliveries.configuration.version | Should -BeExactly '8'
     }
 
     It 'reconciles an interrupted commit from history without committing twice' {

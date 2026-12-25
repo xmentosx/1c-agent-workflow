@@ -117,6 +117,9 @@ Workflow фиксирует версии `agent-browser` и Windows-MCP в `.age
 | `ITL_VERIFICATION_REPAIR_MAX_ATTEMPTS` | Явный максимум полных прогонов в новой repair-сессии `/itl-verify-fix`; значение фиксируется при старте сессии | целое `1..100`, без настройки общий предел отсутствует | user |
 | `ITL_VERIFICATION_MODEL` | Модель оценки: текущая правка или прежние накопленные обязательства; обновление однократно записывает default, явный последующий выбор сохраняется | `change`/`cumulative`, default `change` | user |
 | `VERIFICATION_POLICY` | Политика result/close | `warn`/`block`, default `warn` | user |
+| `ITL_APPROVAL_DELIVERY` | Кто утверждает изменения перед помещением в хранилище или слиянием: `ask` — вы, `auto` — агент; тесты выполняются в обоих случаях | `ask`/`auto`, default `ask` | user |
+| `ITL_APPROVAL_KB` | Кто утверждает новые и изменённые статьи базы знаний вместе с оглавлением: `ask` — вы, `auto` — агент | `ask`/`auto`, default `ask` | user |
+| `ITL_APPROVAL_MANTIS` | Кто утверждает тексты ответов в Mantis и перевод в «Решено»: `ask` — вы, `auto` — агент | `ask`/`auto`, default `auto` | user |
 | `GITHUB_TOKEN` | Необязательный GitHub API token: поднимает лимит API (60 → 5000 запросов в час), в том числе для загрузки ассетов | строка или пусто; имеет приоритет | user/secret |
 | `GH_TOKEN` | Fallback GitHub token | строка или пусто | user/secret |
 
