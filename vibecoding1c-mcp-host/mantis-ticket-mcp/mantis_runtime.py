@@ -164,7 +164,9 @@ class Runtime:
                                     "project_id": "required for create", "fields": "API field values", "expected_version": "required for editing: inspect via write_operation",
                                     "note_id": "comment edit only", "file": "upload: name, base64 content, optional type", "tag_id": "attach/detach",
                                     "related_issue_id": "relationship target", "relationship_type": "attach: related-to, duplicate-of, parent-of, child-of",
-                                    "relationship_id": "detach: read_ticket relationship ID"},
+                                    "relationship_id": "detach: read_ticket relationship ID",
+                                    "file_id": "delete_file: an issue attachment uploaded through this server",
+                                    "replacement_file_id": "delete_file: the newer uploaded file that takes its place"},
                     "identity": "Optional claimed client identity; absent names are recorded as unspecified. All users share the service account's visibility",
                     "concurrency": "Pre/post-read and MCP serialization; residual race with other Mantis clients remains"}
 

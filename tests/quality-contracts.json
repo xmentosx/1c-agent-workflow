@@ -599,9 +599,14 @@
       "paths": [
         ".agents/skills/1c-workflow/scripts/lib/agent-1c.task-completion.ps1",
         ".agents/skills/1c-workflow/scripts/lib/agent-1c.task-record.ps1",
+        ".agents/skills/1c-workflow/scripts/lib/agent-1c.task-document.ps1",
+        ".agents/skills/1c-workflow/scripts/lib/agent-1c.task-mantis.ps1",
         "templates/product-project-registry/schemas/completion.schema.json",
         "tests/pester/TaskCompletion.Tests.ps1",
-        "tests/pester/TaskRecord.Tests.ps1"
+        "tests/pester/TaskRecord.Tests.ps1",
+        "tests/pester/TaskDocument.Tests.ps1",
+        "tests/pester/TaskMantis.Tests.ps1",
+        "tests/pester/TaskCompletion.TestSupport.ps1"
       ],
       "reuseInputPaths": [
         "tests/quality-contracts.json",
@@ -616,7 +621,7 @@
         ".agents/skills/1c-workflow/scripts/lib/agent-1c.product-project-runtime.ps1",
         ".agents/skills/1c-workflow/scripts/lib/agent-1c.vibecoding1c-mcp.ps1"
       ],
-      "tests": ["tests/pester/TaskCompletion.Tests.ps1", "tests/pester/TaskRecord.Tests.ps1"]
+      "tests": ["tests/pester/TaskCompletion.Tests.ps1", "tests/pester/TaskRecord.Tests.ps1", "tests/pester/TaskDocument.Tests.ps1", "tests/pester/TaskMantis.Tests.ps1"]
     },
     {
       "id": "project-panel",
@@ -2910,7 +2915,7 @@
       "release": { "tests": ["tests/pester/ReleaseGate.Tests.ps1", "tests/pester/ReleaseRouting.Tests.ps1", "tests/pester/ReleaseOrchestration.Tests.ps1", "tests/pester/DevelopManifestContinuation.Tests.ps1", "tests/pester/E2EClientSelection.Tests.ps1", "tests/pester/ReleaseSnapshotContinuation.Tests.ps1", "tests/pester/ReleaseAdmission.Tests.ps1"] },
       "source-mode": { "tests": ["tests/pester/SourceRepositoryUpdateMode.Tests.ps1"] },
       "review-scope": { "tests": ["tests/pester/ReviewScope.Tests.ps1"] },
-      "task-completion": { "tests": ["tests/pester/TaskCompletion.Tests.ps1", "tests/pester/TaskRecord.Tests.ps1"] },
+      "task-completion": { "tests": ["tests/pester/TaskCompletion.Tests.ps1", "tests/pester/TaskRecord.Tests.ps1", "tests/pester/TaskDocument.Tests.ps1", "tests/pester/TaskMantis.Tests.ps1"] },
       "component-model": { "tests": ["tests/pester/ComponentProjectModel.Tests.ps1"] },
       "component-lifecycle": { "tests": ["tests/pester/ComponentLifecycle.Tests.ps1", "tests/pester/ComponentPilots.Tests.ps1"] },
       "component-build": { "tests": ["tests/pester/ComponentBuild.Tests.ps1", "tests/pester/StandaloneProject.Tests.ps1"] },
@@ -3077,6 +3082,7 @@
       "TaskIssue": "task-completion",
       "TaskTitle": "task-completion",
       "TaskText": "task-completion",
+      "TaskFile": "task-completion",
       "TaskMantisSkipped": "task-completion",
       "TaskMantisProject": "task-completion",
       "TaskItem": "task-completion",

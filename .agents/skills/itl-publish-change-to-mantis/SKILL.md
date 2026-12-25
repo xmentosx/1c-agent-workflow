@@ -9,68 +9,55 @@ metadata:
 
 Run this skill only after an explicit request. It performs the documentation
 handoff and the external Mantis write. It does not commit the generated documents.
-
-## Prepare the documents
-
-- If the user supplied a valid `document-set.json`, verify its files and hashes,
-  then use that package.
-- Otherwise run `itl-document-change` in the same task and keep its task directory
-  until the Mantis write is confirmed.
-- If the scope contains several semantic change groups, show the groups and let
-  the user choose selected groups or all groups before generating the package.
-- Do not publish a package whose DOCX is missing, invalid, unreadable, or whose
-  manifest hashes do not match the files.
+A whole task ends with `/itl-finish`, which includes this publication.
 
 ## Resolve the Mantis task
 
-- Use an explicitly supplied `issue_id` when available.
-- Without one, search the current conversation and available project context for
-  a reliable relation. Use the change name, OpenSpec identifiers, branch name,
-  commit subjects, existing Mantis references, and known task links.
-- If one candidate is clearly related, present the candidate and use it for the
-  requested publication. If several candidates remain, show them and ask the
-  user to choose one or more. If no reliable candidate exists, retain the local
-  package and stop without writing to Mantis.
-- Read the selected ticket before writing. Do not infer authorization, project,
-  privacy, or file limits from a cached result.
+- Use an explicitly supplied `issue_id` when available, otherwise the issue linked
+  to the branch: `task-completion -TaskCompletionStep status` names it.
+- Without one, search the conversation and the project context for a reliable
+  relation: the change name, OpenSpec identifiers, commit subjects, known task links.
+  If several candidates remain, ask the user to choose. If none is reliable, keep
+  the local package and stop without writing to Mantis.
+- Read the selected ticket, then link it with
+  `task-completion -TaskCompletionStep link -TaskIssue <number> -TaskTitle "<title>"`.
+  If the branch already works on another issue, ask before changing the link.
 
-## Publish one new comment
+## Prepare the documents
 
-Use the Mantis MCP tools `read_ticket`, `mantis_metadata`, `execute_write`, and
-`write_operation` as needed. This is an ordinary development publication, not a
-workflow defect report. Do not route it through `workflow_feedback`.
+- An issue has one set of documents. Run `task-completion -TaskCompletionStep documents`
+  first: the next revision continues the files in force.
+- If the user supplied a valid `document-set.json`, use that package. Otherwise run
+  `itl-document-change` in the same task.
+- If the scope contains several semantic change groups, show them and let the user
+  choose before generating the package.
 
-Create one new comment with both files in the same `add_comment` step
+## Publish the set
 
-- `implementation.md` as Markdown
-- `user-guide.docx` as an Office Open XML document
+Run `task-completion -TaskCompletionStep publish -TaskFile <document-set.json>
+-TaskText "<what changed>"`. The helper checks the package against its manifest,
+attaches the new files to the issue, compares them, removes the files they replace
+and updates the one comment about the set. The help document of the task joins the
+set by itself. Do not send files through `execute_write` yourself and do not route
+them through `workflow_feedback`.
 
-The comment should contain a short Russian summary, the selected scope, baseline,
-current commit or working-tree identity, verification statuses, known gaps, and
-the document names. Do not paste the full documents into the comment.
-
-Use a stable `operation_id` derived from the selected issue, the package identity,
-and the document-set hash. It must contain only letters, digits, `_`, and `-`.
-Prepare and execute the exact write operation through the MCP contract. If the
-response is interrupted or unknown, inspect the operation journal and retry with
-the same `operation_id`. Never repost an unknown step with a new operation ID.
-
-The publication is successful only after the operation journal and a fresh ticket
-read prove that the new comment and both attachments exist. Record the comment
-and attachment identifiers in the local publication receipt.
+- After an interruption repeat the same command: it continues and creates no duplicate.
+- On `TASK_DOCUMENTS_CHANGED` somebody published another revision. Run `documents`,
+  move the new work into those files and publish again.
+- A file attached by a person is never deleted. Name it to the user.
+- If an old file stays because a right is missing, report the right and that the new
+  revision is already in force.
 
 ## Failure and cleanup
 
-- If Mantis is unavailable, writing is disabled, permissions are insufficient, or
-  the file policy rejects an attachment, keep the local package and report the
-  exact pending reason. Do not claim that publication happened.
-- If the operation outcome is unknown, reconcile it before any new write.
-- Do not delete the package until publication is confirmed or the user explicitly
-  abandons it. Then write the common completion receipt and run the existing
-  `clean-artifacts` action for disposable files.
+- If Mantis is unavailable, writing is disabled, permissions are insufficient, or the
+  file policy rejects an attachment, keep the local package and report the exact
+  reason. Do not claim that publication happened.
+- After a confirmed publication write the common completion receipt and run the
+  existing `clean-artifacts` action for disposable files.
 
-Return the Mantis ticket link or identifier, the new comment identifier, the
-publication receipt, the document hashes, and any remaining local artifact path.
+Return the Mantis ticket link, the revision, the comment identifier, files that
+stayed, and any remaining local artifact path.
 
-For the exact comment shape and retry rules, read
+For names, order of the replacement and the limits of deletion, read
 [the Mantis publication contract](references/mantis-publication.md).

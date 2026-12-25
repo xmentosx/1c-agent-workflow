@@ -1082,8 +1082,11 @@ and completion wait for an issue when the project uses Mantis. Continuation:
 link it, create it with consent, or skip it explicitly at that delivery; the
 interrupted operation then resumes. A wrong rule stops only the completion of a
 task. `auto` removes a planned approval, never a check, a right or a protected
-branch. No service, lock or elevation. Rollback: the previous workflow ignores
-the `completion` fields, the settings and the record.
+branch. The helper sends files, answers and the status to the configured Mantis
+server itself, so replacement order and recovery stay in code; that server got
+one bounded action, removal of its own replaced file. No service, lock or
+elevation. Rollback: the previous workflow ignores the `completion` fields, the
+settings and the record.
 
 On 2026-12-25 the user approved [a shorter transfer queue](../openspec/changes/shorten-repository-transfer-queue/design.md),
 because on 24 December five transfers held the connected infobase for seven

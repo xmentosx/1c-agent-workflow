@@ -892,7 +892,7 @@ function Test-Agent1cActionRequiresLifecycleLock {
         (Get-Command Get-RepositoryTransferRequestedStep -CommandType Function -ErrorAction SilentlyContinue) -and
         (Get-RepositoryTransferRequestedStep) -eq 'status') { return $false }
     if ($RequestedAction -eq 'task-completion' -and
-        [string](Get-Variable -Name TaskCompletionStep -ValueOnly -ErrorAction SilentlyContinue) -in @('', 'status', 'objects')) { return $false }
+        [string](Get-Variable -Name TaskCompletionStep -ValueOnly -ErrorAction SilentlyContinue) -in @('', 'status', 'objects', 'comments')) { return $false }
     if ($workflowBranchChildActions -contains $RequestedAction) { return $false }
     if ($branchScopeReadActions -contains $RequestedAction) { return $false }
     if ($windowHelperActions -contains $RequestedAction) { return $false }

@@ -3,7 +3,7 @@
 $script:ItlCompletionSchemaPath = Join-Path $PSScriptRoot '../../../../../templates/product-project-registry/schemas/completion.schema.json'
 $script:ItlCompletionDefaults = [ordered]@{
     comments = [ordered]@{ mode = 'required' }
-    help     = [ordered]@{ mode = 'required' }
+    help     = [ordered]@{ mode = 'required'; document = $true }
     delivery = [ordered]@{ mode = 'required'; message = '{issue}: {title}. {summary}' }
     # Without a mode the item follows its address: a Mantis link or a book.
     mantis   = [ordered]@{ documents = $true; replies = $true; resolve = $true }

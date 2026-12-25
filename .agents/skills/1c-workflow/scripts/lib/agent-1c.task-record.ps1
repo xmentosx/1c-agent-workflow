@@ -5,15 +5,18 @@ if (-not (Test-Path -LiteralPath 'Function:\Get-ItlTaskCompletionRules')) { . (J
 $script:ItlTaskBindingKey = 'taskCompletion'
 $script:ItlTaskRecordSchema = 'itl-task-completion-v1'
 $script:ItlTaskClosedResults = @('done', 'not-applicable', 'skipped')
+$script:ItlTaskHelpCollections = @('Catalogs', 'Documents', 'Enums', 'Reports', 'DataProcessors', 'DocumentJournals', 'ChartsOfCharacteristicTypes', 'ChartsOfAccounts', 'ChartsOfCalculationTypes',
+    'InformationRegisters', 'AccumulationRegisters', 'AccountingRegisters', 'CalculationRegisters', 'BusinessProcesses', 'Tasks', 'ExchangePlans', 'FilterCriteria', 'SettingsStorages',
+    'CommonForms', 'CommonCommands', 'Subsystems')
 $script:ItlTaskItems = [ordered]@{
     comments = [ordered]@{ label = 'Комментарии в коде'; next = 'дополните комментарии в изменённом коде, затем record -TaskItem comments' }
-    help = [ordered]@{ label = 'Справка'; next = 'получите список шагом objects, обновите справку до финальной проверки, затем record -TaskItem help' }
+    help = [ordered]@{ label = 'Справка'; next = 'получите список шагом objects; сначала документ Word (help-draft, help-document), затем справка, всё до финальной проверки; затем record -TaskItem help' }
     delivery = [ordered]@{ label = 'Помещение изменений'; next = 'поместите изменения командой переноса; для Git дождитесь слияния и запишите коммит: record -TaskItem delivery -TaskText <коммит>' }
     kbUser = [ordered]@{ label = 'Пользовательская документация в БЗ'; next = 'обновите статью и оглавление, затем record -TaskItem kbUser -TaskText "<ссылка>"' }
     kbTech = [ordered]@{ label = 'Техническая документация в БЗ'; next = 'обновите статью, затем record -TaskItem kbTech -TaskText "<ссылка>"' }
-    'mantis.replies' = [ordered]@{ label = 'Ответы в Mantis'; next = 'ответьте на поручения обращения, затем record -TaskItem mantis.replies' }
-    'mantis.documents' = [ordered]@{ label = 'Документы в Mantis'; next = 'приложите технический и пользовательский документы, затем record -TaskItem mantis.documents' }
-    'mantis.resolve' = [ordered]@{ label = '«Решено» в Mantis'; next = 'перечитайте обращение и переведите его в «Решено», затем record -TaskItem mantis.resolve' }
+    'mantis.replies' = [ordered]@{ label = 'Ответы в Mantis'; next = 'получите поручения шагом comments и ответьте на них шагом reply' }
+    'mantis.documents' = [ordered]@{ label = 'Документы в Mantis'; next = 'возьмите действующие документы шагом documents, дополните их и выполните publish -TaskFile <document-set.json> -TaskText "<что изменилось>"' }
+    'mantis.resolve' = [ordered]@{ label = '«Решено» в Mantis'; next = 'выполните шаг resolve: он перечитает обращение и переведёт его в «Решено»' }
 }
 
 function ConvertTo-ItlTaskTable {
@@ -141,7 +144,12 @@ function Edit-ItlTaskProgress {
     $recordKey = Get-ItlTaskRecordKey -Binding $Binding -State $State
     return (Edit-ItlTaskRecord -Key $recordKey -Change {
         param($current)
-        if ($null -eq $current -or ($current['status'] -ceq 'completed' -and -not (Test-ItlTaskFinished $current $Binding))) { $current = New-ItlTaskRecord -Key $recordKey -Binding $Binding -State $State }
+        if ($null -eq $current -or ($current['status'] -ceq 'completed' -and -not (Test-ItlTaskFinished $current $Binding))) {
+            $previous = $current
+            $current = New-ItlTaskRecord -Key $recordKey -Binding $Binding -State $State
+            # The issue keeps one set of documents and its answered comments through all rounds.
+            foreach ($part in 'documents', 'comments') { if ($null -ne $previous -and $null -ne $previous[$part]) { $current[$part] = $previous[$part] } }
+        }
         if ($Binding['title']) { $current['title'] = [string]$Binding['title'] }
         & $Apply $current | Out-Null
         if ($null -ne $Rules) {
@@ -379,7 +387,13 @@ function Set-ItlTaskIssue {
                 foreach ($name in @($carried[$part].Keys)) { if (-not $target[$part].Contains($name)) { $target[$part][$name] = $carried[$part][$name] } }
             }
         } | Out-Null
-        if ($null -ne $carried) { Remove-Item -LiteralPath (Join-Path (Get-ItlTaskRecordRoot) "$($carried['key']).json") -Force }
+        if ($null -ne $carried) {
+            # The help document prepared without an issue now belongs to it.
+            $from = Join-Path (Get-ItlTaskRecordRoot) ([string]$carried['key'])
+            $to = Join-Path (Get-ItlTaskRecordRoot) $number
+            if ((Test-Path -LiteralPath $from -PathType Container) -and -not (Test-Path -LiteralPath $to)) { [IO.Directory]::Move($from, $to) }
+            Remove-Item -LiteralPath (Join-Path (Get-ItlTaskRecordRoot) "$($carried['key']).json") -Force
+        }
     }
     Save-ItlTaskBinding -State $State -Binding $binding
     return $binding
@@ -391,9 +405,6 @@ function Get-ItlTaskHelpObjects {
     $exportPath = if ((Get-DevBranchKind -State $State) -ceq 'extension') { Get-DevBranchExtensionExportPath -State $State } else { Get-ExportPath }
     $plan = Get-ConfigRepositoryTransferPlan -ExportPath $exportPath -State $State -ForReport
     if ([string](Get-StateValue -State $plan -Name 'unavailableReason' -Default '')) { throw "TASK_OBJECTS_UNAVAILABLE: $($plan.unavailableReason) $($plan.unavailableContinuation)" }
-    $withHelp = @('Catalogs', 'Documents', 'Enums', 'Reports', 'DataProcessors', 'DocumentJournals', 'ChartsOfCharacteristicTypes', 'ChartsOfAccounts', 'ChartsOfCalculationTypes',
-        'InformationRegisters', 'AccumulationRegisters', 'AccountingRegisters', 'CalculationRegisters', 'BusinessProcesses', 'Tasks', 'ExchangePlans', 'FilterCriteria', 'SettingsStorages',
-        'CommonForms', 'CommonCommands', 'Subsystems')
     $prefix = ([string]$plan.exportPath).TrimEnd('/') + '/'
     $owners = [ordered]@{}
     $without = [Collections.Generic.List[string]]::new()
@@ -401,7 +412,7 @@ function Get-ItlTaskHelpObjects {
         foreach ($path in @($item.paths)) {
             $relative = ([string]$path).Substring($prefix.Length)
             $segments = @($relative -split '/')
-            if ($segments.Count -lt 2 -or $segments[0] -cnotin $withHelp) { if ([string]$item.name -notin $without) { $without.Add([string]$item.name) }; continue }
+            if ($segments.Count -lt 2 -or $segments[0] -cnotin $script:ItlTaskHelpCollections) { if ([string]$item.name -notin $without) { $without.Add([string]$item.name) }; continue }
             $owner = "$($segments[0])/$($segments[1] -replace '\.xml$', '')"
             $index = 2
             # Only forms and nested subsystems have help of their own; other parts belong to the object.
@@ -424,7 +435,7 @@ function Get-ItlTaskHelpObjects {
             path = "$prefix$owner"
         }
     })
-    return [pscustomobject]@{ objects = @($objects | Sort-Object name); without = @($without | Sort-Object) }
+    return [pscustomobject]@{ objects = @($objects | Sort-Object name); without = @($without | Sort-Object); exportPath = ([string]$plan.exportPath).TrimEnd('/'); baseCommit = [string](Get-StateValue -State $plan -Name 'baseCommit' -Default '') }
 }
 
 function Get-ItlTaskNextAction {
@@ -498,7 +509,7 @@ function Invoke-ItlTaskCompletion {
         $binding = New-ItlTaskBinding -Issue $TaskIssue -Title ([string]$found['title'])
         $binding['at'] = [string]$found['startedAt']
     }
-    if ($null -eq $state -and $TaskCompletionStep -in @('link', 'create', 'postpone', 'start', 'objects')) { throw "TASK_BRANCH_REQUIRED: '$TaskCompletionStep' works in the folder of a development branch. The recorded results are available from any folder with -TaskIssue <number>. $stateError" }
+    if ($null -eq $state -and $TaskCompletionStep -in @('link', 'create', 'postpone', 'start', 'objects', 'help-draft', 'help-document')) { throw "TASK_BRANCH_REQUIRED: '$TaskCompletionStep' works in the folder of a development branch. The recorded results are available from any folder with -TaskIssue <number>. $stateError" }
     $rules = Get-ItlTaskCompletionRules
     $transfer = if ($null -ne $state) { Get-RepositoryTransferRecord -State $state } else { $null }
     $readRecord = { if ($null -eq $binding) { $null } else { Read-ItlTaskRecord -Key (Get-ItlTaskRecordKey -Binding $binding -State $state) } }
@@ -579,6 +590,10 @@ function Invoke-ItlTaskCompletion {
                 $open = @($items | Where-Object { $_.id -cne 'mantis.resolve' -and $_.result -cnotin $script:ItlTaskClosedResults })
                 if ($open.Count) { throw "TASK_RESOLVE_NOT_READY: finish first: $(@($open.id) -join ', '). An item may also be not-applicable with a reason or skipped by the user's decision." }
             }
+            if ($TaskItem -ceq 'help' -and $TaskResult -ceq 'done' -and $null -ne $state -and -not $ComponentId -and $rules.items.help['document']) {
+                . (Join-Path $PSScriptRoot 'agent-1c.task-document.ps1')
+                Assert-ItlTaskHelpDocument -State $state -Binding $binding
+            }
             $mergedInto = if ($TaskItem -ceq 'delivery' -and $TaskResult -ceq 'done') { Get-ItlTaskMergedCommit -Commit $evidence -Component $ComponentId } else { '' }
             $record = Edit-ItlTaskProgress -Binding $binding -State $state -Rules $rules -Apply {
                 param($target)
@@ -590,6 +605,37 @@ function Invoke-ItlTaskCompletion {
                 else { $target['results'][$TaskItem] = [ordered]@{ result = $TaskResult; evidence = $evidence; at = (Get-Date).ToString('o') } }
             }
             Write-ItlTaskReport -Title $(if ($record['status'] -ceq 'completed') { 'Задача завершена' } else { 'Завершение задачи: итог записан' }) -Binding $binding -Record $record -Rules $rules
+        }
+        { $_ -in @('help-draft', 'help-document') } {
+            if ($null -eq $binding) { throw 'TASK_NOT_STARTED: link the issue first (link), or run task-completion -TaskCompletionStep start in a project without Mantis.' }
+            . (Join-Path $PSScriptRoot 'agent-1c.task-document.ps1')
+            $lines = if ($_ -ceq 'help-draft') { Invoke-ItlTaskHelpDraft -State $state -Binding $binding } else { Invoke-ItlTaskHelpDocument -State $state -Binding $binding }
+            Set-RunStage -Stage "task-completion.$_" -Detail 'The Word document is written first and then moved into the configuration help.'
+            Write-AndSetRunUserReport -Lines $lines
+        }
+        { $_ -in @('comments', 'reply', 'documents', 'publish', 'resolve', 'reopen') } {
+            if ($rules.items.mantis.mode -cne 'required') { throw 'TASK_ITEM_UNKNOWN: the rules of this project do not use Mantis.' }
+            if ($null -eq $binding -or -not $binding['issue']) { throw 'TASK_ISSUE_REQUIRED: this step needs a linked issue. Run task-completion -TaskCompletionStep link first.' }
+            . (Join-Path $PSScriptRoot 'agent-1c.task-document.ps1')
+            . (Join-Path $PSScriptRoot 'agent-1c.task-mantis.ps1')
+            $record = & $readRecord
+            if ($null -eq $record) { $record = New-ItlTaskRecord -Key ([string]$binding['issue']) -Binding $binding -State $state }
+            $context = [pscustomobject]@{ issue = [string]$binding['issue']; key = [string]$binding['issue']; binding = $binding; state = $state; rules = $rules; record = $record }
+            if ($_ -ceq 'resolve') {
+                $record = Invoke-ItlTaskResolve -Context $context
+                Write-ItlTaskReport -Title $(if ($record['status'] -ceq 'completed') { 'Задача завершена' } else { 'Обращение решено' }) -Binding $binding -Record $record -Rules $rules
+                break
+            }
+            $step = $_
+            $lines = switch ($step) {
+                'comments' { Invoke-ItlTaskComments -Context $context }
+                'reply' { Invoke-ItlTaskReply -Context $context -File $TaskFile }
+                'documents' { Invoke-ItlTaskDocuments -Context $context -TakeMantis:$Force }
+                'publish' { Invoke-ItlTaskPublish -Context $context -File $TaskFile -Summary $TaskText }
+                'reopen' { Invoke-ItlTaskReopen -Context $context }
+            }
+            Set-RunStage -Stage "task-completion.$step" -Detail "Mantis issue $($context.issue)"
+            Write-AndSetRunUserReport -Lines $lines
         }
     }
 }

@@ -21,11 +21,12 @@ param(
     [ValidateSet('', 'done', 'partial', 'skipped', 'failed')]
     [string]$RepositoryTransferMantis = '',
     [string]$RepositoryTransferComment = '',
-    [ValidateSet('', 'status', 'objects', 'link', 'create', 'postpone', 'start', 'record')]
+    [ValidateSet('', 'status', 'objects', 'link', 'create', 'postpone', 'start', 'record', 'help-draft', 'help-document', 'comments', 'reply', 'documents', 'publish', 'resolve', 'reopen')]
     [string]$TaskCompletionStep = '',
     [string]$TaskIssue = '',
     [string]$TaskTitle = '',
     [string]$TaskText = '',
+    [string]$TaskFile = '',
     [string]$TaskMantisSkipped = '',
     [int]$TaskMantisProject = 0,
     [string]$TaskItem = '',
@@ -462,7 +463,7 @@ function Get-Agent1cReexecArguments {
     Add-Agent1cReexecArgument -Arguments $arguments -Name "Fast" -Value $Fast
     Add-Agent1cReexecArgument -Arguments $arguments -Name "AllowUnverifiedResult" -Value $AllowUnverifiedResult
     foreach ($name in @('RepositoryTransferStep', 'RepositoryTransferMode', 'RepositoryTransferAsIs', 'RepositoryTransferStalled', 'RepositoryTransferDecidedBy', 'RepositoryTransferSmoke', 'RepositoryTransferMantis', 'RepositoryTransferComment',
-        'TaskCompletionStep', 'TaskIssue', 'TaskTitle', 'TaskText', 'TaskMantisSkipped', 'TaskItem', 'TaskResult', 'ApprovalDelivery', 'ApprovalKb', 'ApprovalMantis')) {
+        'TaskCompletionStep', 'TaskIssue', 'TaskTitle', 'TaskText', 'TaskFile', 'TaskMantisSkipped', 'TaskItem', 'TaskResult', 'ApprovalDelivery', 'ApprovalKb', 'ApprovalMantis')) {
         Add-Agent1cReexecArgument -Arguments $arguments -Name $name -Value (Get-Variable -Name $name -ValueOnly)
     }
     Add-Agent1cReexecArgument -Arguments $arguments -Name 'TaskMantisProject' -Value $(if ($TaskMantisProject) { $TaskMantisProject } else { $null })

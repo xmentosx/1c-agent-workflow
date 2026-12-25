@@ -80,6 +80,8 @@ class FakeApi:
         self.page_hook = None
         self.level = 70
         self.block_upload = False
+        self.refuse_delete = False
+        self.options = {}
         self.definitions = []
 
     def me(self):
@@ -139,6 +141,7 @@ class FakeApi:
                       allowed_files="", disallowed_files="exe")
         if self.block_upload:
             config["upload_bug_file_threshold"] = 80
+        config.update(self.options)
         return {"user": self.me(), "project": {"id": project_id}, "level": self.level, "config": config}
 
     def metadata(self, project_id):
@@ -196,8 +199,16 @@ class FakeApi:
         return result, "etag"
 
     def soap(self, method, payload):
-        assert method == "mc_issue_note_update"
+        assert method in {"mc_issue_note_update", "mc_issue_attachment_delete"}
         self.sent.append(("SOAP", method, payload, ""))
+        if method == "mc_issue_attachment_delete":
+            if self.refuse_delete:
+                raise ApiError("SOAP refused")
+            for issue in self.items.values():
+                issue["attachments"] = [f for f in issue["attachments"] if f["id"] != payload["issue_attachment_id"]]
+            if self.lost:
+                raise ApiError("response lost after side effect")
+            return True
         note = payload["note"]
         for issue in self.items.values():
             for target in issue["notes"]:
@@ -2291,6 +2302,72 @@ class IndexTests(unittest.TestCase):
         self.assertEqual(result["status"], "succeeded")
         self.assertEqual(self.api.items[1]["notes"], [])
         self.assertEqual(self.api.sent[0][3], etag)
+
+    def upload(self, operation, name, content):
+        result = self.writer.execute(operation, "analyst", [{"action": "upload_file", "issue_id": 1,
+            "file": {"name": name, "content": base64.b64encode(content).decode()}}])
+        self.assertEqual(result["status"], "succeeded")
+        return result["steps"][0]["result"]["file_id"]
+
+    def remove(self, operation, file_id, replacement):
+        return self.writer.execute(operation, "analyst", [{"action": "delete_file", "issue_id": 1,
+            "file_id": file_id, "replacement_file_id": replacement}])
+
+    def attached(self):
+        return [f["id"] for f in self.api.items[1]["attachments"]]
+
+    def test_replaced_file_is_removed_round_after_round(self):
+        first = self.upload("upload0001", "Справка 1, редакция 1.docx", b"one")
+        second = self.upload("upload0002", "Справка 1, редакция 2.docx", b"two")
+        self.assertEqual(self.remove("remove0001", first, second)["status"], "succeeded")
+        # The journal keeps other operations, but not the content of the removed file.
+        self.assertEqual(self.writer.status("upload0002")["status"], "succeeded")
+        self.assertEqual(self.state.one("SELECT payload FROM operations WHERE id='upload0001'")["payload"], "{}")
+        third = self.upload("upload0003", "Справка 1, редакция 3.docx", b"three")
+        # Losing the journal of the issue does not lose the proof that the file is ours.
+        self.state._redact_operations("issue_id", 1)
+        self.assertEqual(self.remove("remove0002", second, third)["status"], "succeeded")
+        self.assertEqual(self.attached(), [third])
+
+    def test_foreign_changed_or_last_file_is_never_removed(self):
+        own = self.upload("upload0001", "a.docx", b"one")
+        self.api.files[50] = {"id": 50, "name": "a.docx", "content": base64.b64encode(b"human").decode()}
+        self.api.items[1]["attachments"].append({"id": 50, "filename": "a.docx"})
+        for number, pair in enumerate([(own, 50), (50, 60), (own, own), (own, 0)]):
+            self.assertEqual(self.remove(f"remove000{number}", *pair)["status"], "failed", pair)
+        newer = self.upload("upload0002", "b.docx", b"two")
+        self.api.files[own]["content"] = base64.b64encode(b"edited").decode()
+        self.assertEqual(self.remove("remove0009", own, newer)["status"], "failed")
+        self.assertEqual(self.attached(), [own, 50, newer])
+        self.assertFalse([sent for sent in self.api.sent if sent[0] == "SOAP"])
+
+    def test_deletion_right_is_checked_and_left_to_mantis_when_unknown(self):
+        first, second = self.upload("upload0001", "a.docx", b"one"), self.upload("upload0002", "b.docx", b"two")
+        self.api.options = {"allow_delete_own_attachments": 0, "delete_attachments_threshold": 90}
+        result = self.remove("remove0001", first, second)
+        self.assertIn("delete_attachments_threshold", result["steps"][0]["error"])
+        self.api.options, self.api.refuse_delete = {}, True
+        self.assertEqual(self.remove("remove0002", first, second)["status"], "failed")
+        self.assertEqual(self.attached(), [first, second])
+        # The same operation succeeds after the right is granted.
+        self.api.refuse_delete = False
+        self.assertEqual(self.remove("remove0002", first, second)["status"], "succeeded")
+        self.assertEqual(self.attached(), [second])
+
+    def test_lost_deletion_response_is_confirmed_by_repeating_the_operation(self):
+        first, second = self.upload("upload0001", "a.docx", b"one"), self.upload("upload0002", "b.docx", b"two")
+        self.api.lost = True
+        self.assertEqual(self.remove("remove0001", first, second)["status"], "failed")
+        self.api.lost = False
+        self.assertEqual(self.remove("remove0001", first, second)["status"], "succeeded")
+        self.assertEqual(len([sent for sent in self.api.sent if sent[0] == "SOAP"]), 1)
+
+    def test_file_removed_by_a_person_still_cleans_the_whole_journal(self):
+        first, second = self.upload("upload0001", "a.docx", b"one"), self.upload("upload0002", "b.docx", b"two")
+        self.api.items[1]["attachments"] = [f for f in self.api.items[1]["attachments"] if f["id"] != first]
+        self.index.refresh(1, allow_cache=False)
+        self.assertEqual({row["payload"] for row in self.state.all("SELECT payload FROM operations")}, {"{}"})
+        self.assertEqual(self.attached(), [second])
 
     def test_unsupported_existing_comment_file_does_not_substitute(self):
         result = self.writer.execute("operation01", "analyst", [{"action": "upload_file", "issue_id": 1, "note_id": 7,

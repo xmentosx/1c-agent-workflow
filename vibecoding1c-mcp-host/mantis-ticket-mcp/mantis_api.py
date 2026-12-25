@@ -20,7 +20,8 @@ CONFIG_KEYS = (
     "bug_resolved_status_threshold", "tag_attach_threshold", "tag_create_threshold",
     "tag_detach_threshold", "tag_detach_own_threshold", "max_file_size",
     "allowed_files", "disallowed_files", "status_enum_string", "access_levels_enum_string",
-    "update_bug_assign_threshold", "handle_bug_threshold",
+    "update_bug_assign_threshold", "handle_bug_threshold", "allow_delete_own_attachments",
+    "delete_attachments_threshold",
 )
 
 
