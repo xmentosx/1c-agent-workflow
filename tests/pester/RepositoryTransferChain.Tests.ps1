@@ -279,6 +279,35 @@ Describe 'Steps of a chained branch' {
         }
     }
 
+    It 'reports the Git outcome of master only for a refresh that synchronized it' {
+        $root = Join-Path $TestDrive 'Отчёт цепочки с пробелами'
+        New-Item -ItemType Directory -Force -Path $root | Out-Null
+        $reports = & {
+            . $script:ChainHelper -ProjectRoot $root -Action help *> $null
+            function Get-Vibecoding1cMcpStatusSummary { [pscustomobject]@{ active=@(); skipped=@(); staleServers=@(); missingConfigId=@() } }
+            function Get-ItlActiveClient { 'codex' }
+            function Get-KiloBrowserAutomationDisplay { $null }
+            $load = [pscustomobject]@{ loaded=$true; enterpriseInvoked=$true; loadModeUsed='partial'; currentCommit='branch-sha' }
+            foreach ($mode in @('queue', 'full')) {
+                $state = [pscustomobject]@{ devBranch='itldev/вторая'; worktreePath=$root; mainWorktreePath=$root
+                    devBranchInfoBasePath=(Join-Path $root 'База'); devBranchKind='configuration'; lastRefreshAt='2026-12-25T12:00:00'
+                    lastRefreshMode=$mode; lastRefreshGitStatus='remote-unavailable'; lastRefreshMasterCommit='full-sha'
+                    refreshChain=[pscustomobject]@{ branch='itldev/первая'; masterCommit='queue-sha' }
+                    roctupMcpStatus='stopped'; vanessaMcpStatus='stopped' }
+                Write-DevBranchRunUserReport -State $state -AdvisoryRoot $root -Operation refreshed -LoadResult $load 6>$null
+                $script:RunUserReport
+            }
+        }
+        $reports.Count | Should -Be 2
+        # The status saved by an earlier synchronization says nothing about this refresh.
+        $reports[0].Contains('Ревизия Git') | Should -BeFalse
+        $reports[0].Contains('itldev/первая') | Should -BeTrue
+        $reports[0].Contains('queue-sha') | Should -BeTrue
+        $reports[1].Contains('Режим: полный, но master не обновлён') | Should -BeTrue
+        $reports[1].Contains('Ревизия Git: НЕ получена') | Should -BeTrue
+        $reports[1].Contains('full-sha') | Should -BeTrue
+    }
+
     It 'reviews against the CF of the predecessor without the repository and stops when that CF changed' {
         $project = New-ChainPair 'просмотр'
         Set-ChainFile $project.branches['вторая'] '.agent-1c/result.cf' 'CF второй'

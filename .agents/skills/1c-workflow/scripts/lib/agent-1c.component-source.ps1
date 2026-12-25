@@ -106,6 +106,19 @@ function Update-ItlGitMaster {
     return [pscustomobject]$result
 }
 
+function Get-ItlGitMasterStatusText {
+    param([string]$Status)
+
+    switch ($Status) {
+        'fast-forwarded' { 'получена, локальный master перемотан вперёд' }
+        'up-to-date' { 'получена, локальный master уже на этом коммите' }
+        'local-ahead' { 'получена, но в локальном master есть свои неотправленные коммиты' }
+        'no-remote' { 'НЕ получена: удалённый репозиторий не настроен; master не обновлён' }
+        'remote-branch-missing' { 'НЕ получена: в удалённом репозитории нет такой ветки; master не обновлён' }
+        default { 'НЕ получена: удалённый репозиторий недоступен; master не обновлён' }
+    }
+}
+
 function Sync-ItlGitMaster {
     # Git owns src/cf: this route starts no 1C, writes no dump and commits nothing.
     param([Parameter(Mandatory)][object]$Source)
@@ -114,6 +127,8 @@ function Sync-ItlGitMaster {
     Checkout-Master -NoPull
     Clear-DevBranchContext
     $master = Update-ItlGitMaster -Source $Source
+    # A branch refresh reports this outcome after its own process handoff.
+    $script:RunGitMasterStatus = [string]$master.status
     # The new commit may carry another project.json.
     Read-ProjectConfig
     if ($master.status -in @('no-remote', 'remote-unavailable', 'remote-branch-missing')) {
@@ -135,19 +150,11 @@ function Sync-ItlGitMaster {
     foreach ($conflict in @(Get-ItlComponentProviderConflicts)) { Write-Warning "$($conflict.code): $($conflict.detail) $($conflict.nextAction)" }
     Sync-KiloItlCommandSurface
 
-    $statusText = switch ($master.status) {
-        'fast-forwarded' { 'получена, локальный master перемотан вперёд' }
-        'up-to-date' { 'получена, локальный master уже на этом коммите' }
-        'local-ahead' { 'получена, но в локальном master есть свои неотправленные коммиты' }
-        'no-remote' { 'НЕ получена: удалённый репозиторий не настроен; master не обновлён' }
-        'remote-branch-missing' { 'НЕ получена: в удалённом репозитории нет такой ветки; master не обновлён' }
-        default { 'НЕ получена: удалённый репозиторий недоступен; master не обновлён' }
-    }
     $report = [System.Collections.Generic.List[string]]::new()
     $report.Add('## Синхронизация master из Git')
     Add-RunUserReportLine -Lines $report -Label 'Компонент' -Value $master.componentId
     Add-RunUserReportLine -Lines $report -Label 'Источник' -Value "$($master.remote)/$($master.branch)"
-    Add-RunUserReportLine -Lines $report -Label 'Ревизия Git' -Value $statusText
+    Add-RunUserReportLine -Lines $report -Label 'Ревизия Git' -Value (Get-ItlGitMasterStatusText -Status $master.status)
     Add-RunUserReportLine -Lines $report -Label 'Коммит удалённой ветки' -Value $master.remoteCommit -Default 'неизвестен'
     Add-RunUserReportLine -Lines $report -Label 'Коммит master' -Value "$($master.commit) от $($master.commitDate)"
     Add-RunUserReportLine -Lines $report -Label 'Файлы исходников' -Value $(if ($filesStatus -eq 'exact') { 'готовы, точно соответствуют коммиту' } else { "не готовы ($filesStatus)" })
