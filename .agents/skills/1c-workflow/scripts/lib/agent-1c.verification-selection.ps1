@@ -524,6 +524,84 @@ function Start-VerificationOneOffProof {
     return [pscustomobject]@{ status = 'pending'; reused = $false; path = $path; runToken = $draft.runToken; expectedResult = $draft.expectedResult; inputIdentity = $draft.inputIdentity; loadedBaseIdentity = $draft.loadedBaseIdentity }
 }
 
+function Save-VerificationOneOffObservations {
+    # One command for observations already made on the loaded branch infobase.
+    # begin-one-off-proof pins the context before the run; here every artifact
+    # must be written after the last load, and the receipt binds to the current
+    # inputs and infobase, so a later load of other content makes it stale.
+    param([Parameter(Mandatory = $true)][AllowEmptyCollection()][object[]]$Results)
+
+    $shape = 'Give each result obligationId, status=passed, actualResult, providerId, steps (action, actual) and artifactPaths.'
+    if ($Results.Count -eq 0) { throw "VERIFICATION_ONE_OFF_EVIDENCE_INVALID: the file has no results. $shape" }
+    $state = Read-DevBranchState -Name $DevBranchName
+    Assert-DevelopmentBranchWorktreeContext -State $state -Operation 'complete-one-off-proof'
+    $loadedAt = @(foreach ($name in @('lastConfigDesignerLoadedAt', 'lastExtensionDesignerLoadedAt')) {
+        ConvertTo-ItlArtifactUtcTime (Get-StateValue -State $state -Name $name -Default $null)
+    }) | Where-Object { $null -ne $_ } | Sort-Object | Select-Object -Last 1
+    if ($null -eq $loadedAt) {
+        throw 'VERIFICATION_ONE_OFF_LOAD_TIME_UNKNOWN: the branch records no load of the test infobase, so the time of the observation cannot be compared with it. Use begin-one-off-proof, observe, and complete with its runToken.'
+    }
+    $declared = @(Get-VerificationOneOffObligations)
+    # Decide every entry before the first receipt changes.
+    $seen = @()
+    $prepared = @(foreach ($result in $Results) {
+        $id = [string](Get-VerificationCatalogValue -Value $result -Name 'obligationId' -Default '')
+        $obligation = @($declared | Where-Object { [string]$_.id -ceq $id })
+        if ($obligation.Count -ne 1) {
+            throw "VERIFICATION_ONE_OFF_OBLIGATION_MISSING: '$id' must name one one-off check of the current plan: $((@($declared.id) | ForEach-Object { "'$_'" }) -join ', '). Register it with begin-verification-change first."
+        }
+        if ($id -cin $seen) { throw "VERIFICATION_ONE_OFF_EVIDENCE_INVALID: '$id' appears twice; keep one result per check." }
+        $seen += $id
+        $obligation = $obligation[0]
+        if (Test-VerificationLoadedTargetObligation -Obligation $obligation) {
+            throw "VERIFICATION_ONE_OFF_LOADED_TARGET: '$id' needs no observation; the normal /itl-check load, update and event-log evidence proves it."
+        }
+        if ([string](Get-VerificationCatalogValue -Value $result -Name 'status' -Default '') -cne 'passed') {
+            throw "VERIFICATION_ONE_OFF_NOT_PASSED: '$id' is not status=passed. Fix the cause, load the test infobase, observe again, and record the passed result."
+        }
+        $expected = [string](Get-VerificationCatalogValue -Value $result -Name 'expectedResult' -Default ([string]$obligation.expectedResult))
+        $proofType = [string](Get-VerificationCatalogValue -Value $result -Name 'proofType' -Default ([string]@($obligation.admissibleProof)[0]))
+        $steps = @(Get-VerificationCatalogValue -Value $result -Name 'steps' -Default @())
+        $artifacts = @(Get-VerificationCatalogValue -Value $result -Name 'artifactPaths' -Default @())
+        $actual = [string](Get-VerificationCatalogValue -Value $result -Name 'actualResult' -Default '')
+        $provider = [string](Get-VerificationCatalogValue -Value $result -Name 'providerId' -Default '')
+        $emptySteps = @($steps | Where-Object {
+            [string]::IsNullOrWhiteSpace([string](Get-VerificationCatalogValue -Value $_ -Name 'action' -Default '')) -or
+            [string]::IsNullOrWhiteSpace([string](Get-VerificationCatalogValue -Value $_ -Name 'actual' -Default '')) })
+        if ($expected -cne [string]$obligation.expectedResult -or $proofType -cnotin @($obligation.admissibleProof) -or
+            [string]::IsNullOrWhiteSpace($actual) -or [string]::IsNullOrWhiteSpace($provider) -or
+            $steps.Count -eq 0 -or $emptySteps.Count -gt 0 -or $artifacts.Count -eq 0) {
+            throw "VERIFICATION_ONE_OFF_EVIDENCE_INVALID: '$id' is incomplete or differs from its declared expected result or proof type. $shape"
+        }
+        foreach ($artifact in $artifacts) {
+            $full = Resolve-ProjectPath ([string]$artifact)
+            $relative = Get-VerificationRepoRelativePath -Path $full
+            if (-not (Test-Path -LiteralPath $full -PathType Leaf)) { throw "VERIFICATION_ONE_OFF_ARTIFACT_MISSING: '$relative'." }
+            if ((Get-Item -LiteralPath $full).LastWriteTimeUtc -lt $loadedAt) {
+                throw "VERIFICATION_ONE_OFF_OBSERVED_BEFORE_LOAD: '$relative' of '$id' is older than the last load of the test infobase ($($loadedAt.ToString('o'))). Repeat this observation on the current infobase, save its result, then repeat complete-one-off-proof."
+            }
+        }
+        [ordered]@{
+            obligationId = $id; runToken = ''; expectedResult = $expected; status = 'passed'; proofType = $proofType
+            actualResult = $actual; providerId = $provider
+            runnerVersion = [string](Get-VerificationCatalogValue -Value $result -Name 'runnerVersion' -Default 'not recorded')
+            steps = @($steps | ForEach-Object { [ordered]@{ action = [string]$_.action; actual = [string]$_.actual } })
+            artifactPaths = $artifacts
+            limitations = [string](Get-VerificationCatalogValue -Value $result -Name 'limitations' -Default '')
+            invocationProvenance = Get-VerificationCatalogValue -Value $result -Name 'invocationProvenance' -Default $null
+        }
+    })
+    $receipts = @(foreach ($item in $prepared) {
+        $item.runToken = (Start-VerificationOneOffProof -ObligationId $item.obligationId -Force).runToken
+        $evidencePath = Join-Path (Split-Path -Parent (Get-VerificationOneOffProofPath -ObligationId $item.obligationId)) "evidence/$($item.obligationId)-$($item.runToken).json"
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $evidencePath) | Out-Null
+        Write-Utf8TextAtomic -Path $evidencePath -Value (($item | ConvertTo-Json -Depth 12) + [Environment]::NewLine)
+        Complete-VerificationOneOffProof -EvidencePath $evidencePath
+    })
+    if ($receipts.Count -eq 1) { return $receipts[0] }
+    return [pscustomobject]@{ status = 'passed'; obligationIds = @($receipts.obligationId); receipts = $receipts }
+}
+
 function Complete-VerificationOneOffProof {
     param([Parameter(Mandatory = $true)][string]$EvidencePath)
 
@@ -533,6 +611,10 @@ function Complete-VerificationOneOffProof {
         throw "VERIFICATION_ONE_OFF_EVIDENCE_MISSING: '$evidenceRelative'."
     }
     $evidence = Read-Utf8Text -Path $evidenceFull | ConvertFrom-Json -ErrorAction Stop
+    # Without a runToken the observations were made before this command.
+    $results = Get-VerificationCatalogValue -Value $evidence -Name 'results' -Default $null
+    if ($null -ne $results) { return (Save-VerificationOneOffObservations -Results @($results)) }
+    if (-not [string](Get-VerificationCatalogValue -Value $evidence -Name 'runToken' -Default '')) { return (Save-VerificationOneOffObservations -Results @($evidence)) }
     $id = [string](Get-VerificationCatalogValue -Value $evidence -Name 'obligationId' -Default '')
     $path = Get-VerificationOneOffProofPath -ObligationId $id
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
@@ -2279,10 +2361,11 @@ function Get-YAxUnitProductionApplicability {
         $oneOff = @($oneOffObligations | Where-Object {
             @($_.inputPaths | Where-Object { Test-VerificationRepoPathPattern -Path $path -Pattern $_ }).Count -gt 0
         })
-        if ($declared.Count -eq 0 -and $oneOff.Count -gt 0) {
-            $decisions.Add([pscustomobject]@{ path = $path; sourceOid = $sourceOid; decision = 'one-off'; obligationIds = @($oneOff.id) })
-        } elseif ($declared.Count -eq 1 -and [string]$declared[0].sourceOid -ceq $sourceOid) {
+        if ($declared.Count -eq 1 -and [string]$declared[0].sourceOid -ceq $sourceOid) {
             $decisions.Add([pscustomobject]@{ path = $path; sourceOid = $sourceOid; decision = "not-applicable"; reason = [string]$declared[0].reason })
+        } elseif ($oneOff.Count -gt 0) {
+            # A notApplicable entry for older bytes says nothing about this code.
+            $decisions.Add([pscustomobject]@{ path = $path; sourceOid = $sourceOid; decision = 'one-off'; obligationIds = @($oneOff.id) })
         } else {
             $issues.Add("YAxUnit applicability for '$path' is unclassified or stale. Current sourceOid=$sourceOid. Reuse a sufficient default-fast group, classify a sufficient current one-off obligation, or declare notApplicable with this exact sourceOid and a reason.")
         }

@@ -7,11 +7,34 @@ runner and neither discards failures nor accepts pending task criteria.
 `VERIFICATION_POLICY`, verification depth, UI/provider switches, named invocation
 permission and repair budgets remain independent.
 
+## Work first, record once
+
+While working, do not write plans, receipts or tests. Repeat until the result is right:
+
+1. Edit, then `update-dev-branch-base`. An unchanged source loads nothing.
+2. Observe the changed result directly: form actions through `itl-vanessa-ui`, data or server code through ROCTUP. Use a saved test here only when it answers faster.
+
+After the last edit, observe each changed result once more on the loaded infobase and save what you saw (form state, query result, screenshot with a structured value) in the ignored run directory. Then register the plan, run `/itl-check` and record all observations with one `complete-one-off-proof` file:
+
+```json
+{"results": [{
+  "obligationId": "folder-result", "status": "passed",
+  "actualResult": "The chosen folder contains the complete file",
+  "providerId": "itl-vanessa-ui",
+  "steps": [{"action": "Export to the chosen folder", "actual": "The file is there, size matches"}],
+  "artifactPaths": [".agent-1c/runs/<run>/folder.json"]
+}]}
+```
+
+No `begin-one-off-proof` and no `runToken` are needed: the helper compares the artifacts with the time of the last load. `VERIFICATION_ONE_OFF_OBSERVED_BEFORE_LOAD` means the infobase was loaded after that observation; repeat only it. An edit makes stale only the observations whose `inputPaths` it touches.
+
+Decide about a new saved test last, when the behavior is settled. Keep one only when a named future edit can silently break the behavior and repeating the observation by hand costs more than maintaining the test: calculations, rights, posting and register movements, data exchange, a repeated defect. A form, a command, a message or a layout usually needs only the observation. Write that future edit into `retentionReason` of the new catalog entry: schema 1 on the suite or group, schema 2 on its obligation. `VERIFICATION_CHANGE_RETENTION_REASON_MISSING` lists new entries without it; when there is no such edit, delete the test and keep the observation. "Main user path" or "may change later" names no edit. Tests the user or an approved plan requires are kept; say so in the reason.
+
 ## Prepare one current plan
 
 Short path:
 
-1. Run `begin-verification-change` without a path. It returns the unaccepted delta and writes `draftPlanPath`. Its `checks` hold only what runs anyway (`always`, unsettled, a changed test source). Every other retained suite or group covering a changed path is listed in `candidates` with its expected result and last time; `changedMethods` names the procedures you edited.
+1. Run `begin-verification-change` without a path. It returns the unaccepted delta and writes `draftPlanPath`. Its `checks` hold what runs anyway (`always`, unsettled, a changed test source), the one-off checks of a pending plan, and one proposed observation `observed-result` for every path nothing else checks. Name its expected result, or split it into one check per result with its own `inputPaths`. Every other retained suite or group covering a changed path is listed in `candidates` with its expected result and last time; `changedMethods` names the procedures you edited.
 2. Edit the draft. Compare `changedMethods` with each candidate's expected result. Move to `checks` only a candidate whose result this edit can change, with a `reason` naming that result. Replace every path's `DRAFT:` reason and give it a sufficient check; add the task description and source (or `requirementPaths`) and every criterion.
 3. Run `begin-verification-change -VerificationEvidencePath <draft>`, then the normal `/itl-check`, then `complete-verification-change`.
 
@@ -24,7 +47,7 @@ Retained coverage does not run by default. Covering a changed file is no reason 
 - The branch start and master input are the accepted base and run nothing by themselves. The draft marks branch paths master also changed (`draftMasterOverlapPaths`) and candidates whose area both master and the branch changed (`masterChangedItsArea`, `draftOverlapSuiteIds`); `systemCoveredPaths.importedPaths` lists all master input for implicit dependencies such as shared modules. You decide.
 - A changed branch feature file selects its suite. The goal is working configuration behavior, not a working test: when this change does not need that suite's observation, declare it `unaffected` with your reason. Only an `always` suite cannot be excluded. A changed shared Vanessa support file, verification owner or pinned runtime is only reported in the check's selection reason: earlier accepted results stay valid, and the suites you select exercise the changed support. The catalog `always` policy is kept.
 - When no runtime observation is needed (a comment, a message text), give the path a one-off check with `admissibleProof: ["loaded-target"]` and say why. The check's own load, Enterprise update and event-log evidence prove it; `begin-one-off-proof` is not used for it.
-- A plan broader than the edit needs can be narrowed while the change is `pending`: remove the suite or group from `checks` and register the plan again; `removedCheckIds` lists what left. A failed suite or group stays required until it passes. A removed one-off check is refused (`VERIFICATION_CHANGE_CHECK_PENDING`).
+- A plan broader than the edit needs can be narrowed while the change is `pending`: remove the suite or group from `checks` and register the plan again; `removedCheckIds` lists what left. A failed suite or group stays required until it passes. To drop a one-off check the edit no longer needs, list it in `removedChecks` with `id` and `reason`; omission alone is refused (`VERIFICATION_CHANGE_CHECK_PENDING`). The reason is recorded and shown in the check report. A wrong observed result is a defect, not a reason, and a criterion of the dropped check needs another check or stays `pending`.
 - No complete run is required before handing over the task. `complete-verification-change` returns `outdatedCoverage`: suites and groups whose area changed after their last pass, with the last suite time. Run only those whose result the later edits can change. It never blocks acceptance.
 - A complete acceptance run only on the user's request: name every acceptance suite with that reason, and pass `-ExplicitVerificationComponent yaxunit` for all YAxUnit groups.
 
@@ -165,8 +188,10 @@ evidence, repeat the unfiltered check. Keep valid observations. After
 `VERIFICATION_ONE_OFF_CONTEXT_CHANGED`, begin a new observation on the
 current target, reconciling any earlier write before repeating an action.
 
-For a selected one-off observation, use `begin-one-off-proof`, perform the
-authorized check, retain expected/actual evidence, then `complete-one-off-proof`.
+For a selected one-off observation, perform the authorized check on the loaded
+infobase, retain expected/actual evidence, then record it with
+`complete-one-off-proof` as shown in [Work first, record once](#work-first-record-once).
+`begin-one-off-proof` stays for a run that must be pinned before it starts.
 No `.feature` is required for an admissible runtime observation; do not convert
 and rerun a sufficient observation merely to obtain a saved test file.
 Declare a one-off check only with a concrete way to perform it in this session;

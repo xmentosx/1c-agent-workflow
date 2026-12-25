@@ -21,7 +21,7 @@ or long regressions only when explicitly requested.
    it; a reliable one-off result can satisfy the current obligation without a
    new feature file. When adding retained coverage, start with 1-2 representative
    integration/UI scenarios and put algorithmic boundaries and negative cases in
-   parameterized YAxUnit tests. For a quick fix, start with one focused regression
+   parameterized YAxUnit tests. If a quick fix keeps a test, start with one focused regression
    and add another only for a separate integration/UI boundary.
 5. For retained Vanessa coverage, keep one selectable file per behavior,
    cadence, and narrow owner set. Apply the [retention criteria](verification-suite-selection.md#retaining-a-behavior) before extending a scenario.

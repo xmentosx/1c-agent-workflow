@@ -94,16 +94,20 @@
             $catalog = [pscustomobject]@{groups=@();assignments=@();registrationPaths=@();notApplicable=@()}
             $obligation = [pscustomobject]@{id='current-result';inputPaths=@('src/cf/Расчет суммы/**')}
             $covered = Get-YAxUnitProductionApplicability -Catalog $catalog -State $state -ReadOnly -OneOffObligations @($obligation)
+            $catalog.notApplicable = @([pscustomobject]@{path='src/cf/Расчет суммы/Ext/Module.bsl';sourceOid=('5'*40);reason='An older edit'})
+            $staleCovered = Get-YAxUnitProductionApplicability -Catalog $catalog -State $state -ReadOnly -OneOffObligations @($obligation)
+            $catalog.notApplicable = @()
             $obligation.inputPaths = @('src/cf/Другой расчет/**')
             $uncovered = Get-YAxUnitProductionApplicability -Catalog $catalog -State $state -ReadOnly -OneOffObligations @($obligation)
             function Update-DevBranchState { throw 'Read-only assessment tried to adopt a branch baseline' }
             $missing = ''
             try { Get-YAxUnitProductionApplicability -Catalog $catalog -State ([pscustomobject]@{}) -ReadOnly|Out-Null } catch { $missing=$_.Exception.Message }
-            [pscustomobject]@{covered=$covered;uncovered=$uncovered;missing=$missing}
+            [pscustomobject]@{covered=$covered;staleCovered=$staleCovered;uncovered=$uncovered;missing=$missing}
         }
         $result.covered.classificationComplete | Should -BeTrue
         $result.covered.decisions[0].decision | Should -Be 'one-off'
         $result.covered.decisions[0].obligationIds | Should -Contain 'current-result'
+        $result.staleCovered.decisions[0].decision | Should -Be 'one-off'
         $result.uncovered.classificationComplete | Should -BeFalse
         $result.missing | Should -Match 'YAXUNIT_APPLICABILITY_BASELINE_MISSING'
     }
