@@ -559,7 +559,7 @@
                         $failure = ''
                         $script:RunUserReport = ''
                         try { Refresh-DevBranch *> $null } catch { $failure = $_.Exception.Message }
-                        [pscustomobject]@{ failure = $failure; state = (Read-DevBranchState -Name task); loads = @($script:Loads); calls = @($script:NativeCalls); report = [string]$script:RunUserReport }
+                        [pscustomobject]@{ failure = $failure; state = (Read-DevBranchState -Name task); loads = @($script:Loads); calls = @($script:NativeCalls); report = [string]$script:RunUserReport; received = (Get-ItlGitMasterStatusText -Status 'fast-forwarded'); unavailable = (Get-ItlGitMasterStatusText -Status 'remote-unavailable') }
                     }
                 }
             }
@@ -581,8 +581,8 @@
                 $result.loads[0].infoBase | Should -BeExactly $Fixture.infoBase
                 $result.state.configLoadStatus | Should -Be 'passed'
                 $result.report | Should -Match ([regex]::Escape($remote))
-                $result.report | Should -Match 'полный, с синхронизацией master'
-                $result.report | Should -Match 'Ревизия Git: получена, локальный master перемотан вперёд'
+                $result.state.lastRefreshGitStatus | Should -BeExactly 'fast-forwarded'
+                $result.report.Contains($result.received) | Should -BeTrue
                 [Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path $Fixture.branch 'src/cf/Объект.xml'))) | Should -BeExactly ([Convert]::ToBase64String($Fixture.bytes))
             }
 
@@ -594,7 +594,8 @@
 
                 $result.failure | Should -BeNullOrEmpty
                 $result.state.lastRefreshMasterCommit | Should -BeExactly $Fixture.first
-                $result.report | Should -Match 'НЕ получена: удалённый репозиторий недоступен'
+                $result.state.lastRefreshGitStatus | Should -BeExactly 'remote-unavailable'
+                $result.report.Contains($result.unavailable) | Should -BeTrue
                 $result.report | Should -Not -Match 'полный, с синхронизацией master'
             }
 
