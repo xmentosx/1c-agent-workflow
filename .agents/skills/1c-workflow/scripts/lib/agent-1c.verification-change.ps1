@@ -47,6 +47,8 @@ function Get-VerificationChangeScopeIdentity {
     if ($null -ne $system) { $value.systemInput=[ordered]@{acceptedMasterCommit=[string]$system.acceptedMasterCommit;importedPaths=@($system.importedPaths);verificationOwnerPaths=@($system.verificationOwnerPaths)} }
     $platform=@(Get-VerificationCatalogValue -Value $system -Name platformPaths -Default @())
     if ($platform.Count -gt 0) { $value.systemInput.platformPaths=$platform }
+    $removed=@(Get-VerificationCatalogValue -Value $Change -Name removedChecks -Default @())
+    if ($removed.Count -gt 0) { $value.removedChecks=@($removed | ForEach-Object { [ordered]@{id=[string]$_.id;expectedResult=[string]$_.expectedResult;reason=[string]$_.reason} }) }
     $carried=Get-VerificationCatalogValue -Value $Change -Name carriedFrom -Default $null
     if ($null -ne $carried) { $value.carriedFrom=[ordered]@{tree=[string]$carried.tree;masterCommit=[string]$carried.masterCommit;acceptedMasterCommit=[string]$carried.acceptedMasterCommit} }
     return (Get-VerificationSelectionSha256 -Text ($value|ConvertTo-Json -Depth 16 -Compress))
@@ -114,7 +116,7 @@ function Assert-VerificationChangeReady {
     $change=Read-VerificationChange
     if ($null -eq $change) {
         Set-RunFailureContext -Category missing-suite -RequiredAction 'prepare-current-change-plan-and-repeat-original-itl-command'
-        throw 'VERIFICATION_CHANGE_REQUIRED: use begin-verification-change to inspect the full unaccepted delta; it writes a draft plan (draftPlanPath) proposing covering retained checks. Complete the draft, then repeat with -VerificationEvidencePath <plan.json>; no history or criteria will be discarded.'
+        throw 'VERIFICATION_CHANGE_REQUIRED: use begin-verification-change to inspect the full unaccepted delta; it writes a draft plan (draftPlanPath) proposing one observation for unchecked paths and listing covering tests. Complete the draft, then repeat with -VerificationEvidencePath <plan.json>; no history or criteria will be discarded.'
     }
     Assert-VerificationChangeCurrent -Change $change
     $target=Get-VerificationChangeTarget -State $State
@@ -202,6 +204,9 @@ function Get-VerificationChangeChecks {
             if ($entry.Count -ne 1 -or $entry[0].purpose -notin @('acceptance','default-fast')) { throw 'VERIFICATION_CHANGE_RETAINED_EXPLICIT: reference normal acceptance/default-fast coverage, or capture the existing named diagnostic run through a current one-off JUnit receipt. Its diagnostic status alone cannot accept the task.' }
             $result += $bound[0]
             continue
+        }
+        if (([string](Get-VerificationCatalogValue -Value $check -Name 'expectedResult' -Default '')).TrimStart().StartsWith('DRAFT:', [StringComparison]::OrdinalIgnoreCase)) {
+            throw "VERIFICATION_CHANGE_DRAFT_UNREVIEWED: check '$(Get-VerificationCatalogValue -Value $check -Name id -Default '')' still has the helper's DRAFT expectedResult; name the result to observe, one check per result, or use admissibleProof loaded-target when no runtime result can change. Then repeat begin-verification-change."
         }
         if (-not (Get-VerificationCatalogValue -Value $check -Name 'retention' -Default '')) { $check | Add-Member retention 'one-off' }
         if (-not (Get-VerificationCatalogValue -Value $check -Name 'retentionReason' -Default '')) { $check | Add-Member retentionReason 'Current change evidence; retention is decided separately.' }
@@ -316,10 +321,11 @@ function Get-VerificationDraftChangedMethods {
 }
 
 function New-VerificationChangeDraftPlan {
-    # A starting point, not a decision. Retained coverage of a changed path is
-    # listed under `candidates` and does not run; only a suite or group the
-    # helper requires anyway is already a check. The agent moves a candidate to
-    # `checks` with its own reason or gives the path another sufficient check.
+    # A starting point, not a decision. One observation is proposed for every
+    # path nothing else checks; a new saved test is never proposed. Retained
+    # coverage of a changed path is listed under `candidates` and does not run;
+    # only a suite or group the helper requires anyway and the one-off checks of
+    # the pending plan are already checks.
     param([object]$Catalog, [string[]]$ChangedPaths, [AllowNull()][object]$Previous, [string[]]$MasterSidePaths = @(), [string[]]$ImportedPaths = @(),
         [string[]]$UnsettledSuiteIds = @(), [string]$BaseTree = '', [AllowNull()][object]$State = $null)
     $hits = @{}
@@ -350,6 +356,14 @@ function New-VerificationChangeDraftPlan {
         @(Get-VerificationGroupReceipts -State $State | Where-Object { [string]$_.status -cne 'passed' } | ForEach-Object { "groupId:$($_.id)" })
     )
     $checks = [ordered]@{}; $paths = @(); $uncovered = @(); $candidates = [ordered]@{}
+    $planned = @(if ([string](Get-VerificationCatalogValue -Value $Previous -Name status -Default '') -ceq 'pending') {
+        $Previous.checks | Where-Object { [string]$_.retention -ceq 'one-off' } })
+    foreach ($check in $planned) {
+        $checks["one-off:$($check.id)"] = [ordered]@{ id = [string]$check.id; expectedResult = [string]$check.expectedResult; inputPaths = @($check.inputPaths); admissibleProof = @($check.admissibleProof) }
+    }
+    $observationId = 'observed-result'
+    for ($number = 2; $observationId -cin @($planned | ForEach-Object { [string]$_.id }); $number++) { $observationId = "observed-result-$number" }
+    $observed = @()
     $bothSides = @($ChangedPaths | Where-Object { $_ -cin $MasterSidePaths })
     foreach ($path in $ChangedPaths) {
         $overlap = if ($path -cin $bothSides) { ' Master changed it too: check the merged result.' } else { '' }
@@ -378,8 +392,17 @@ function New-VerificationChangeDraftPlan {
             $candidates[$key].pathCount++
             if ($candidates[$key].pathCount -le 3) { $candidates[$key].paths += $path }
         }
+        $running += @($planned | Where-Object { @($_.inputPaths | Where-Object { Test-VerificationRepoPathPattern -Path $path -Pattern $_ }).Count -gt 0 } | ForEach-Object { [string]$_.id })
+        if ($running.Count -eq 0) { $observed += $path; $running = @($observationId) }
         $names = (@($covering | Where-Object { "$($_.kind):$($_.owner)" -cnotin $required } | ForEach-Object { "$($_.kind -replace 'Id$','') '$($_.owner)'" }) -join ', ')
         $paths += [ordered]@{ path = $path; checkIds = $running; reason = "DRAFT: $(if ($names) { "not run by default: $names. " })Give the least sufficient check for this edit and your reason; loaded-target is enough when no runtime result can change.$overlap" }
+    }
+    if ($observed.Count -gt 0) {
+        $checks["one-off:$observationId"] = [ordered]@{
+            id = $observationId
+            expectedResult = 'DRAFT: the result you observed or will observe on the loaded branch infobase; split into one check per result.'
+            inputPaths = $observed; admissibleProof = @('runtime-observation')
+        }
     }
     # A suite whose area master and the branch both changed is marked for the
     # agent's decision; master input alone marks nothing.
@@ -436,6 +459,7 @@ function Read-VerificationChangePlan {
         paths = @{path='';checkIds=@();reason=''}
         criteria = @{id='';expectedResult='';decision='';checkIds=@();reason=''}
         retainedDispositions = @{suiteId='';decision='';reason=''}
+        removedChecks = @{id='';reason=''}
     }
     foreach ($section in $shape.Keys) {
         $entries = @(Get-VerificationCatalogValue -Value $plan -Name $section -Default @())
@@ -496,7 +520,7 @@ function Start-VerificationChange {
             draftUncoveredPaths=$draft.uncoveredPaths
             draftMasterOverlapPaths=@(Get-VerificationCatalogValue -Value $draft -Name masterOverlapPaths -Default @())
             draftOverlapSuiteIds=@(Get-VerificationCatalogValue -Value $draft -Name overlapSuiteIds -Default @())
-            draftNote=$(if ($draft.path) { 'Agent: complete this draft yourself; do not hand it to the user, who answers only unclear requirements. Its candidates do not run by default: compare changedMethods with each expectedResult and move to checks, with your reason, only what this edit can change. Keep its taskId and criteria, replace every DRAFT reason, give each path a sufficient check, add the task description, source and criteria, then pass it as -VerificationEvidencePath.' } else { "No draft: $($draft.issue) Prepare the plan manually." })
+            draftNote=$(if ($draft.path) { 'Agent: complete this draft yourself; do not hand it to the user, who answers only unclear requirements. Its candidates do not run by default: compare changedMethods with each expectedResult and move to checks, with your reason, only what this edit can change. Keep its taskId and criteria, replace every DRAFT reason, give each path a sufficient check, add the task description, source and criteria, then pass it as -VerificationEvidencePath. Observations made after the last load are recorded with one complete-one-off-proof file; do not write a test only to have proof.' } else { "No draft: $($draft.issue) Prepare the plan manually." })
             systemCoveredPaths=[pscustomobject]@{acceptedMasterCommit=$system.acceptedMasterCommit;importedPaths=$system.importedPaths;verificationOwnerPaths=$system.verificationOwnerPaths;platformPaths=$system.platformPaths;reason='No impact decision: master input is the accepted base and the verification owner selects nothing by itself; overlaps with branch changes are marked in the draft.'}
             taskId=(Get-VerificationCatalogValue -Value $previous -Name taskId -Default '')
             criteria=@(Get-VerificationCatalogValue -Value $previous -Name criteria -Default @())
@@ -642,7 +666,17 @@ function Start-VerificationChange {
     }
     Assert-VerificationChangeSuiteExclusions -SuiteIds @($dispositions | Where-Object decision -eq 'unaffected' | ForEach-Object { [string]$_.suiteId }) -Catalog $suiteCatalog
     $removedChecks = @(if ($null -ne $previous -and $previous.status -eq 'pending') { $previous.checks | Where-Object { $_.id -notin @($checks.id) } })
-    Assert-VerificationChangeRemovedChecks -Checks $removedChecks
+    Assert-VerificationChangeRemovedChecks -Checks $removedChecks -Decisions @($plan.removedChecks)
+    # The record keeps every observation this change gave up, with its reason.
+    $removedRecord = @(
+        @(if ($sameTask -and $previous.status -eq 'pending') { Get-VerificationCatalogValue -Value $previous -Name removedChecks -Default @() | Where-Object { [string]$_.id -cnotin @($checks.id) } }) +
+        @($removedChecks | Where-Object { Test-VerificationChangeObservedCheck -Check $_ } | ForEach-Object {
+            $id = [string]$_.id
+            [pscustomobject][ordered]@{ id = $id; expectedResult = [string]$_.expectedResult; reason = ([string]@($plan.removedChecks | Where-Object { [string]$_.id -ceq $id })[0].reason).Trim() }
+        })
+    )
+    $newTests = @(Get-VerificationChangeNewTests -BaseTree $base -CurrentTree $tree)
+    Assert-VerificationChangeNewTestReasons -Tests $newTests
     $acceptedArtifact = Get-VerificationCatalogValue -Value $previous -Name 'acceptedArtifact' -Default $null
     $value = [pscustomobject][ordered]@{
         schemaVersion=1; model='change'; taskId=[string]$plan.taskId; status='pending'; runToken=[guid]::NewGuid().ToString('N')
@@ -657,6 +691,7 @@ function Start-VerificationChange {
         $value | Add-Member -NotePropertyName systemInput -NotePropertyValue ([pscustomobject][ordered]@{acceptedMasterCommit=$system.acceptedMasterCommit;importedPaths=@($system.importedPaths);verificationOwnerPaths=@($system.verificationOwnerPaths)})
         if (@($system.platformPaths).Count -gt 0) { $value.systemInput | Add-Member -NotePropertyName platformPaths -NotePropertyValue @($system.platformPaths) }
     }
+    if ($removedRecord.Count -gt 0) { $value | Add-Member -NotePropertyName removedChecks -NotePropertyValue $removedRecord }
     if ($null -ne $CarriedFrom) { $value | Add-Member -NotePropertyName carriedFrom -NotePropertyValue $CarriedFrom }
     $value | Add-Member -NotePropertyName scopeIdentity -NotePropertyValue (Get-VerificationChangeScopeIdentity -Change $value)
     Write-Utf8TextAtomic -Path (Get-VerificationChangePath) -Value (($value | ConvertTo-Json -Depth 16) + "`n")
@@ -667,7 +702,10 @@ function Start-VerificationChange {
     $sameReasons = @(@($plan.checks | Where-Object { (Get-VerificationCatalogValue -Value $_ -Name suiteId -Default '') -or (Get-VerificationCatalogValue -Value $_ -Name groupId -Default '') }) + @($dispositions | Where-Object decision -eq 'run') |
         Group-Object { ([string]$_.reason -replace '\s+', ' ').Trim() } | Where-Object { $_.Name -and $_.Count -gt 1 -and $_.Name -notlike 'Required:*' } | ForEach-Object {
             (@($_.Group | ForEach-Object { "$(Get-VerificationCatalogValue -Value $_ -Name suiteId -Default '')$(Get-VerificationCatalogValue -Value $_ -Name groupId -Default '')" }) -join ', ') })
-    $value | Add-Member -NotePropertyName planWarnings -NotePropertyValue @($sameReasons | ForEach-Object { "One reason repeats for $_`: decide each separately and drop those whose expected result this edit cannot change." })
+    $sameRetention = @($newTests | Group-Object { ($_.reason -replace '\s+', ' ').Trim() } | Where-Object Count -gt 1 | ForEach-Object { @($_.Group | ForEach-Object { $_.id }) -join ', ' })
+    $value | Add-Member -NotePropertyName planWarnings -NotePropertyValue @(
+        @($sameReasons | ForEach-Object { "One reason repeats for $_`: decide each separately and drop those whose expected result this edit cannot change." }) +
+        @($sameRetention | ForEach-Object { "One retentionReason repeats for the new tests $_`: name for each the future edit that can break it, or delete the test and keep a one-off check." }))
     try {
         $scope = Get-VerificationDeclaredVanessaScope -Catalog $suiteCatalog -Change $value -State $state
         if ($scope) { $value | Add-Member -NotePropertyName declaredVanessaScope -NotePropertyValue $scope }
@@ -854,13 +892,66 @@ function Assert-VerificationChangeSuiteExclusions {
 function Assert-VerificationChangeRemovedChecks {
     # A pending plan may drop retained coverage: it does not run by default, and
     # a failed suite or group stays required by its own receipt. Nothing but the
-    # plan remembers a one-off check, so it stays until observed.
-    param([object[]]$Checks = @())
-    $blocking = @($Checks | Where-Object {
-        -not (Get-VerificationCatalogValue -Value $_ -Name suiteId -Default '') -and -not (Get-VerificationCatalogValue -Value $_ -Name groupId -Default '')
+    # plan remembers a one-off check, so dropping it needs a recorded reason.
+    # Its criterion still needs another current check or stays pending.
+    param([object[]]$Checks = @(), [object[]]$Decisions = @())
+    $blocking = @($Checks | Where-Object { Test-VerificationChangeObservedCheck -Check $_ } | Where-Object {
+        $id = [string]$_.id
+        $reasons = @($Decisions | Where-Object { [string]$_.id -ceq $id -and -not [string]::IsNullOrWhiteSpace([string]$_.reason) })
+        $reasons.Count -ne 1
     } | ForEach-Object { "'$($_.id)'" })
     if ($blocking.Count -gt 0) {
-        throw "VERIFICATION_CHANGE_CHECK_PENDING: one-off checks of the pending plan cannot disappear by omission: $($blocking -join ', '). Put them back in checks, observe them, and repeat begin-verification-change."
+        throw "VERIFICATION_CHANGE_CHECK_PENDING: one-off checks of the pending plan cannot disappear by omission: $($blocking -join ', '). Put them back in checks and observe them, or list each once in removedChecks with its id and the reason this edit no longer needs that observation (a wrong observed result is not one); then repeat begin-verification-change."
+    }
+}
+
+function Test-VerificationChangeObservedCheck {
+    # A one-off check that needs an observation: not retained coverage and not
+    # a loaded-target check, which the ordinary check proves itself.
+    param([Parameter(Mandatory = $true)][object]$Check)
+    foreach ($name in @('suiteId', 'groupId')) { if (Get-VerificationCatalogValue -Value $Check -Name $name -Default '') { return $false } }
+    return ((@(Get-VerificationCatalogValue -Value $Check -Name admissibleProof -Default @()) -join ',') -cne 'loaded-target')
+}
+
+function Get-VerificationChangeNewTests {
+    # Ordinary suites and groups this change adds: present in the working
+    # catalogs, absent from those of the change base and of accepted master.
+    param([Parameter(Mandatory = $true)][string]$BaseTree, [string]$CurrentTree = '')
+    $master = Get-VerificationAcceptedMasterInput -ChangedPaths @() -CurrentTree $CurrentTree
+    $sources = @($BaseTree) + @(if ($master.available) { [string]$master.acceptedCommit })
+    foreach ($kind in @(
+        @{ owner = 'suite'; bound = 'suiteId'; entries = 'suites'; purpose = 'acceptance'; paths = @(Get-VerificationSuiteCatalogPaths) },
+        @{ owner = 'YAxUnit group'; bound = 'groupId'; entries = 'groups'; purpose = 'default-fast'; paths = @(Get-YAxUnitSuiteCatalogPaths) }
+    )) {
+        $known = @(foreach ($path in $kind.paths) {
+            foreach ($source in $sources) {
+                $text = Get-GitBlobTextAtCommit -Commit $source -RepoPath (Get-VerificationRepoRelativePath -Path $path)
+                # An unreadable old catalog names nothing; its entries need a reason.
+                $old = try { if ($text) { $text | ConvertFrom-Json -ErrorAction Stop } } catch { $null }
+                Get-VerificationCatalogValue -Value $old -Name $kind.entries -Default @() | ForEach-Object { [string](Get-VerificationCatalogValue -Value $_ -Name id -Default '') }
+            }
+        })
+        foreach ($path in @($kind.paths | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf })) {
+            $catalog = Read-Utf8Text -Path $path | ConvertFrom-Json -ErrorAction Stop
+            foreach ($entry in @(Get-VerificationCatalogValue -Value $catalog -Name $kind.entries -Default @())) {
+                $id = [string](Get-VerificationCatalogValue -Value $entry -Name id -Default '')
+                if ($id -in $known -or [string](Get-VerificationCatalogValue -Value $entry -Name purpose -Default '') -cne $kind.purpose) { continue }
+                $obligation = @(Get-VerificationCatalogValue -Value $catalog -Name obligations -Default @() | Where-Object { [string](Get-VerificationCatalogValue -Value $_ -Name $kind.bound -Default '') -ceq $id }) | Select-Object -First 1
+                $reason = [string](Get-VerificationCatalogValue -Value $obligation -Name retentionReason -Default '')
+                if (-not $reason) { $reason = [string](Get-VerificationCatalogValue -Value $entry -Name retentionReason -Default '') }
+                [pscustomobject]@{ kind = $kind.owner; id = $id; reason = $reason.Trim(); path = (Get-VerificationRepoRelativePath -Path $path) }
+            }
+        }
+    }
+}
+
+function Assert-VerificationChangeNewTestReasons {
+    # Keeping a test is a decision about future edits, separate from proving
+    # this one. Existing tests and explicit diagnostics need no new decision.
+    param([AllowEmptyCollection()][object[]]$Tests = @())
+    $missing = @($Tests | Where-Object { -not $_.reason } | ForEach-Object { "$($_.kind) '$($_.id)' in '$($_.path)'" })
+    if ($missing.Count -gt 0) {
+        throw "VERIFICATION_CHANGE_RETENTION_REASON_MISSING: this change adds saved tests without a reason to keep them: $($missing -join '; '). Add retentionReason to the catalog entry (schema 1: the suite or group; schema 2: its obligation) naming the future edit that can break this behavior. If there is none, delete the test with its entry and prove the result with a one-off check. Then repeat begin-verification-change."
     }
 }
 
@@ -995,8 +1086,11 @@ function Get-VerificationChangeSelectionPlan {
         }
     }
     $required = Get-VerificationChangeRequiredSuites -Change $change -Catalog $catalog -CurrentTree ([string](Get-VerificationCatalogValue -Value $Plan -Name currentTree -Default ''))
+    $removed = @(Get-VerificationCatalogValue -Value $change -Name removedChecks -Default @())
+    $removedText = if ($removed.Count -gt 0) { " Observations dropped by the agent: $(@($removed | ForEach-Object { "$($_.id) ($($_.reason))" }) -join '; ')." } else { '' }
     if (@($Plan.acceptanceSuiteIds).Count -eq 0) {
         # No retained acceptance suite: keep the selector's own reuse reason.
+        $Plan.reason = "$($Plan.reason)$removedText"
         $Plan | Add-Member -NotePropertyName changeRequiredSuiteIds -NotePropertyValue @() -Force
         return $Plan
     }
@@ -1013,6 +1107,7 @@ function Get-VerificationChangeSelectionPlan {
         $(if ($required.infrastructureReasons.Count) { ' Reported, not selected: ' + ($required.infrastructureReasons -join ' ') } else { '' }) +
         $(if ($required.unaffectedSuiteIds.Count) { " Excluded by the agent: $($required.unaffectedSuiteIds -join ', ')." } else { '' }) +
         $(if ($notSelected.Count) { " Cover the changed files but not selected: $($notSelected -join ', ')." } else { '' }) +
+        $removedText +
         $(if ($null -ne (Get-VerificationCatalogValue -Value $change -Name carriedFrom -Default $null)) { " Carried from the accepted result: $(@($required.suiteIds | Where-Object { $_ -cnotin $run }) -join ', ')." } else { '' })
     $Plan | Add-Member -NotePropertyName changeRequiredSuiteIds -NotePropertyValue @($required.suiteIds) -Force
     return $Plan

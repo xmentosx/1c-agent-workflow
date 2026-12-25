@@ -575,13 +575,38 @@ Describe 'Change mode recovery and reuse boundaries' {
         }
     }
 
-    It 'lets a pending plan drop retained coverage but not a one-off check' {
+    It 'records why an observation was dropped and keeps the reason through later plans' {
+        $root=Join-Path $TestDrive 'Снятое наблюдение с пробелами'; New-ChangeFixture $root -WithoutCatalog
+        Enter-ChangeFixture $root {
+            Write-Utf8TextAtomic -Path (Join-Path $root 'src/cf/current.bsl') -Value 'Current edit'
+            Start-VerificationChange -EvidencePath (Write-CurrentPlan) | Out-Null
+            $file=Write-CurrentPlan -Id second
+            { Start-VerificationChange -EvidencePath $file } | Should -Throw "*VERIFICATION_CHANGE_CHECK_PENDING*'first'*"
+            $plan=Read-Utf8Text -Path (Join-Path $root $file)|ConvertFrom-Json
+            $plan|Add-Member removedChecks @([pscustomobject]@{id='first';reason='Поле убрано из формы.'})
+            Write-Utf8TextAtomic -Path (Join-Path $root $file) -Value ($plan|ConvertTo-Json -Depth 10)
+            @((Start-VerificationChange -EvidencePath $file).removedCheckIds) | Should -Be @('first')
+            (Get-ItlVanessaVerificationSelectionPlan).reason | Should -Match 'first \(Поле убрано из формы\.\)'
+            Start-VerificationChange -EvidencePath $file | Out-Null
+            $saved=Read-VerificationChange
+            @($saved.removedChecks.id) | Should -Be @('first')
+            $saved.removedChecks[0].reason='Другая причина'
+            Write-Utf8TextAtomic -Path (Get-VerificationChangePath) -Value ($saved|ConvertTo-Json -Depth 16)
+            { Read-VerificationChange } | Should -Throw '*VERIFICATION_CHANGE_RECORD_CHANGED*'
+        }
+    }
+
+    It 'lets a pending plan drop retained coverage but a one-off check only for a reason' {
         & {
             . (Join-Path (Split-Path -Parent $helperPath) 'lib/agent-1c.verification-change.ps1')
             function Get-VerificationCatalogValue { param($Value,$Name,$Default) $p=$Value.PSObject.Properties[$Name]; if($null -eq $p){$Default}else{$p.Value} }
             $retained=@([pscustomobject]@{id='calc-result';groupId='calc'},[pscustomobject]@{id='existing-result';suiteId='existing'})
             { Assert-VerificationChangeRemovedChecks -Checks $retained } | Should -Not -Throw
-            { Assert-VerificationChangeRemovedChecks -Checks @($retained+[pscustomobject]@{id='observed'}) } | Should -Throw "*VERIFICATION_CHANGE_CHECK_PENDING*'observed'*"
+            $observed=[pscustomobject]@{id='observed';admissibleProof=@('runtime-observation')}
+            { Assert-VerificationChangeRemovedChecks -Checks @($retained+$observed) } | Should -Throw "*VERIFICATION_CHANGE_CHECK_PENDING*'observed'*"
+            { Assert-VerificationChangeRemovedChecks -Checks $observed -Decisions @([pscustomobject]@{id='observed';reason=' '}) } | Should -Throw "*VERIFICATION_CHANGE_CHECK_PENDING*'observed'*"
+            { Assert-VerificationChangeRemovedChecks -Checks $observed -Decisions @([pscustomobject]@{id='observed';reason='The field was removed'}) } | Should -Not -Throw
+            { Assert-VerificationChangeRemovedChecks -Checks @([pscustomobject]@{id='load';admissibleProof=@('loaded-target')}) } | Should -Not -Throw
         }
     }
 
@@ -678,20 +703,22 @@ Describe 'Change mode recovery and reuse boundaries' {
             $preview.draftPlanPath | Should -BeExactly '.agent-1c/verification-selection/change-plan.draft.json'
             Test-Path -LiteralPath (Get-VerificationChangePath) | Should -BeFalse
             $draft=Read-Utf8Text -Path (Join-Path $root $preview.draftPlanPath)|ConvertFrom-Json
-            # Covering coverage is offered, never selected.
-            @($draft.checks).Count | Should -Be 0
+            # Covering coverage is offered, never selected; one observation is proposed.
+            @($draft.checks.id) | Should -Be @('observed-result')
+            @($draft.checks[0].inputPaths) | Should -Be @('src/cf/current.bsl','src/cf/other.bsl')
+            @($draft.checks[0].admissibleProof) | Should -Be @('runtime-observation')
             @($draft.candidates.suiteId) | Should -Be @('existing')
             $draft.candidates[0].checkId | Should -BeExactly 'existing-result'
             $draft.candidates[0].expectedResult | Should -BeExactly 'Existing result is correct'
             @($draft.changedMethods.'src/cf/current.bsl') | Should -Be @('Пересчитать')
             @($draft.paths.path) | Should -Be @('src/cf/current.bsl','src/cf/other.bsl')
-            @($draft.paths | Where-Object { @($_.checkIds).Count -or $_.reason -notlike 'DRAFT:*' }).Count | Should -Be 0
+            @($draft.paths | Where-Object { @($_.checkIds) -cne 'observed-result' -or $_.reason -notlike 'DRAFT:*' }).Count | Should -Be 0
             $draft.taskId | Should -Match '^[a-z0-9][a-z0-9._-]*$'
 
             # Completing only the task fields still leaves the helper's reason unreviewed.
             $draft.taskDescription='Fix current and other results'; $draft.sourceReference='Named user request'
             $draft.criteria=@([pscustomobject]@{id='AC-01';expectedResult='Current result';decision='check';checkIds=@('existing-result','other-result')})
-            $draft.checks+=@([pscustomobject]@{suiteId='existing';reason='Recalculation changes the observed result.'})
+            $draft.checks=@([pscustomobject]@{suiteId='existing';reason='Recalculation changes the observed result.'})
             $draft.paths[0].checkIds=@('existing-result')
             $draft.checks+=@([pscustomobject]@{id='other-result';expectedResult='Other result is correct';inputPaths=@('src/cf/other.bsl');admissibleProof=@('runtime-observation')})
             $draft.paths[1].checkIds=@('other-result'); $draft.paths[1].reason='Observe the changed other result once.'
@@ -700,6 +727,104 @@ Describe 'Change mode recovery and reuse boundaries' {
             $draft.paths[0].reason='Current result changed; the existing UI suite observes it.'
             Write-Utf8TextAtomic -Path (Join-Path $root 'evidence/draft.json') -Value ($draft|ConvertTo-Json -Depth 10)
             (Start-VerificationChange -EvidencePath 'evidence/draft.json').status | Should -BeExactly 'pending'
+
+            # The next draft keeps the registered observation instead of proposing another for its path.
+            $again=Read-Utf8Text -Path (Join-Path $root (Start-VerificationChange).draftPlanPath)|ConvertFrom-Json
+            @($again.checks.id) | Should -Be @('other-result','observed-result')
+            @($again.checks[1].inputPaths) | Should -Be @('src/cf/current.bsl')
+            @($again.paths[1].checkIds) | Should -Be @('other-result')
+            $again.paths | ForEach-Object { $_.reason='Observe the changed result once.' }
+            $again | Add-Member -NotePropertyName taskDescription -NotePropertyValue 'Fix results' -Force
+            $again.sourceReference='Named user request'
+            $again.criteria[0].checkIds=@('observed-result')
+            Write-Utf8TextAtomic -Path (Join-Path $root 'evidence/again.json') -Value ($again|ConvertTo-Json -Depth 10)
+            { Start-VerificationChange -EvidencePath 'evidence/again.json' } | Should -Throw "*VERIFICATION_CHANGE_DRAFT_UNREVIEWED: check 'observed-result'*"
+        }
+    }
+
+    It 'records finished observations with one command and refuses one older than the last load' {
+        $root=Join-Path $TestDrive 'Одна запись наблюдений'; New-ChangeFixture $root -WithoutCatalog
+        Enter-ChangeFixture $root {
+            Write-Utf8TextAtomic -Path (Join-Path $root 'src/cf/current.bsl') -Value 'Current edit'
+            Write-Utf8TextAtomic -Path (Join-Path $root 'src/cf/other.bsl') -Value 'Other edit'
+            $script:ChangeTestState.lastConfigDesignerFingerprint=(Get-ConfigSourceFingerprint -ExportPath 'src/cf').fingerprint
+            $file=Write-CurrentPlan -Finish
+            $plan=Read-Utf8Text -Path (Join-Path $root $file)|ConvertFrom-Json
+            $plan.checks+=@([pscustomobject]@{id='second';expectedResult='Expected second result';inputPaths=@('src/cf/other.bsl');admissibleProof=@('runtime-observation')})
+            $plan.paths+=@([pscustomobject]@{path='src/cf/other.bsl';checkIds=@('second');reason='Observe the other result.'})
+            Write-Utf8TextAtomic -Path (Join-Path $root $file) -Value ($plan|ConvertTo-Json -Depth 10)
+            Start-VerificationChange -EvidencePath $file | Out-Null
+            function Save-Results { param([object[]]$Results)
+                Write-Utf8TextAtomic -Path (Join-Path $root 'evidence/результаты.json') -Value (@{results=$Results}|ConvertTo-Json -Depth 8)
+                return 'evidence/результаты.json'
+            }
+            $results=@(foreach($id in 'first','second') {
+                Write-Utf8TextAtomic -Path (Join-Path $root "evidence/Наблюдение $id.txt") -Value "Итог $id"
+                @{obligationId=$id;status='passed';actualResult="Итог $id";providerId='itl-vanessa-ui';steps=@(@{action='Открыть форму';actual="Итог $id"});artifactPaths=@("evidence/Наблюдение $id.txt")}
+            })
+            { Complete-VerificationOneOffProof -EvidencePath (Save-Results $results) } | Should -Throw '*VERIFICATION_ONE_OFF_LOAD_TIME_UNKNOWN*'
+            $script:ChangeTestState|Add-Member -NotePropertyName lastConfigDesignerLoadedAt -NotePropertyValue (Get-Date).AddMinutes(-5).ToString('o')
+
+            # The second result was saved before the load: nothing is recorded.
+            [IO.File]::SetLastWriteTimeUtc((Join-Path $root 'evidence/Наблюдение second.txt'),[DateTime]::UtcNow.AddMinutes(-10))
+            { Complete-VerificationOneOffProof -EvidencePath (Save-Results $results) } | Should -Throw "*VERIFICATION_ONE_OFF_OBSERVED_BEFORE_LOAD*'second'*"
+            Test-Path -LiteralPath (Get-VerificationOneOffProofPath -ObligationId first) | Should -BeFalse
+            [IO.File]::SetLastWriteTimeUtc((Join-Path $root 'evidence/Наблюдение second.txt'),[DateTime]::UtcNow)
+
+            $results[1].status='failed'
+            { Complete-VerificationOneOffProof -EvidencePath (Save-Results $results) } | Should -Throw "*VERIFICATION_ONE_OFF_NOT_PASSED*'second'*"
+            $results[1].status='passed'
+            @((Complete-VerificationOneOffProof -EvidencePath (Save-Results $results)).obligationIds) | Should -Be @('first','second')
+            $receipt=Read-Utf8Text -Path (Get-VerificationOneOffProofPath -ObligationId first)|ConvertFrom-Json
+            $receipt.actualResult | Should -BeExactly 'Итог first'
+            $receipt.artifacts[0].path | Should -BeExactly 'evidence/Наблюдение first.txt'
+            Set-CurrentEventEvidence
+            (Complete-VerificationChange).taskAccepted | Should -BeTrue
+
+            # A load of other content after the observation makes the receipt stale.
+            $script:ChangeTestState.lastConfigDesignerFingerprint='other-load'
+            $first=@((Read-VerificationChange).checks | Where-Object id -CEQ first)[0]
+            (Get-VerificationOneOffProofAssessment -Obligation $first -State $script:ChangeTestState).passed | Should -BeFalse
+        }
+    }
+
+    It 'needs a reason to keep a new saved test but not an existing one (schema <schema>)' -TestCases @(@{schema=1},@{schema=2}) {
+        param($schema)
+        $root=Join-Path $TestDrive "Новый тест схема $schema"; New-ChangeFixture $root -Retained
+        $catalogPath=Join-Path $root 'tests/verification-suites.branch.json'
+        if ($schema -eq 1) {
+            [IO.File]::WriteAllText($catalogPath,(@{schemaVersion=1;suites=@(@{id='existing';purpose='acceptance';featurePaths=@('tests/features/Existing.feature');ownerPaths=@('src/cf/current.bsl')})}|ConvertTo-Json -Depth 8),[Text.UTF8Encoding]::new($false))
+            & git -C $root commit -qam 'schema one'
+        }
+        Enter-ChangeFixture $root {
+            function Get-DevBranchResultTransferBaseCommit { param($State) (Get-CurrentCommit) }
+            Write-Utf8TextAtomic -Path (Join-Path $root 'src/cf/current.bsl') -Value 'Current edit'
+            Start-VerificationChange -EvidencePath (Write-CurrentPlan) | Out-Null
+
+            function Set-NewSuites { param([string]$Reason,[string]$Purpose='acceptance')
+                $catalog=(& git -C $root show "HEAD:tests/verification-suites.branch.json") -join "`n"|ConvertFrom-Json
+                foreach($id in 'form','total') {
+                    Write-Utf8TextAtomic -Path (Join-Path $root "tests/features/$id.feature") -Value "Функционал: $id`nСценарий: $id result`nКогда Данные готовы`n"
+                    $suite=[pscustomobject]@{id=$id;purpose=$Purpose;featurePaths=@("tests/features/$id.feature");ownerPaths=@('src/cf/current.bsl')}
+                    if($schema -eq 1 -and $Reason){$suite|Add-Member retentionReason $Reason}
+                    $catalog.suites+=@($suite)
+                    if($schema -eq 2){$catalog.obligations+=@([pscustomobject]@{id="$id-result";expectedResult="$id is correct";inputPaths=@('src/cf/current.bsl');admissibleProof=@('vanessa-junit');retention='retained';retentionReason=$Reason;cadence=$(if($Purpose -eq 'explicit'){'explicit'}else{'affected'});suiteId=$id})}
+                }
+                Write-Utf8TextAtomic -Path $catalogPath -Value ($catalog|ConvertTo-Json -Depth 8)
+                $file=Write-CurrentPlan
+                $plan=Read-Utf8Text -Path (Join-Path $root $file)|ConvertFrom-Json
+                $changed=@((Start-VerificationChange).changedPaths)
+                $plan.checks[0].inputPaths=$changed
+                $plan.paths=@($changed | ForEach-Object { [pscustomobject]@{path=$_;checkIds=@('first');reason='Observe the changed result.'} })
+                Write-Utf8TextAtomic -Path (Join-Path $root $file) -Value ($plan|ConvertTo-Json -Depth 10)
+                return $file
+            }
+            { Start-VerificationChange -EvidencePath (Set-NewSuites '') } | Should -Throw "*VERIFICATION_CHANGE_RETENTION_REASON_MISSING*suite 'form'*suite 'total'*"
+            @((Read-VerificationChange).paths.path) | Should -Be @('src/cf/current.bsl') -Because 'a refusal keeps the registered plan'
+            $registered=Start-VerificationChange -EvidencePath (Set-NewSuites 'A new discount kind changes the shared total.')
+            $registered.status | Should -BeExactly 'pending'
+            @($registered.planWarnings) -join ' ' | Should -Match 'form, total'
+            Start-VerificationChange -EvidencePath (Set-NewSuites '' explicit) | Out-Null
         }
     }
 

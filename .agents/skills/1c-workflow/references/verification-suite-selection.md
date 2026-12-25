@@ -69,7 +69,11 @@ Schema 1 remains readable and maps existing acceptance/default-fast entries to
 Decide retention separately from current proof sufficiency. Reuse adequate
 existing coverage; retain a new test when expected reuse justifies fixture
 preparation, debugging, loading, execution and maintenance. Explain the choice
-in the existing `retentionReason`, without another report or approval round.
+in `retentionReason`, without another report or approval round: name the future
+edit that can break the behavior. Schema 1 accepts the field on a suite or group.
+In the `change` model a new ordinary suite or group without it is refused
+(`VERIFICATION_CHANGE_RETENTION_REASON_MISSING`); entries of the accepted base
+and of `master` need nothing.
 Neither an integration dependency nor an unchanged formula alone decides
 retention. This choice does not retire existing required suites or approved
 tests. Apply `verification-change.md` for semantic sufficiency and impact;
@@ -82,7 +86,7 @@ valid catalog classification does not itself prove the declared behaviour.
     { "id": "orders", "purpose": "acceptance", "featurePaths": ["tests/features/Orders.feature"], "ownerPaths": ["src/cf/Orders/**"] }
   ],
   "obligations": [
-    { "id": "orders-result", "expectedResult": "Order total is correct", "inputPaths": ["src/cf/Orders/**"], "admissibleProof": ["vanessa-junit"], "retention": "retained", "retentionReason": "Recurring business rule", "cadence": "affected", "suiteId": "orders" }
+    { "id": "orders-result", "expectedResult": "Order total is correct", "inputPaths": ["src/cf/Orders/**"], "admissibleProof": ["vanessa-junit"], "retention": "retained", "retentionReason": "A new discount kind changes the shared total calculation", "cadence": "affected", "suiteId": "orders" }
   ]
 }
 ```
@@ -94,7 +98,9 @@ ordinary unfiltered check first so the current source is loaded and retained
 tests and event log are assessed. It may finish with partial readiness while
 the one-off receipt is pending. When using Vanessa UI, follow the
 [preparation order](verification-change.md#execute-and-accept) before
-recording the observation. For a named observed run, start the compact
+recording the observation. Observations already made on the loaded infobase are
+recorded together by one [`complete-one-off-proof` file without `runToken`](verification-change.md#work-first-record-once).
+For a run pinned before it starts, start the compact
 helper with `-Action begin-one-off-proof
 -DevBranchName <name> -VerificationObligationId <id>`. Record the returned
 `runToken`, actually execute the declared check, retain a result artifact, and
@@ -289,7 +295,7 @@ baseline at its reset HEAD.
 For each later changed production BSL, inspect the changed decisions and
 existing YAxUnit and Vanessa coverage. Reuse or strengthen a sufficient
 `default-fast` group; choose new checks under `yaxunit-tests.md` and
-`verification-change.md`. Where no default-fast group or `notApplicable` is
+`verification-change.md`. Where no default-fast group or `notApplicable` with the current OID is
 declared, the classifier also accepts a sufficient current `one-off` obligation
 whose `inputPaths` cover the production path. This selects current proof, not
 unit-test inapplicability, and does not waive an already required group.

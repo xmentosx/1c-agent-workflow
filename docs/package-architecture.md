@@ -985,6 +985,25 @@ commit: the old helper ignores group receipts and repeats the complete YAxUnit
 run, and open plans are registered again. Accepted risk: a regression in a
 covering suite the agent wrongly left out is found only when that suite next runs.
 
+Architecture checkpoint approved by the user on 2026-12-26: in the `change` model
+a direct observation is the default proof and a saved test a separate last
+decision. Of 211 PM5 plans 89 used only saved tests, and one suite was named in
+ten plans on average, because an observation cost a plan entry, a begin, a token
+and an evidence file, while a test cost one command. The agent works without
+records and stores finished observations with one `complete-one-off-proof` file;
+the helper compares the artifacts with the last load of the infobase, and the
+receipt format and its assessment are unchanged. The draft proposes one
+observation for unchecked paths. A one-off check leaves a pending plan with a
+recorded reason. A new barrier refuses a new ordinary suite or group without
+`retentionReason`; the continuation is to name the future edit in the catalog
+entry or to delete the test and keep the observation. Existing tests, `master`
+input and explicit diagnostics are exempt. A stale `notApplicable` entry no
+longer overrides a current one-off check. The owners stay the same; no lock,
+migration or always-on context. Rollback reverts the commit: receipts stay
+valid, the old helper ignores the extra fields, and open plans are registered
+again. Accepted risk: fewer saved tests find fewer regressions in forms and
+commands; an artifact time proves when a result was saved, not what was seen.
+
 Architecture checkpoint approved by the user on 2026-11-19: the check duration
 journal, which until then never changed a check, now also sets the default
 Vanessa run budget. Green PM5 runs of 2700-3500 s (itldev/branch4,
