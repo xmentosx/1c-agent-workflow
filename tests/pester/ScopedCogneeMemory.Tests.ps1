@@ -23,7 +23,7 @@
                 $script:Calls=[Collections.Generic.List[object]]::new();$script:Originals=@{};$script:BodyLoss=$false
                 # Fixture server state: document name, dataset and change order
                 # per data ID; shared dataset IDs per label; native dataset list.
-                $script:Names=@{};$script:DocDatasets=@{};$script:Updated=@{};$script:Clock=0;$script:NativeDatasets=@();$script:SharedDatasetIds=@{}
+                $script:Names=@{};$script:DocDatasets=@{};$script:Updated=@{};$script:Clock=0;$script:NativeDatasets=@();$script:SharedDatasetIds=@{};$script:Unindexed=@()
             }
             $private=@(Get-ItlMemoryPrivateScopes $b|Where-Object {-not $LazyShared -or $_.scopeKind -notin @('workspace','host')})
             $scopes=$private+@(@{scopeKind='product';scopeId='corp';label='itl_product_corp'},@{scopeKind='project';scopeId=$ProjectId;label=('itl_project_'+$ProjectId)},@{scopeKind='organization';scopeId='org';label='itl_org_org'})
@@ -178,6 +178,10 @@
                 return @{status=200;body=@{status='incremental'}}
             }
             if($Path -eq '/api/v1/recall'){return @{status=200;body=@()}}
+            if($Path -match '/datasets/([^/]+)/processing-status$'){
+                $listed=$Matches[1]
+                return @{status=200;body=@{items=@($script:Originals.Keys|Where-Object {$script:DocDatasets[$_] -ceq $listed}|ForEach-Object {@{id=$_;completed=($script:Unindexed -cnotcontains $_)}})}}
+            }
             if($Path -like '/api/v1/datasets/status*'){return @{status=200;body=@{}}}
             if($Path -eq '/api/v1/forget'){$script:Originals.Remove($Body.dataId);return @{status=200;body=@{}}}
             throw "unexpected fixture call $Method $Path"
@@ -386,6 +390,270 @@
         @((Invoke-ItlMemoryStatus $b -LocalOnly).pending).Count | Should -Be 0
         (Invoke-ItlMemoryStatus $b -NoteId body-loss -LocalOnly).preservedSource.intent.data | Should -Be 'Непустой факт'
         (Invoke-ItlMemoryStatus $b -LocalOnly).receipts[0].dataId | Should -Be $r.dataId
+    }
+    It 'confirms a write whose indexing was refused and keeps the note when nothing was stored' {
+        # PM5 2026-12-24: the embedding service refused with 422 after the
+        # document was stored. Nine notes were reported as not saved.
+        $script:storeRefused=$true
+        Mock Invoke-ItlMemoryHttp {
+            $script:Calls.Add(@{method=$Method;path=$Path;body=$Body})
+            if($script:storeRefused){
+                $id=[guid]::NewGuid().ToString()
+                $script:Originals[$id]=[regex]::Match([string]$Body,'(?s)charset=utf-8\r\n\r\n(.*?)\r\n--itl_').Groups[1].Value
+                $script:DocDatasets[$id]=[regex]::Match($Body,'name="datasetId"\r\n\r\n([^\r]*)\r\n').Groups[1].Value
+                $script:Names[$id]=[regex]::Match([string]$Body,'filename="([^"]*)\.txt"').Groups[1].Value;$script:Unindexed+=$id
+            }
+            return @{status=422;body=$null}
+        } -ParameterFilter {$Path -eq '/api/v1/remember'}
+        $stored=Invoke-ItlMemoryRemember $b 'Сохранённый факт.' 'itl_project_customer' 'stored' @{} @(@{source='test'}) verified -Title 'Факт сохранён'
+        $stored.state | Should -BeExactly durable
+        $stored.searchState | Should -BeExactly pending
+        $stored.guidance | Should -Not -BeNullOrEmpty
+        @((Invoke-ItlMemoryStatus $b -LocalOnly).pending).Count | Should -Be 0
+        $script:storeRefused=$false
+        $lost=Invoke-ItlMemoryRemember $b 'Потерянный факт.' 'itl_project_customer' 'lost' @{} @(@{source='test'}) verified
+        $lost.state | Should -BeExactly rejected
+        $lost.continuation | Should -Match 'memory_status'
+        $local=Invoke-ItlMemoryStatus $b -LocalOnly
+        $local.pending[0].resends | Should -BeTrue
+        $local.pendingAction | Should -Match 'resends=true'
+    }
+    It 'confirms the stored note when indexing outlasts the wait' {
+        Mock Invoke-ItlMemoryHttp {
+            $script:Calls.Add(@{method=$Method;path=$Path;body=$Body;deadline=$DeadlineUtc})
+            $id=[guid]::NewGuid().ToString()
+            $script:Originals[$id]=[regex]::Match([string]$Body,'(?s)charset=utf-8\r\n\r\n(.*?)\r\n--itl_').Groups[1].Value
+            $script:DocDatasets[$id]=[regex]::Match($Body,'name="datasetId"\r\n\r\n([^\r]*)\r\n').Groups[1].Value
+            $script:Names[$id]=[regex]::Match([string]$Body,'filename="([^"]*)\.txt"').Groups[1].Value;$script:Unindexed+=$id
+            throw 'MEMORY_TRANSPORT_UNCONFIRMED: deadline'
+        } -ParameterFilter {$Path -eq '/api/v1/remember'}
+        $slow=Invoke-ItlMemoryRemember $b 'Долго индексируемый факт.' 'itl_project_customer' 'slow' @{} @(@{source='test'}) verified -BudgetSeconds 20
+        $slow.state | Should -BeExactly durable
+        $slow.searchState | Should -BeExactly pending
+        $slow.Contains('httpStatus') | Should -BeFalse
+        (@($script:Calls|Where-Object path -EQ '/api/v1/remember')[0].deadline-[DateTime]::UtcNow).TotalSeconds | Should -BeLessOrEqual 10
+    }
+    It 'sends a kept draft later without the agent, once and after a pause' {
+        $script:refuse=$true
+        Mock Invoke-ItlMemoryHttp {$script:Calls.Add(@{method=$Method;path=$Path;body=$Body});@{status=422;body=$null}} -ParameterFilter {$Path -eq '/api/v1/remember' -and $script:refuse}
+        $null=Invoke-ItlMemoryRemember $b 'Урок ветки.' 'itl_project_customer' 'lesson' @{} @(@{source='test'}) verified -Title 'Урок ветки'
+        $script:refuse=$false
+        $draft=Get-ItlMemoryPendingPath $b 'lesson';$state=@{}
+        Invoke-ItlMemoryMaintenance $b $state | Should -BeNullOrEmpty
+        [IO.File]::SetLastWriteTimeUtc($draft,[DateTime]::UtcNow.AddMinutes(-6))
+        $done=Invoke-ItlMemoryMaintenance $b $state
+        $done.state | Should -BeExactly durable
+        $done.title | Should -BeExactly 'Урок ветки'
+        ($script:Originals[$done.dataId]|ConvertFrom-Json).fact | Should -BeExactly 'Урок ветки.'
+        Test-Path -LiteralPath $draft | Should -BeFalse
+        @($script:Calls|Where-Object path -EQ '/api/v1/remember').Count | Should -Be 2
+        Invoke-ItlMemoryMaintenance $b $state | Should -BeNullOrEmpty
+        @($script:Calls|Where-Object path -EQ '/api/v1/remember').Count | Should -Be 2
+    }
+    It 'lengthens the pause of a draft that keeps failing' {
+        Mock Invoke-ItlMemoryHttp {$script:Calls.Add(@{method=$Method;path=$Path;body=$Body});@{status=422;body=$null}} -ParameterFilter {$Path -eq '/api/v1/remember'}
+        $null=Invoke-ItlMemoryRemember $b 'Отклоняемый факт.' 'itl_project_customer' 'failing' @{} @(@{source='test'}) verified
+        $draft=Get-ItlMemoryPendingPath $b 'failing'
+        [IO.File]::SetLastWriteTimeUtc($draft,[DateTime]::UtcNow.AddMinutes(-6))
+        (Invoke-ItlMemoryMaintenance $b @{}).state | Should -BeExactly rejected
+        [IO.File]::SetLastWriteTimeUtc($draft,[DateTime]::UtcNow.AddMinutes(-6))
+        Get-ItlMemoryDueDraft $b | Should -BeNullOrEmpty
+        [IO.File]::SetLastWriteTimeUtc($draft,[DateTime]::UtcNow.AddMinutes(-11))
+        (Get-ItlMemoryDueDraft $b).noteId | Should -BeExactly failing
+    }
+    It 'sends a draft of an unreachable server but never one refused for its content or context' {
+        $script:down=$true
+        Mock Invoke-ItlMemoryHttp {throw 'MEMORY_TRANSPORT_UNCONFIRMED'} -ParameterFilter {$Path -eq '/api/v1/users/me' -and $script:down}
+        {Invoke-ItlMemoryRemember $b 'Факт без сервера.' 'itl_project_customer' 'offline' @{} @(@{source='test'}) verified} | Should -Throw -ExpectedMessage 'MEMORY_TRANSPORT_UNCONFIRMED*note_id=offline*'
+        {Invoke-ItlMemoryRemember $b ('Длинный факт. '*60) 'itl_project_customer' 'long' @{} @(@{source='test'}) verified} | Should -Throw -ExpectedMessage 'MEMORY_NOTE_TOO_LONG*'
+        {Invoke-ItlMemoryRemember $b 'Факт прежней задачи.' 'itl_project_customer' 'held' @{} @(@{source='test'}) verified -ContextHold} | Should -Throw -ExpectedMessage 'MEMORY_CONTEXT_CHANGED*'
+        $script:down=$false
+        foreach($id in 'offline','long','held'){[IO.File]::SetLastWriteTimeUtc((Get-ItlMemoryPendingPath $b $id),[DateTime]::UtcNow.AddMinutes(-10))}
+        (Invoke-ItlMemoryMaintenance $b @{}).noteId | Should -BeExactly offline
+        Invoke-ItlMemoryMaintenance $b @{} | Should -BeNullOrEmpty
+        @((Invoke-ItlMemoryStatus $b -LocalOnly).pending|ForEach-Object {$_.noteId}|Sort-Object) | Should -Be @('held','long')
+        @($script:Calls|Where-Object path -EQ '/api/v1/remember').Count | Should -Be 1
+    }
+    It 'repeats a creation without an answer only after a complete listing proves absence' {
+        $script:silent=$true
+        Mock Invoke-ItlMemoryHttp {$script:Calls.Add(@{method=$Method;path=$Path;body=$Body});throw 'MEMORY_TRANSPORT_UNCONFIRMED: deadline'} -ParameterFilter {$Path -eq '/api/v1/remember' -and $script:silent}
+        $write={Invoke-ItlMemoryRemember $b 'Факт без ответа.' 'itl_project_customer' 'silent' @{} @(@{source='test'}) verified}
+        $first=& $write
+        $first.state | Should -BeExactly unconfirmed
+        $script:silent=$false
+        (& $write).state | Should -BeExactly unconfirmed
+        $receipt=Get-ItlMemoryPath receipt (Get-ItlMemoryRecordKey $b $first.datasetId 'silent')
+        [IO.File]::SetLastWriteTimeUtc($receipt,[DateTime]::UtcNow.AddMinutes(-6))
+        # A name of the previous format may hide this note: still unknown.
+        $legacy=Add-FixtureNote (Get-ProjectDataset $b) 'other' 'Старая заметка.' -LegacyName
+        (& $write).state | Should -BeExactly unconfirmed
+        $script:Originals.Remove($legacy)
+        (& $write).state | Should -BeExactly durable
+        @($script:Calls|Where-Object path -EQ '/api/v1/remember').Count | Should -Be 2
+    }
+    It 'names unsaved drafts of an earlier task instead of hiding them' {
+        $task=Get-ScopeDataset $b taskCycle
+        $script:BodyLoss=$true
+        $null=Invoke-ItlMemoryRemember $b 'Решение прежней задачи.' $task.label 'old-decision' @{} @(@{source='user'}) verified -Title 'Решение задачи'
+        $script:BodyLoss=$false
+        Write-Utf8TextAtomic $b.cycleStatePath (@{memoryCycle=@{current='next-cycle';reserved=''}}|ConvertTo-Json)
+        $local=Invoke-ItlMemoryStatus $b -LocalOnly
+        @($local.pending).Count | Should -Be 0
+        $local.earlierCyclePending[0].title | Should -BeExactly 'Решение задачи'
+        $local.earlierCycleAction | Should -Match 'history=true'
+    }
+    It 'continues only indexing that ended with an error, at most once in 30 minutes' {
+        $project=Get-ProjectDataset $b;$org=Get-ScopeDataset $b organization
+        $script:IndexStates=@{$project.datasetId='DATASET_PROCESSING_ERRORED';$org.datasetId='DATASET_PROCESSING_STARTED'}
+        Mock Invoke-ItlMemoryHttp {$script:Calls.Add(@{method=$Method;path=$Path;body=$Body});@{status=200;body=$script:IndexStates}} -ParameterFilter {$Path -like '/api/v1/datasets/status*'}
+        Mock Invoke-ItlMemoryHttp {$script:Calls.Add(@{method=$Method;path=$Path;body=$Body});@{status=200;body=@{}}} -ParameterFilter {$Path -eq '/api/v1/cognify'}
+        $state=@{};$null=Invoke-ItlMemoryMaintenance $b $state;$null=Invoke-ItlMemoryMaintenance $b $state
+        $started=@($script:Calls|Where-Object path -EQ '/api/v1/cognify')
+        $started.Count | Should -Be 1
+        @($started[0].body.datasetIds) | Should -Be @($project.datasetId)
+        $started[0].body.runInBackground | Should -BeTrue
+    }
+    It 'answers by words when search by meaning is <case>' -TestCases @(
+        @{case='refused by the embedding service';reason='embedding_access_denied'}
+        @{case='too slow';reason='search_timeout'}
+    ) {
+        param($case,$reason)
+        $project=Get-ProjectDataset $b
+        $near=Add-FixtureNote $project 'words' 'Очистка контура удаляет версии плана.'
+        $script:reason=$reason
+        Mock Invoke-ItlMemoryHttp {
+            $script:Calls.Add(@{method=$Method;path=$Path;body=$Body})
+            if($Body.search_type -ceq 'CHUNKS_LEXICAL'){return @{status=200;body=@(@{text='{"fact":"Очистка контура удаляет версии плана."}';score=0;dataset_id=$project.datasetId;metadata=@{data_id=$near}})}}
+            if($script:reason -eq 'search_timeout'){throw 'MEMORY_TRANSPORT_UNCONFIRMED: deadline'}
+            return @{status=422;body=$null;failureKind='embedding_access_denied'}
+        } -ParameterFilter {$Path -eq '/api/v1/recall'}
+        $trace=@{elapsedMs=5}
+        $r=Invoke-ItlMemoryRecall $b 'очистку контуров с версиями планов' -Trace $trace
+        @($r.cards|ForEach-Object {$_.noteId}) | Should -Be @('words')
+        $r.coverage | Should -BeExactly partial
+        $r.searchFallback.reason | Should -BeExactly $reason
+        $r.continuation | Should -Not -BeNullOrEmpty
+        Add-ItlMemoryUsage $b recall 'fixture' 'ok' $r $trace
+        $entry=(Read-ItlMemoryJson (Get-ItlMemoryPath usage $b.identity.workspaceId)).entries[-1]
+        $entry.searchFallback | Should -BeExactly $reason
+        $entry.searchType | Should -BeExactly CHUNKS_LEXICAL
+        @($script:Calls|Where-Object path -EQ '/api/v1/recall').Count | Should -Be 2
+    }
+    It 'puts the closest fact first across datasets and a service fragment behind it' {
+        $b.provider.profile='cognee-qwen4096-v1'
+        $project=Get-ProjectDataset $b;$org=Get-ScopeDataset $b organization;$place=Get-ScopeDataset $b workplace
+        $one=Add-FixtureNote $project 'answer' 'Ответ на вопрос.';$two=Add-FixtureNote $project 'second' 'Второй ответ.'
+        $noise=Add-FixtureNote $org 'noise' 'Посторонний дефект.';$far=Add-FixtureNote $place 'far-place' 'Правило рабочего места.'
+        $script:Ranked=@(
+            @{text='"evidence":[]';score=0.27;dataset_id=$org.datasetId;metadata=@{data_id=$noise}}
+            @{text='{"fact":"b"}';score=0.38;dataset_id=$place.datasetId;metadata=@{data_id=$far}}
+            @{text='"evidence":[]';score=0.29;dataset_id=$project.datasetId;metadata=@{data_id=$one}}
+            @{text='{"fact":"a"}';score=0.30;dataset_id=$project.datasetId;metadata=@{data_id=$one}}
+            @{text='{"fact":"c"}';score=0.31;dataset_id=$project.datasetId;metadata=@{data_id=$two}})
+        Mock Invoke-ItlMemoryHttp {@{status=200;body=@($script:Ranked)}} -ParameterFilter {$Path -eq '/api/v1/recall'}
+        @((Invoke-ItlMemoryRecall $b 'вопрос').cards|ForEach-Object {$_.noteId}) | Should -Be @('answer','second','noise','far-place')
+    }
+    It 'names close saved notes and advises on level, incident key and title' {
+        $b.provider.profile='cognee-qwen4096-v1'
+        $project=Get-ProjectDataset $b
+        $old=Add-FixtureNote $project 'old' 'Пояснения размещаются в подсказках.' -Title 'Пояснения в подсказках'
+        $other=Add-FixtureNote $project 'other' 'Другая тема.'
+        $script:Close=@(
+            @{score=0.01;dataset_id=$project.datasetId;metadata=@{data_id='own'}}
+            @{score=0.15;dataset_id=$project.datasetId;metadata=@{data_id=$old}}
+            @{score=0.27;dataset_id=$project.datasetId;metadata=@{data_id=$other}})
+        Mock Invoke-ItlMemoryHttp {@{status=200;body=@($script:Close)}} -ParameterFilter {$Path -eq '/api/v1/recall'}
+        $similar=@(Get-ItlMemorySimilarNotes $b 'own' 'Подписи в подсказках' 'Пояснения к флагам размещаются в подсказках.')
+        $similar.Count | Should -Be 1
+        $similar[0].noteId | Should -BeExactly old
+        $similar[0].title | Should -BeExactly 'Пояснения в подсказках'
+        $proof=@(@{source='test'})
+        $advice=(Invoke-ItlMemoryRemember $b 'Дефект ITL: загрузка падает.' 'itl_project_customer' 'defect' @{} $proof verified).guidance
+        foreach($field in 'incidentKey','organization','knowledgeArea','title'){$advice | Should -Match $field}
+        $keyed=Invoke-ItlMemoryRemember $b 'Повторить команду.' 'itl_org_org' 'keyed' @{incidentKey='LOAD_FAILED@config-load';incidentGeneration=0} $proof verified -Title ('Обход — Дефект ITL LOAD_FAILED@config-load')
+        $keyed.Contains('guidance') | Should -BeFalse
+        Get-ItlMemoryNoteTitle @{fact='PM5. План заданий хранится в отдельном регистре. Детали.'} | Should -BeExactly 'PM5. План заданий хранится в отдельном регистре.'
+    }
+    It 'shows the short host, workplace and task lists beside three full levels' {
+        $b.memoryProjection.knowledgeAreas=@{planning=@{availableIn=@('prof');memoryHomeProductId='corp'}}
+        $shape=[ordered]@{project=30;organization=30;product=20;workplace=1;host=2;taskCycle=10}
+        foreach($kind in $shape.Keys){
+            for($number=1;$number -le $shape[$kind];$number++){$null=Add-FixtureNote (Get-ScopeDataset $b $kind) "$kind-$number" 'Обычная заметка.' -Title "Особенность PM5 уровня ${kind}, случай ${number}: длинное условие, причина и обход" -Area $(if($kind -eq 'product'){'planning'}else{''})}
+        }
+        $index=@((Invoke-ItlMemoryStatus $b).index)
+        foreach($kind in 'workplace','host','taskCycle'){@(@($index|Where-Object level -EQ $kind)[0].notes).Count | Should -Be $shape[$kind]}
+        foreach($kind in 'project','organization','product'){@(@($index|Where-Object level -EQ $kind)[0].notes).Count | Should -BeGreaterThan 9}
+        (@($index|ForEach-Object {$_.more+@($_.notes).Count})|Measure-Object -Sum).Sum | Should -Be 93
+    }
+    It 'finishes a refused write between two calls of a real stdio server' {
+        $policy=Install-MemoryPolicyFixture $b.projectRoot
+        $b.policyProofs=@{cursor=(Get-ItlMemoryPolicyProof $policy $b.projectRoot)}
+        $dataset=(Get-ScopeDataset $b project).datasetId;$dataId=[guid]::NewGuid().ToString();$ready=Join-Path $TestDrive 'draft-port.txt'
+        $job=Start-Job -ArgumentList $ready,$dataset,$dataId -ScriptBlock {
+            param($Ready,$Dataset,$DataId)
+            $ErrorActionPreference='Stop'
+            $listener=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0);$original='';$name=''
+            try{
+                $listener.Start();[IO.File]::WriteAllText($Ready,[string]$listener.LocalEndpoint.Port)
+                while($true){
+                    $peer=$listener.AcceptTcpClient();$peer.ReceiveTimeout=10000
+                    try{
+                        $stream=$peer.GetStream();$reader=[IO.StreamReader]::new($stream,[Text.Encoding]::UTF8,$false,1024,$true)
+                        $request=$reader.ReadLine();$length=0
+                        if($request -ceq 'QUIT'){return}
+                        while($header=$reader.ReadLine()){
+                            if($header -match '^Content-Length: (\d+)$'){$length=[int]$Matches[1]}
+                            if($header -match '^Expect: 100-continue$'){$ack=[Text.Encoding]::ASCII.GetBytes("HTTP/1.1 100 Continue`r`n`r`n");$stream.Write($ack,0,$ack.Length)}
+                        }
+                        $body=[char[]]::new($length);if($length){[void]$reader.ReadBlock($body,0,$length)};$body=-join $body
+                        $json=switch -Wildcard ($request){
+                            'GET /api/v1/users/me *' {'{"id":"ordinary-user","is_superuser":false}'}
+                            'POST /api/v1/remember *' {
+                                $original=[regex]::Match($body,'(?s)\r\n\r\n(\{"format":"itl-memory-v1".*?)\r\n--itl_').Groups[1].Value
+                                $name=[regex]::Match($body,'filename="([^"]*)\.txt"').Groups[1].Value
+                                '{"items":[{"id":"'+$DataId+'"}]}'
+                            }
+                            "GET /api/v1/datasets/$Dataset/data?limit=1000 *" {if($original){ConvertTo-Json -InputObject @(@{id=$DataId;name=$name}) -Compress}else{'[]'}}
+                            '*?limit=1000 *' {'[]'}
+                            '*/raw *' {$original}
+                            'GET /api/v1/datasets *' {'[]'}
+                            default {'{}'}
+                        }
+                        $bytes=[Text.Encoding]::UTF8.GetBytes([string]$json)
+                        $prefix=[Text.Encoding]::ASCII.GetBytes("HTTP/1.1 200 OK`r`nContent-Type: application/json; charset=utf-8`r`nContent-Length: $($bytes.Length)`r`nConnection: close`r`n`r`n")
+                        $stream.Write($prefix,0,$prefix.Length);$stream.Write($bytes,0,$bytes.Length)
+                        ($request -replace ' HTTP/1.1$','')
+                    }finally{$peer.Dispose()}
+                }
+            }finally{$listener.Stop()}
+        }
+        try{
+            $until=[DateTime]::UtcNow.AddSeconds(10)
+            while(-not (Test-Path -LiteralPath $ready) -and [DateTime]::UtcNow -lt $until){Start-Sleep -Milliseconds 25}
+            Mock Invoke-ItlMemoryHttp {@{status=422;body=$null}} -ParameterFilter {$Path -eq '/api/v1/remember'}
+            (Invoke-ItlMemoryRemember $b 'Fixture lesson' 'itl_project_customer' 'later' @{} @(@{source='test'}) verified -Title 'Later').state | Should -BeExactly rejected
+            [IO.File]::SetLastWriteTimeUtc((Get-ItlMemoryPendingPath $b 'later'),[DateTime]::UtcNow.AddMinutes(-6))
+            $b.provider.url='http://127.0.0.1:'+([IO.File]::ReadAllText($ready))+'/'
+            $b.provider.credentialFile=Join-Path $env:VIBECODING1C_MCP_LOCAL_HOME 'credential.json'
+            Write-Utf8TextAtomic $b.provider.credentialFile '{"apiKey":"fixture"}'
+            $path=Get-ItlMemoryPath binding $b.projectRoot
+            $null=Update-ItlMemoryJson $path {param($old) return $b}
+            $server=Start-MemoryServer $path
+            try{
+                $start=Invoke-MemoryServerCall $server memory_status
+                @($start.pending).Count | Should -Be 1
+                $start.PSObject.Properties['settledDrafts'] | Should -BeNullOrEmpty
+                $next=Invoke-MemoryServerCall $server memory_status @{local_only=$true}
+                @($next.pending).Count | Should -Be 0
+                $next.settledDrafts[0].noteId | Should -BeExactly later
+                $next.settledDrafts[0].dataId | Should -BeExactly $dataId
+            }finally{$serverErrors=Stop-MemoryServer $server}
+            $serverErrors | Should -BeNullOrEmpty
+            # A blocked accept would hold Stop-Job for two minutes.
+            $quit=[Net.Sockets.TcpClient]::new('127.0.0.1',[int][IO.File]::ReadAllText($ready))
+            try{$line=[Text.Encoding]::ASCII.GetBytes("QUIT`n");$quit.GetStream().Write($line,0,$line.Length);$job | Wait-Job -Timeout 10 | Should -Not -BeNullOrEmpty}finally{$quit.Dispose()}
+            @(@(Receive-Job $job)|Where-Object {$_ -ceq 'POST /api/v1/remember'}).Count | Should -Be 1
+        }finally{$job | Stop-Job; $job | Remove-Job -Force}
     }
     It 'updates the exact original when evidence/status change even with the same fact' {
         $r=Invoke-ItlMemoryRemember $b 'Stable fact' 'itl_project_customer' 'same-fact'
@@ -1308,7 +1576,8 @@ try {
             try{
                 $listener.Start()
                 [IO.File]::WriteAllText($Ready,[string]$listener.LocalEndpoint.Port)
-                foreach($expected in @('GET /api/v1/users/me','POST /api/v1/remember',
+                $listings=0
+                foreach($expected in @('GET /api/v1/users/me','POST /api/v1/remember',"GET /api/v1/datasets/$Dataset/data?limit=1000",
                     'GET /api/v1/users/me',"GET /api/v1/datasets/$Dataset/data?limit=1000",
                     "GET /api/v1/datasets/$Dataset/data/$DataId/raw",
                     "GET /api/v1/datasets/status?dataset=$Dataset&pipeline=add_pipeline&pipeline=cognify_pipeline",
@@ -1343,7 +1612,7 @@ try {
                                 }
                                 '{}'
                             }
-                            '*?limit=1000' {ConvertTo-Json -InputObject @(@{id=$DataId;name='memory'}) -Compress}
+                            '*?limit=1000' {if($listings++){ConvertTo-Json -InputObject @(@{id=$DataId;name='memory'}) -Compress}else{'[]'}}
                             '*/raw' {$original}
                             'GET /api/v1/datasets/status*' {'{}'}
                         }

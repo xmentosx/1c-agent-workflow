@@ -5446,6 +5446,7 @@ try {
                 [int]$clientRecord.PSObject.Properties[$portKey].Value | Should -Be 48051
                 $clientRecord.PSObject.Properties[$pathKey].Value | Should -Match ([regex]::Escape($ibPath))
                 $clientRecord.PSObject.Properties[$additionalParamsKey].Value | Should -Match ([regex]::Escape("/DisableStartupMessages"))
+                $clientRecord.PSObject.Properties[$additionalParamsKey].Value | Should -Match ([regex]::Escape("/AllowExecuteScheduledJobs -Off"))
                 $clientRecord.PSObject.Properties[$additionalParamsKey].Value | Should -Not -Match ([regex]::Escape("/DisableStartupDialogs"))
 
                 $params.useaddin | Should -BeTrue
@@ -5585,6 +5586,9 @@ try {
             }
 
             $starts.Count | Should -Be 3
+            foreach ($start in $starts) {
+                ([regex]::Matches($start.argumentList, '/AllowExecuteScheduledJobs"? "?-Off')).Count | Should -Be 1 -Because $start.argumentList
+            }
             $starts[0].argumentList | Should -Match '/TESTCLIENT -TPort 48161'
             $starts[0].windowStyleBound | Should -BeFalse
             $starts[1].argumentList | Should -Match '/TESTMANAGER -TPort 48162'

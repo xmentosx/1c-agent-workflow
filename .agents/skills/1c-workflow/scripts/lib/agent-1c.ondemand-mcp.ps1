@@ -713,7 +713,7 @@ function New-ItlOnDemandVanessaParamsFile {
     $profile[(ConvertFrom-Utf8Base64 "0KHQuNC90L7QvdC40Lw=")] = "ITL on-demand TestClient"
     $profile[(ConvertFrom-Utf8Base64 "0J/Rg9GC0YzQmtCY0L3RhNC+0LHQsNC30LU=")] = New-VanessaTestClientInfoBaseArg -InfoBaseKind $infoBaseKind -InfoBasePath $infoBasePath
     $profile[(ConvertFrom-Utf8Base64 "0J/QvtGA0YLQl9Cw0L/Rg9GB0LrQsNCi0LXRgdGC0JrQu9C40LXQvdGC0LA=")] = $TestClientPort
-    $profile[(ConvertFrom-Utf8Base64 "0JTQvtC/0J/QsNGA0LDQvNC10YLRgNGL")] = New-VanessaTestClientAdditionalParams -User $User -Password $Password
+    $profile[(ConvertFrom-Utf8Base64 "0JTQvtC/0J/QsNGA0LDQvNC10YLRgNGL")] = New-VanessaTestClientAdditionalParams -InfoBaseKind $infoBaseKind -User $User -Password $Password
     $profile[(ConvertFrom-Utf8Base64 "0KLQuNC/0JrQu9C40LXQvdGC0LA=")] = ConvertFrom-Utf8Base64 "0KLQvtC90LrQuNC5"
     $profile[(ConvertFrom-Utf8Base64 "0JjQvNGP0JrQvtC80L/RjNGO0YLQtdGA0LA=")] = "localhost"
     $profile[(ConvertFrom-Utf8Base64 "UElE0JrQu9C40LXQvdGC0LDQotC10YHRgtC40YDQvtCy0LDQvdC40Y8=")] = 0
@@ -823,8 +823,23 @@ function Get-ItlOnDemandMutationOwners {
     return (Get-Variable -Name ItlOnDemandMutationHandles -Scope Script).Value
 }
 
+function Get-ItlOnDemandDevBranchRuntimeIdentities {
+    # A backend start may prepare the branch infobase (load an extension, run the
+    # application update), and that preparation stops every on-demand runtime of
+    # the same infobase, whatever its family. These are the instances it may stop.
+    param([string]$InfoBasePath)
+    if (-not $InfoBasePath) { return @() }
+    # Unreadable registrations are reported by the strict drain itself; reading
+    # them here must not stop a start that needs no drain.
+    return @(Get-ItlOnDemandRuntimeInstances | Where-Object {
+        [string](Get-StateValue $_ 'family' '') -in @('roctup','vanessa-ui') -and
+        [string](Get-StateValue $_ 'instanceId' '') -cmatch '^[a-f0-9]{32}$' -and
+        (Test-ItlOnDemandInfoBaseMatch -First ([string](Get-StateValue $_ 'infoBasePath' '')) -Second $InfoBasePath)
+    } | ForEach-Object { [pscustomobject]@{family=[string]$_.family;instanceId=[string]$_.instanceId} })
+}
+
 function Invoke-WithItlOnDemandRuntimeMutation {
-    param([string]$Family, [string[]]$InstanceIds, [string]$OwnerFunction, [System.Collections.IDictionary]$OwnerArguments)
+    param([string]$Family, [string[]]$InstanceIds, [string]$OwnerFunction, [System.Collections.IDictionary]$OwnerArguments, [switch]$ReserveDevBranchRuntimes)
     if ($Family -notin @('roctup','vanessa-ui')) { throw 'ITL_ONDEMAND_MUTATION_SCOPE_INVALID' }
     $ids=@($InstanceIds | Sort-Object -Unique)
     if ($ids.Count -eq 0 -or @($ids | Where-Object { $_ -cnotmatch '^[a-f0-9]{32}$' }).Count) { throw 'ITL_ONDEMAND_MUTATION_SCOPE_INVALID' }
@@ -833,17 +848,35 @@ function Invoke-WithItlOnDemandRuntimeMutation {
     $missing=@($keys | Where-Object { -not $owners.ContainsKey($_) })
     if ($missing.Count -eq 0) { return (& $OwnerFunction @OwnerArguments) }
     if ($missing.Count -ne $keys.Count -or $owners.Count -gt 0) {
-        throw 'ITL_ONDEMAND_MUTATION_RESOURCE_EXPANSION: reserve the sorted original/replacement instance set before entering its owner.'
+        throw ("ITL_ONDEMAND_MUTATION_RESOURCE_EXPANSION: $Family instance(s) $($ids -join ',') were not reserved before the current runtime operation started; " +
+            "it holds $(@($owners.Keys | ForEach-Object { ($_ -split '\|')[-2..-1] -join '/' } | Sort-Object) -join ','). Nothing was stopped for them. Run repair-dev-branch-tooling, then repeat the original command.")
     }
     $directory=Join-Path $script:ProjectRoot '.agent-1c/locks'
     New-Item -ItemType Directory -Force -Path $directory | Out-Null
-    $requests=@($ids | ForEach-Object { [pscustomobject]@{kind='ondemand-instance';worktreePath=$script:ProjectRoot;lockPath=(Join-Path $directory "ondemand-$Family-$_.lock");share=[IO.FileShare]::None} })
-    $lease=Wait-Agent1cLockSet -RequestedAction "ondemand-$Family-runtime-mutation" -GetRequests { $requests }
+    $devBranchInfoBasePath=''
+    if ($ReserveDevBranchRuntimes) {
+        # Without a readable branch state the owner itself reports the failure.
+        try { $devBranchInfoBasePath=[string](Get-StateValue (Read-CurrentDevBranchStateForRoctupMcp -Operation 'ITL on-demand MCP') 'devBranchInfoBasePath' '') } catch { $devBranchInfoBasePath='' }
+    }
+    $reservedLocks=@{}
+    # The whole set is taken at once or not at all, and re-read on every attempt,
+    # so a runtime that stops or registers while waiting is counted correctly.
+    $lease=Wait-Agent1cLockSet -RequestedAction "ondemand-$Family-runtime-mutation" -GetRequests {
+        $reservedLocks.Clear()
+        foreach ($id in $ids) { $reservedLocks["ondemand-$Family-$id.lock"]="$script:ProjectRoot|$Family|$id" }
+        foreach ($runtime in @(Get-ItlOnDemandDevBranchRuntimeIdentities -InfoBasePath $devBranchInfoBasePath)) {
+            $reservedLocks["ondemand-$($runtime.family)-$($runtime.instanceId).lock"]="$script:ProjectRoot|$($runtime.family)|$($runtime.instanceId)"
+        }
+        foreach ($name in @($reservedLocks.Keys | Sort-Object)) {
+            [pscustomobject]@{kind='ondemand-instance';worktreePath=$script:ProjectRoot;lockPath=(Join-Path $directory $name);share=[IO.FileShare]::None}
+        }
+    }
+    $reservedKeys=@($reservedLocks.Values)
     try {
-        foreach ($key in $keys) { $owners[$key]=$lease }
+        foreach ($key in $reservedKeys) { $owners[$key]=$lease }
         & $OwnerFunction @OwnerArguments
     } finally {
-        foreach ($key in $keys) { $owners.Remove($key) }
+        foreach ($key in $reservedKeys) { $owners.Remove($key) }
         foreach ($handle in @($lease.handles)) { $handle.stream.Dispose() }
     }
 }
@@ -1488,7 +1521,7 @@ function Recover-ItlOnDemandBackendInstance {
         [AllowNull()][object]$Invocation = $null,
         [AllowNull()][object]$ExpectedBackend = $null
     )
-    Invoke-WithItlOnDemandRuntimeMutation -Family $Family -InstanceIds @($InstanceId,$ReplacementInstanceId) -OwnerFunction 'Recover-ItlOnDemandBackendInstanceCore' -OwnerArguments $PSBoundParameters
+    Invoke-WithItlOnDemandRuntimeMutation -Family $Family -InstanceIds @($InstanceId,$ReplacementInstanceId) -OwnerFunction 'Recover-ItlOnDemandBackendInstanceCore' -OwnerArguments $PSBoundParameters -ReserveDevBranchRuntimes:($Family -eq 'vanessa-ui' -or -not $AuxiliaryContour)
 }
 
 function Recover-ItlOnDemandBackendInstanceCore {
@@ -2105,7 +2138,7 @@ function Get-ItlOnDemandBackendNotReadyMessage {
 
 function Start-ItlOnDemandBackendInstance {
     param([string]$Family, [string]$InstanceId, [string]$CatalogSha256, [string]$AuxiliaryContour = "", [object]$ServiceAdmissionPlan = $null)
-    Invoke-WithItlOnDemandRuntimeMutation -Family $Family -InstanceIds @($InstanceId) -OwnerFunction 'Start-ItlOnDemandBackendInstanceCore' -OwnerArguments $PSBoundParameters
+    Invoke-WithItlOnDemandRuntimeMutation -Family $Family -InstanceIds @($InstanceId) -OwnerFunction 'Start-ItlOnDemandBackendInstanceCore' -OwnerArguments $PSBoundParameters -ReserveDevBranchRuntimes:($Family -eq 'vanessa-ui' -or -not $AuxiliaryContour)
 }
 
 function Start-ItlOnDemandBackendInstanceCore {

@@ -226,6 +226,7 @@ func (r *runtime) callNamed(ctx context.Context, req *mcp.CallToolRequest, toolN
 			"ITL_ONDEMAND_BACKEND_VERSION_MISMATCH",
 			"ITL_VANESSA_UNSAFE_ACTION_PROTECTION_UNCONFIRMED",
 			"ITL_VANESSA_EXT_NOT_READY",
+			catalogNotReadyCode,
 		} {
 			if diff == nil && strings.Contains(err.Error(), candidate) {
 				code = candidate
@@ -235,6 +236,9 @@ func (r *runtime) callNamed(ctx context.Context, req *mcp.CallToolRequest, toolN
 		r.mu.Unlock()
 		if diff != nil {
 			return toolError(code, "backend tool catalog changed", diff), nil
+		}
+		if details := catalogNotReadyDetails(err); details != nil {
+			return toolError(code, err.Error(), details), nil
 		}
 		return toolError(code, err.Error(), nil), nil
 	}
@@ -517,6 +521,10 @@ func recoveryAction(toolName, previousInstanceID, instanceID string, backendReco
 	}
 	if reason != nil {
 		message += "; reason: " + recoveryReasonSummary(reason)
+	}
+	if readiness := catalogNotReadyDetails(reason); readiness != nil {
+		details["catalogReadiness"] = readiness
+		details["action"], details["continuation"] = readiness["action"], readiness["continuation"]
 	}
 	return toolError("ITL_ONDEMAND_RECOVERY_ACTION_REQUIRED", message, details)
 }
@@ -818,11 +826,16 @@ func (r *runtime) connectLocked(ctx context.Context, info *backendInfo) error {
 		return errors.Join(fmt.Errorf("connect backend MCP: %w", err), r.stopBrokerAfterFailure(ctx))
 	}
 	completePhase = r.backendPhase(ctx, "catalog-verify")
-	_, diff, err := r.waitForCatalog(ctx, session)
+	observed, diff, err := r.waitForCatalog(ctx, session)
 	err = completePhase(err)
 	if err != nil {
 		_ = session.Close()
 		return errors.Join(fmt.Errorf("list backend tools: %w", err), r.stopBrokerAfterFailure(ctx))
+	}
+	if !diff.empty() && len(observed.Tools) == 0 {
+		notReady := newCatalogNotReadyError(len(r.catalog.Data.Tools), observed, info, session)
+		_ = session.Close()
+		return errors.Join(notReady, r.stopBrokerAfterFailure(ctx))
 	}
 	if !diff.empty() {
 		r.mismatch = diff
@@ -855,25 +868,29 @@ func (r *runtime) connectLocked(ctx context.Context, info *backendInfo) error {
 	return nil
 }
 
-func (r *runtime) waitForCatalog(ctx context.Context, session *mcp.ClientSession) ([]*mcp.Tool, *catalogDiff, error) {
-	deadline := time.Now().Add(r.catalogWait)
+func (r *runtime) waitForCatalog(ctx context.Context, session *mcp.ClientSession) (catalogObservation, *catalogDiff, error) {
+	started := time.Now()
+	deadline := started.Add(r.catalogWait)
+	observed := catalogObservation{}
 	for {
 		actual, err := listAllTools(ctx, session)
 		if err != nil {
-			return nil, nil, err
+			return observed, nil, err
 		}
+		observed.Tools, observed.Elapsed = actual, time.Since(started)
+		observed.Polls++
 		diff, err := compareTools(r.catalog.Data.Tools, actual)
 		if err != nil {
-			return nil, nil, err
+			return observed, nil, err
 		}
 		if diff.empty() || r.catalogWait <= 0 || !time.Now().Before(deadline) {
-			return actual, diff, nil
+			return observed, diff, nil
 		}
 		timer := time.NewTimer(250 * time.Millisecond)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return nil, nil, ctx.Err()
+			return observed, nil, ctx.Err()
 		case <-timer.C:
 		}
 	}
@@ -1719,6 +1736,11 @@ func (r *runtime) writeLifecycleEvidenceLocked(toolName, step, code string, fail
 	}
 	if r.backend != nil {
 		entry["backendVersion"], entry["logPath"] = r.backend.BackendVersion, r.backend.LogPath
+	}
+	if details := catalogNotReadyDetails(failure); details != nil {
+		// The failed backend is already stopped and forgotten here.
+		entry["backendVersion"], entry["logPath"] = details["backendVersion"], details["logPath"]
+		entry["phase"], entry["catalogReadiness"] = "catalog-verify", details
 	}
 	if r.executionOwner != nil {
 		entry["executionId"] = r.executionOwner.Proof.ID

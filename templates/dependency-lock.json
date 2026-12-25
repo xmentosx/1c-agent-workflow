@@ -11,11 +11,11 @@
       "updatedAt": ""
     },
     "itlOndemandMcp": {
-      "version": "0.4.40",
-      "releaseTag": "itl-ondemand-mcp-v0.4.40",
+      "version": "0.4.41",
+      "releaseTag": "itl-ondemand-mcp-v0.4.41",
       "assetName": "itl-ondemand-mcp-windows-amd64.exe",
-      "url": "https://github.com/xmentosx/1c-agent-workflow/releases/download/itl-ondemand-mcp-v0.4.40/itl-ondemand-mcp-windows-amd64.exe",
-      "sha256": "5540fbcde8eed64730db217fb3ee485b92e3daf46ce1ecfadd2926c4455a7fbd",
+      "url": "https://github.com/xmentosx/1c-agent-workflow/releases/download/itl-ondemand-mcp-v0.4.41/itl-ondemand-mcp-windows-amd64.exe",
+      "sha256": "94e01f25fe829773f8902caf134b42eb4f3f451ff1641858195e66c0d8146aca",
       "os": "windows",
       "arch": "amd64",
       "source": "workflow release asset"
@@ -32,14 +32,14 @@
     },
     "aiRules1c": {
       "repo": "https://github.com/xmentosx/itl_ai_rules_1c.git",
-      "ref": "itl-main-4469d29f-r67",
-      "commit": "57a7a13adc55ca4bdbf198efbcb7e39d05078e7d",
+      "ref": "itl-main-4469d29f-r69",
+      "commit": "48686724b0d14283594c49fcd6dc4dbe8d95874e",
       "upstreamRepo": "https://github.com/comol/ai_rules_1c.git",
       "upstreamRef": "refs/heads/main",
       "upstreamCommit": "4469d29f430fe8cbf75079d2b64dbed0650e310a",
-      "downstreamRevision": 67,
+      "downstreamRevision": 69,
       "compatibilityStatus": "passed",
-      "compatibilityCheckedAt": "2026-12-15T08:30:16Z"
+      "compatibilityCheckedAt": "2026-12-25T06:33:27Z"
     },
     "openSpecCli": {
       "version": "1.13.1",

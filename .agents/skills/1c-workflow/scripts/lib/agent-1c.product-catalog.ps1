@@ -35,6 +35,10 @@ function ConvertTo-ItlCatalogCanonicalValue {
 function Get-ItlCatalogHash {
     param([AllowNull()][object]$Value)
     $json = if ($null -eq $Value) { 'null' } else { ConvertTo-Json -InputObject (ConvertTo-ItlCatalogCanonicalValue $Value) -Depth 100 -Compress }
+    # Windows PowerShell escapes these four characters and PowerShell 7 does not.
+    # Stored hashes use the escaped form, so both editions must produce it. In
+    # compressed JSON the characters occur only inside strings.
+    if ($PSVersionTable.PSVersion.Major -ge 6) { $json = $json.Replace("'", '\u0027').Replace('<', '\u003c').Replace('>', '\u003e').Replace('&', '\u0026') }
     $sha = [Security.Cryptography.SHA256]::Create()
     try { return ([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($json)))).Replace('-', '').ToLowerInvariant() }
     finally { $sha.Dispose() }

@@ -1024,7 +1024,11 @@ function Get-ItlMcpOwnedSemanticSignature {
             $null
         }
     }
-    return ($owned | ConvertTo-Json -Depth 30 -Compress)
+    $json = $owned | ConvertTo-Json -Depth 30 -Compress
+    # Same escaping rule as Get-ItlCatalogHash: signatures written by Windows
+    # PowerShell are compared in PowerShell 7 and the other way round.
+    if ($PSVersionTable.PSVersion.Major -ge 6) { $json = $json.Replace("'", '\u0027').Replace('<', '\u003c').Replace('>', '\u003e').Replace('&', '\u0026') }
+    return $json
 }
 
 function Register-ItlClientMcpSemanticChange {

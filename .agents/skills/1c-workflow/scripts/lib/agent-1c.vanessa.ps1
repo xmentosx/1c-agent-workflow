@@ -4313,6 +4313,7 @@ function New-VanessaTestClientInfoBaseArg {
 
 function New-VanessaTestClientAdditionalParams {
     param(
+        [Parameter(Mandatory = $true)][string]$InfoBaseKind,
         [string]$User = (Get-EnvValue -Name "IB_USER"),
         [string]$Password = (Get-EnvValue -Name "IB_PASSWORD")
     )
@@ -4325,7 +4326,7 @@ function New-VanessaTestClientAdditionalParams {
     if (-not [string]::IsNullOrEmpty($Password)) {
         $args += @("/P", $Password)
     }
-    $args += "/DisableStartupMessages"
+    $args += @("/DisableStartupMessages") + @(Get-OneCScheduledJobArguments -InfoBaseKind $InfoBaseKind)
 
     return (Join-NativeCommandLineArguments -Arguments $args)
 }
@@ -4858,7 +4859,7 @@ function New-VanessaParamsFile {
         $testClientRecord[(ConvertFrom-Utf8Base64 "0KHQuNC90L7QvdC40Lw=")] = [string]$profile.synonym
         $testClientRecord[(ConvertFrom-Utf8Base64 "0J/Rg9GC0YzQmtCY0L3RhNC+0LHQsNC30LU=")] = New-VanessaTestClientInfoBaseArg -InfoBaseKind $profileConnection.kind -InfoBasePath $profileConnection.path
         $testClientRecord[(ConvertFrom-Utf8Base64 "0J/QvtGA0YLQl9Cw0L/Rg9GB0LrQsNCi0LXRgdGC0JrQu9C40LXQvdGC0LA=")] = [int]$assignedPorts[$profileIndex]
-        $testClientRecord[(ConvertFrom-Utf8Base64 "0JTQvtC/0J/QsNGA0LDQvNC10YLRgNGL")] = New-VanessaTestClientAdditionalParams -User $profileConnection.user -Password $profileConnection.password
+        $testClientRecord[(ConvertFrom-Utf8Base64 "0JTQvtC/0J/QsNGA0LDQvNC10YLRgNGL")] = New-VanessaTestClientAdditionalParams -InfoBaseKind $profileConnection.kind -User $profileConnection.user -Password $profileConnection.password
         $testClientRecord[(ConvertFrom-Utf8Base64 "0KLQuNC/0JrQu9C40LXQvdGC0LA=")] = $(if ([string]$profile.clientType -eq "Thick") { ConvertFrom-Utf8Base64 "0KLQvtC70YHRgtGL0Lk=" } else { ConvertFrom-Utf8Base64 "0KLQvtC90LrQuNC5" })
         $testClientRecord[(ConvertFrom-Utf8Base64 "0JjQvNGP0JrQvtC80L/RjNGO0YLQtdGA0LA=")] = "localhost"
         $testClientRecord[(ConvertFrom-Utf8Base64 "UElE0JrQu9C40LXQvdGC0LDQotC10YHRgtC40YDQvtCy0LDQvdC40Y8=")] = 0

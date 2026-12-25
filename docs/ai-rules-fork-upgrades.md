@@ -53,7 +53,25 @@ delegation. Roles share progress, history and handoff rules. In a managed
 installation, preserve per-client overrides and use the optional ITL route.
 Independent review requirements and validator gates still apply.
 
-## Next candidate — model routing profile, local r68
+## Next candidate — project context block and SubsystemsVisibility, local r69
+
+The local correction `itl-main-4469d29f-r69` is at
+`48686724b0d14283594c49fcd6dc4dbe8d95874e` over the same reviewed upstream
+`4469d29f430fe8cbf75079d2b64dbed0650e310a`. It is cut from r68 and includes it.
+
+- `interface-validate` and `interface-edit` support `SubsystemsVisibility` in
+  the root command interface.
+- `openspec/project.md` carries a marked block of configuration facts. The
+  installer owns the block and refreshes it; the project owns the text around
+  it. An unmodified file of the previous format is regenerated with the block.
+  An edited one stays whole. Neither stops a refresh or an update: ITL asks one
+  rule, `Test-AiRulesProjectOwnedContent`. Every other managed file stays
+  protected, and a refresh now reports its edit before the merge is pinned.
+
+The candidate is locally qualified only. Develop publication and managed-project
+installation remain separate steps, and the ITL lock stays pending until then.
+
+## Included local candidate — model routing profile, r68
 
 The local correction `itl-main-4469d29f-r68` is at
 `1bbb1ec1a3b393febfdb962b538c35f5d3154e9e` over the same reviewed upstream

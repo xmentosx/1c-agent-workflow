@@ -464,7 +464,9 @@ function Invoke-WithRunStatusHeartbeat {
                 # Only a withdrawn sidecar ends liveness. A reader or scanner
                 # holding it is transient: retry soon instead of going silent
                 # for the rest of the body while the owner is still working.
-                if (-not (Test-Path -LiteralPath $HeartbeatPath -PathType Leaf)) { break }
+                # An existence probe would be denied by the same holder.
+                $cause = $_.Exception.GetBaseException()
+                if ($cause -is [IO.FileNotFoundException] -or $cause -is [IO.DirectoryNotFoundException]) { break }
                 $delaySeconds = 1
             }
         }
@@ -8724,8 +8726,8 @@ function Invoke-DesignerAttempt {
     $ibArgs = New-InfobaseArgs -Kind $InfoBaseKind -Path $InfoBasePath -User $User -Password $Password
     $updateDbIndex = [Array]::IndexOf($DesignerArgs, "/UpdateDBCfg")
     $args = @("DESIGNER") + $ibArgs + @("/DisableStartupMessages", "/DisableStartupDialogs", "/Out", $logPath) + $DesignerArgs
-    if ($InfoBaseKind -eq "file" -and $updateDbIndex -ge 0 -and [Array]::IndexOf($DesignerArgs, "/AllowExecuteScheduledJobs") -lt 0) {
-        $args += @("/AllowExecuteScheduledJobs", "-Off")
+    if ($updateDbIndex -ge 0) {
+        $args += @(Get-OneCScheduledJobArguments -InfoBaseKind $InfoBaseKind -CallerArguments $DesignerArgs)
     }
 
     Write-Host "1C command: $(Format-SafeCommandLine -Command $platformPath -Arguments $args)"
@@ -9188,6 +9190,20 @@ function Invoke-DesignerInteractive {
     return $logPath
 }
 
+function Get-OneCScheduledJobArguments {
+    # Any client of a file infobase can run its scheduled jobs, so every client
+    # that ITL starts must leave them off: they take locks that tests and
+    # infobase updates need. Background jobs started by code still run. A server
+    # infobase schedules its jobs in the cluster and ignores this parameter.
+    param(
+        [Parameter(Mandatory = $true)][string]$InfoBaseKind,
+        [AllowEmptyCollection()][AllowNull()][string[]]$CallerArguments = @()
+    )
+
+    if ($InfoBaseKind -ne "file" -or @($CallerArguments) -contains "/AllowExecuteScheduledJobs") { return @() }
+    return @("/AllowExecuteScheduledJobs", "-Off")
+}
+
 function Start-EnterpriseBackground {
     param(
         [string]$InfoBasePath,
@@ -9235,7 +9251,7 @@ function Start-EnterpriseBackground {
     if ($UseTestClient) {
         $args += @("/TESTCLIENT", "-TPort", [string]$TestClientPort)
     }
-    $args += $ibArgs + @("/DisableStartupMessages")
+    $args += $ibArgs + @("/DisableStartupMessages") + @(Get-OneCScheduledJobArguments -InfoBaseKind $InfoBaseKind -CallerArguments $EnterpriseArgs)
     if (-not $UseTestClient) {
         $args += "/DisableStartupDialogs"
     }
@@ -9380,7 +9396,7 @@ function Invoke-Enterprise {
     $script:LastLogPath = $logPath
 
     $ibArgs = New-InfobaseArgs -Kind $InfoBaseKind -Path $InfoBasePath -User $User -Password $Password
-    $args = @("ENTERPRISE") + $ibArgs + @("/DisableStartupMessages", "/DisableStartupDialogs")
+    $args = @("ENTERPRISE") + $ibArgs + @("/DisableStartupMessages", "/DisableStartupDialogs") + @(Get-OneCScheduledJobArguments -InfoBaseKind $InfoBaseKind -CallerArguments $EnterpriseArgs)
     $effectiveTestClientPort = 0
     if ($TestClientPort -gt 0) {
         $effectiveTestClientPort = $TestClientPort

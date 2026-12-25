@@ -27,6 +27,8 @@
         param($Path)
         [void][IO.Directory]::CreateDirectory($Path)
         $null = TestFeedbackGit $Path @('init','--initial-branch=develop')
+        # The owner of a fixture project has already permitted sending; the permission tests clear it.
+        Write-FeedbackFixture (Join-Path $Path '.dev.env') 'ITL_WORKFLOW_FEEDBACK=on'
         $null = TestFeedbackGit $Path @('-c','user.name=Fixture','-c','user.email=fixture@invalid.test','commit','--allow-empty','-m','base')
         return TestFeedbackGit $Path @('rev-parse','HEAD')
     }
@@ -47,11 +49,12 @@
         return $path
     }
     function Invoke-FeedbackFixture {
-        param($Root,[string]$Action,$Data,[string]$Report='', [string]$Id='', [switch]$Cancel)
+        param($Root,[string]$Action,$Data,[string]$Report='', [string]$Id='', [switch]$Cancel, [string]$Permission='')
         $inputFile = Join-Path $Root 'build/fixture-input.json'
         if ($null -ne $Data) { Write-FeedbackFixtureJson $inputFile $Data }
         $arguments = @{ ProjectRoot=$Root; Action=$Action; ReportPath=$Report; Cancel=$Cancel }
         if ($Id) { $arguments.ReceiptId=$Id }
+        if ($Permission) { $arguments.Permission=$Permission }
         if ($null -ne $Data) { $arguments.DataPath=$inputFile }
         & $Feedback @arguments | ConvertFrom-Json
     }
@@ -140,6 +143,7 @@ Describe 'Installed workflow feedback' {
         $Clone = Join-Path $TestDrive 'Независимый клон'
         $null = TestFeedbackGit $Root @('worktree','add','-b','fixture-sibling',$Sibling)
         $null = TestFeedbackGit $Root @('clone','--quiet','--',$Root,$Clone)
+        Write-FeedbackFixture (Join-Path $Clone '.dev.env') 'ITL_WORKFLOW_FEEDBACK=on'
         Set-FeedbackBuild $Sibling $Sha
         Set-FeedbackBuild $Clone $Sha
         $main = Get-FeedbackObservation $Root (New-FeedbackHandoff $Root)
@@ -168,7 +172,7 @@ Describe 'Installed workflow feedback' {
 
     It 'rejects secrets before search and applies local off to a saved plan and its worktree' {
         $secret = 'test-secret-hidden-from-mantis'
-        Write-FeedbackFixture (Join-Path $Root '.dev.env') "MANTIS_API_TOKEN=$secret"
+        Write-FeedbackFixture (Join-Path $Root '.dev.env') "ITL_WORKFLOW_FEEDBACK=on`nMANTIS_API_TOKEN=$secret"
         foreach ($field in @('client','symptom','steps','expected','actual','workaround')) {
             $report = New-FeedbackHandoff $Root -Values @{$field=$secret}
             $result = Invoke-FeedbackFixture $Root Prepare @{capabilities=$Caps} $report
@@ -226,6 +230,53 @@ Describe 'Installed workflow feedback' {
         $disabled = Invoke-FeedbackFixture $Root Prepare $null $validReport
         $disabled.status | Should -Be 'local-only'
         $disabled.reason | Should -Be 'local-off'
+    }
+
+    It 'asks the owner once and keeps the answer for the clone' {
+        $env = Join-Path $Root '.dev.env'
+        Write-FeedbackFixture $env "# заметка владельца`r`nIB_USER=Иванов`r`n"
+        $Sibling = Join-Path $TestDrive ('Вторая ветка ' + [guid]::NewGuid().ToString('N'))
+        $null = TestFeedbackGit $Root @('worktree','add','-b','sibling',$Sibling)
+        Set-FeedbackBuild $Sibling $Sha
+        $report = New-FeedbackHandoff $Sibling
+        (Invoke-FeedbackFixture $Sibling Prepare $null $report).status | Should -Be 'read-capabilities'
+        $asked = Invoke-FeedbackFixture $Sibling Prepare @{capabilities=$Caps} $report
+        $asked.status | Should -Be 'ask-permission'
+        $asked.question | Should -Not -BeNullOrEmpty
+        $asked.continuation | Should -Match '-Permission always'
+        @( (Invoke-FeedbackFixture $Sibling Pending $null).receipts ).Count | Should -Be 0
+
+        (Invoke-FeedbackFixture $Sibling Prepare @{capabilities=$Caps} $report -Permission always).status | Should -Be 'read-target'
+        [IO.File]::ReadAllText($env) | Should -BeExactly "# заметка владельца`r`nIB_USER=Иванов`r`nITL_WORKFLOW_FEEDBACK=on`r`n"
+        Test-Path -LiteralPath (Join-Path $Sibling '.dev.env') | Should -BeFalse
+        (Invoke-FeedbackFixture $Root Prepare @{capabilities=$Caps} (New-FeedbackHandoff $Root)).status | Should -Be 'read-target'
+    }
+
+    It 'limits a single permission to its receipt and saves a refusal' {
+        $env = Join-Path $Root '.dev.env'
+        Write-FeedbackFixture $env ''
+        $report = New-FeedbackHandoff $Root
+        $once = Invoke-FeedbackFixture $Root Prepare @{capabilities=$Caps} $report -Permission once
+        $once.status | Should -Be 'read-target'
+        [IO.File]::ReadAllText($env) | Should -BeExactly ''
+        $data = @{capabilities=$Caps; searchPages=@((New-FeedbackPage))}
+        (Invoke-FeedbackFixture $Root Plan $data -Id $once.receipt).status | Should -Be 'write-plan'
+        (Invoke-FeedbackFixture $Root Prepare @{capabilities=$Caps} $report).status | Should -Be 'ask-permission'
+
+        # A receipt saved before the permission existed continues after one answer.
+        $legacyPath = Join-Path $Root ('.git/itl-workflow-feedback/' + $once.receipt + '.json')
+        $legacy = [IO.File]::ReadAllText($legacyPath) | ConvertFrom-Json
+        $legacy.PSObject.Properties.Remove('permission'); $legacy.operation = $null
+        Write-FeedbackFixtureJson $legacyPath $legacy
+        $asked = Invoke-FeedbackFixture $Root Plan $data -Id $once.receipt
+        $asked.status | Should -Be 'ask-permission'
+        $asked.receipt | Should -Be $once.receipt
+        (Invoke-FeedbackFixture $Root Plan $data -Id $once.receipt -Permission once).status | Should -Be 'write-plan'
+
+        (Invoke-FeedbackFixture $Root Prepare @{capabilities=$Caps} $report -Permission never).reason | Should -Be 'local-off'
+        [IO.File]::ReadAllText($env).Trim() | Should -BeExactly 'ITL_WORKFLOW_FEEDBACK=off'
+        (Invoke-FeedbackFixture $Root Prepare @{capabilities=$Caps} $report -Permission once).reason | Should -Be 'local-off'
+        (Invoke-FeedbackFixture $Root Pending $null -Permission once).reason | Should -Be 'permission-requires-prepare-or-plan'
     }
 
     It 'returns a local result before searching when an older host lacks the feedback capability' {

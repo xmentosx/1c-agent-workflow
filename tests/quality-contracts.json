@@ -24,6 +24,7 @@
     "tests/pester/CompactRunnerRouting.Tests.ps1": ["powershell-core"],
     "tests/pester/DevelopStaticQualificationCache.Tests.ps1": ["powershell-core"],
     "tests/pester/PesterRuntimeProof.Tests.ps1": ["powershell-core"],
+    "tests/pester/ProductProjectApply.Tests.ps1": ["powershell-core"],
     "tests/pester/SourceDeliveryPlan.Tests.ps1": ["powershell-core"],
     "tests/pester/SourceProofJson.Tests.ps1": ["powershell-core"],
     "tests/pester/NativeToolchainProfile.Tests.ps1": ["powershell-core"],

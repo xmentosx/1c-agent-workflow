@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "facadeVersion": "0.4.40",
+  "facadeVersion": "0.4.41",
   "minimumFacadeVersion": "0.4.17",
   "families": {
     "roctup": {

@@ -140,6 +140,16 @@ operation is replayed. An unknown modifying outcome remains unknown even when
 the connection is recovered; inspect its effect before deciding to issue it again.
 The gateway remains two tools; its call description adds only the recovery route.
 
+A backend that answers `tools/list` without a single tool for the whole catalog
+wait is reported as `ITL_ONDEMAND_CATALOG_NOT_READY` (`callOutcome: not-started`),
+not as `ITL_ONDEMAND_CATALOG_MISMATCH`: there was nothing to compare. Its details
+and the lifecycle evidence keep the number of list calls, elapsed time, the
+answering server, the backend process state taken before the owned stop and the
+1C log path. Nothing is repaired or retried automatically; the named continuation
+is `repair-dev-branch-tooling`, and the next call starts a new backend. A list
+with any wrong, missing or extra tool remains a mismatch and stays refused until
+`itl_recover_connection`.
+
 Facades do not talk to each other. Because no facade holds a guard between
 calls, a waiter of another chat only waits for an active call to finish; a
 leftover holder or 1C process of this worktree from an older facade is released

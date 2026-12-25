@@ -177,8 +177,9 @@ Retired means replaced, **not fixed**. Updating does not require reproducing an
 expensive, delayed or unavailable original scenario. Use available code/evidence
 and inexpensive relevant checks; record any uncertainty. If the problem recurs
 during normal work, consult the archive and propose a scoped remedy against the
-current version. Never silently overlay old files or send external messages
-merely because a report exists.
+current version. Never silently overlay old files. A report alone does not permit any
+external message; [workflow feedback](workflow-feedback.md) sends it under the
+project owner's saved permission.
 
 ## Shared fix archive
 

@@ -4,6 +4,14 @@
         $RepoRoot=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
         $HelperPath=Join-Path $RepoRoot '.agents/skills/1c-workflow/scripts/agent-1c.ps1'
         $RuntimePath=Join-Path $RepoRoot '.agents/skills/1c-workflow/scripts/lib/agent-1c.product-project-runtime.ps1'
+        function Remove-RecordChecksum {
+            # The format written before the whole-record checksum existed.
+            param([string]$Kind)
+            $path=Get-ItlProductProjectPath $Kind
+            $text=[regex]::Replace((Read-Utf8Text $path),'\A\{\s*"recordHash":\s*"[a-f0-9]{64}",','{')
+            $text|Should -Not -Match 'recordHash'
+            Write-Utf8TextAtomic $path $text
+        }
         function New-StartupCatalogFixture {
             return @{catalogRevision=('a'*40);inputGitObjectIds=@{};catalog=@{schemaVersion=1;products=@(@{productId='corp';name='Corp';baseConfigurationVersion='PM5';roles=@{code=@{mode='own';sourceId='corp-code'}}});projects=@(@{projectId='fixture';productId='corp';name='Fixture'});profiles=@();sources=@(@{sourceId='corp-code';role='code';namespace='native-code';endpoint=@{hostId='a';serverId='code';configId='corp'}});instances=@()};relations=@{schemaVersion=1;relations=@();knowledgeAreas=@{}};registry=@{schemaVersion=2;hosts=@(@{hostId='a';configurations=@(@{id='corp'});servers=@(@{id='code';scope='project';family='vibecoding1c';configId='corp';url='https://source.invalid/mcp'})})}}
         }
@@ -986,14 +994,183 @@
         }
         {Invoke-ItlProductProjectRecovery resume}|Should -Throw '*CATALOG_COMPLETED_RESUME_NEEDS_RESTORE*'
     }
-    It 'keeps diagnostics available for a damaged applied record without deleting state' {
+    It 'keeps diagnostics available for a damaged applied record in the <Format> format without deleting state' -ForEach @(
+        @{Format='current';Code='CATALOG_LOCAL_RECORD_DAMAGED'},@{Format='previous';Code='CATALOG_LOCAL_RECORD_INVALID'}) {
         $null=Invoke-ItlProductProjectClientApply $context $requests
         $path=Get-ItlProductProjectPath applied
+        if($Format -eq 'previous'){Remove-RecordChecksum applied}
         Write-Utf8TextAtomic $path ((Read-Utf8Text $path).Replace('settings-a','tampered'))
-        {Read-ItlProductProjectRecord applied}|Should -Throw '*CATALOG_LOCAL_RECORD_INVALID*'
-        (Invoke-ItlProductProjectRecovery status).status|Should -Be invalid-applied
+        {Read-ItlProductProjectRecord applied}|Should -Throw "*$Code*"
+        $status=Invoke-ItlProductProjectRecovery status
+        $status.status|Should -Be invalid-applied
+        $status.recordProblems[0]|Should -Match $Code
+        $status.continuation|Should -Match '-CatalogAction restore'
         Test-Path -LiteralPath $path|Should -BeTrue
         $null=Invoke-ItlProductProjectClientApply -Mode restore
         Test-Path -LiteralPath $path|Should -BeFalse
+    }
+    It 'reads a record without a checksum and rejects damage anywhere in a record that has one' -Tag CatalogRecordDamage {
+        $null=Invoke-ItlProductProjectClientApply $context $requests
+        $path=Get-ItlProductProjectPath applied
+        $written=Read-Utf8Text $path
+        $original=Read-ItlProductProjectRecord applied
+        $original.Contains('recordHash')|Should -BeFalse
+        # A byte-order mark, line endings and a final newline are not content.
+        [IO.File]::WriteAllText($path,$written.Replace("`r`n","`n")+"`n",[Text.UTF8Encoding]::new($true))
+        (Get-ItlCatalogHash (Read-ItlProductProjectRecord applied))|Should -BeExactly (Get-ItlCatalogHash $original)
+        Remove-RecordChecksum applied
+        (Get-ItlCatalogHash (Read-ItlProductProjectRecord applied))|Should -BeExactly (Get-ItlCatalogHash $original)
+        # The previous helper reads the record sorted and writes it back with the
+        # stale checksum inside: its legitimate change is not damage.
+        $sorted=ConvertTo-ItlCatalogCanonicalValue ($written|ConvertFrom-Json);$sorted.activeClientContext='changed-by-previous-helper'
+        Write-Utf8TextAtomic $path (ConvertTo-Json -InputObject $sorted -Depth 100)
+        (Read-ItlProductProjectRecord applied).activeClientContext|Should -Be 'changed-by-previous-helper'
+        # The proof is outside context: this damage used to look like a user edit.
+        Write-Utf8TextAtomic $path $written.Replace('new.invalid','new.РёРЅРІР°Р»РёРґ')
+        $message='';try{$null=Read-ItlProductProjectRecord applied}catch{$message=$_.Exception.Message}
+        $message|Should -Match '^CATALOG_LOCAL_RECORD_DAMAGED: applied .*checksum'
+        $message|Should -Match '-CatalogAction restore'
+        Write-Utf8TextAtomic $path $written.Substring(0,200)
+        {Read-ItlProductProjectRecord applied}|Should -Throw 'CATALOG_LOCAL_RECORD_DAMAGED:*'
+        Remove-RecordChecksum applied
+        $message='';try{$null=Read-ItlProductProjectRecord applied}catch{$message=$_.Exception.Message}
+        $message|Should -Match '^CATALOG_LOCAL_RECORD_DAMAGED: applied .*JSON'
+        $message.Length|Should -BeLessThan 1000
+    }
+    It 'does not report a busy record as damaged or invalid' -Tag CatalogRecordDamage {
+        $null=Invoke-ItlProductProjectClientApply $context $requests
+        $held=[IO.File]::Open((Get-ItlProductProjectPath applied),[IO.FileMode]::Open,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+        try{
+            $message='';try{$null=Read-ItlProductProjectRecord applied}catch{$message=$_.Exception.Message}
+            $message|Should -Not -BeNullOrEmpty
+            $message|Should -Not -Match 'CATALOG_LOCAL_RECORD'
+        }finally{$held.Dispose()}
+        (Read-ItlProductProjectRecord applied).catalogRevision|Should -Be ('a'*40)
+    }
+    It 'keeps one hash and signature in Windows PowerShell and PowerShell 7' -Tag CatalogRecordDamage {
+        # PM5 1-branch6: 32 apostrophes in the registry text made the same
+        # record valid in Windows PowerShell and invalid in PowerShell 7.
+        $probe=Join-Path $root 'Проверка редакции.ps1'
+        Write-Utf8Text $probe (@'
+param([string]$Library,[string]$InputPath)
+Set-StrictMode -Version Latest
+function Get-Utf8Encoding { [Text.UTF8Encoding]::new($false) }
+. (Join-Path $Library 'agent-1c.product-catalog.ps1')
+. (Join-Path $Library 'agent-1c.client-adapters.ps1')
+$value=ConvertTo-ItlCatalogCanonicalValue ([IO.File]::ReadAllText($InputPath,(Get-Utf8Encoding))|ConvertFrom-Json)
+$signature=Get-ItlMcpOwnedSemanticSignature -Container ([ordered]@{code=$value}) -Names @('code')
+'hash='+(Get-ItlCatalogHash $value)
+'signature='+(Get-ItlCatalogHash ([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($signature))))
+'@)
+        $data=Join-Path $root 'Значение каталога.json'
+        Write-Utf8Text $data '{"text":"Модуль \u0027Общий\u0027 <не найден> & \u0085\u2028","url":"https://source.invalid/mcp?a=1&b=2","list":["\u0027"],"empty":[],"none":null,"count":3}'
+        $library=Join-Path $RepoRoot '.agents/skills/1c-workflow/scripts/lib'
+        $windows=Invoke-TestPowerShellFile -FilePath $probe -Arguments @('-Library',$library,'-InputPath',$data)
+        $windows.ExitCode|Should -Be 0 -Because $windows.combinedText
+        # Value written by the released Windows PowerShell helpers.
+        $windows.combinedText|Should -Match 'hash=0ae96412d5b4c09cbfaf454af097ac99b385904e1fa6eb51ea012f13cd916057'
+        $core=Get-Command pwsh.exe -CommandType Application -ErrorAction SilentlyContinue|Select-Object -First 1
+        if(-not $core){Set-ItResult -Skipped -Because 'PowerShell 7 is unavailable';return}
+        $other=@(& $core.Source -NoLogo -NoProfile -NonInteractive -File $probe -Library $library -InputPath $data)
+        $LASTEXITCODE|Should -Be 0
+        ($other -join "`n")|Should -BeExactly ((@($windows.combinedText -split '\r?\n'|Where-Object {$_ -match '^(hash|signature)='})) -join "`n")
+    }
+    It 'returns a damaged applied record after a <Status> operation without touching client files' -Tag CatalogRecordDamage -ForEach @(
+        @{Status='cancelled'},@{Status='restored'}) {
+        $null=Invoke-ItlProductProjectClientApply $context $requests
+        $expected=Get-ItlCatalogHash (Read-ItlProductProjectRecord applied)
+        $changed=ConvertTo-ItlCatalogCanonicalValue $context;$changed.knowledgeHash='knowledge-next'
+        if($Status -eq 'restored'){
+            $null=Invoke-ItlProductProjectClientApply $changed @()
+            $null=Invoke-ItlProductProjectRecovery restore
+        }else{
+            Mock Write-ItlClientMcpEndpoints {throw 'injected preflight failure'}
+            {Invoke-ItlProductProjectClientApply $changed $requests}|Should -Throw '*preflight failure*'
+            (Invoke-ItlProductProjectRecovery cancel).status|Should -Be cancelled
+            Mock Write-ItlClientMcpEndpoints { & $LowLevelWriter @PesterBoundParameters }
+        }
+        (Read-ItlProductProjectRecord operation).status|Should -Be $Status
+        $path=Get-ItlProductProjectPath applied
+        Write-Utf8TextAtomic $path ((Read-Utf8Text $path).Replace('new.invalid','new.damaged'))
+        $damagedBytes=Get-ItlMcpFileState $path
+        $clients=@((Join-Path $root '.codex/config.toml'),(Join-Path $root '.mcp.json'));$before=@($clients|ForEach-Object {Get-ItlMcpFileState $_})
+        {Invoke-ItlProductProjectClientApply $changed @()}|Should -Throw '*CATALOG_LOCAL_RECORD_DAMAGED: applied*'
+        $restored=Invoke-ItlProductProjectRecovery restore
+        $restored.status|Should -Be restored
+        (Get-ItlMcpFileState $restored.retainedRecord)|Should -BeExactly $damagedBytes
+        (Get-ItlCatalogHash (Read-ItlProductProjectRecord applied))|Should -BeExactly $expected
+        @($clients|ForEach-Object {Get-ItlMcpFileState $_})|Should -Be $before
+        (Invoke-ItlProductProjectClientApply $changed @()).status|Should -Be configured
+    }
+    It 'sets a damaged operation record aside on explicit cancel and then completes the original apply' -Tag CatalogRecordDamage {
+        $null=Invoke-ItlProductProjectClientApply $context $requests
+        $path=Get-ItlProductProjectPath operation
+        Write-Utf8TextAtomic $path ((Read-Utf8Text $path).Replace('new.invalid','new.damaged'))
+        $bytes=Get-ItlMcpFileState $path
+        $changed=ConvertTo-ItlCatalogCanonicalValue $context;$changed.knowledgeHash='knowledge-next'
+        {Invoke-ItlProductProjectClientApply $changed @()}|Should -Throw '*CATALOG_LOCAL_RECORD_DAMAGED: operation*-CatalogAction cancel*'
+        $status=Invoke-ItlProductProjectRecovery status
+        $status.status|Should -Be invalid-operation
+        $status.continuation|Should -Match '-CatalogAction cancel'
+        # Another running operation keeps its record.
+        $lock=Get-Agent1cLifecycleLockPath -WorktreePath $root
+        [void][IO.Directory]::CreateDirectory((Split-Path -Parent $lock))
+        $held=[IO.File]::Open($lock,[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::Read)
+        try{{Invoke-ItlProductProjectRecovery cancel}|Should -Throw '*CATALOG_OPERATION_BUSY*'}finally{$held.Dispose()}
+        (Get-ItlMcpFileState $path)|Should -BeExactly $bytes
+        $cancel=Invoke-ItlProductProjectRecovery cancel
+        $cancel.status|Should -Be record-set-aside
+        (Get-ItlMcpFileState $cancel.retainedRecord)|Should -BeExactly $bytes
+        (Read-ItlClientMcpEntries codex).code.url|Should -Be 'https://new.invalid'
+        (Invoke-ItlProductProjectClientApply $changed @()).status|Should -Be configured
+    }
+    It 'leaves only a request when cancel meets a running operation that has written nothing' -Tag CatalogRecordDamage {
+        Mock Write-ItlClientMcpEndpoints {throw 'injected preflight failure'}
+        {Invoke-ItlProductProjectClientApply $context $requests}|Should -Throw '*preflight failure*'
+        $lock=Get-Agent1cLifecycleLockPath -WorktreePath $root
+        [void][IO.Directory]::CreateDirectory((Split-Path -Parent $lock))
+        $held=[IO.File]::Open($lock,[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::Read)
+        try{(Invoke-ItlProductProjectRecovery cancel).status|Should -Be cancel-requested}finally{$held.Dispose()}
+        (Read-ItlProductProjectRecord operation).status|Should -Be prepared
+        (Read-ItlProductProjectRecord cancel).operationId|Should -Be (Read-ItlProductProjectRecord operation).operationId
+        (Invoke-ItlProductProjectRecovery cancel).status|Should -Be cancelled
+    }
+    It 'continues the original startup after a record without a checksum was damaged outside its context' -Tag CatalogRecordDamage {
+        # 2026-12-23 PM5 1-branch6: re-encoded signatures raised a client
+        # conflict, and resume, restore and cancel all returned to it.
+        $snapshot=New-StartupCatalogFixture
+        $snapshot.inputGitObjectIds=@{'registry.json'= ('3'*40);'catalog/catalog.json'= ('1'*40);'catalog/product-relations.json'= ('2'*40)}
+        $binding=@{schemaVersion=1;requiredCapability='product-project-registry-v1';projectId='fixture';productId='corp'}
+        $null=Invoke-ItlProductProjectClientApply $context @() -BindProject -DesiredBinding $binding
+        Mock Read-ItlProductProjectSnapshot {return $snapshot}
+        Mock Read-Vibecoding1cMcpRegistry {return $snapshot.registry}
+        Mock Get-Vibecoding1cMcpCurrentEndpoints {return @()}
+        Mock Select-Vibecoding1cMcpManifestServers {return @()}
+        Invoke-Vibecoding1cMcpRegistryOperation {Initialize-ItlProductProjectContext}
+        $prior=Read-ItlProductProjectRecord applied
+        $path=Get-ItlProductProjectPath applied
+        Remove-RecordChecksum applied
+        Write-Utf8TextAtomic $path ((Read-Utf8Text $path).Replace('\"https://source.invalid/mcp\"','\"https://source.РёРЅРІР°Р»РёРґ/mcp\"'))
+        $clients=@(@(Get-ItlClientMcpConfigPaths codex)+@(Get-ItlClientMcpConfigPaths claude-code)|Where-Object {Test-Path -LiteralPath $_});$before=@($clients|ForEach-Object {Get-ItlMcpFileState $_})
+        $snapshot['checkedNoOpInputs']=Get-ItlProductProjectNoOpInputs $prior.proof
+        $snapshot.catalogRevision=('b'*40);$snapshot.inputGitObjectIds['registry.json']=('4'*40);$snapshot.registry['publishedAt']='publisher-only'
+        Invoke-Vibecoding1cMcpRegistryOperation {{Initialize-ItlProductProjectContext}|Should -Throw '*CATALOG_CLIENT_CONFLICT*'}
+        $operation=Read-ItlProductProjectRecord operation
+        $operation.status|Should -Be prepared
+        {Invoke-ItlProductProjectRecovery resume}|Should -Throw '*CATALOG_CLIENT_CONFLICT*'
+        {Invoke-ItlProductProjectRecovery restore}|Should -Throw '*CATALOG_CLIENT_CONFLICT*'
+        (Invoke-ItlProductProjectRecovery status).continuation|Should -Match '-CatalogAction resume, or cancel'
+        $cancel=Invoke-ItlProductProjectRecovery cancel
+        $cancel.status|Should -Be cancelled
+        $cancel.operationId|Should -Be $operation.operationId
+        $cancel.continuation|Should -Match '-CatalogAction sync'
+        $cancel.continuation|Should -Match '-CatalogDecision keep-local'
+        Invoke-Vibecoding1cMcpRegistryOperation {Initialize-ItlProductProjectContext -Decision keep-local}
+        Invoke-Vibecoding1cMcpRegistryOperation {Initialize-ItlProductProjectContext}
+        (Read-ItlProductProjectRecord operation).status|Should -Be completed
+        $after=Read-ItlProductProjectRecord applied
+        $after.catalogRevision|Should -Be ('b'*40)
+        (Get-ItlCatalogHash $after.proof)|Should -BeExactly (Get-ItlCatalogHash $prior.proof)
+        @($clients|ForEach-Object {Get-ItlMcpFileState $_})|Should -Be $before
     }
 }

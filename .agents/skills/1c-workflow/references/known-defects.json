@@ -117,6 +117,24 @@
       "regression": "tests/pester/BranchSeedRefreshLite.Tests.ps1"
     },
     {
+      "incidentKey": "ITL_YAXUNIT_REPORT_MISSING@yaxunit-runner",
+      "generation": 1,
+      "affects": ["develop", "master"],
+      "codes": ["ITL_YAXUNIT_REPORT_MISSING"],
+      "symptom": "A 1C client that ITL starts for a file infobase runs its scheduled jobs next to the tests or the infobase update and takes their locks; the YAxUnit client then ends without a report.",
+      "fixedIn": "develop: every ITL client of a file infobase starts with /AllowExecuteScheduledJobs -Off",
+      "regression": "tests/pester/OneCStartupDialogs.Tests.ps1"
+    },
+    {
+      "incidentKey": "ITL_ENTERPRISE_AUTO_UPDATE_FAILED@enterprise-auto-update",
+      "generation": 1,
+      "affects": ["develop", "master"],
+      "codes": ["ITL_ENTERPRISE_AUTO_UPDATE_FAILED"],
+      "symptom": "A 1C client that ITL starts for a file infobase runs its scheduled jobs next to the tests or the infobase update and takes their locks; the automatic Enterprise update then fails on a lock conflict.",
+      "fixedIn": "develop: every ITL client of a file infobase starts with /AllowExecuteScheduledJobs -Off",
+      "regression": "tests/pester/OneCStartupDialogs.Tests.ps1"
+    },
+    {
       "incidentKey": "DESIGNER_LISTFILE_INCREMENTAL_CONFLICT@getconfigfiles",
       "generation": 1,
       "affects": ["develop", "master"],
@@ -143,6 +161,69 @@
       "symptom": "After a failed on-demand MCP start the client and the per-infobase guard keep holding the infobase; the helper waits in waiting-for-base.",
       "fixedIn": "develop 355a3c11 + c974ffbb (facade 0.4.30)",
       "regression": "tests/pester/OnDemandMcp.Tests.ps1, tests/pester/OnDemandMissingStateRecovery.Tests.ps1, tools/itl-ondemand-mcp/facade_self_reset_test.go"
+    },
+    {
+      "incidentKey": "ITL_EDT_PREFLIGHT_FLAG_UNSET@workflow",
+      "generation": 1,
+      "affects": ["develop"],
+      "codes": ["ItlEdtPreflightPassed"],
+      "symptom": "update-dev-branch-base or a refresh stops on the unset variable ItlEdtPreflightPassed, because only check-dev-branch assigned it.",
+      "fixedIn": "develop a8fa0137 (Keep refresh working after a passed branch check)",
+      "regression": "tests/pester/PlatformLoadContinuation.Tests.ps1"
+    },
+    {
+      "incidentKey": "ItlEdtPreflightPassed@refresh-config-load",
+      "generation": 1,
+      "affects": ["develop"],
+      "codes": ["ItlEdtPreflightPassed"],
+      "symptom": "update-dev-branch-base or a refresh stops on the unset variable ItlEdtPreflightPassed, because only check-dev-branch assigned it. Same defect as ITL_EDT_PREFLIGHT_FLAG_UNSET@workflow.",
+      "fixedIn": "develop a8fa0137 (Keep refresh working after a passed branch check)",
+      "regression": "tests/pester/PlatformLoadContinuation.Tests.ps1"
+    },
+    {
+      "incidentKey": "REFRESH_STALE_MERGE_BASE@repository-transfer-update-master",
+      "generation": 1,
+      "affects": ["develop", "master"],
+      "codes": ["LIFECYCLE_MERGE_CONFLICT"],
+      "symptom": "After a repository transfer reaches master, the next branch refresh merges against the old merge base and reports conflicts in the changes the branch itself transferred.",
+      "fixedIn": "develop 7258f250 (Resolve repeated merge conflicts after repository transfer)",
+      "regression": "tests/pester/MergePreservation.Tests.ps1"
+    },
+    {
+      "incidentKey": "REPOSITORY_TRANSFER_FOREIGN_CHANGES@repository-transfer-commit",
+      "generation": 1,
+      "affects": ["develop", "master"],
+      "codes": ["REPOSITORY_TRANSFER_FOREIGN_CHANGES"],
+      "symptom": "The commit step reports XML round-trip noise in objects outside the transfer as changes of other authors, although prepare and apply compared clean.",
+      "fixedIn": "develop 81bcdaf8 (Isolate reviewed root loads and verify repository updates after commit)",
+      "regression": "tests/pester/RepositoryTransfer.Tests.ps1"
+    },
+    {
+      "incidentKey": "REPOSITORY_TRANSFER_FOREIGN_CHANGES@repository-transfer",
+      "generation": 1,
+      "affects": ["develop", "master"],
+      "codes": ["REPOSITORY_TRANSFER_FOREIGN_CHANGES"],
+      "symptom": "Prepare takes an old repository version for the latest one when the history has gaps or grouped versions, and compares the infobase with it.",
+      "fixedIn": "develop 3b597503 (Read the repository history tip across gaps and grouped versions)",
+      "regression": "tests/pester/RepositoryTransfer.Tests.ps1"
+    },
+    {
+      "incidentKey": "VANESSA_ONE_TESTCLIENT_SETTING_UNDERCOUNT@vanessa-testclient-topology",
+      "generation": 1,
+      "affects": ["develop", "master"],
+      "codes": ["VANESSA_ONE_TESTCLIENT_SETTING_UNDERCOUNT"],
+      "symptom": "A feature whose scenarios connect different TestClient profiles without closing the previous one is counted as needing one client, so connecting the second profile is refused.",
+      "fixedIn": "develop d66570a1 (Carry open Vanessa TestClients across scenarios of one run)",
+      "regression": "tests/pester/VanessaRunnerTopology.Tests.ps1"
+    },
+    {
+      "incidentKey": "ONEC_SOURCE_INTEGRITY_FAILED@cf-validate",
+      "generation": 1,
+      "affects": ["develop", "master"],
+      "codes": ["ONEC_SOURCE_INTEGRITY_FAILED"],
+      "symptom": "The configuration validator rejects a valid Configuration.xml that lists WebSocketClient or ExternalDataSource: Unknown type in ChildObjects.",
+      "fixedIn": "develop b39eea43 (ai_rules_1c r66)",
+      "regression": "ai_rules_1c tests/MetadataWriterContracts.Tests.ps1"
     },
     {
       "incidentKey": "VANESSA_STOP_ON_FIRST_FAILURE@vanessa-run-params",
@@ -194,6 +275,24 @@
       "regression": "OneScript probes and the native build in develop 1e99c70c"
     },
     {
+      "incidentKey": "ONEC_SOURCE_INTEGRITY_FAILED@interface-validate",
+      "generation": 1,
+      "affects": ["develop", "master"],
+      "codes": ["ONEC_SOURCE_INTEGRITY_FAILED"],
+      "symptom": "Source validation rejects an unchanged root CommandInterface.xml exported by the platform because interface-validate does not know the SubsystemsVisibility section.",
+      "fixedIn": "develop (commit: Keep project text outside the generated context block and validate SubsystemsVisibility), ai_rules_1c itl-main-4469d29f-r69",
+      "regression": "ai_rules_1c tools/tests/metadata-tools-regression.ps1"
+    },
+    {
+      "incidentKey": "AI_RULES_MANAGED_IGNORED_USER_MODIFIED@refresh-merge-resume",
+      "generation": 1,
+      "affects": ["develop", "master"],
+      "codes": ["AI_RULES_MANAGED_IGNORED_USER_MODIFIED", "LIFECYCLE_MERGE_UNEXPECTED_STAGED_FILES", "LIFECYCLE_MERGE_BRANCH_HEAD_MISMATCH"],
+      "symptom": "A branch refresh with an edited openspec/project.md stops after the merge conflicts are resolved, and neither a commit nor a restored file lets the pinned merge continue.",
+      "fixedIn": "develop (commit: Keep project text outside the generated context block and validate SubsystemsVisibility)",
+      "regression": "tests/pester/DevBranchMergeRecovery.Tests.ps1"
+    },
+    {
       "incidentKey": "STALE_RUNNING_FACADE@itl-ondemand-mcp",
       "codes": [
         "facadeVersion",
@@ -241,6 +340,36 @@
       "symptom": "A branch reset creates a single-parent commit, so the next refresh merges against an old merge base and reports false conflicts.",
       "fixedIn": "develop 0994460d",
       "regression": "tests/pester/DevBranchLifecycle.Tests.ps1"
+    },
+    {
+      "incidentKey": "RUNNER_OPERATION_TIMEOUT@compact-runner",
+      "generation": 1,
+      "affects": [
+        "develop",
+        "master"
+      ],
+      "codes": [
+        "RUNNER_OPERATION_TIMEOUT",
+        "wrote terminal status but did not exit within the bounded grace period"
+      ],
+      "symptom": "A completed update-workflow ends with RUNNER_OPERATION_TIMEOUT after workflow-update.complete: the post-copy child's success was published as final while the parent helper still verified the snapshot and every development worktree for about a minute.",
+      "fixedIn": "develop (commit: keep the update running until its parent has verified it); the update that installs this fix is still run by the previous parent helper and can report the timeout once more",
+      "regression": "tests/pester/CompactRunnerFreshContinuation.Tests.ps1"
+    },
+    {
+      "incidentKey": "UNAUTHORIZED_ACCESS@runner-heartbeat",
+      "generation": 1,
+      "affects": [
+        "develop",
+        "master"
+      ],
+      "codes": [
+        "UnauthorizedAccessException",
+        "Get-RunnerHeartbeatAgeSeconds"
+      ],
+      "symptom": "A running check ends without a result when Windows briefly denies access to the run-status heartbeat file while the runner tests its existence.",
+      "fixedIn": "develop (commit: keep the update running until its parent has verified it)",
+      "regression": "tests/pester/CompactRunnerWatchdog.Tests.ps1, tests/pester/PreOnDemandReliability.Tests.ps1"
     },
     {
       "incidentKey": "RUNNER_STATUS_STALE@verification-tail",
@@ -374,6 +503,36 @@
       "symptom": "An interrupted branch reset can never finish after sync-master replaced the only kept seed or update-workflow committed into the branch.",
       "fixedIn": "develop (commit: finish an interrupted or case-renaming branch reset)",
       "regression": "tests/pester/LifecycleOperationLock.Tests.ps1"
+    },
+    {
+      "incidentKey": "CATALOG_CLIENT_CONFLICT@product-project-runtime",
+      "generation": 1,
+      "affects": [
+        "develop",
+        "master"
+      ],
+      "codes": [
+        "CATALOG_CLIENT_CONFLICT",
+        "CATALOG_LOCAL_RECORD_INVALID"
+      ],
+      "symptom": "A catalog record damaged outside its context is reported as a user edit of client settings, and resume, restore and cancel all return to the same conflict although the operation has written nothing. PowerShell 7 also rejects a valid record whose text contains an apostrophe, <, > or &.",
+      "fixedIn": "develop (commit: Give MCP start and catalog recovery a way out)",
+      "regression": "tests/pester/ProductProjectApply.Tests.ps1"
+    },
+    {
+      "incidentKey": "ITL_ONDEMAND_MUTATION_RESOURCE_EXPANSION@vanessa-tooling-preparation",
+      "generation": 1,
+      "affects": [
+        "develop",
+        "master"
+      ],
+      "codes": [
+        "ITL_ONDEMAND_MUTATION_RESOURCE_EXPANSION",
+        "ITL_INFOBASE_RUNTIME_DRAIN_FAILED"
+      ],
+      "symptom": "A Vanessa UI start or recovery that has to load its extension fails on every retry while another on-demand backend of the same branch infobase, usually ROCTUP, is running.",
+      "fixedIn": "develop (commit: Give MCP start and catalog recovery a way out)",
+      "regression": "tests/pester/OnDemandMissingStateRecovery.Tests.ps1"
     }
   ]
 }

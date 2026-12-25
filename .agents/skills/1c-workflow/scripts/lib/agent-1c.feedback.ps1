@@ -14,7 +14,7 @@ function Get-ItlFeedbackContext {
     if (-not [IO.Directory]::Exists($main)) { throw 'feedback:main-worktree-unavailable' }
     $git = ([string](Get-GitOutput @('rev-parse','--path-format=absolute','--absolute-git-dir'))).Trim()
     $common = ([string](Get-GitOutput @('rev-parse','--path-format=absolute','--git-common-dir'))).Trim()
-    return @{ root=$root; git=$git; store=(Join-Path $common 'itl-workflow-feedback'); env=@(Join-Path $main '.dev.env'; Join-Path $root '.dev.env') | Select-Object -Unique }
+    return @{ root=$root; main=$main; git=$git; store=(Join-Path $common 'itl-workflow-feedback'); env=@(Join-Path $main '.dev.env'; Join-Path $root '.dev.env') | Select-Object -Unique }
 }
 
 function Get-ItlFeedbackEnv {
@@ -37,6 +37,27 @@ function Assert-ItlFeedbackLocalPermission {
     param($EnvironmentRows)
     if (@($EnvironmentRows | Where-Object { $_.key -eq 'ITL_WORKFLOW_FEEDBACK' -and $_.value -eq 'off' }).Count) {
         throw 'feedback:local-off'
+    }
+}
+
+function Save-ItlFeedbackPermission {
+    # The answer belongs to the project owner and covers the whole clone, so it is
+    # kept in the main checkout. Call only with an answer the person has given.
+    param($Context,[ValidateSet('on','off')][string]$Value)
+    $projectRoot = $script:ProjectRoot
+    try {
+        $script:ProjectRoot = $Context.main
+        Set-DotEnvValues @{ ITL_WORKFLOW_FEEDBACK=$Value }
+    } finally { $script:ProjectRoot = $projectRoot }
+}
+
+function Get-ItlFeedbackPermissionRequest {
+    param($EnvironmentRows,[string]$Given,[string]$Action,[string]$ReportPath,[string]$ReceiptId)
+    if ($Given -eq 'once' -or @($EnvironmentRows | Where-Object { $_.key -eq 'ITL_WORKFLOW_FEEDBACK' -and $_.value -eq 'on' }).Count) { return }
+    return @{
+        status='ask-permission'; reason='owner-permission-not-recorded'; receipt=$ReceiptId; reportPath=$ReportPath
+        question='Send reports about ITL Workflow defects to the organization tracker? Answers: always for this project; only this report; keep reports local.'
+        continuation="Ask the person once, in their language. Repeat $Action with the same input and -Permission always, once or never. If they keep only this report local, stop here and continue the original task."
     }
 }
 
@@ -454,7 +475,11 @@ function Confirm-ItlFeedbackOperation {
 }
 
 function Invoke-ItlFeedback {
-    param($Context,[string]$Action,[string]$ReportPath,[string]$DataPath,[string]$ReceiptId,[switch]$Cancel)
+    param($Context,[string]$Action,[string]$ReportPath,[string]$DataPath,[string]$ReceiptId,[switch]$Cancel,[string]$Permission='')
+    if ($Permission -and $Action -notin @('Prepare','Plan')) { throw 'feedback:permission-requires-prepare-or-plan' }
+    if ($Permission -in @('always','never')) {
+        Save-ItlFeedbackPermission $Context $(if ($Permission -eq 'always') { 'on' } else { 'off' })
+    }
     if ($Cancel -and $Action -ne 'Confirm') { throw 'feedback:cancel-requires-confirm' }
     $envRows = @(Get-ItlFeedbackEnv $Context)
     if ($Action -notin @('Confirm','Pending')) { Assert-ItlFeedbackLocalPermission $envRows }
@@ -482,10 +507,13 @@ function Invoke-ItlFeedback {
             return @{ status='read-capabilities'; read=(Get-ItlFeedbackCall 'workflow_feedback' @{ action='capabilities' }) }
         }
         $caps = Get-ItlFeedbackCapabilities $data
+        $request = Get-ItlFeedbackPermissionRequest $envRows $Permission $Action $ReportPath ''
+        if ($request) { return $request }
         $receipt = [ordered]@{ schema=1; id=[guid]::NewGuid().ToString('N'); created=[DateTime]::UtcNow.ToString('o');
             root=$Context.root; git=$Context.git; capabilities=$caps; kind=$prepared.kind; key=$prepared.key;
             generation=$prepared.generation; path=$prepared.path; report=$prepared.report; variant=''; relatedId=0;
-            state='pending'; operation=$null; issueId=0; url=''; observed=$false; operatorRequired=$false; proof=@() }
+            state='pending'; operation=$null; issueId=0; url=''; observed=$false; operatorRequired=$false; proof=@()
+            permission=$(if ($Permission -eq 'once') { 'once' } else { '' }) }
         if ($receipt.kind -eq 'defect') {
             $receipt.report.alias = Get-ItlFeedbackHash "931|defect|$($receipt.key)|$($receipt.generation)|" (Get-ItlFeedbackSecret $Context)
         }
@@ -536,6 +564,13 @@ function Invoke-ItlFeedback {
         }
         if ($Action -eq 'Confirm') { return Confirm-ItlFeedbackOperation $Context $receipt $data }
         $caps = Get-ItlFeedbackCapabilities $data
+        $given = if ($Permission) { $Permission } else { [string](Get-ItlIncidentValue $receipt permission '') }
+        $request = Get-ItlFeedbackPermissionRequest $envRows $given $Action $receipt.path $receipt.id
+        if ($request) { return $request }
+        if ($Permission -eq 'once') {
+            $receipt | Add-Member -NotePropertyName permission -NotePropertyValue once -Force
+            Save-ItlFeedbackReceipt $Context $receipt
+        }
         foreach ($field in @('destination','categories','fields')) {
             if ((ConvertTo-Json -InputObject (Get-ItlIncidentValue $caps $field) -Compress) -cne
                 (ConvertTo-Json -InputObject (Get-ItlIncidentValue $receipt.capabilities $field) -Compress)) {

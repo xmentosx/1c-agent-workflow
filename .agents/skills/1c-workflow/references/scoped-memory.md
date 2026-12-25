@@ -38,7 +38,7 @@ Disable preserves datasets, source, pending and receipts. It removes only the
 managed contribution for the selected clients; retained old processes fail the
 binding check. External MCP and explicit disabled preferences retain their owner.
 For writer conflict/partial apply use the same catalog status/resume/restore;
-there is no memory updater or retry queue. Explicit enable may be repeated after
+there is no memory updater or background retry process. Explicit enable may be repeated after
 recovery; stable IDs are retained.
 
 Keep the settings and ordinary-account credentials in the existing user-local MCP home
@@ -138,7 +138,9 @@ Maxima (standing/index rows): task -/10, workspace 2/10, workplace 3/10, host
 is bounded at 4500 tokens by the recall counter; what does not fit is counted in
 `more`. At session start `receipts` lists only writes still to reconcile;
 confirmed ones are noted in `confirmedReceipts` and `local_only=true` lists them.
-Index titles give way first, then those receipts (`localTrimmed`), then standing
+Index rows are taken one per level in turn, so a long level cannot hide the short
+host, workplace and task lists. Index titles give way first, longest level first,
+then those receipts (`localTrimmed`), then standing
 notes. `serverCoverage` is `bounded`, `partial` (named datasets or originals
 not read in time) or `unavailable`: then the local part is still returned and a
 missing index is not absence of knowledge. No cache between operations.
@@ -146,7 +148,12 @@ missing index is not absence of knowledge. No cache between operations.
 `memory_status(local_only=true)` reads compact continuation and pending summaries
 without a backend; `note_id` reads the exact pending source. It never scans 1C
 state, transcripts or arbitrary logs. The local scan is capped at 24 recent records
-and eight summaries; an exact known ID bypasses that listing cap. `destinations`
+and eight summaries; an exact known ID bypasses that listing cap. A pending row
+with `resends=true` needs nothing from the agent (see Unfinished writes);
+`resends=false` waits for `remember` or `retire_note`. `earlierCyclePending`
+names up to four unsaved task drafts of the last 30 days from a previous cycle:
+their dataset is closed, so the agent decides whether to save the fact as a new
+project note. `destinations`
 offers the write choices project, organization, workplace, host and task. A row
 names its `scopeKind`; `dataset_name` and recall `datasets` accept that kind
 (`task` too) and the server resolves this copy's exact label, which stays
@@ -241,7 +248,7 @@ stored as `status: verified` plus `standing: true`, so a copy on the previous
 workflow reads an ordinary verified note; `verified` and `standing` are switched
 by updating the same note. A user statement uses evidence
 `{source:"user", reference:"chat <date>"}`. Optional `title` (80 characters)
-names the note in the index, else its first sentence does. Either states the
+names the note in the index, else its first sentence of at least 20 characters does. Either states the
 claim, not its topic: `Date() takes three or six parts` lets an agent act on
 the index line; `Date() parameters` sends it to recall.
 Each note is one uploaded file, on creation and on update. Its document name is
@@ -269,6 +276,13 @@ confirmation. `recall` omits `candidate` notes; local status lists durable own
 `candidates` until the same note is verified with evidence or retired. Product
 facts require a confirmed area/home and independence from customer customization.
 There is no default global/task destination or automatic organizational promotion.
+After a new note is saved, `similarNotes` names up to two saved notes that are
+close enough to state the same fact (`sameFactMax` of the qualified profile):
+update the older one and retire the new one if they do. `guidance` points out a
+missing title, an ITL defect note without `incidentKey` or outside
+`organization`, and a project note without `knowledgeArea`. These are advice; the
+note is saved either way. When a decision enters the specification, retire its
+task note.
 The informational memory line of `/itl-check` lists up to eight titles of notes
 saved from this copy in the current cycle with their level, newest first, from
 local sources only, so the agent reviews them before completion.
@@ -281,13 +295,15 @@ admitted dataset. For an exact error use one code with CHUNKS_LEXICAL.
 A query containing one uppercase underscore code matches that complete
 code even when the query includes generic words from the incident title.
 Deduplicate fragments by dataset and original before counting the 24 slots.
-With calibrated cosine scores, order each round by ascending distance.
-Groups of datasets are interleaved so a large dataset cannot starve a small one;
-inside each group, fragments beyond the calibrated relevance threshold are
-dropped before originals are read. `CHUNKS` uses the native cosine distance with
+Ranked fragments are ordered across datasets, closest first; equal or missing
+ranks interleave the datasets so a large one cannot starve a small one. A
+fragment without the fact itself (evidence, IDs) ranks behind an equally close
+fact by `servicePartPenalty`. Fragments beyond the calibrated relevance threshold
+are dropped before originals are read. `CHUNKS` uses the native cosine distance with
 a maximum per qualified profile in `assets/scoped-memory-policy.json`
 (`cognee-qwen4096-v1`: 0.40); `CHUNKS_LEXICAL` has no native score and keeps a
-fragment holding at least half of the query terms. A profile without a rule
+fragment holding at least half of the query terms, compared by stem for Russian
+words, best share first. A profile without a rule
 drops nothing. `belowThreshold` counts dropped fragments; no remaining card is
 not proof of absence. `coverage=partial` means incomplete coverage (a failed or
 late group, an unattributed fragment, an unread or inapplicable original);
@@ -331,7 +347,9 @@ datasets; coverage is `empty` when discovery has no outstanding issues. A
 temporary recall failure leaves coverage unknown for that call. If the fact is
 needed, use exact status for a known original. For unavailable coverage, retry
 recall once with the same topic and scope before the next related edit or check. After another failure, continue with
-available sources and report the gap. For Cognee HTTP 422 with a nested embedding
+available sources and report the gap. When search by meaning is refused by the
+embedding service or does not finish in time, the same call searches by words and
+returns `searchFallback` with `coverage=partial`. For Cognee HTTP 422 with a nested embedding
 provider 403, check the VPN route from the Cognee host to OpenRouter. The
 usage journal records the two status codes and `embedding_access_denied`. Recall once per topic before designing a
 change, and by tool and action before writing a test or setting up a stand.
@@ -355,20 +373,38 @@ Precise correction updates its original through the qualified native update API.
 
 A rejected remember returns a tool error with the pending note ID.
 An unconfirmed remember returns pending and the exact status lookup in a normal
-tool response. Only a durable receipt confirms a save. A definite HTTP refusal reports its status;
-after resolving it, retry the original arguments and note ID once. A timeout,
-unresolved name conflict or older refusal without a recorded cause requires an
-exact status lookup. Keep the pending source when there is no matching original.
+tool response. Only a durable receipt confirms a save. The adapter waits half of
+the 60-second budget for the answer. After no answer in time, 409, 422 or 5xx it
+reads the exact original, because the server stores a document before indexing
+it: a matching original is a confirmed save. `searchState` is `indexed`,
+`pending` (stored, not found by recall yet) or `unverified`.
+
+### Unfinished writes
+
+The adapter finishes writes itself; the agent continues its task. After an
+answered `memory_status`, `recall` or `remember` that reached the server, the
+memory process of this copy takes one step before it reads the next request:
+
+- it sends the oldest due draft under its own note ID and dataset. A draft is due
+  if it was already sent, or if the server was unreachable before sending. The
+  pause grows from 5 minutes to 2 hours with each attempt and is shared by all
+  sessions of the copy. The next answer lists a finished one in `settledDrafts`;
+- otherwise, once in 30 minutes, it continues indexing of writable datasets whose
+  last run ended with an error (native `cognify`, unfinished documents only).
+
+A draft refused for its content, destination or context is never sent by the
+adapter. A creation without an answer is repeated only when its receipt is older
+than 5 minutes and a complete listing with only current names proves that the
+note is absent; the unique document name makes the server refuse a second copy.
+No process, schedule or queue runs while the copy does not use memory.
 
 Pending/source and receipts remain private outside reset. After durable receipt,
 the pending owner saves its exact source separately and removes pending while
 holding its stable private record guard, so completed notes do not crowd out unresolved notes.
 Exact local note ID can read preserved source; it is not backend-currentness proof.
-An ambiguous response
-does not cause another POST/provider write: reconcile exact ID first. A bounded
+Reconcile an ambiguous response by exact ID first. A bounded
 lookup that found nothing is not proof of rejection. The attempt pins its exact
 dataset, instance and principal; another label/provider cannot silently replay it.
-No background replay exists.
 `memory_status(checkpoint={goal,constraints,nextStep,proofs})` stores at most 4 KiB
 of continuation, not a conversation. Strict root memory eligibility is unchanged.
 
