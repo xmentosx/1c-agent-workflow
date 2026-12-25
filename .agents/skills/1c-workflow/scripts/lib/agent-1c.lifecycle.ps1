@@ -14605,8 +14605,8 @@ function Write-DevBranchRunUserReport {
     }
     if ($isRefresh) {
         $refreshMode = [string](Get-StateValue -State $State -Name "lastRefreshMode" -Default "full")
-        Add-RunUserReportLine -Lines $lines -Label "Режим" -Value $(if ($refreshMode -eq "lite") { "облегчённый, без исходной базы и seed" } else { "полный, с синхронизацией master" })
-        Add-RunUserReportLine -Lines $lines -Label "Использованный коммит master" -Value (Get-StateValue -State $State -Name "lastRefreshMasterCommit" -Default "")
+        Add-RunUserReportLine -Lines $lines -Label "Режим" -Value $(if ($refreshMode -eq "queue") { "на одобренный результат ветки $((Get-StateValue -State $State -Name 'refreshChain' -Default $null).branch), которая помещается раньше; подключённая ИБ не использовалась" } elseif ($refreshMode -eq "lite") { "облегчённый, без исходной базы и seed" } else { "полный, с синхронизацией master" })
+        Add-RunUserReportLine -Lines $lines -Label "Использованный коммит master" -Value $(if ($refreshMode -eq "queue") { (Get-StateValue -State $State -Name "refreshChain" -Default $null).masterCommit } else { Get-StateValue -State $State -Name "lastRefreshMasterCommit" -Default "" })
         Add-RunUserReportLine -Lines $lines -Label "Коммит ветки" -Value (Get-StateValue -State $LoadResult -Name "currentCommit" -Default (Get-StateValue -State $State -Name "lastConfigBaseUpdatedCommit" -Default ""))
         $repairPaths = @(Get-StateValue -State $State -Name "lastRefreshRepairPaths" -Default @())
         if ($repairPaths.Count -gt 0) {
@@ -17254,6 +17254,86 @@ function Resolve-RefreshDependencyLockMergeConflict {
     return $true
 }
 
+function Merge-ConfigurationRootObjectList {
+    # Every branch appends to one shared list, so parallel additions always touch the
+    # same lines. Returns the united list, or $null when the sides did more than add
+    # and remove entries.
+    param([string[]]$Base, [string[]]$Branch, [string[]]$Target)
+    $sets = @{}
+    foreach ($side in @(@('base', $Base), @('branch', $Branch), @('target', $Target))) {
+        $sets[$side[0]] = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        foreach ($line in $side[1]) { if (-not $sets[$side[0]].Add($line)) { return $null } }
+    }
+    foreach ($side in @(@('branch', $Branch), @('target', $Target))) {
+        $set = $sets[$side[0]]
+        $kept = @($side[1] | Where-Object { $sets.base.Contains($_) }) -join "`n"
+        if ($kept -cne (@($Base | Where-Object { $set.Contains($_) }) -join "`n")) { return $null }
+    }
+    $kind = { param([string]$Line) [regex]::Match($Line, '<([\w.:-]+)').Groups[1].Value }
+    $result = [Collections.Generic.List[string]]::new()
+    foreach ($line in $Target) { if (-not $sets.base.Contains($line) -or $sets.branch.Contains($line)) { $result.Add($line) } }
+    for ($i = 0; $i -lt $Branch.Count; $i++) {
+        $line = $Branch[$i]
+        if ($sets.base.Contains($line) -or $sets.target.Contains($line)) { continue }
+        $at = 0
+        for ($before = $i - 1; $before -ge 0; $before--) {
+            $found = $result.IndexOf($Branch[$before])
+            if ($found -ge 0) { $at = $found + 1; break }
+        }
+        # Additions of the target at the same place stay ahead, as they are in the repository first.
+        while ($at -lt $result.Count -and -not $sets.base.Contains($result[$at]) -and $sets.target.Contains($result[$at]) -and
+            (& $kind $result[$at]) -ceq (& $kind $line)) { $at++ }
+        $result.Insert($at, $line)
+    }
+    return ,$result.ToArray()
+}
+
+function Resolve-ConfigurationRootMergeConflicts {
+    # Unites the object list of an unmerged configuration root. Other differences of
+    # the file stay an ordinary conflict, but without the list in it.
+    $unmerged = @(Get-DevBranchMergeUnmergedPaths | Where-Object { $_ -like '*/Configuration.xml' -and (Test-VerificationConfigurationMetadataPath -Path $_ -FileName 'Configuration.xml') })
+    if ($unmerged.Count -eq 0) { return }
+    $autoTree = Get-RepositoryTransferGitLine rev-parse --verify --quiet 'AUTO_MERGE^{tree}'
+    if (-not $autoTree) { return }
+    $utf8 = [Text.UTF8Encoding]::new($false, $true)
+    $pattern = [regex]'(?s)(?<=<ChildObjects>)(\r?\n)(.*?)(?=[ \t]*</ChildObjects>)'
+    foreach ($path in $unmerged) {
+        $full = Join-Path $script:ProjectRoot $path
+        # Edits of the conflict belong to the agent.
+        $working = Get-RepositoryTransferGitLine hash-object --no-filters -- $path
+        if (-not $working -or $working -cne (Get-RepositoryTransferGitLine rev-parse --verify --quiet "${autoTree}:$path")) { continue }
+        $ids = @(1..3 | ForEach-Object { Get-RepositoryTransferGitLine rev-parse --verify --quiet ":${_}:$path" })
+        if (@($ids | Where-Object { $_ }).Count -ne 3) { continue }
+        $blobs = Get-GitBlobBytesBatch -ObjectIds @($ids | Select-Object -Unique)
+        try { $texts = @($ids | ForEach-Object { $utf8.GetString([byte[]]$blobs[$_]) }) } catch { continue }
+        $blocks = @($texts | ForEach-Object { , $pattern.Matches($_) })
+        if (@($blocks | Where-Object { $_.Count -ne 1 }).Count) { continue }
+        $lists = @($blocks | ForEach-Object { , @($_[0].Groups[2].Value -split '\r?\n' | Where-Object { $_.Trim() }) })
+        $merged = Merge-ConfigurationRootObjectList -Base $lists[0] -Branch $lists[1] -Target $lists[2]
+        if ($null -eq $merged) { continue }
+        $newline = $blocks[1][0].Groups[1].Value
+        $block = $newline + (@($merged | ForEach-Object { $_ + $newline }) -join '')
+        $root = Join-Path (Get-Agent1cTempRoot) ('root-merge-' + [guid]::NewGuid().ToString('N'))
+        [void][IO.Directory]::CreateDirectory($root)
+        try {
+            $names = @('base', 'branch', 'target')
+            for ($i = 0; $i -lt 3; $i++) {
+                $match = $blocks[$i][0]
+                [IO.File]::WriteAllBytes((Join-Path $root $names[$i]), $utf8.GetBytes($texts[$i].Substring(0, $match.Index) + $block + $texts[$i].Substring($match.Index + $match.Length)))
+            }
+            $merge = Invoke-ItlNativeProcessCapture -FilePath 'git.exe' -TimeoutSeconds 60 -Arguments @('-C', $script:ProjectRoot, 'merge-file',
+                '-L', 'HEAD', '-L', 'base', '-L', 'MERGE_HEAD', (Join-Path $root 'branch'), (Join-Path $root 'base'), (Join-Path $root 'target'))
+            if ($merge.exitCode -lt 0 -or $merge.exitCode -gt 127) { continue }
+            [IO.File]::WriteAllBytes($full, [IO.File]::ReadAllBytes((Join-Path $root 'branch')))
+            if ($merge.exitCode -eq 0) { Invoke-Git @('add', '--', $path) }
+            Write-Host "United the object list of '$path'$(if ($merge.exitCode) { "; $($merge.exitCode) other conflict(s) of this file remain" })."
+        } finally {
+            foreach ($name in @('base', 'branch', 'target')) { [IO.File]::Delete((Join-Path $root $name)) }
+            [IO.Directory]::Delete($root, $false)
+        }
+    }
+}
+
 function Test-RefreshDependencyLockSemanticMergeResult {
     param(
         [string]$BranchCommit,
@@ -17448,6 +17528,7 @@ function Merge-MasterPreservingBranchConfigDumpInfo {
 
     Restore-BranchConfigDumpInfoFromCommit -Commit $BranchCommit -RepoPaths $allDumpInfoPaths
     Resolve-RefreshDependencyLockMergeConflict | Out-Null
+    Resolve-ConfigurationRootMergeConflicts
     $transferProof = if ($null -ne $State -and -not $sourceByteContractTransition) {
         Get-RepositoryTransferMergeProof -State $State -BranchCommit $BranchCommit -TargetCommit $MasterBranch
     }
@@ -17857,14 +17938,15 @@ function Complete-PendingDevBranchRefreshAfterVerifiedRecovery {
         throw "LIFECYCLE_MERGE_POST_HEAD_MISMATCH operation='$($transaction.operation)' expectedAncestor='$recordedPostMergeHead' actual='$head'."
     }
 
+    $baseCommit = Get-RepositoryTransferRefreshSource -TargetCommit $transaction.targetCommit
     $updates = @{
         lastRefreshAt = (Get-Date).ToString("o")
-        lastRefreshMasterCommit = $transaction.targetCommit
-        lastRefreshMode = $(if ($transaction.operation -ceq "refresh-dev-branch") { "full" } else { "lite" })
+        lastRefreshMasterCommit = $baseCommit
+        lastRefreshMode = $(if ($null -ne (Get-RepositoryTransferChain -State $State)) { "queue" } elseif ($transaction.operation -ceq "refresh-dev-branch") { "full" } else { "lite" })
         lastRefreshRecoveryOperation = $RecoveryOperation
         lastRefreshRecoveredHead = $head
     }
-    $updates['resultTransferBaseline'] = New-DevBranchResultTransferBaseline -State $State -Operation $transaction.operation -BaseCommit $transaction.targetCommit -CompletedHead $head -CompletedAt $updates.lastRefreshAt
+    $updates['resultTransferBaseline'] = New-DevBranchResultTransferBaseline -State $State -Operation $transaction.operation -BaseCommit $baseCommit -CompletedHead $head -CompletedAt $updates.lastRefreshAt
     Add-PendingDevBranchMergeClearUpdates -Updates $updates
     Update-DevBranchState -State $State -Updates $updates
     Write-Host "Completed pending $($transaction.operation) after fresh complete verification at descendant HEAD: $head"
@@ -17908,6 +17990,7 @@ function Resume-DevBranchLifecycleMergeIfPresent {
         )
         Restore-BranchConfigDumpInfoFromCommit -Commit $transaction.branchCommit -RepoPaths $cursorPaths
         Resolve-RefreshDependencyLockMergeConflict | Out-Null
+        Resolve-ConfigurationRootMergeConflicts
         $sourceByteContractTransition = Test-OneCSourceByteContractTransition `
             -BranchCommit $transaction.branchCommit `
             -TargetCommit $transaction.targetCommit
@@ -23318,7 +23401,7 @@ function Reset-DevBranch {
 function Assert-RefreshExpectedMasterCommit {
     param([string]$TargetCommit, [string]$Operation)
 
-    if ($ExpectedMasterCommit -and $TargetCommit -cne $ExpectedMasterCommit) {
+    if ($ExpectedMasterCommit -and (Get-RepositoryTransferRefreshSource -TargetCommit $TargetCommit -Master) -cne $ExpectedMasterCommit) {
         Set-RunFailureContext -Category "refresh-target" -RequiredAction "recover-refresh-target: inspect the recorded pending merge; finish it through its original ITL helper without ExpectedMasterCommit, then run refresh-dev-branch-lite with -ExpectedMasterCommit $ExpectedMasterCommit. Preserve pending state; never retarget or commit the merge manually."
         throw "REFRESH_MASTER_COMMIT_CHANGED: operation=$Operation expected=$ExpectedMasterCommit actual=$TargetCommit"
     }
@@ -23351,7 +23434,10 @@ function Invoke-RefreshDevBranchCore {
         try {
             Save-DevBranchCheckpoint -Operation $OperationName | Out-Null
             Assert-CleanGit
-            if ($SynchronizeMaster) {
+            $chainPeer = if ($SynchronizeMaster) { Get-RepositoryTransferChainCandidate -State $state }
+            if ($null -ne $chainPeer) {
+                Write-Host "Refreshing onto the approved result of '$($chainPeer.branch)'; master and the connected infobase are not updated."
+            } elseif ($SynchronizeMaster) {
                 Set-RunStage -Stage "refresh.master" -Detail "Synchronizing master and ensuring a compatible branch seed."
                 Sync-Master -SeedPolicy "EnsureCompatible"
             }
@@ -23365,6 +23451,17 @@ function Invoke-RefreshDevBranchCore {
                 throw "REFRESH_MASTER_COMMIT_INVALID: $targetMasterCommit"
             }
             Assert-RefreshExpectedMasterCommit -TargetCommit $targetMasterCommit -Operation $OperationName
+            if ($null -ne $chainPeer) {
+                $chain = New-RepositoryTransferChain -Peer $chainPeer -MasterCommit $targetMasterCommit
+                $chain['previous'] = Get-RepositoryTransferChain -State $state
+                if ($null -ne $chain['previous']) { $chain['previous'].PSObject.Properties.Remove('previous') }
+                $targetMasterCommit = $chain.commit
+            }
+            $targetMasterCommit = Get-RepositoryTransferRefreshTarget -State $state -TargetCommit $targetMasterCommit
+            if ($null -ne $chainPeer) {
+                Update-DevBranchState -State $state -Updates @{ refreshChain = $chain }
+                $state = Read-DevBranchState -Name $DevBranchName
+            }
             $localPatchPlan = Invoke-WorkflowLocalPatchStep -Step Plan -Operation $OperationName -TargetCommit $targetMasterCommit
             if ($null -ne $localPatchPlan) {
                 Invoke-WorkflowLocalPatchStep -Step Retire -Plan $localPatchPlan
@@ -23393,6 +23490,7 @@ function Invoke-RefreshDevBranchCore {
         throw "REFRESH_MASTER_COMMIT_MISSING: the exact master SHA was not preserved across the merge."
     }
     Assert-RefreshExpectedMasterCommit -TargetCommit $targetMasterCommit -Operation $OperationName
+    $targetMasterCommit = Get-RepositoryTransferRefreshSource -TargetCommit $targetMasterCommit
     if ($null -eq (Get-StateValue -State $state -Name "yaxunitApplicabilityBaseline" -Default $null)) {
         Update-DevBranchState -State $state -Updates @{
             yaxunitApplicabilityBaseline = [ordered]@{
@@ -23447,7 +23545,7 @@ function Invoke-RefreshDevBranchCore {
         }
         $updates["lastRefreshAt"] = (Get-Date).ToString("o")
         $updates["lastRefreshMasterCommit"] = $targetMasterCommit
-        $updates["lastRefreshMode"] = $(if ($SynchronizeMaster) { "full" } else { "lite" })
+        $updates["lastRefreshMode"] = $(if ($null -ne (Get-RepositoryTransferChain -State $state)) { "queue" } elseif ($SynchronizeMaster) { "full" } else { "lite" })
         $updates['resultTransferBaseline'] = New-DevBranchResultTransferBaseline -State $state -Operation $OperationName -BaseCommit $targetMasterCommit -CompletedAt $updates.lastRefreshAt
         $updates["verificationClassificationStatus"] = $(if ($verificationClassificationInventory.classificationComplete) { "ready" } else { "required" })
         $updates["verificationClassificationIssues"] = @($verificationClassificationInventory.classificationIssues)

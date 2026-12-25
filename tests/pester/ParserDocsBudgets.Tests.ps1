@@ -431,6 +431,13 @@
             $expectedRendered[$key].maxBytes += 416
         }
 
+        # Both transfer commands refresh onto the branch ahead of them and name the
+        # section with its rules (openspec shorten-repository-transfer-queue).
+        # Measured +53 bytes per command, +106 per client, loaded only when invoked.
+        foreach ($key in @($expectedRendered.Keys | Where-Object { $_ -like 'dev/*' })) {
+            $expectedRendered[$key].maxBytes += 106
+        }
+
         $rendered = & {
             . $HelperPath -ProjectRoot $RepoRoot -Action help *> $null
             foreach ($surface in @("master", "dev")) {

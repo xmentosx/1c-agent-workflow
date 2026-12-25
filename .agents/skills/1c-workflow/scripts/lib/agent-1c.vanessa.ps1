@@ -3968,6 +3968,7 @@ function Get-DevBranchEventLogErrorRelations {
 
     $skew = Get-VanessaEventLogClockSkewSeconds
     $base = Get-ItlBaseWorkplaceBaseline
+    if (-not $base) { $base = Get-RepositoryTransferChainCommit }
     if (-not $base) { $base = ([string](Get-GitOutput @('merge-base', '--all', "refs/heads/$(Get-MasterBranch)", 'HEAD') | Out-String)).Trim() }
     if ($base -notmatch '^[a-f0-9]{40}$') { throw 'the branch has no unique accepted master ancestor.' }
     $roots = @((Get-ExportPath), (Get-ExtensionsPath) | ForEach-Object { ":(literal)$(([string]$_).Replace('\', '/').TrimEnd('/'))" } | Sort-Object -Unique)
