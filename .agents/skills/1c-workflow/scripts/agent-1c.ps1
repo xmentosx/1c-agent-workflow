@@ -1,6 +1,6 @@
 ﻿[CmdletBinding(PositionalBinding = $false)]
 param(
-    [ValidateSet("help", "doctor", "validate", "validate-test-classification", "check-tools", "list-platforms", "detect-web-publication", "detect-apache", "configure-web-publication", "publish-dev-branch", "install-vanessa-automation", "install-yaxunit", "repair-dev-branch-tooling", "install-agent-browser", "install-windows-mcp", "provision-openspec-cli", "openspec-context", "openspec-new-change", "openspec-archive-change", "install-ui-tools", "ui-tools-status", "window-helper-status", "window-helper-stop", "window-helper-restart", "window-show", "window-hide", "begin-verification-repair", "extend-verification-repair", "begin-one-off-proof", "complete-one-off-proof", "begin-verification-change", "complete-verification-change", "attest-verification-suites", "acknowledge-event-log-errors", "vibecoding1c-mcp-setup", "vibecoding1c-mcp-update", "vibecoding1c-mcp-status", "vibecoding1c-mcp-start", "vibecoding1c-mcp-stop", "vibecoding1c-mcp-select", "vibecoding1c-mcp-refresh-registry", "vibecoding1c-mcp-rotate-keys", "vibecoding1c-mcp-ensure-model", "vibecoding1c-mcp-write-client-config", "sync-client-mcp", "context-benchmark", "update-workflow", "update-workflow-branch", "update-ai-rules", "itl-litemode", "itl-repository-mode", "itl-switch-client", "update1cbase", "loadfrom1cbase", "getconfigfiles", "deploy-and-test", "cleanup-interrupted-vanessa-run", "stop-dev-branch-test-clients", "start-vanessa-profile", "status-vanessa-profile", "stop-vanessa-profile", "init-project", "list-components", "component-page", "project-panel", "open-infobase", "component-delivery-plan", "component-delivery-prepare", "component-delivery-report", "component-pin", "component-set", "component-restore", "component-provider-transition", "component-build", "component-package", "init-external-file", "component-publish", "component-status", "component-inputs", "component-update", "check-components", "export-component-result", "sync-master", "get-dev-workspace-plan", "get-dev-workspace-close-plan", "set-dev-workspace-deregistration", "adopt-dev-worktree", "initialize-dev-branch-runtime", "new-dev-branch", "new-extension-dev-branch", "fork-dev-branch", "sync-dev-branches", "configure-dev-branch-unsafe-action-protection", "init-dev-branch-extension", "set-dev-branch-extension", "dump-dev-branch-extension", "activate-dev-branch-context", "update-dev-branch-base", "check-dev-branch", "verify-dev-branch", "status", "clean-artifacts", "delete-dev-branch", "configure-auxiliary-contour", "status-auxiliary-contours", "update-auxiliary-contour", "dump-auxiliary-contour", "check-auxiliary-contour", "export-auxiliary-contour-result", "reset-auxiliary-contour", "remove-auxiliary-contour", "refresh-dev-branch", "refresh-dev-branch-lite", "refresh-all-dev-branches", "reset-dev-branch", "lock-config-repository-objects", "export-dev-branch-result", "get-review-scope", "close-dev-branch", "switch-master", "switch-dev-branch", "list-dev-branches", "release-e2e-snapshot", "release-e2e-restore", "release-e2e-prepare-ondemand", "release-e2e-config-roundtrip", "release-e2e-config-repository-lock-roundtrip", "release-e2e-extension-smoke", "repository-transfer")]
+    [ValidateSet("help", "doctor", "validate", "validate-test-classification", "check-tools", "list-platforms", "detect-web-publication", "detect-apache", "configure-web-publication", "publish-dev-branch", "install-vanessa-automation", "install-yaxunit", "repair-dev-branch-tooling", "install-agent-browser", "install-windows-mcp", "provision-openspec-cli", "openspec-context", "openspec-new-change", "openspec-archive-change", "install-ui-tools", "ui-tools-status", "window-helper-status", "window-helper-stop", "window-helper-restart", "window-show", "window-hide", "begin-verification-repair", "extend-verification-repair", "begin-one-off-proof", "complete-one-off-proof", "begin-verification-change", "complete-verification-change", "attest-verification-suites", "acknowledge-event-log-errors", "vibecoding1c-mcp-setup", "vibecoding1c-mcp-update", "vibecoding1c-mcp-status", "vibecoding1c-mcp-start", "vibecoding1c-mcp-stop", "vibecoding1c-mcp-select", "vibecoding1c-mcp-refresh-registry", "vibecoding1c-mcp-rotate-keys", "vibecoding1c-mcp-ensure-model", "vibecoding1c-mcp-write-client-config", "sync-client-mcp", "context-benchmark", "update-workflow", "update-workflow-branch", "update-ai-rules", "itl-litemode", "itl-repository-mode", "itl-switch-client", "update1cbase", "loadfrom1cbase", "getconfigfiles", "deploy-and-test", "cleanup-interrupted-vanessa-run", "stop-dev-branch-test-clients", "start-vanessa-profile", "status-vanessa-profile", "stop-vanessa-profile", "init-project", "list-components", "component-page", "project-panel", "open-infobase", "component-delivery-plan", "component-delivery-prepare", "component-delivery-report", "component-pin", "component-set", "component-restore", "component-provider-transition", "component-build", "component-package", "init-external-file", "component-publish", "component-status", "component-inputs", "component-update", "check-components", "export-component-result", "sync-master", "get-dev-workspace-plan", "get-dev-workspace-close-plan", "set-dev-workspace-deregistration", "adopt-dev-worktree", "initialize-dev-branch-runtime", "new-dev-branch", "new-extension-dev-branch", "fork-dev-branch", "sync-dev-branches", "configure-dev-branch-unsafe-action-protection", "init-dev-branch-extension", "set-dev-branch-extension", "dump-dev-branch-extension", "activate-dev-branch-context", "update-dev-branch-base", "check-dev-branch", "verify-dev-branch", "status", "clean-artifacts", "delete-dev-branch", "configure-auxiliary-contour", "status-auxiliary-contours", "update-auxiliary-contour", "dump-auxiliary-contour", "check-auxiliary-contour", "export-auxiliary-contour-result", "reset-auxiliary-contour", "remove-auxiliary-contour", "refresh-dev-branch", "refresh-dev-branch-lite", "refresh-all-dev-branches", "reset-dev-branch", "lock-config-repository-objects", "export-dev-branch-result", "get-review-scope", "close-dev-branch", "switch-master", "switch-dev-branch", "list-dev-branches", "release-e2e-snapshot", "release-e2e-restore", "release-e2e-prepare-ondemand", "release-e2e-config-roundtrip", "release-e2e-config-repository-lock-roundtrip", "release-e2e-extension-smoke", "repository-transfer", "task-completion")]
     [string]$Action = "help",
 
     [string]$ProjectRoot = (Get-Location).Path,
@@ -21,6 +21,22 @@ param(
     [ValidateSet('', 'done', 'partial', 'skipped', 'failed')]
     [string]$RepositoryTransferMantis = '',
     [string]$RepositoryTransferComment = '',
+    [ValidateSet('', 'status', 'objects', 'link', 'create', 'postpone', 'start', 'record')]
+    [string]$TaskCompletionStep = '',
+    [string]$TaskIssue = '',
+    [string]$TaskTitle = '',
+    [string]$TaskText = '',
+    [string]$TaskMantisSkipped = '',
+    [int]$TaskMantisProject = 0,
+    [string]$TaskItem = '',
+    [ValidateSet('', 'done', 'not-applicable', 'skipped', 'pending')]
+    [string]$TaskResult = '',
+    [ValidateSet('', 'ask', 'auto')]
+    [string]$ApprovalDelivery = '',
+    [ValidateSet('', 'ask', 'auto')]
+    [string]$ApprovalKb = '',
+    [ValidateSet('', 'ask', 'auto')]
+    [string]$ApprovalMantis = '',
     [string]$MemorySettingsPath = '',
     [string]$MemoryPolicyPath = '',
     [string]$MemoryCheckpointPath = '',
@@ -218,6 +234,8 @@ param(
     [string]$InterruptedVanessaRunParamsPath = "",
     [string]$InterruptedVanessaTestPorts = "",
     [string]$ExpectedMasterCommit = "",
+    # Refresh onto the approved result of the last branch waiting for its transfer.
+    [switch]$RefreshFromTransferQueue,
     [ValidateRange(1, 2)][int]$MaxParallelBranches = 2,
     [ValidateRange(1, 4)][int]$MaxParallelWorkflowBranches = 3,
     [string]$WorkflowBranchRequestPath = ""
@@ -443,9 +461,11 @@ function Get-Agent1cReexecArguments {
     Add-Agent1cReexecArgument -Arguments $arguments -Name "InstallVanessaIfMissing" -Value $InstallVanessaIfMissing
     Add-Agent1cReexecArgument -Arguments $arguments -Name "Fast" -Value $Fast
     Add-Agent1cReexecArgument -Arguments $arguments -Name "AllowUnverifiedResult" -Value $AllowUnverifiedResult
-    foreach ($name in @('RepositoryTransferStep', 'RepositoryTransferMode', 'RepositoryTransferAsIs', 'RepositoryTransferStalled', 'RepositoryTransferDecidedBy', 'RepositoryTransferSmoke', 'RepositoryTransferMantis', 'RepositoryTransferComment')) {
+    foreach ($name in @('RepositoryTransferStep', 'RepositoryTransferMode', 'RepositoryTransferAsIs', 'RepositoryTransferStalled', 'RepositoryTransferDecidedBy', 'RepositoryTransferSmoke', 'RepositoryTransferMantis', 'RepositoryTransferComment',
+        'TaskCompletionStep', 'TaskIssue', 'TaskTitle', 'TaskText', 'TaskMantisSkipped', 'TaskItem', 'TaskResult', 'ApprovalDelivery', 'ApprovalKb', 'ApprovalMantis')) {
         Add-Agent1cReexecArgument -Arguments $arguments -Name $name -Value (Get-Variable -Name $name -ValueOnly)
     }
+    Add-Agent1cReexecArgument -Arguments $arguments -Name 'TaskMantisProject' -Value $(if ($TaskMantisProject) { $TaskMantisProject } else { $null })
     Add-Agent1cReexecArgument -Arguments $arguments -Name "AllowUnverifiedClose" -Value $AllowUnverifiedClose
     Add-Agent1cReexecArgument -Arguments $arguments -Name "UseCurrentWorktree" -Value $UseCurrentWorktree
     Add-Agent1cReexecArgument -Arguments $arguments -Name "OfferOpenAgent" -Value $OfferOpenAgent
@@ -459,6 +479,7 @@ function Get-Agent1cReexecArguments {
     Add-Agent1cReexecArgument -Arguments $arguments -Name "BootstrapWorkflowCommit" -Value $BootstrapWorkflowCommit
     Add-Agent1cReexecArgument -Arguments $arguments -Name "BootstrapWorkflowSource" -Value $BootstrapWorkflowSource
     Add-Agent1cReexecArgument -Arguments $arguments -Name "ExpectedMasterCommit" -Value $ExpectedMasterCommit
+    Add-Agent1cReexecArgument -Arguments $arguments -Name "RefreshFromTransferQueue" -Value $RefreshFromTransferQueue
     Add-Agent1cReexecArgument -Arguments $arguments -Name "MaxParallelBranches" -Value $(if ($MaxParallelBranches -ne 2) { $MaxParallelBranches } else { $null })
     Add-Agent1cReexecArgument -Arguments $arguments -Name "MaxParallelWorkflowBranches" -Value $(if ($MaxParallelWorkflowBranches -ne 3) { $MaxParallelWorkflowBranches } else { $null })
     Add-Agent1cReexecArgument -Arguments $arguments -Name "WorkflowBranchRequestPath" -Value $WorkflowBranchRequestPath
@@ -580,6 +601,7 @@ $script:Agent1cModuleFiles = @(
     "agent-1c.repository-transfer-target.ps1",
     "agent-1c.repository-transfer.ps1",
     "agent-1c.repository-transfer-queue.ps1",
+    "agent-1c.repository-transfer-chain.ps1",
     "agent-1c.verification-modes.ps1",
     "agent-1c.workplace.ps1",
     "agent-1c.legacy-bridges.ps1",
@@ -874,6 +896,7 @@ try {
         "reset-dev-branch" { Reset-DevBranch }
         "lock-config-repository-objects" { Lock-ConfigRepositoryObjects }
         "repository-transfer" { Invoke-RepositoryTransfer }
+        "task-completion" { . (Join-Path $PSScriptRoot 'lib/agent-1c.task-record.ps1'); Invoke-ItlTaskCompletion }
         "export-dev-branch-result" {
             if ($script:ItlComponentOrchestration) { Export-ItlComponentResults -ComponentId $ComponentId | ConvertTo-Json -Depth 12 }
             else { Export-DevBranchResult }

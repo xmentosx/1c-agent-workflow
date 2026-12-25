@@ -67,6 +67,10 @@ function Save-ItlCatalogRecord {
     $base = Read-ItlProductCatalogSnapshot -RepositoryRoot $RepositoryRoot -Commit $BaseCommit
     $prospective = Set-ItlCatalogRecord $base.catalog $Collection $Record
     $null = Assert-ItlProductCatalog $prospective $base.relations $base.registry
+    if ($null -ne (Get-ItlCatalogField $Record 'completion')) {
+        . (Join-Path $PSScriptRoot 'agent-1c.task-completion.ps1')
+        Assert-ItlCatalogRecordCompletion $Record $Collection
+    }
     $id = [string](Get-ItlCatalogField $Record (Get-ItlCatalogRecordKey $Collection))
     $expectedHash = Get-ItlCatalogHash $Record
     $baseHash = Get-ItlCatalogHash (Get-ItlCatalogRecord $base.catalog $Collection $id)

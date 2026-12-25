@@ -3,7 +3,7 @@ description: Поместить изменения ветки в хранили�
 agent: code
 ---
 
-Use only in an active ready `itldev/*` worktree of a configuration or an extension with its own 1C repository. A plain request to put changes into the repository selects `/itl-repository-commit-review`; an explicit request to transfer without human review selects `/itl-repository-commit-auto`.
+Use only in an active ready `itldev/*` worktree of a configuration or an extension with its own 1C repository. `/itl-repository-commit-review` and `/itl-repository-commit-auto` are explicit choices for one transfer. For a plain request to put changes into the repository omit `-RepositoryTransferMode` below: `ITL_APPROVAL_DELIVERY` selects the mode. The report of `status` asks for a missing Mantis issue; settle it first as `references/task-completion.md` describes.
 
 <!-- ITL_LONG_RUN -->
 
@@ -13,8 +13,8 @@ Use the helper for each step. Start with status and resume an unfinished transfe
 powershell -ExecutionPolicy Bypass -File .\.agents\skills\1c-workflow\scripts\run-itl-command.ps1 -- -Action repository-transfer -RepositoryTransferStep status -RepositoryTransferMode auto
 ```
 
-1. For a new transfer run `/itl-lock-objects`, `/itl-refresh`, and lock again if the scope grew. Preserve both sides in conflicts. Follow **Repository transfer checks** in `.agents/skills/1c-workflow/references/verification-result.md` for `checks`, export and `prepare -RepositoryTransferMode auto`. “Как есть” selects the explicit as-is route, including skipping smoke. “Да, проверь” authorizes you to perform the outstanding checks and finish the transfer. Carry out all available continuations yourself.
+1. For a new transfer run `/itl-lock-objects`, `refresh-dev-branch -RefreshFromTransferQueue`, and lock again if the scope grew. Preserve both sides in conflicts (**Transfer queue**). Follow **Repository transfer checks** in `.agents/skills/1c-workflow/references/verification-result.md` for `checks`, export and `prepare -RepositoryTransferMode auto`. “Как есть” selects the explicit as-is route, including skipping smoke. “Да, проверь” authorizes you to perform the outstanding checks and finish the transfer. Carry out all available continuations yourself.
 2. Review the `Итог относительно хранилища` report yourself. `approve -RepositoryTransferDecidedBy agent` when the scope is explained by the task; `reject` with remarks when it is wrong. Follow **Transfer decisions** in the same reference whenever the human must decide.
-3. Meanwhile run **Smoke before the load**. On approval immediately execute **After transfer approval** in the same reference through `apply`, `commit`, `update-master`, Mantis and `complete`.
+3. Meanwhile run **Smoke before the load**. On approval immediately execute **After transfer approval** in the same reference through `apply`, `commit`, `update-master`, Mantis and `complete`. Then name the items of the task that remain for `/itl-finish`.
 
 Use `userReport` for the user and compact `stage` and `stageDetail` to continue the transfer. After an interruption run `status`; repeating the failed step reconciles from the infobase and repository facts. Waiting for another branch is normal; keep the command running. If the transfer cannot continue after `apply`, run `release` at once so the next branch can proceed (**Transfer queue** in the same reference). `cancel` keeps locks and the applied infobase state without rollback. Never edit branch state, run `/itl-refresh` while an applied CF is not committed (use `/itl-refresh-lite`), or retry a step that stopped for a human decision.

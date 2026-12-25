@@ -1379,6 +1379,111 @@ foreach ($name in @('a', 'b')) { . (Join-Path $runner ('tool.' + $name + '.ps1')
         @($result.unresolved) | Should -BeNullOrEmpty
     }
 
+    It 'binds every script a test names through the shared context, a table field or a dot-sourced root' {
+        $root = Join-Path $TestDrive 'Имена скриптов с пробелом'
+        $utf8 = [Text.UTF8Encoding]::new($true)
+        $files = [ordered]@{
+            'tests/pester/TestSupport.ps1' = @'
+function Initialize-WorkflowPesterContext {
+    $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
+    $helperPath = Join-Path $repoRoot "tools\помощник.ps1"
+    $parts = @(); $parts += Get-Content -Raw $helperPath
+    foreach ($module in @(Get-ChildItem -LiteralPath (Join-Path $repoRoot "tools\lib") -File)) { $parts += Get-Content -Raw $module }
+    return [pscustomobject]@{ RepoRoot = $repoRoot; HelperPath = $helperPath; HelperText = ($parts -join '') }
+}
+'@
+            'tests/pester/Block.Tests.ps1' = ". (Join-Path `$PSScriptRoot 'TestSupport.ps1')`n`$keys = Initialize-WorkflowPesterContext`n& { param(`$HelperPath) . `$HelperPath } `$keys.HelperPath"
+            'tests/pester/Text.Tests.ps1' = ". (Join-Path `$PSScriptRoot 'TestSupport.ps1')`n(Initialize-WorkflowPesterContext).HelperText | Should -Match 'x'"
+            'tests/pester/Table.Tests.ps1' = "`$root = Split-Path -Parent (Split-Path -Parent `$PSScriptRoot)`nforeach (`$group in @(@{ path = 'tools/lib/one.ps1' })) { Get-Content (Join-Path `$root `$group.path) }"
+            'tests/pester/Shared.TestSupport.ps1' = "`$here = `$PSScriptRoot`nfunction Copy-Shared { Copy-Item (Join-Path `$RepoRoot 'tools/lib/two.ps1') `$here }"
+            'tests/pester/Shared.Tests.ps1' = ". (Join-Path `$PSScriptRoot 'Shared.TestSupport.ps1')"
+            'tests/pester/Data.Tests.ps1' = "Get-Content (Join-Path `$PSScriptRoot 'Block.Tests.ps1')"
+            'tests/pester/Fixture.Tests.ps1' = ". (Join-Path `$PSScriptRoot 'TestSupport.ps1')`n`$context = Initialize-WorkflowPesterContext`n`$project = Join-Path `$TestDrive 'project'`n. (Join-Path `$project 'tools/lib/one.ps1')"
+            'tools/помощник.ps1' = ". (Join-Path `$PSScriptRoot 'lib/one.ps1')"
+            'tools/lib/one.ps1' = "'one'"
+            'tools/lib/two.ps1' = "'two'"
+        }
+        foreach ($path in $files.Keys) {
+            $target = Join-Path $root $path
+            [void][IO.Directory]::CreateDirectory((Split-Path $target))
+            [IO.File]::WriteAllText($target, $files[$path], $utf8)
+        }
+        $index = New-QualityTrackedScriptIndex -Paths @($files.Keys)
+        $scripts = { param($Test) @((Get-QualityStaticInputClosure -RepositoryRoot $root -Index $index -Roots @("tests/pester/$Test.Tests.ps1")).paths | Where-Object { $_ -notin @("tests/pester/$Test.Tests.ps1", 'tests/pester/TestSupport.ps1') }) -join ',' }
+        & $scripts 'Block' | Should -Be 'tools/lib/one.ps1,tools/помощник.ps1'
+        & $scripts 'Text' | Should -Be 'tools/lib/one.ps1,tools/lib/two.ps1,tools/помощник.ps1'
+        & $scripts 'Table' | Should -Be 'tools/lib/one.ps1'
+        & $scripts 'Shared' | Should -Be 'tests/pester/Shared.TestSupport.ps1,tools/lib/two.ps1'
+        # Another test file is data; a fixture path is not a repository input.
+        & $scripts 'Data' | Should -Be 'tests/pester/Block.Tests.ps1'
+        & $scripts 'Fixture' | Should -BeNullOrEmpty
+        # Catalog validation runs inside the short selector stage: it follows loads
+        # only, and its cached analysis must not replace the full one.
+        $index = New-QualityTrackedScriptIndex -Paths @($files.Keys) -LoadsOnly
+        & $scripts 'Text' | Should -BeNullOrEmpty
+        & $scripts 'Shared' | Should -Be 'tests/pester/Shared.TestSupport.ps1'
+        $index = New-QualityTrackedScriptIndex -Paths @($files.Keys)
+        & $scripts 'Text' | Should -Be 'tools/lib/one.ps1,tools/lib/two.ps1,tools/помощник.ps1'
+    }
+
+    It 'leaves no test that reads the shared helper without binding its modules' {
+        . (Join-Path $RepoRoot 'scripts/git-path-list.ps1')
+        $tracked = @(Get-RepositoryGitPathList -RepositoryRoot $RepoRoot -Arguments @('ls-files', '-z', '--') | ForEach-Object { ([string]$_).Replace('\', '/') })
+        $index = New-QualityTrackedScriptIndex -Paths $tracked
+        $modules = @($tracked | Where-Object { $_ -like '.agents/skills/1c-workflow/scripts/lib/agent-1c.*.ps1' })
+        $lifecycle = '.agents/skills/1c-workflow/scripts/lib/agent-1c.lifecycle.ps1'
+        $modules | Should -Contain $lifecycle
+        # Plain text, independent of the analysis under test.
+        $readers = @($tracked | Where-Object { $_ -like 'tests/pester/*.Tests.ps1' } | Where-Object {
+            $text = [IO.File]::ReadAllText((Join-Path $RepoRoot $_))
+            $text.Contains('Initialize-WorkflowPesterContext') -and $text -match '\.(HelperPath|HelperText|HelperModulePaths)\b'
+        })
+        $readers | Should -Contain 'tests/pester/SourceUpgradeHandoff.Tests.ps1'
+        $uncovered = @(foreach ($test in $readers) {
+            $closure = Get-QualityStaticInputClosure -RepositoryRoot $RepoRoot -Index $index -Roots @($test)
+            if (-not $closure.complete -or $lifecycle -notin $closure.paths) { $test }
+        })
+        $uncovered | Should -BeNullOrEmpty
+        $text = Get-QualityStaticInputClosure -RepositoryRoot $RepoRoot -Index $index -Roots @($readers | Where-Object { [IO.File]::ReadAllText((Join-Path $RepoRoot $_)) -match '\.HelperText\b' } | Select-Object -First 1)
+        @($modules | Where-Object { $_ -notin $text.paths }) | Should -BeNullOrEmpty
+    }
+
+    It 'gives repeated load text the value of its own loop and reports every line it cannot resolve' {
+        $text = @'
+$lib = Join-Path $PSScriptRoot 'lib'
+foreach ($name in @('один.ps1')) { . (Join-Path $lib $name) }
+foreach ($name in @('two.ps1')) { . (Join-Path $lib $name) }
+$twice = Join-Path $lib 'old.ps1'; $twice = Join-Path $lib 'new.ps1'; . $twice
+. (Join-Path $lib (Get-Name))
+. (Join-Path $lib (Get-Name))
+foreach ($name in $names) { . (Join-Path $lib $name) }
+'@
+        $result = Get-QualityScriptStaticReferences -RelativePath 'каталог с пробелом/entry.ps1' -Text $text -LoadsOnly
+        @($result.includes) | Should -Be @(@('каталог с пробелом/lib/two.ps1', 'каталог с пробелом/lib/один.ps1') | Sort-Object)
+        @($result.unresolved | ForEach-Object { $_.line }) | Should -Be @(5, 6, 7)
+        @($result.unresolved | ForEach-Object { $_.prefix } | Sort-Object -Unique) | Should -Be @('каталог с пробелом/lib')
+    }
+
+    It 'follows a test that is both a root and data of another test, in either order' {
+        $root = Join-Path $TestDrive 'Корни с пробелом'
+        $files = [ordered]@{
+            'tests/pester/First.Tests.ps1' = "Get-Content (Join-Path `$PSScriptRoot 'Second.Tests.ps1')"
+            'tests/pester/Second.Tests.ps1' = ". (Join-Path `$PSScriptRoot '../../tools/помощник.ps1')"
+            'tools/помощник.ps1' = "'one'"
+        }
+        foreach ($path in $files.Keys) {
+            $target = Join-Path $root $path
+            [void][IO.Directory]::CreateDirectory((Split-Path $target))
+            [IO.File]::WriteAllText($target, $files[$path], [Text.UTF8Encoding]::new($true))
+        }
+        $index = New-QualityTrackedScriptIndex -Paths @($files.Keys)
+        $first = 'tests/pester/First.Tests.ps1'; $second = 'tests/pester/Second.Tests.ps1'
+        (Get-QualityStaticInputClosure -RepositoryRoot $root -Index $index -Roots @($first)).paths | Should -Be @($first, $second)
+        foreach ($roots in @(@($first, $second), @($second, $first))) {
+            (Get-QualityStaticInputClosure -RepositoryRoot $root -Index $index -Roots $roots).paths | Should -Be @($first, $second, 'tools/помощник.ps1')
+        }
+    }
+
     It 'rejects an anchored load it cannot resolve and accepts the literal list that replaces it' {
         $root = Join-Path $TestDrive 'Статические входы с пробелом'
         foreach ($path in @('tests/pester/Alpha.Tests.ps1', 'scripts/библиотека с пробелом/помощник.ps1')) {

@@ -122,6 +122,8 @@ function Get-ItlProductProjectStartupDisposition {
     # This action corrects the bindings a client sync reads, so it must work
     # while they are wrong. It checks them against the local copy itself.
     if($RequestedAction -eq 'component-set'){return 'diagnostic'}
+    # Writes only the local result of a task and reads the downloaded catalog copy.
+    if($RequestedAction -eq 'task-completion'){return 'diagnostic'}
     if(-not (Test-Agent1cActionRequiresLifecycleLock $RequestedAction)){return 'diagnostic'}
     return 'project-operation'
 }

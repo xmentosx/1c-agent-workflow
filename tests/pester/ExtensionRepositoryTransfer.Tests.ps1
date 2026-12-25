@@ -35,7 +35,7 @@
     # A project with the main configuration from Git, a second configuration and an
     # extension with its own repository. The branch develops only the extension.
     function New-ExtensionProject {
-        param([hashtable]$Extension = @{}, [hashtable]$Settings = @{}, [switch]$WithoutComponents)
+        param([hashtable]$Extension = @{}, [hashtable]$Settings = @{}, [switch]$WithoutComponents, [switch]$WithContour)
         $home1C = Join-Path $TestDrive ('п ' + [guid]::NewGuid().ToString('N').Substring(0, 6))
         $main = Join-Path $home1C 'основная'; $task = Join-Path $home1C 'ветка'
         $sources = New-ExtensionSources
@@ -46,6 +46,10 @@
             $config.components = @(
                 [ordered]@{ componentId = 'main'; kind = 'onec-configuration'; sourceProvider = 'git'; path = 'src/cf' },
                 [ordered]@{ componentId = 'second'; kind = 'onec-configuration'; sourceProvider = 'git'; path = 'src/configs/b'; sourceInfoBasePath = 'C:\Базы\Вторая' }, $declared)
+        }
+        if ($WithContour) {
+            $config.auxiliaryContours = @{ 'check-b' = @{ baseMode = 'managed-file'; configurationPath = 'src/configs/b'; extensions = @(@{ name = $script:ExtensionName; path = "src/cfe/$script:ExtensionName" }) } }
+            Write-FixtureFiles -Root $main -Files @{ 'src/configs/b/Configuration.xml' = '<Configuration/>' }
         }
         Write-FixtureFiles -Root $main -Files ([ordered]@{
             '.agent-1c/project.json' = ($config | ConvertTo-Json -Depth 10)
@@ -175,6 +179,13 @@
             try {
                 switch ($Step) {
                     'lock' { Lock-ConfigRepositoryObjects *> $null }
+                    'contour' {
+                        # What a finished update-auxiliary-contour records.
+                        $contour = Get-AuxiliaryContour -Name 'check-b'; $source = Get-AuxiliaryContourFingerprint -Contour $contour
+                        Save-AuxiliaryContourState -Contour $contour -Updates @{ readinessStatus = 'ready'; connectionIdentityHash = (Get-AuxiliaryContourConnection -Contour $contour).identityHash; sourceFingerprint = $source.combined
+                            configurationFingerprint = $source.configuration.fingerprint; enterpriseNormalizationStatus = 'passed'; enterpriseNormalizationProofVersion = 1 } | Out-Null
+                    }
+                    'contour-state' { $Native.outcome = Read-AuxiliaryContourState -Contour (Get-AuxiliaryContour -Name 'check-b') }
                     'target' { $Native.outcome = New-RepositoryTransferExtensionTarget -State (Read-DevBranchState -Name 'task') }
                     'delivery' { $Native.outcome = Get-ItlStorageComponentDeliveryReport -Component (Resolve-ItlProjectComponent -ComponentId 'checks') }
                     'unfinished' { $Native.outcome = @{ checks = @(Get-ItlUnfinishedStorageTransfers -ComponentId 'checks'); main = @(Get-ItlUnfinishedStorageTransfers -ComponentId 'main') } }
@@ -278,6 +289,60 @@ Describe 'Extension repository transfer' {
         foreach ($file in @(Get-ChildItem -LiteralPath $native.task, $native.main -Recurse -File -Force | Where-Object Name -ne '.dev.env')) {
             [IO.File]::ReadAllText($file.FullName).Contains($script:Secret) | Should -BeFalse -Because $file.FullName
         }
+    }
+
+    It 'checks the candidate in the second configuration and stops an unsuitable one before approval' {
+        $native = New-ExtensionProject -WithContour
+        Invoke-ExtensionStep $native 'contour'
+        $native.error | Should -BeNullOrEmpty -Because $native.trace
+        Save-ExtensionChange $native
+
+        # The contour still holds the previous extension: only the CFE is loaded, not the configuration.
+        $native.verdicts['check-b'] = 'Не найден метод "ТолькоВА"'
+        Invoke-ExtensionStep $native 'prepare' @{ RepositoryTransferMode = 'review' }
+        $native.error | Should -BeNullOrEmpty -Because $native.trace
+        @($native.launches | Where-Object base -eq 'check-b' | ForEach-Object op) | Should -Be @('/LoadCfg', '/CheckCanApplyConfigurationExtensions')
+        $native.bases['check-b']['CommonModules/Задача/Ext/Module.bsl'] | Should -Be '// задача'
+        $native.report | Should -Match 'Конфигурация main: подходит'
+        @((Get-ExtensionRecord $native).applicability | ForEach-Object { "$($_.componentId)=$($_.status)" }) | Should -Be @('main=passed', 'second=failed')
+        $native.report | Should -Match 'second: .*ТолькоВА'
+        Invoke-ExtensionStep $native 'approve' @{ RepositoryTransferDecidedBy = 'human' }
+        $native.error | Should -Match '^REPOSITORY_TRANSFER_TARGETS_UNCHECKED: second - failed'
+        @($native.launches | Where-Object op -match 'LoadConfigFromFiles|RepositoryCommit').Count | Should -Be 0
+
+        # The loaded candidate never passes for an updated contour.
+        Invoke-ExtensionStep $native 'contour-state'
+        $native.outcome.readinessStatus | Should -Be 'extension-candidate'
+        $native.outcome.sourceFingerprint | Should -BeNullOrEmpty
+
+        Save-ExtensionChange $native -Value 'исправлено'
+        $native.verdicts.Remove('check-b')
+        Invoke-ExtensionStep $native 'prepare' @{ RepositoryTransferMode = 'review' }
+        @((Get-ExtensionRecord $native).applicability | ForEach-Object { "$($_.componentId)=$($_.status)" }) | Should -Be @('main=passed', 'second=passed')
+        $native.bases['check-b']['CommonModules/Задача/Ext/Module.bsl'] | Should -Be '// исправлено'
+        Invoke-ExtensionStep $native 'approve' @{ RepositoryTransferDecidedBy = 'human' }
+        $native.error | Should -BeNullOrEmpty -Because $native.trace
+        (Get-ExtensionRecord $native).stage | Should -Be 'approved'
+    }
+
+    It 'leaves <Case> as it is' -TestCases @(
+        @{ Case = 'a current contour'; Update = $true; Configuration = $false; Verdict = 'passed'; Launches = @('/CheckCanApplyConfigurationExtensions'); Readiness = 'ready'; Detail = '^$' }
+        @{ Case = 'a contour with another configuration'; Update = $false; Configuration = $true; Verdict = 'unchecked'; Launches = @(); Readiness = 'ready'; Detail = 'update-auxiliary-contour -AuxiliaryContourName check-b' }
+    ) {
+        param($Case, $Update, $Configuration, $Verdict, $Launches, $Readiness, $Detail)
+        $native = New-ExtensionProject -WithContour
+        Invoke-ExtensionStep $native 'contour'
+        if ($Configuration) { Write-FixtureFiles -Root $native.task -Files @{ 'src/configs/b/Configuration.xml' = '<Configuration changed="1"/>' } }
+        Save-ExtensionChange $native
+        if ($Update) { Invoke-ExtensionStep $native 'contour' }
+        Invoke-ExtensionStep $native 'prepare' @{ RepositoryTransferMode = 'review' }
+        $native.error | Should -BeNullOrEmpty -Because $native.trace
+        $item = @((Get-ExtensionRecord $native).applicability | Where-Object componentId -eq 'second')[0]
+        $item.status | Should -Be $Verdict
+        $item.detail | Should -Match $Detail
+        @($native.launches | Where-Object base -eq 'check-b' | ForEach-Object op) | Should -Be $Launches
+        Invoke-ExtensionStep $native 'contour-state'
+        $native.outcome.readinessStatus | Should -Be $Readiness
     }
 
     It 'refuses before any launch and names the setting: <Case>' -TestCases @(
