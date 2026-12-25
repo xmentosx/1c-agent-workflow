@@ -2349,26 +2349,32 @@ function Get-ItlRoutineLongCommandNames {
 
 function Get-ItlLongRunCommandLimits {
     # Default helper action limit (seconds) of every command template that
-    # carries the ITL_LONG_RUN marker; the renderer owns the client wording.
+    # carries the plain ITL_LONG_RUN marker; the renderer owns the client wording.
+    # The list is closed. An update is finished by the helper of the previous
+    # release, which renders the new templates and refuses a plain marker in a
+    # command it does not know. A later long command states its limit in its own
+    # marker, "ITL_LONG_RUN limit=<seconds>", which older helpers leave alone.
     $limits = [ordered]@{}
     # itl-switch-client is long for routine routing but starts no 1C process.
     foreach ($name in @(Get-ItlRoutineLongCommandNames) + @("itl-verify-fix.md")) {
-        if ($name -ne "itl-switch-client.md") { $limits[$name] = 3600 }
+        if ($name -notin @("itl-switch-client.md", "itl-finish.md")) { $limits[$name] = 3600 }
     }
     $limits["itl-sync-master.md"] = 14400
     # update-master captures the source infobase into master like /itl-sync-master.
     $limits["itl-repository-commit-review.md"] = 14400
     $limits["itl-repository-commit-auto.md"] = 14400
-    $limits["itl-finish.md"] = 14400
     return $limits
 }
 
 function Get-ItlLongRunInstructionText {
-    param([string]$Client, [string]$FileName)
+    param([string]$Client, [string]$FileName, [int]$LimitSeconds = 0)
 
-    $limits = Get-ItlLongRunCommandLimits
-    if (-not $limits.Contains($FileName)) { throw "ITL long-run instruction requested for a short command: $FileName" }
-    $seconds = [int]$limits[$FileName]
+    $seconds = $LimitSeconds
+    if ($seconds -le 0) {
+        $limits = Get-ItlLongRunCommandLimits
+        if (-not $limits.Contains($FileName)) { throw "ITL long-run instruction requested for a short command: $FileName" }
+        $seconds = [int]$limits[$FileName]
+    }
     $minimum = ($seconds + 300) * 1000
     $adapter = Get-ItlClientAdapter -Client $Client
     $mode = if ($adapter.PSObject.Properties.Name -contains "longRunMode") { [string]$adapter.longRunMode } else { "outer-timeout" }
@@ -2387,13 +2393,14 @@ function Add-ItlLongRunInstruction {
     param([string]$Text, [string]$Client, [string]$FileName)
 
     # Keep the template's own line ending: replace only the marker text.
-    $marker = '(?m)^<!-- ITL_LONG_RUN -->(?=\r?$)'
-    $hasMarker = [regex]::IsMatch($Text, $marker)
-    if ((Get-ItlLongRunCommandLimits).Contains($FileName) -ne $hasMarker) {
+    $marker = '(?m)^<!-- ITL_LONG_RUN(?: limit=([1-9]\d{0,5}))? -->(?=\r?$)'
+    $match = [regex]::Match($Text, $marker)
+    $ownLimit = if ($match.Groups[1].Success) { [int]$match.Groups[1].Value } else { 0 }
+    if ((Get-ItlLongRunCommandLimits).Contains($FileName) -ne ($match.Success -and $ownLimit -eq 0)) {
         throw "ITL long-run marker mismatch in command template: $FileName"
     }
-    if (-not $hasMarker) { return $Text }
-    $instruction = Get-ItlLongRunInstructionText -Client $Client -FileName $FileName
+    if (-not $match.Success) { return $Text }
+    $instruction = Get-ItlLongRunInstructionText -Client $Client -FileName $FileName -LimitSeconds $ownLimit
     return [regex]::Replace($Text, $marker, [System.Text.RegularExpressions.MatchEvaluator] { param($m) $instruction }, 1)
 }
 

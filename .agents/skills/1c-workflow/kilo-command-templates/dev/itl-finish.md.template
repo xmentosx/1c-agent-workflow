@@ -5,7 +5,7 @@ agent: code
 
 Use only in an active ready `itldev/*` worktree. The command brings the current task to its end: comments and help, delivery, documentation, Mantis. The project rules decide which items are required; the approval settings decide what the human approves.
 
-<!-- ITL_LONG_RUN -->
+<!-- ITL_LONG_RUN limit=14400 -->
 
 Start or continue the completion. Add `-ApprovalDelivery`, `-ApprovalKb` or `-ApprovalMantis` with `ask` or `auto` only for what the user said about this run:
 

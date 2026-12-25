@@ -1054,6 +1054,8 @@ function Get-ItlOnDemandRestartedBackendProcesses {
             if ($process -is [Diagnostics.Process]) { $null = $process.Handle }
             $native = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=$processId" -ErrorAction Stop
         } catch { continue }
+        # The process can exit between the two reads; the query is then empty.
+        if ($null -eq $native) { continue }
         if (-not [string]::Equals([string]$native.ExecutablePath, $expectedExecutable, [StringComparison]::OrdinalIgnoreCase)) { continue }
         $commandLine = [string]$native.CommandLine
         # A marker matches as a whole token: port=6003 never matches port=60031.
