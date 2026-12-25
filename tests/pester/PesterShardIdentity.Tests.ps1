@@ -454,6 +454,46 @@ Describe 'Static script loads in Pester shard identity' {
         @($dynamic.workers | Where-Object { $_.inputDigest }) | Should -BeNullOrEmpty
     }
 
+    It 'changes the SourceUpgradeHandoff digest when the helper module it loads through a variable changes' {
+        # d94a6ea9 changed agent-1c.lifecycle.ps1 and broke this suite, but the
+        # gate reused its proof: ". $helperPath" named no file. The contract
+        # below declares only the test, so the digest depends on the analysis.
+        $root = Join-Path $TestDrive 'Помощник через переменную с пробелом'
+        $testPath = 'tests/pester/SourceUpgradeHandoff.Tests.ps1'
+        $lifecycle = '.agents/skills/1c-workflow/scripts/lib/agent-1c.lifecycle.ps1'
+        $helperRoot = '.agents/skills/1c-workflow/scripts'
+        $copied = @($testPath, 'tests/pester/TestSupport.ps1', 'scripts/run-pester-shard.ps1', 'scripts/invoke-pester-runtime.ps1', "$helperRoot/agent-1c.ps1") +
+            @(Get-ChildItem -LiteralPath (Join-Path $RepoRoot "$helperRoot/lib") -File -Filter '*.ps1' | ForEach-Object { "$helperRoot/lib/$($_.Name)" })
+        foreach ($relative in $copied) {
+            $target = Join-Path $root $relative
+            [void][IO.Directory]::CreateDirectory((Split-Path $target))
+            Copy-Item -LiteralPath (Join-Path $RepoRoot $relative) -Destination $target
+        }
+        [IO.File]::WriteAllText((Join-Path $root 'scripts/unrelated.ps1'), "'unrelated'", [Text.UTF8Encoding]::new($true))
+        $catalog = @{ schemaVersion = 1; contracts = @(@{ id = 'handoff'; owner = 'fixture'; primaryTest = $testPath; gate = 'full'; budgetSeconds = 30; paths = @($testPath); tests = @($testPath) }) }
+        [IO.File]::WriteAllText((Join-Path $root 'tests/quality-contracts.json'), ($catalog | ConvertTo-Json -Depth 8), [Text.UTF8Encoding]::new($false))
+        [IO.File]::WriteAllText((Join-Path $root '.gitignore'), "out*/`n", [Text.UTF8Encoding]::new($false))
+        Save-StaticLoadFixture $root 'handoff'
+        $digest = {
+            param([string]$OutputName)
+            $output = Join-Path $root $OutputName
+            $run = Invoke-TestPowerShellFile -FilePath (Join-Path $RepoRoot 'scripts/invoke-pester-shards.ps1') -Arguments @(
+                '-RepositoryRoot', $root, '-OutputRoot', $output, '-JunitPath', (Join-Path $output 'pester.xml'), '-InputIdentityOnly')
+            $run.exitCode | Should -Be 0 -Because $run.combinedText
+            $entries = @((($run.stdout -join [Environment]::NewLine) | ConvertFrom-Json).files)
+            $entries.Count | Should -Be 1
+            $entries[0].digest | Should -Match '^[a-f0-9]{64}$'
+            return [string]$entries[0].digest
+        }
+        $first = & $digest 'out-handoff-first'
+        [IO.File]::AppendAllText((Join-Path $root 'scripts/unrelated.ps1'), "`n# unrelated")
+        Save-StaticLoadFixture $root 'unrelated change'
+        & $digest 'out-handoff-unrelated' | Should -BeExactly $first
+        [IO.File]::AppendAllText((Join-Path $root $lifecycle), "`n# d94a6ea9")
+        Save-StaticLoadFixture $root 'helper change'
+        & $digest 'out-handoff-changed' | Should -Not -Be $first
+    }
+
     It 'no longer reuses the <Test> shard of 2026-11-20 after its loaded <Changed> changes' -TestCases @(
         @{ Test = 'ExecutionGuardCutover'; Changed = '.agents/skills/1c-workflow/scripts/lib/agent-1c.runtime-values.ps1' },
         @{ Test = 'AuxiliaryContours'; Changed = '.agents/skills/1c-workflow/scripts/lib/agent-1c.ondemand-mcp.ps1' }

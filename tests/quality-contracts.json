@@ -2232,6 +2232,15 @@
       "tests": ["tests/pester/WindowHelper.Tests.ps1"]
     },
     {
+      "id": "workflow-update-handoff-helper",
+      "owner": "Update snapshot, post-copy child and continuation that the handoff regression runs through the real lifecycle helper",
+      "gate": "targeted",
+      "budgetSeconds": 180,
+      "primaryTest": "tests/pester/SourceUpgradeHandoff.Tests.ps1",
+      "paths": [".agents/skills/1c-workflow/scripts/lib/agent-1c.lifecycle.ps1"],
+      "tests": ["tests/pester/SourceUpgradeHandoff.Tests.ps1"]
+    },
+    {
       "id": "workflow-update-run-shared-inputs",
       "owner": "update-workflow run scope: shared artifact proofs, registry, fork preflight and UI tool preparation once per pin across master and branch copies",
       "gate": "targeted",
