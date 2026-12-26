@@ -9,7 +9,7 @@ permission and repair budgets remain independent.
 
 ## Work first, record once
 
-While working, do not write plans, receipts or tests. Repeat until the result is right:
+While working, do not write plans, receipts or tests. Two things come before the edit: reproduce a reported defect, and record the current results of an algorithm you optimize (`yaxunit-tests.md`). Repeat until the result is right:
 
 1. Edit, then `update-dev-branch-base`. An unchanged source loads nothing.
 2. Observe the changed result directly: form actions through `itl-vanessa-ui`, data or server code through ROCTUP. Use a saved test here only when it answers faster.
