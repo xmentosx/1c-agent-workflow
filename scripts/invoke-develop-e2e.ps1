@@ -444,6 +444,7 @@ function Add-FreshVerificationCatalog {
     {
       "id": "itl-develop-journey",
       "purpose": "acceptance",
+      "retentionReason": "A later workflow release can break the ordinary check of an installed project.",
       "featurePaths": ["tests/features/*.feature"],
       "ownerPaths": ["src/cf/**", "tests/features/**", "tests/verification-suites.shared.json", "tests/verification-suites.branch.json", ".agent-1c/dependency-lock.json", ".agents/skills/1c-workflow/scripts/lib/agent-1c.vanessa.ps1", ".agents/skills/1c-workflow/scripts/lib/agent-1c.yaxunit.ps1", ".agents/skills/1c-workflow/scripts/lib/agent-1c.verification-selection.ps1", ".agents/skills/1c-workflow/scripts/lib/agent-1c.verification-change.ps1", ".agents/skills/1c-workflow/scripts/lib/agent-1c.verification-modes.ps1"]
     }

@@ -127,6 +127,9 @@ switch ($Action) {
         }
         $plan = Get-Content -LiteralPath $VerificationEvidencePath -Raw -Encoding UTF8 | ConvertFrom-Json
         if (@($plan.checks).Count -ne 1 -or [string]$plan.checks[0].suiteId -cne "itl-release-e2e") { throw "release E2E plan must reference its own acceptance suite" }
+        if (-not [string]$plan.checks[0].reason) { throw "VERIFICATION_CHANGE_CHECK_REASON_MISSING: the retained suite needs its own decision" }
+        $newSuites = @((Get-Content -LiteralPath (Join-Path $ProjectRoot "tests\verification-suites.branch.json") -Raw -Encoding UTF8 | ConvertFrom-Json).suites)
+        if ($newSuites.Count -ne 1 -or -not [string]$newSuites[0].retentionReason) { throw "VERIFICATION_CHANGE_RETENTION_REASON_MISSING: the new suite needs a reason to keep it" }
         if ((@($plan.paths | ForEach-Object { [string]$_.path } | Sort-Object) -join "|") -cne ($changedPaths -join "|")) { throw "VERIFICATION_CHANGE_PATH_UNCOVERED: the plan must cover exactly the unaccepted delta" }
         if (@($plan.paths | Where-Object { @($_.checkIds) -cnotcontains "vanessa/itl-release-e2e" -or -not [string]$_.reason }).Count) { throw "every planned path needs the suite obligation and a reason" }
         Add-Content -LiteralPath $actionLogPath -Encoding UTF8 -Value ("plan:" + @($changedPaths).Count)

@@ -202,7 +202,7 @@ function Invoke-DevelopPlannedCheck {
         $plan=[ordered]@{
             taskId='develop-journey';taskDescription='Qualify the current workflow through missing-suite recovery, real unfiltered verification and export.'
             sourceReference='PublishDevelop owned golden Develop journey';requirementPaths=@();retainedDispositions=@()
-            checks=@(@{suiteId='itl-develop-journey'});criteria=@($criterion)
+            checks=@(@{suiteId='itl-develop-journey';reason='The owned source, suite and candidate verifier edits can change whether this scenario runs and passes on the loaded target.'});criteria=@($criterion)
             paths=@($paths|ForEach-Object{@{path=$_;checkIds=@($checkId);reason='The owned golden source, suite and candidate verifier inputs require the current unfiltered workflow check.'}})
         }
         $directory=Join-Path $Root ('.agent-1c/runs/develop-journey-'+[guid]::NewGuid().ToString('N'))
