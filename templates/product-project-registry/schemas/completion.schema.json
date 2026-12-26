@@ -4,7 +4,7 @@
   "type": "object",
   "properties": {
     "comments": { "$ref": "#/definitions/switch" },
-    "help": { "$ref": "#/definitions/switch" },
+    "help": { "$ref": "#/definitions/help" },
     "delivery": {
       "type": "object",
       "properties": {
@@ -36,6 +36,15 @@
     "switch": {
       "type": "object",
       "properties": { "mode": { "$ref": "#/definitions/mode" } },
+      "required": [],
+      "additionalProperties": false
+    },
+    "help": {
+      "type": "object",
+      "properties": {
+        "mode": { "$ref": "#/definitions/mode" },
+        "document": { "type": "boolean" }
+      },
       "required": [],
       "additionalProperties": false
     },

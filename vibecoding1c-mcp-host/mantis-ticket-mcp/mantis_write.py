@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import re
 import threading
@@ -12,7 +13,7 @@ from mantis_state import digest, encode, object_id, timestamp
 
 
 ACTIONS = {"create_issue", "update_issue", "add_comment", "update_comment", "upload_file", "attach_tag", "detach_tag",
-           "attach_relationship", "detach_relationship"}
+           "attach_relationship", "detach_relationship", "delete_file"}
 RELATION_TYPES = {"related-to", "duplicate-of", "parent-of", "child-of"}
 ISSUE_FIELDS = {"summary", "description", "steps_to_reproduce", "additional_information", "category", "status",
                 "priority", "severity", "reproducibility", "resolution", "view_state", "handler", "version", "build",
@@ -89,7 +90,7 @@ class Writer:
             if step.get("action") not in ACTIONS:
                 raise ValueError("Unsupported write action; call mantis_metadata")
             unexpected = set(step) - {"action", "issue_id", "project_id", "note_id", "fields", "expected_version", "file", "tag_id",
-                                      "related_issue_id", "relationship_id", "relationship_type"}
+                                      "related_issue_id", "relationship_id", "relationship_type", "file_id", "replacement_file_id"}
             if unexpected:
                 raise ValueError("Unknown step fields: " + ", ".join(sorted(unexpected)))
             fields = step.setdefault("fields", {})
@@ -221,6 +222,8 @@ class Writer:
             denied = str(config.get("disallowed_files") or "").lower().split(",")
             if extension in denied or (allowed != [""] and extension not in allowed):
                 raise ValueError("Attachment extension is forbidden by the project")
+        elif action == "delete_file":
+            self.validate_delete(step, issue, context)
         elif action == "attach_tag":
             require_level(context, "tag_attach_threshold")
             if int(step.get("tag_id", 0)) <= 0:
@@ -247,6 +250,40 @@ class Writer:
                     raise ValueError("The selected relationship is not visible on this issue")
         return context
 
+    def file_bytes(self, issue_id, file_id):
+        data, _ = self.api.request(f"issues/{issue_id}/files/{file_id}")
+        return next((base64.b64decode(f.get("content", "")) for f in data.get("files", []) if int(f["id"]) == file_id), b"")
+
+    def validate_delete(self, step, issue, context):
+        """Only a file uploaded here, unchanged, and already replaced by a newer confirmed one."""
+        issue_id, file_id, replacement = int(issue["id"]), int(step.get("file_id") or 0), int(step.get("replacement_file_id") or 0)
+        if step.get("fields") or step.get("note_id") or file_id <= 0 or replacement <= file_id:
+            raise ValueError("delete_file needs file_id and the newer replacement_file_id that takes its place")
+        attached = {int(f["id"]) for f in issue.get("attachments", []) + issue.get("files", [])
+                    if not object_id(f.get("bugnote_id") or f.get("note_id"))}
+        for target in (file_id, replacement):
+            if target not in attached:
+                raise ValueError(f"File {target} is not attached to this issue")
+            upload = self.state.one("SELECT sha256 FROM uploads WHERE file_id=? AND issue_id=?", (target, issue_id))
+            if not upload:
+                raise PermissionError(f"File {target} was not uploaded through this server; only its author may remove it")
+            if hashlib.sha256(self.file_bytes(issue_id, target)).hexdigest() != upload["sha256"]:
+                raise PermissionError(f"File {target} differs from the uploaded one and is kept")
+        config = context["config"]
+        # The threshold may be missing from the public configuration: then Mantis itself decides.
+        if str(config.get("allow_delete_own_attachments", "0")).lower() not in {"1", "true", "on"} and \
+                config.get("delete_attachments_threshold") is not None:
+            require_level(context, "delete_attachments_threshold")
+
+    def confirm(self, operation_id, step, record, result):
+        """The proof of ownership outlives the journal payload, which is cleaned with its source."""
+        record.update(status="succeeded", result=result)
+        record.pop("error", None)
+        if step["action"] == "upload_file":
+            self.state.run("INSERT OR IGNORE INTO uploads(file_id,issue_id,sha256,operation_id,created) VALUES(?,?,?,?,?)",
+                           (result["file_id"], result["issue_id"], hashlib.sha256(base64.b64decode(step["file"]["content"])).hexdigest(),
+                            operation_id, self.state.clock()))
+
     def dispatch(self, step, issue_id, etag):
         action, fields = step["action"], step.get("fields", {})
         if action == "create_issue":
@@ -259,6 +296,9 @@ class Writer:
             return self.api.soap("mc_issue_note_update", {"note": {"id": int(step["note_id"]), **fields}})
         if action == "upload_file":
             return self.api.request(f"issues/{issue_id}/files", "POST", {"files": [step["file"]]})[0]
+        if action == "delete_file":
+            self.state.run("UPDATE uploads SET replaced_by=? WHERE file_id=?", (int(step["replacement_file_id"]), int(step["file_id"])))
+            return self.api.soap("mc_issue_attachment_delete", {"issue_attachment_id": int(step["file_id"])})
         if action == "attach_tag":
             return self.api.request(f"issues/{issue_id}/tags", "POST", {"tags": [{"id": int(step["tag_id"])}]})[0]
         if action == "detach_tag":
@@ -324,6 +364,9 @@ class Writer:
             if record.get("resolved_server_id"):
                 matches = [fid for fid in matches if fid == record["resolved_server_id"]]
             return {"issue_id": issue_id, "file_id": matches[0]} if len(matches) == 1 else None
+        if action == "delete_file":
+            present = {int(f["id"]) for f in issue.get("attachments", []) + issue.get("files", [])}
+            return None if int(step["file_id"]) in present else {"issue_id": issue_id, "file_id": int(step["file_id"])}
         if action in {"attach_relationship", "detach_relationship"}:
             relation_id = int(step.get("relationship_id") or 0)
             matches = [r for r in issue.get("relationships", []) if object_id(r.get("issue")) == int(step["related_issue_id"])
@@ -362,22 +405,28 @@ class Writer:
                 if current["cancel_requested"]:
                     if record["status"] in {"dispatched", "unknown"}:
                         result = self.reconcile(step, record, issue_id)
-                        record.update(status="succeeded" if result else "unknown", result=result)
+                        if result:
+                            self.confirm(operation_id, step, record, result)
+                        else:
+                            record.update(status="unknown", result=result)
                     self.save(operation_id, records, "unknown" if record["status"] == "unknown" else "cancelled", issue_id)
                     return self.status(operation_id)
-                if record["status"] in {"dispatched", "unknown", "partial"}:
+                # A file ID is never reused, so repeating its deletion is safe.
+                repeatable = step["action"] == "delete_file" and bool(record.get("sent_at"))
+                if record["status"] in {"dispatched", "unknown", "partial"} or repeatable:
                     try:
                         result = self.reconcile(step, record, issue_id)
                     except Exception:
                         result = None
-                    if not result:
+                    if not result and not repeatable:
                         record.update(status="unknown", continuation="Inspect the target and resolve this step explicitly; it will not be reposted")
                         self.save(operation_id, records, "unknown", issue_id)
                         return self.status(operation_id)
-                    record.update(status="succeeded", result=result)
-                    issue_id = result.get("issue_id", issue_id)
-                    self.save(operation_id, records, "running", issue_id)
-                    continue
+                    if result:
+                        self.confirm(operation_id, step, record, result)
+                        issue_id = result.get("issue_id", issue_id)
+                        self.save(operation_id, records, "running", issue_id)
+                        continue
                 if record["status"] == "conflict":
                     return self.status(operation_id)
                 if time.monotonic() > deadline:
@@ -421,13 +470,13 @@ class Writer:
                         self.save(operation_id, records, "partial", issue_id)
                         return self.status(operation_id)
                     issue_id = result.get("issue_id", issue_id)
-                    record.update(status="succeeded", result=result)
+                    self.confirm(operation_id, step, record, result)
                     self.save(operation_id, records, "running", issue_id)
                 except Exception as exc:
                     dispatched = sent and record["status"] == "dispatched"
                     conflict = isinstance(exc, ApiError) and exc.status == 412
                     # Even HTTP errors after POST can follow a partial side effect.
-                    status = "conflict" if conflict else "unknown" if dispatched else "failed"
+                    status = "conflict" if conflict else "unknown" if dispatched and step["action"] != "delete_file" else "failed"
                     record.update(status=status, error=str(exc)[:300])
                     self.save(operation_id, records, status, issue_id)
                     self.state.audit(actor, "write", operation_id, status)
@@ -462,7 +511,8 @@ class Writer:
                 result = self.reconcile(step, record, issue_id)
                 if not result:
                     raise ValueError("The indicated result is not confirmed by Mantis; keep the step unknown")
-                record.update(status="succeeded", result=result, resolution_actor=actor)
+                self.confirm(operation_id, step, record, result)
+                record["resolution_actor"] = actor
             else:
                 raise ValueError("outcome must be applied or not_applied, from an explicit user resolution")
             self.save(operation_id, records, "pending", row["issue_id"])

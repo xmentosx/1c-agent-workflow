@@ -217,11 +217,11 @@
         $documentSkill.Contains('document-set.json') | Should -BeTrue
         $documentSkill.Contains('Do not add them to Git') | Should -BeTrue
         $publishSkill.Contains('itl-document-change') | Should -BeTrue
-        $publishSkill.Contains('execute_write') | Should -BeTrue
-        $publishSkill.Contains('add_comment') | Should -BeTrue
-        $publishSkill.Contains('same `operation_id`') | Should -BeTrue
-        $publishSkill.Contains('Do not route it through `workflow_feedback`') | Should -BeTrue
-        $publishSkill.Contains('both files in the same') | Should -BeTrue
+        # One set per issue is replaced by the helper (user decision 2026-12-25), not added as a new comment.
+        $publishSkill.Contains('-TaskCompletionStep publish') | Should -BeTrue
+        $publishSkill.Contains('-TaskCompletionStep documents') | Should -BeTrue
+        $publishSkill.Contains('add_comment') | Should -BeFalse
+        $documentSkill.Contains('-TaskCompletionStep documents') | Should -BeTrue
     }
 
     It "requires an explicit owned database access handoff before incompatible phases" {

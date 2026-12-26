@@ -270,6 +270,9 @@ class State:
                     payload_hash TEXT NOT NULL, payload TEXT NOT NULL, status TEXT NOT NULL,
                     steps TEXT NOT NULL, created REAL NOT NULL, updated REAL NOT NULL,
                     cancel_requested INTEGER NOT NULL DEFAULT 0);
+                CREATE TABLE IF NOT EXISTS uploads(file_id INTEGER PRIMARY KEY, issue_id INTEGER NOT NULL,
+                    sha256 TEXT NOT NULL, operation_id TEXT NOT NULL, created REAL NOT NULL,
+                    replaced_by INTEGER NOT NULL DEFAULT 0);
                 CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY, actor TEXT NOT NULL,
                     action TEXT NOT NULL, object_id TEXT NOT NULL, outcome TEXT NOT NULL, created REAL NOT NULL);
                 CREATE TABLE IF NOT EXISTS charges(id TEXT PRIMARY KEY, month TEXT NOT NULL,
@@ -671,6 +674,11 @@ class State:
             for file_id in extracted.keys() - indexed.keys():
                 self.run("DELETE FROM attachment_extracts WHERE issue_id=? AND file_id=?", (issue_id, file_id))
             visible_notes = {int(note["id"]) for note in issue.get("notes", [])}
+            for upload in self.all("SELECT file_id,operation_id FROM uploads WHERE issue_id=? AND replaced_by>0", (issue_id,)):
+                if upload["file_id"] in hidden:
+                    # Replacing our own file is not a loss of access: only its own upload is cleaned.
+                    hidden.discard(upload["file_id"])
+                    self._redact_operations("id", upload["operation_id"])
             if hidden or any(row["note_id"] and row["note_id"] not in visible_notes for row in old.values()):
                 # A removed private source must not survive inside write payloads.
                 self._redact_operations("issue_id", issue_id)
@@ -877,7 +885,7 @@ class State:
             self._purge_issue(issue_id, project_id)
 
     def _redact_operations(self, column, target):
-        assert column in {"issue_id", "project_id"}
+        assert column in {"id", "issue_id", "project_id"}
         for row in self.all(f"SELECT id,steps FROM operations WHERE {column}=?", (target,)):
             minimal = [{"status": step["status"], "result": {
                 key: value for key, value in (step.get("result") or {}).items()

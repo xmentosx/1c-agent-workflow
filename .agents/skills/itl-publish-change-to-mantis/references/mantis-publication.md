@@ -1,52 +1,34 @@
 # Mantis publication contract
 
-## Comment shape
+`task-completion -TaskCompletionStep publish` owns this contract. Read it to explain a
+result or an error, not to repeat the steps by hand.
 
-The write operation owns one existing issue and contains one step similar to
+## Files
 
-```json
-{
-  "action": "add_comment",
-  "issue_id": 12345,
-  "expected_version": "fresh-version-from-inspection",
-  "fields": {
-    "text": "Краткое резюме документации...",
-    "files": [
-      {
-        "name": "implementation.md",
-        "type": "text/markdown",
-        "content": "base64..."
-      },
-      {
-        "name": "user-guide.docx",
-        "type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        "content": "base64..."
-      }
-    ]
-  }
-}
-```
+Files belong to the issue, not to a comment, because only then they can be replaced.
 
-Use the exact field names and current metadata returned by the connected Mantis
-server. The example is a shape guide, not permission evidence.
+| Document | Source | Name in the issue |
+|---|---|---|
+| Technical | `implementation.md` | `Техническое описание <issue>, редакция <n>.md` |
+| User | `user-guide.docx` | `Описание для пользователя <issue>, редакция <n>.docx` |
+| Help | `Справка.docx` of the task | `Справка <issue>, редакция <n>.docx` |
 
-## Idempotency
+An unchanged document keeps its file and number.
 
-Derive the operation ID from a stable normalized string such as
-`itl-docs-<issue>-<manifest-hash-prefix>`. Persist the complete operation payload
-locally before calling `execute_write`. On an interrupted call
+## Order
 
-1. call `write_operation` with `action=status`;
-2. inspect the journaled steps;
-3. reconcile an unknown step with `write_operation action=resolve` only when the
-   server cannot prove the outcome;
-4. repeat `execute_write` with the same operation ID and unchanged steps.
+1. Check that the revision in the issue is the one the new files were built from.
+2. Attach the new file and compare its content.
+3. Remove the file it replaces.
+4. Update the comment `Комплект документов по обращению <issue>, редакция <n>`.
 
-Never create a second comment merely because the first response was lost.
+At least one complete file exists at every moment. Every write has an `operation_id`
+derived from its content, so a repeated command finishes the rest.
 
-## Result proof
+## What is deleted
 
-After the writer reports success, call `read_ticket` with fresh access and comments
-enabled. Match the new comment by its operation signature, then match both file
-names and sizes or hashes when the server exposes them. Store the resulting issue,
-comment, operation, and attachment identifiers in the publication receipt.
+Only a file that the Mantis server attached itself, that has not changed since, and
+that has a confirmed newer replacement. The server action is `delete_file`; it needs
+`allow_delete_own_attachments` or the level `delete_attachments_threshold` in Mantis.
+An older server does not know the action: then both files stay, and the comment lists
+the old one as obsolete.

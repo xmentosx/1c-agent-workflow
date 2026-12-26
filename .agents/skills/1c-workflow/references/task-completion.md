@@ -15,6 +15,12 @@ powershell -ExecutionPolicy Bypass -File .\.agents\skills\1c-workflow\scripts\ru
 | `postpone -TaskText "<user's words>"` | The user does not want to decide now |
 | `create -TaskTitle "<title>" -TaskMantisProject <id>` | Reserve one `operation_id` for the agreed new issue |
 | `objects` | Changed objects that can have help, and whether it exists |
+| `help-draft`, `help-document` | The help document in Word: editable draft, then the file and its comparison with the configuration |
+| `comments` | The request and every comment of the issue with its state and `read` value |
+| `reply -TaskFile <answers.json>` | Answer comments and mark those that ask for nothing |
+| `documents [-Force]` | Take the revision in force from the issue as the base of the next one |
+| `publish [-TaskFile <document-set.json>] -TaskText "<what changed>"` | Replace the files of the issue and update their one comment |
+| `resolve`, `reopen` | Final status after a fresh reading; return a resolved issue to work |
 | `start [-ApprovalDelivery ask\|auto] [-ApprovalKb …] [-ApprovalMantis …]` | Begin or continue; one-off choices last until this completion ends and change no setting |
 | `record -TaskItem <item> -TaskResult <result> -TaskText "<text>"` | Save the outcome of one item |
 
@@ -29,12 +35,32 @@ powershell -ExecutionPolicy Bypass -File .\.agents\skills\1c-workflow\scripts\ru
 
 ## Order
 
-1. **Before the final check.** Bring comments in the changed code up to date. Run `objects`; where a user can see the change, edit the help in the sources with `1c-help-manage`. Record `help` as `not-applicable` with a reason when only internal modules changed. For a component without 1C this item means its README or API description. These edits change the configuration, so `/itl-check` follows them.
+1. **Before the final check.** Bring comments in the changed code up to date. Run `objects`; where a user can see the change, write the help document first (below), then edit the help in the sources with `1c-help-manage`. Record `help` as `not-applicable` with a reason when only internal modules changed. For a component without 1C this item means its README or API description. These edits change the configuration, so `/itl-check` follows them.
 2. **Delivery.** For a 1C repository run the transfer of `/itl-repository-commit-review` without `-RepositoryTransferMode`: the approval setting selects the mode. The helper adds the number and the title and records the version. For Git use the text of `Текст версии или коммита`, push with `component-publish`, open the merge request, and after it is accepted run `record -TaskItem delivery -TaskResult done -TaskText <full commit in the main branch>`, for a component with `-ComponentId`. With `ITL_APPROVAL_DELIVERY=auto` the setting is the user's agreement to the push and the merge request; merge yourself only where the user allowed it and the required checks passed. While the merge request waits, report whose action is needed and stop there.
 3. **Documents.** Prepare the technical and the user document once with `itl-document-change` and use them for Mantis and the knowledge base. `/itl-finish` is the explicit request that this skill and `itl-publish-change-to-mantis` need.
-4. **External records.** First the articles and the contents page (`kbUser`, `kbTech`) through `product-docs`; follow the design rules on `rulesPageId`, update the existing article before creating another. Then the Mantis replies and documents. `mantis.resolve` is last: reread the issue, and leave it open if a new request appeared.
+4. **External records.** First the articles and the contents page (`kbUser`, `kbTech`) through `product-docs`; follow the design rules on `rulesPageId`, update the existing article before creating another. Then `publish` and `reply`; these steps and `resolve` record their items themselves. `resolve` is last and refuses while a comment or an item is open.
 
 Unfinished documents never hold the code back; they hold back only «Решено». A new version of the same component returns the documents and answers to unfinished, because they describe the earlier result.
+
+## Help document
+
+The user guide is later assembled from it, so its text comes first and the configuration follows. One file per issue: `Справка.docx` next to the task record in the main project folder; it survives a reset branch.
+
+1. `help-draft` writes a text draft with the full help of the changed objects. Remove sections whose help does not change, write the complete new text of the others, add `# <object>` for new help.
+2. `help-document` builds the Word file: additions are yellow, removals struck through, both against the help before the issue. Pictures and formatting made in Word stay.
+3. Move the text into the help and repeat `help-document` until every object matches. Text found only in the configuration is a direct edit: put it into the draft, never overwrite it.
+
+With `ask` show the file together with the changes before delivery. `record -TaskItem help -TaskResult done` refuses while the two differ. The project may switch the document off with `help.document`.
+
+## Comments and documents of the issue
+
+The helper talks to the Mantis server itself: do not send files or long quotes through your own tools.
+
+- At the start of work and before finishing run `comments`. Show the original request and the later requests separately. Read a long comment in full with `read_comments`. One comment with several requests closes only when all are done, and the answer names each.
+- Answers go into the comment they belong to. Put them in one JSON file under `build/agent-artifacts/`: `{"replies":[{"comment":7,"read":"<value>","status":"Закрыто","answer":"…"}],"notRequests":[{"comment":8,"read":"<value>"}]}`. Statuses: `В работе`, `Ждёт уточнения`, `Ждёт согласования`, `Закрыто`. The helper adds the date and keeps the original text as a quote. A changed comment is refused: read it again.
+- The issue holds one set of documents. Before preparing a next revision run `documents` and continue those files, so that earlier work stays described. A file attached by a person becomes the base and is never deleted; ask the person to remove it. An old file that stays for a missing right is named in the comment and the report; `publish` again removes it once the right exists.
+- A finished issue with a new request: `link` it again, `reopen`, then work as usual.
+- `TASK_MANTIS_UNAVAILABLE` keeps everything confirmed; repeat the same command. Only when the project has no server address do the step with the Mantis tools of your client and save its proof with `record`.
 
 ## Approvals
 

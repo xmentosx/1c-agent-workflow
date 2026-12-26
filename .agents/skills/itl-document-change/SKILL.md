@@ -56,6 +56,10 @@ exactly these handoff files unless a failure requires additional evidence files.
 The documents are temporary publication artifacts. Do not add them to Git and do
 not place them in the repository's tracked documentation directories.
 
+A Mantis issue keeps one set of documents for all its work. When the branch is
+linked to an issue, first run `task-completion -TaskCompletionStep documents` and
+continue the files it reports; describe the new work without dropping the earlier.
+
 The Markdown document must cover the technical decisions, architecture,
 responsibility boundaries, changed objects, invariants, state transitions,
 compatibility or migration concerns, error handling, tests, verification evidence,
