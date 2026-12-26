@@ -3135,6 +3135,7 @@
       "ProjectComponentsPath": "component-build",
       "ReplaceEmbeddedTemplate": "component-embedding",
       "ReplaceDesignerChanges": "edt-sources",
+      "AllowOutdatedEdt": "edt-sources",
       "ExternalFileKind": "external-files",
       "ExternalFileName": "external-files",
       "ExternalFilePath": "external-files",

@@ -56,15 +56,43 @@ function Get-ItlEdtBaseProject {
     return [pscustomobject]@{ project = $(if ($base) { [string]$base.edtProject } else { '' }); forms = $forms }
 }
 
+function Test-ItlEdtExported {
+    # A component that is not edited here has an EDT project only for its extensions.
+    param([Parameter(Mandatory)][object]$Component)
+    return [bool](Get-ConfigValueFromObject -Object $Component -Path 'edtProject' -Default '') -and $Component.sourceMode -cnotin @('reference', 'base-only')
+}
+
+function Get-ItlEdtSource {
+    param([Parameter(Mandatory)][object]$Component)
+
+    $project = [string]$Component.edtProject
+    $source = Get-ItlEdtTreeHash -Paths @("$project/src", "$project/DT-INF")
+    $base = Get-ItlEdtBaseProject -Component $Component
+    if ($source -and $base -and $base.project) { $source += ':' + (Get-ItlEdtTreeHash -Paths @("$($base.project)/src") -OnlyFiles @($base.forms | ForEach-Object { "$($base.project)/$_" })) }
+    return $source
+}
+
+function Assert-ItlEdtExported {
+    # A check of the older XML would confirm code that the developer no longer has in EDT.
+    param([AllowEmptyCollection()][object[]]$Components)
+
+    foreach ($component in @($Components | Where-Object { Test-ItlEdtExported -Component $_ })) {
+        $source = Get-ItlEdtSource -Component $component
+        if (-not $source -or $source -ceq [string](Get-ConfigValueFromObject -Object $component.edtExported -Path 'source' -Default '')) { continue }
+        $id = [string]$component.componentId
+        $fact = "the EDT project '$($component.edtProject)' of component '$id' has edits that are not in its 1C sources '$($component.path)'"
+        if ($AllowOutdatedEdt) { Write-Warning "ITL_EDT_NOT_EXPORTED: $fact. They are not checked." -WarningAction Continue; continue }
+        throw "ITL_EDT_NOT_EXPORTED: $fact, so the previous code would be checked. This component was not loaded or checked. Run component-edt-export -ComponentId $id and repeat the same check. If there is no EDT on this computer, the author of the edits can export and commit them; with the user's consent repeat with -AllowOutdatedEdt to check the 1C sources as they are."
+    }
+}
+
 function Get-ItlEdtState {
     # Needs no EDT. 'outdated': EDT sources are newer than the XML. 'changed': the XML was changed by somebody else.
     param([Parameter(Mandatory)][object]$Component)
 
-    $project = [string](Get-ConfigValueFromObject -Object $Component -Path 'edtProject' -Default '')
-    if (-not $project) { return $null }
-    $source = Get-ItlEdtTreeHash -Paths @("$project/src", "$project/DT-INF")
-    $base = Get-ItlEdtBaseProject -Component $Component
-    if ($source -and $base -and $base.project) { $source += ':' + (Get-ItlEdtTreeHash -Paths @("$($base.project)/src") -OnlyFiles @($base.forms | ForEach-Object { "$($base.project)/$_" })) }
+    if (-not (Test-ItlEdtExported -Component $Component)) { return $null }
+    $project = [string]$Component.edtProject
+    $source = Get-ItlEdtSource -Component $Component
     $xml = Get-ItlEdtTreeHash -Paths @($Component.path)
     $record = $Component.edtExported
     $sourceSame = $source -and $source -ceq [string](Get-ConfigValueFromObject -Object $record -Path 'source' -Default '')
@@ -213,9 +241,9 @@ function Invoke-ItlEdtExport {
 
     $component = Resolve-ItlProjectComponent -ComponentId $ComponentId -Path $Path
     $id = [string]$component.componentId
+    if (-not [string](Get-ConfigValueFromObject -Object $component -Path 'edtProject' -Default '')) { throw "ITL_EDT_NOT_DECLARED: component '$id' has no EDT project. Add edtProject with component-set and repeat the command." }
+    if (-not (Test-ItlEdtExported -Component $component)) { throw "ITL_EDT_READ_ONLY: component '$id' is declared as '$($component.sourceMode)' and is not edited here. Its EDT project only serves its extensions." }
     $state = Get-ItlEdtState -Component $component
-    if ($null -eq $state) { throw "ITL_EDT_NOT_DECLARED: component '$id' has no EDT project. Add edtProject with component-set and repeat the command." }
-    if ($component.sourceMode -cin @('reference', 'base-only')) { throw "ITL_EDT_READ_ONLY: component '$id' is declared as '$($component.sourceMode)' and is not edited here. Its EDT project only serves its extensions." }
     if ($state.state -ceq 'missing') { throw "ITL_EDT_PROJECT_MISSING: there is no EDT project in '$($state.project)'. Create it by importing '$($component.path)' in EDT, or correct edtProject. Nothing was changed." }
     $result = [ordered]@{ schemaVersion = 1; kind = 'itl-edt-export'; componentId = $id; project = $state.project; path = $component.path; previousState = $state.state
         written = $false; changeCount = 0; changes = @(); replacedCopies = ''; nextAction = '' }

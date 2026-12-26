@@ -175,6 +175,61 @@ public static class FakeEdt {
         { Get-ItlProjectComponents } | Should -Throw 'ITL_EDT_PROJECT_INVALID:*'
     }
 
+    It 'stops the check of a component whose EDT edits are not exported and finishes it after the export' {
+        $module = 'CommonModules/Общий/Ext/Module.bsl'
+        $second = [ordered]@{ componentId = 'second'; kind = 'onec-configuration'; sourceProvider = 'git'; path = 'src/second'; edtProject = 'edt/Second'; sourceMode = 'reference' }
+        $Root = New-EdtProject -Files @{ 'src/second/Configuration.xml' = '<Configuration uuid="44"/>'; 'edt/Second/src/Configuration.xml' = '<Configuration uuid="44"/>'; 'services/s/app.txt' = '1' } -Components @(
+            [ordered]@{ componentId = 'main'; kind = 'onec-configuration'; sourceProvider = 'git'; path = 'src/cf'; edtProject = 'edt/Main' }, $second, [ordered]@{ componentId = 'svc'; kind = 'service'; path = 'services/s' })
+        . $HelperPath -ProjectRoot $Root -Action help *> $null
+        Read-ProjectConfig
+        [void](Invoke-ItlEdtExport -ComponentId main)
+        Read-ProjectConfig
+        # The project of a configuration that is not edited here is never exported.
+        (Get-EdtReport second).PSObject.Properties.Name | Should -Not -Contain 'edt'
+        { Invoke-ItlEdtExport -ComponentId second } | Should -Throw 'ITL_EDT_READ_ONLY:*'
+
+        # Stand in for the route owners; the component order and the stop are real.
+        $Calls = [Collections.Generic.List[string]]::new()
+        $state = [pscustomobject]@{ devBranch = 'itldev/проба'; devBranchKind = 'configuration' }
+        function Read-DevBranchState { $state }
+        function Get-VerificationState { [pscustomobject]@{ isFreshPassed = $true } }
+        function Test-ItlComponentHasBuildRoute { param($Component) $Component.componentId -ceq 'svc' }
+        function Get-ItlComponentBuildEvidence { [pscustomobject]@{ status = 'passed'; testStatus = 'passed'; fresh = $Calls.Contains('component-build') } }
+        function Invoke-ItlComponentHelper { param($HelperAction, $Arguments, $Completed) $Calls.Add($HelperAction); [pscustomobject]@{ succeeded = $true; error = ''; userReport = '' } }
+        function Assert-DevelopmentBranchWorktreeContext { }
+        function Assert-DevBranchExtensionInitialized { }
+        function Assert-SingleManagedExtensionArtifact { }
+        function Invoke-DevBranchCheck { $Calls.Add('direct check') }
+
+        Write-ComponentTestFile -Path (Join-Path $Root "edt/Main/src/$module") -Value 'А = 2;'
+        { Invoke-ItlComponentChecks -ComponentId 'main,svc' 6>$null } | Should -Throw 'ITL_COMPONENT_CHECK_FAILED: main: ITL_EDT_NOT_EXPORTED:*component-edt-export -ComponentId main*repeat the same check*'
+        # The independent component is still checked.
+        $Calls | Should -Be @('component-build')
+        { Check-DevBranch } | Should -Throw 'ITL_EDT_NOT_EXPORTED:*'
+        $Calls.Count | Should -Be 1
+
+        # Without EDT the user may agree to check the exported sources; the component is not called checked.
+        $AllowOutdatedEdt = $true
+        $report = Invoke-ItlComponentChecks -ComponentId main 3>$null 6>$null
+        $report.status | Should -Be 'partial'
+        @($report.components | Where-Object { $_.componentId -ceq 'main' })[0].reason | Should -Match 'component-edt-export'
+        Check-DevBranch -WarningVariable warned 3>$null
+        $Calls | Should -Be @('component-build', 'check-dev-branch', 'direct check')
+        $AllowOutdatedEdt = $false
+
+        # The named continuation finishes the original check.
+        [void](Invoke-ItlEdtExport -ComponentId main)
+        Read-ProjectConfig
+        [IO.File]::ReadAllText((Join-Path $Root "src/cf/$module")) | Should -BeExactly 'А = 2;'
+        (Invoke-ItlComponentChecks -ComponentId main 6>$null).status | Should -Be 'passed'
+        Check-DevBranch
+        $Calls.Count | Should -Be 5
+        # XML changed past EDT is what the base gets, so it is checked and only reported.
+        [IO.File]::WriteAllText((Join-Path $Root "src/cf/$module"), 'А = 3;')
+        Check-DevBranch
+        (Invoke-ItlComponentChecks -ComponentId main 6>$null).status | Should -Be 'partial'
+    }
+
     It 'serves the dispatcher contract of component-edt-export' {
         $Root = New-EdtProject -Branch master -Files @{ 'edt/Main/src/CommonModules/Общий/Ext/Module.bsl' = 'А = 2;' }
         $refused = Invoke-ComponentTestAction -HelperPath $HelperPath -Root $Root -Action component-edt-export -Arguments @('-ComponentId', 'main', '-ReplaceDesignerChanges')
