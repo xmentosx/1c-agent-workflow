@@ -110,11 +110,7 @@ function Invoke-ItlEdtCli {
     # EDT copies its startup script to TEMP, so two launches with one TEMP collide.
     $temporary = "$Workspace-tmp"
     [void][IO.Directory]::CreateDirectory($temporary)
-    $previous = @{ TEMP = $env:TEMP; TMP = $env:TMP }
-    try {
-        $env:TEMP = $temporary; $env:TMP = $temporary
-        $run = Invoke-ItlNativeProcessCapture -FilePath (Get-ItlEdtCliPath) -Arguments (@('-data', $Workspace, '-command') + $Command) -TimeoutSeconds 7200 -OnTimeout { param($process) Stop-ItlUiToolProcessTree -Process $process }
-    } finally { $env:TEMP = $previous.TEMP; $env:TMP = $previous.TMP }
+    $run = Invoke-ItlNativeProcessCapture -FilePath (Get-ItlEdtCliPath) -Arguments (@('-data', $Workspace, '-command') + $Command) -TimeoutSeconds 7200 -OnTimeout { param($process) Stop-ItlUiToolProcessTree -Process $process } -Environment @{ TEMP = $temporary; TMP = $temporary }
     $text = (@($run.stdout, $run.stderr) | Where-Object { $_ } | ForEach-Object { $_.Trim() }) -join "`n"
     Add-Utf8Text -Path $LogPath -Value "=== $(Join-NativeCommandLineArguments -Arguments $Command)`n$text`n--- exit code: $($run.exitCode)`n"
     return [pscustomobject]@{ exitCode = [int]$run.exitCode; message = $text.Substring(0, [Math]::Min(600, $text.Length)) }
