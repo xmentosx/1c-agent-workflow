@@ -451,12 +451,16 @@ Describe 'Negative configuration fixture uses the current change owner before pr
         [void](Invoke-DevelopPlannedCheck -Name fresh-check -Root $root)
         @($script:planActions)|Should -Be @('begin-verification-change','begin-verification-change','check-dev-branch','assert-fresh','complete-verification-change')
         $script:submittedPlan.checks[0].suiteId|Should -BeExactly 'itl-develop-journey'
+        # The installed owner refuses retained coverage without its own decision and
+        # a new saved suite without a reason to keep it.
+        $script:submittedPlan.checks[0].reason|Should -Match '^(?!DRAFT:)\S'
         @($script:submittedPlan.paths.path)|Should -Be $script:planningView.changedPaths
         $script:submittedPlan.criteria[0].decision|Should -BeExactly 'check'
         Add-FreshVerificationCatalog -Root $root
         $catalog=Get-Content (Join-Path $root 'tests/verification-suites.branch.json') -Raw -Encoding UTF8|ConvertFrom-Json
         $catalog.schemaVersion|Should -Be 1
         $catalog.suites[0].id|Should -BeExactly 'itl-develop-journey'
+        $catalog.suites[0].retentionReason|Should -Match '\S'
         $catalog.suites[0].ownerPaths|Should -Contain '.agents/skills/1c-workflow/scripts/lib/agent-1c.verification-change.ps1'
         $script:submittedPlan.criteria[0].checkIds|Should -Be @('vanessa/itl-develop-journey')
     }

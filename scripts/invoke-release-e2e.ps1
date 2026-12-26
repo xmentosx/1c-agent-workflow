@@ -418,7 +418,7 @@ function Initialize-E2EVerificationChangePlan {
         taskId = $taskId; taskDescription = $expected
         sourceReference = 'PublishDevelop owned Release E2E fixture'
         requirementPaths = @(); retainedDispositions = @()
-        checks = @(@{ suiteId = 'itl-release-e2e' })
+        checks = @(@{ suiteId = 'itl-release-e2e'; reason = 'The owned source, scenario and candidate verifier edits can change the stage-specific result of this suite on the loaded target.' })
         criteria = @(@{ id = 'AC-release-e2e'; expectedResult = $expected; decision = 'check'; checkIds = @($checkId) })
         paths = @($paths | ForEach-Object { @{ path = $_; checkIds = @($checkId); reason = 'The owned Release fixture source, scenarios and suite catalogs require the fixture acceptance suite.' } })
     }
@@ -601,6 +601,7 @@ function New-E2EVanessaFixtureCommit {
     {
       "id": "itl-release-e2e",
       "purpose": "acceptance",
+      "retentionReason": "A later workflow release can break loading, running or recovering these scenarios.",
       "featurePaths": ["tests/features/*.feature"],
       "ownerPaths": ["src/cf/**", "tests/features/**", "tests/verification-suites.shared.json", "tests/verification-suites.branch.json", "tests/yaxunit-suites.shared.json", "tests/yaxunit-suites.branch.json", ".agent-1c/dependency-lock.json", ".agents/skills/1c-workflow/scripts/lib/agent-1c.vanessa.ps1", ".agents/skills/1c-workflow/scripts/lib/agent-1c.yaxunit.ps1", ".agents/skills/1c-workflow/scripts/lib/agent-1c.verification-selection.ps1", ".agents/skills/1c-workflow/scripts/lib/agent-1c.verification-change.ps1", ".agents/skills/1c-workflow/scripts/lib/agent-1c.verification-modes.ps1"]
     }
