@@ -168,6 +168,19 @@ function Invoke-ItlPythonRuntimeRetention {
     }
 }
 
+function Get-ItlPythonRuntimeSelectedRoot {
+    param([string]$PointerPath, [string]$GenerationRoot, [object]$Definition)
+    if (-not (Test-Path -LiteralPath $PointerPath -PathType Leaf)) { return '' }
+    try {
+        $pointer = Get-Content -LiteralPath $PointerPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($pointer.directory -cmatch '^runtime-[a-f0-9]{32}$') {
+            $candidate = Join-Path $GenerationRoot $pointer.directory
+            if (Test-ItlPythonRuntimePayload -Root $candidate -Definition $Definition) { return $candidate }
+        }
+    } catch { }
+    return ''
+}
+
 function Get-ItlManagedPythonRuntime {
     param([switch]$Offline, [switch]$RequireArchive, [string]$ArchivePath = '', [string]$AssetRoot = (Join-Path $PSScriptRoot '../assets/python-runtime'))
     $definition = Read-ItlPythonRuntimeManifest -AssetRoot $AssetRoot
@@ -193,23 +206,21 @@ function Get-ItlManagedPythonRuntime {
     $staging = ''
     $watch = [Diagnostics.Stopwatch]::StartNew()
     try {
+        # A published generation never changes and the pointer moves atomically,
+        # so every process verifies the selected runtime at the same time. Only
+        # installation, archive restore and retention need the machine-wide lock.
+        $runtime = ''
+        if (-not $RequireArchive) { $runtime = Get-ItlPythonRuntimeSelectedRoot -PointerPath $pointerPath -GenerationRoot $generationRoot -Definition $definition }
         while ($null -eq $lock) {
             try { $lock = [IO.File]::Open((Join-Path $cache '.install.lock'), [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None) }
             catch [IO.IOException] {
+                if ($runtime) { break }
                 if ($watch.Elapsed.TotalSeconds -ge 60) { throw 'ITL_PYTHON_RUNTIME_INSTALL_WAIT_TIMEOUT' }
                 Start-Sleep -Milliseconds 100
             }
         }
-        $runtime = ''
-        if (Test-Path -LiteralPath $pointerPath -PathType Leaf) {
-            try {
-                $pointer = Get-Content -LiteralPath $pointerPath -Raw -Encoding UTF8 | ConvertFrom-Json
-                if ($pointer.directory -cmatch '^runtime-[a-f0-9]{32}$') {
-                    $candidate = Join-Path $generationRoot $pointer.directory
-                    if (Test-ItlPythonRuntimePayload -Root $candidate -Definition $definition) { $runtime = $candidate }
-                }
-            } catch { $runtime = '' }
-        }
+        # The previous lock owner may have installed or repaired it meanwhile.
+        if (-not $runtime) { $runtime = Get-ItlPythonRuntimeSelectedRoot -PointerPath $pointerPath -GenerationRoot $generationRoot -Definition $definition }
         if (-not $runtime -or $RequireArchive) {
             if ((Get-ItlImmutableFileSha256 -Path $packagePath) -cne $manifest.sha256) {
                 $bundled = Join-Path $AssetRoot $manifest.package
@@ -230,7 +241,7 @@ function Get-ItlManagedPythonRuntime {
             Write-Utf8TextAtomic -Path $pointerPath -Value (@{ schemaVersion = 1; directory = $directory } | ConvertTo-Json)
         }
         Set-ItlSharedArtifactLastUsed -Path $runtime
-        try { Invoke-ItlPythonRuntimeRetention -GenerationRoot $generationRoot } catch { }
+        if ($null -ne $lock) { try { Invoke-ItlPythonRuntimeRetention -GenerationRoot $generationRoot } catch { } }
         [pscustomobject]@{ executable = (Join-Path $runtime $manifest.executable); archivePath = $packagePath; version = $manifest.version; managed = $true }
     } finally {
         try {

@@ -259,6 +259,32 @@ Start-Sleep -Seconds 120
         Get-Process -Id $holder.supervisor -ErrorAction SilentlyContinue | Should -BeNullOrEmpty
     }
 
+    It 'verifies the Python runtime once per wait and reuses it for the holder lookup' {
+        . (Join-Path $repo '.agents/skills/itl-remote-runner/scripts/PythonRuntime.ps1')
+        $bases = @([pscustomobject]@{kind='file';path=(Resolve-Agent1cFullPath -Path $basePath)})
+        $holder = Start-TestBranchHolder -ProjectRoot $script:ProjectRoot -HolderState 'cleanup-unconfirmed' -Bases $bases
+        $script:holders += $holder
+        $script:verifiedPython = Resolve-ItlPythonExecutable
+        Mock Resolve-ItlPythonExecutable { $script:verifiedPython }
+        $admissions = @([pscustomobject]@{infoBaseKind='file';infoBasePath=$basePath})
+        Invoke-WithOneCExecutionGuard -Admissions $admissions -Purpose 'check-dev-branch' -WaitTimeoutSeconds 30 -ScriptBlock { 'admitted' } | Should -Be 'admitted'
+        Get-Process -Id $holder.supervisor -ErrorAction SilentlyContinue | Should -BeNullOrEmpty
+        Should -Invoke Resolve-ItlPythonExecutable -Times 1 -Exactly
+    }
+
+    It 'does not count local holder diagnostics as silence of the guard host' {
+        $script:readBudgets = @()
+        Mock Read-ItlExecutionGuardHostEvent {
+            $script:readBudgets += $TimeoutSeconds
+            if ($script:readBudgets.Count -gt 1) { throw 'second read reached' }
+            [pscustomobject]@{event='waiting';status='waiting-for-base'}
+        }
+        $request = [ordered]@{schemaVersion=1;root=$env:ITL_EXECUTION_GUARD_ROOT;bases=@([pscustomobject]@{kind='file';path=$basePath});
+            operation='check-dev-branch';executionId=[guid]::NewGuid().ToString('N');timeout=10}
+        { Start-ItlExecutionGuardHost -Request $request -OnProgress { Start-Sleep -Seconds 3 } } | Should -Throw '*second read reached*'
+        ($script:readBudgets[0] - $script:readBudgets[1]) | Should -BeLessThan 2
+    }
+
     It 'continues after holder diagnostics fail once the conflicting OS handle is released' {
         $bases = @([pscustomobject]@{kind='file';path=(Resolve-Agent1cFullPath -Path $basePath)})
         $holder = Start-TestBranchHolder -ProjectRoot $script:ProjectRoot -HolderState 'active-native-call' -Bases $bases
