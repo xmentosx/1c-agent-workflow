@@ -431,6 +431,7 @@ function Invoke-ItlComponentChecks {
             continue
         }
         try {
+            Assert-ItlEdtExported -Components @($component)
             $routes = @(Get-ItlComponentRoutes -Component $component -State $state)
             $result.routes = @($routes | ForEach-Object { $(if ($_.kind -eq 'contour') { "contour:$($_.contour.name)" } else { $_.kind }) })
             $failedDependencies = @($entry.affectedBy | Where-Object { $broken.ContainsKey($_) })

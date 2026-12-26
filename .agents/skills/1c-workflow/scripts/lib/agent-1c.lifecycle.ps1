@@ -24878,6 +24878,11 @@ function Check-DevBranch {
     Assert-DevelopmentBranchWorktreeContext -State $state -Operation "check-dev-branch"
     Assert-DevBranchExtensionInitialized -State $state -Operation "check-dev-branch"
     Assert-SingleManagedExtensionArtifact -State $state
+    # The component orchestrator has already compared the component of this route.
+    if (-not $ComponentRouteOnly -and (Test-ItlDeclaredComponents)) {
+        $path = Get-ItlBranchContourPath -State $state
+        Assert-ItlEdtExported -Components @(Get-ItlProjectComponents | Where-Object { $_.kind -like 'onec-*' -and (Test-ItlComponentOwnsPath -Component $_ -ProjectPath $path) })
+    }
     Invoke-DevBranchCheck
 }
 

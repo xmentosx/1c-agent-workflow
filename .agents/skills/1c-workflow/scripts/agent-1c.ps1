@@ -154,6 +154,7 @@ param(
     [switch]$ComponentPreview,
     [switch]$ReplaceEmbeddedTemplate,
     [switch]$ReplaceDesignerChanges,
+    [switch]$AllowOutdatedEdt,
     [string]$ResumeRunStatusPath = "",
     [string]$RecoveryReason = "",
     [int]$LauncherPid = 0,
@@ -432,6 +433,7 @@ function Get-Agent1cReexecArguments {
     Add-Agent1cReexecArgument -Arguments $arguments -Name "ComponentPreview" -Value $ComponentPreview
     Add-Agent1cReexecArgument -Arguments $arguments -Name "ReplaceEmbeddedTemplate" -Value $ReplaceEmbeddedTemplate
     Add-Agent1cReexecArgument -Arguments $arguments -Name "ReplaceDesignerChanges" -Value $ReplaceDesignerChanges
+    Add-Agent1cReexecArgument -Arguments $arguments -Name "AllowOutdatedEdt" -Value $AllowOutdatedEdt
     Add-Agent1cReexecArgument -Arguments $arguments -Name "ResumeRunStatusPath" -Value $ResumeRunStatusPath
     Add-Agent1cReexecArgument -Arguments $arguments -Name "RecoveryReason" -Value $RecoveryReason
     Add-Agent1cReexecArgument -Arguments $arguments -Name "LauncherPid" -Value $(if ($LauncherPid -gt 0) { $LauncherPid } else { $null })
