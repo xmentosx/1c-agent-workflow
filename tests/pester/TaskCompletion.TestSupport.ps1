@@ -4,6 +4,9 @@ function Write-FixtureFile { param([string]$Root, [string]$Path, [string]$Text =
     [void][IO.Directory]::CreateDirectory((Split-Path -Parent $full))
     [IO.File]::WriteAllText($full, $Text, [Text.UTF8Encoding]::new($false))
 }
+# The real name of the person at this computer is neither read nor changed.
+$script:Employee = 'Иванова Анна'
+function Get-ItlEmployeeName { return $script:Employee }
 # A main folder and one development branch in real worktrees whose paths hold a space and Cyrillic.
 function New-TaskProject {
     param([string]$Completion = $MantisRules)
@@ -24,7 +27,7 @@ function Invoke-TaskStep {
     param([string]$Step = '', [hashtable]$With = @{})
     $DevBranchName = ''; $ComponentId = ''; $Force = $false
     $TaskCompletionStep = $Step
-    foreach ($name in 'TaskIssue', 'TaskTitle', 'TaskText', 'TaskFile', 'TaskMantisSkipped', 'TaskItem', 'TaskResult', 'ApprovalDelivery', 'ApprovalKb', 'ApprovalMantis') { Set-Variable -Name $name -Value ([string]$With[$name]) }
+    foreach ($name in 'TaskEmployee', 'TaskIssue', 'TaskTitle', 'TaskText', 'TaskFile', 'TaskMantisSkipped', 'TaskItem', 'TaskResult', 'ApprovalDelivery', 'ApprovalKb', 'ApprovalMantis') { Set-Variable -Name $name -Value ([string]$With[$name]) }
     $TaskMantisProject = [int]$With['TaskMantisProject']
     if ($With.ContainsKey('Force')) { $Force = $With.Force }
     if ($With.ContainsKey('ComponentId')) { $ComponentId = $With.ComponentId }

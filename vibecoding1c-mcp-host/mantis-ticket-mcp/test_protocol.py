@@ -49,12 +49,16 @@ class ProtocolTests(unittest.TestCase):
                             self.assertNotEqual(result.structured_content.get("ok"), False, name)
                         arguments = {"operation_id": "anonymous-operation01", "steps": [
                             {"action": "add_comment", "issue_id": 1, "fields": {"text": "Без профиля"}}]}
+                        refused = await client.call_tool("execute_write", arguments, raise_on_error=False)
+                        self.assertIn("EMPLOYEE_NAME_REQUIRED", str(refused.content) + str(refused.structured_content))
+                        self.assertEqual(api.sent, [])
+                        arguments["actor"] = "Иванова Анна"
                         for _ in range(2):
                             written = await client.call_tool("execute_write", arguments)
                             self.assertEqual(written.structured_content["status"], "succeeded")
                         self.assertEqual(len(api.items[1]["notes"]), 1, "Anonymous retry must not duplicate the write")
-                        self.assertIn("инициатор не указан", api.items[1]["notes"][0]["text"])
-                        self.assertEqual(index.state.one("SELECT actor FROM operations WHERE id=?", (arguments["operation_id"],))["actor"], "не указан")
+                        self.assertEqual(api.items[1]["notes"][0]["text"], "Без профиля\n\n— Иванова Анна")
+                        self.assertEqual(index.state.one("SELECT actor FROM operations WHERE id=?", (arguments["operation_id"],))["actor"], "Иванова Анна")
                         self.assertEqual(index.state.one("SELECT actor FROM audit WHERE action='read_ticket'")["actor"], "не указан")
                         named = await client.call_tool("search_tickets", {"query": "решения", "semantic": False, "actor": "named analyst"})
                         self.assertFalse(named.is_error)

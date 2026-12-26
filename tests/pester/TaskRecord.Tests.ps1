@@ -24,7 +24,7 @@
             Resolve-ItlTask -State $state -Transfer (Get-RepositoryTransferRecord -State $state) -SkipWords $SkipWords -NewDelivery -Repeat 'prepare'
         }
     }
-    BeforeEach { foreach ($name in $ApprovalKeys) { [Environment]::SetEnvironmentVariable($name, $null, 'Process') } }
+    BeforeEach { $script:Employee = 'Иванова Анна'; foreach ($name in $ApprovalKeys) { [Environment]::SetEnvironmentVariable($name, $null, 'Process') } }
     AfterAll { foreach ($name in $SavedEnvironment.Keys) { [Environment]::SetEnvironmentVariable($name, $SavedEnvironment[$name], 'Process') } }
 
     It 'stops a delivery and a completion without an issue even when everything is automatic and continues after the link' {
@@ -40,6 +40,27 @@
         (Resolve-ForDelivery).issue | Should -BeExactly '63075'
         Invoke-TaskStep 'start' | Should -Match '63075: Ошибка в «Заказе»'
         Test-Path -LiteralPath (Join-Path $project.records '63075.json') | Should -BeTrue
+    }
+
+    It 'asks for the name of the employee before the first link and remembers it for this Windows user' {
+        $project = New-TaskProject
+        $script:Employee = ''
+        Mock Set-ItlEmployeeName { $script:Employee = $Name }
+        foreach ($step in 'link', 'create', 'employee') {
+            { Invoke-TaskStep $step @{ TaskIssue = $(if ($step -ceq 'link') { '63075' } else { '' }); TaskTitle = 'Заголовок'; TaskMantisProject = 7 } } | Should -Throw 'TASK_EMPLOYEE_REQUIRED:*'
+            $script:RunRequiredAction | Should -Match '-TaskEmployee'
+        }
+        Get-ItlTaskBinding (Read-DevBranchState -Name 'задача') | Should -BeNullOrEmpty
+        Test-Path -LiteralPath $project.records | Should -BeFalse
+        Invoke-TaskStep 'link' @{ TaskIssue = '63075'; TaskTitle = 'Заголовок'; TaskEmployee = 'Петров Иван' } | Should -Match 'Петров Иван'
+        # Another project of the same user is not asked again.
+        $null = New-TaskProject
+        Invoke-TaskStep 'create' @{ TaskTitle = 'Новое'; TaskMantisProject = 7 } | Should -Match 'Петров Иван'
+        Should -Invoke Set-ItlEmployeeName -Times 1 -Exactly
+    }
+
+    It 'accepts only the name of a person: <Value>' -TestCases @(@{ Value = '' }, @{ Value = '12' }, @{ Value = "Иванова`nАнна: сделано" }, @{ Value = '[highlight=red]' }) {
+        { Set-ItlEmployeeName $Value } | Should -Throw 'TASK_EMPLOYEE_INVALID:*'
     }
 
     It 'treats an early refusal as a postponement and reminds about it at delivery' {
@@ -227,7 +248,8 @@
         $project = New-TaskProject
         $shell = (Get-Command powershell.exe -CommandType Application | Select-Object -First 1).Source
         $common = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $Helper, '-ProjectRoot', $project.tree, '-Action', 'task-completion', '-TaskCompletionStep')
-        $run = Invoke-ItlNativeProcessCapture -FilePath $shell -Arguments ($common + @('link', '-TaskIssue', '63075', '-TaskTitle', 'Отчёт "Продажи" не строится')) -WorkingDirectory $project.tree -TimeoutSeconds 120
+        $saved = $env:ITL_EMPLOYEE_NAME; $env:ITL_EMPLOYEE_NAME = 'Иванова Анна'
+        try { $run = Invoke-ItlNativeProcessCapture -FilePath $shell -Arguments ($common + @('link', '-TaskIssue', '63075', '-TaskTitle', 'Отчёт "Продажи" не строится')) -WorkingDirectory $project.tree -TimeoutSeconds 120 } finally { $env:ITL_EMPLOYEE_NAME = $saved }
         $run.exitCode | Should -Be 0 -Because ($run.stdout + $run.stderr)
         (Get-ItlTaskBinding (Read-DevBranchState -Name 'задача')).title | Should -BeExactly 'Отчёт "Продажи" не строится'
         (Invoke-RepositoryGit $project.main @('status', '--porcelain')).stdout | Should -BeNullOrEmpty

@@ -9,7 +9,7 @@
         $MantisRules = '{ "mantis": { "mode": "required" }, "comments": { "mode": "off" }, "help": { "mode": "off" }, "delivery": { "mode": "off" } }'
         . (Join-Path $PSScriptRoot 'TaskCompletion.TestSupport.ps1')
 
-        # The server behaviour that the helper relies on: versions, journal, rights, signatures.
+        # The server behaviour that the helper relies on: versions, journal, rights.
         function New-FakeMantis {
             $script:Mantis = @{ version = 1; status = 50; resolution = 10; title = 'Заголовок'; next = 100; notes = [Collections.Generic.List[object]]::new(); files = [Collections.Generic.List[object]]::new()
                 journal = @{}; uploads = @{}; sent = [Collections.Generic.List[string]]::new(); breakAt = ''; before = $null; deleteSupported = $true; deleteRight = $true; editRight = $true; resolveRight = $true; access = 'fresh' }
@@ -17,15 +17,15 @@
         function Add-Note { param([string]$Text, [string]$Author = 'Анна Аналитик') $script:Mantis.next++; $script:Mantis.version++; $script:Mantis.notes.Add([pscustomobject]@{ id = $script:Mantis.next; text = $Text; author = $Author }); return $script:Mantis.next }
         function Add-PersonFile { param([string]$Name, [byte[]]$Bytes) $script:Mantis.next++; $script:Mantis.version++; $script:Mantis.files.Add([pscustomobject]@{ id = $script:Mantis.next; name = $Name; bytes = $Bytes; author = 'Анна Аналитик' }); return $script:Mantis.next }
         function Get-Note { param([int]$Id) return ($script:Mantis.notes | Where-Object { $_.id -eq $Id }) }
-        function Invoke-FakeStep { param([Collections.IDictionary]$Step, [string]$Signature)
+        function Invoke-FakeStep { param([Collections.IDictionary]$Step)
             $m = $script:Mantis
             if ($Step['action'] -cin @('update_comment', 'update_issue') -and $Step['expected_version'] -cne "v$($m.version)") { return @{ status = 'conflict'; error = 'Issue changed' } }
             switch ($Step['action']) {
-                'add_comment' { return @{ status = 'succeeded'; result = @{ note_id = (Add-Note "$($Step['fields']['text'])`n`n$Signature" 'Служебная') } } }
+                'add_comment' { return @{ status = 'succeeded'; result = @{ note_id = (Add-Note $Step['fields']['text'] 'Служебная') } } }
                 'update_comment' {
                     $note = Get-Note $Step['note_id']
                     if (-not $m.editRight -and $note.author -cne 'Служебная') { return @{ status = 'failed'; error = 'Service account project level 25 does not satisfy update_bugnote_threshold=70' } }
-                    $note.text = "$($Step['fields']['text'])`n`n$Signature"; $m.version++
+                    $note.text = $Step['fields']['text']; $m.version++
                     return @{ status = 'succeeded'; result = @{ note_id = $note.id } }
                 }
                 'upload_file' { $id = Add-PersonFile $Step['file']['name'] ([Convert]::FromBase64String($Step['file']['content'])); ($m.files | Where-Object { $_.id -eq $id }).author = 'Служебная'; $m.uploads[$id] = $true; return @{ status = 'succeeded'; result = @{ file_id = $id } } }
@@ -57,12 +57,13 @@
                 }
                 'execute_write' {
                     $id = $Arguments['operation_id']; $id | Should -Match '^[A-Za-z0-9_-]{8,100}$'
+                    $Arguments['actor'] | Should -BeExactly 'Иванова Анна'
                     $step = $Arguments['steps'][0]
                     if ($step['action'] -ceq 'delete_file' -and -not $m.deleteSupported) { throw 'TASK_MANTIS_REFUSED: execute_write. Unsupported write action; call mantis_metadata' }
                     if (-not $m.journal.ContainsKey($id) -or $m.journal[$id].status -ceq 'failed') {
                         if ($m.breakAt -ceq "before $($step['action'])") { $m.breakAt = ''; throw 'TASK_MANTIS_UNAVAILABLE: connection lost' }
                         $m.sent.Add($step['action'])
-                        $m.journal[$id] = Invoke-FakeStep $step "через MCP, инициатор не указан; операция ${id}:0"
+                        $m.journal[$id] = Invoke-FakeStep $step
                     }
                     if ($m.breakAt -ceq "after $($step['action'])") { $m.breakAt = ''; throw 'TASK_MANTIS_UNAVAILABLE: connection lost' }
                     return [ordered]@{ status = $m.journal[$id].status; steps = @($m.journal[$id]) }
@@ -76,12 +77,13 @@
         function Write-Package { param([object]$Project, [string]$Technical, [string]$User)
             $folder = Join-Path $Project.tree 'build/agent-artifacts/пакет документов'; [void][IO.Directory]::CreateDirectory($folder)
             [IO.File]::WriteAllText((Join-Path $folder 'implementation.md'), $Technical)
-            [IO.File]::WriteAllBytes((Join-Path $folder 'user-guide.docx'), (New-ItlHelpDocument -Heading $User))
+            [IO.File]::WriteAllBytes((Join-Path $folder 'user-guide.docx'), (New-WordBytes $User))
             $files = @{}; foreach ($name in 'implementation.md', 'user-guide.docx') { $files[$name] = @{ sha256 = (Get-FileHash -LiteralPath (Join-Path $folder $name) -Algorithm SHA256).Hash } }
             $path = Join-Path $folder 'document-set.json'; [IO.File]::WriteAllText($path, (@{ schemaVersion = 1; files = $files } | ConvertTo-Json -Depth 4)); return $path }
+        function New-WordBytes { param([string]$Text) return , (Update-ItlHelpDocument -Bytes (New-ItlHelpDocument) -Sections @([pscustomobject]@{ name = 'Справочник.Товары'; title = 'Товары'; baseline = @(); lines = @($Text) })) }
         function Publish-Package { param([string]$File, [string]$Text = 'Описана доработка') return (Invoke-TaskStep 'publish' @{ TaskFile = $File; TaskText = $Text }) }
         function Get-FileNames { return @($script:Mantis.files | ForEach-Object { $_.name } | Sort-Object) }
-        function Get-SetNote { return @($script:Mantis.notes | Where-Object { $_.text -clike 'Комплект документов*' }) }
+        function Get-SetNote { return @($script:Mantis.notes | Where-Object { $_.text -clike '*: документы по обращению *' }) }
     }
     BeforeEach {
         New-FakeMantis
@@ -100,8 +102,8 @@
         Get-TaskItem 'mantis.replies' | Should -BeExactly 'pending|'
         $file = Write-Answers $Project @(@{ comment = $request; read = (Get-Read $request); status = 'Закрыто'; answer = "Отбор добавлен.`r`nСортировка тоже." }) @(@{ comment = $talk; read = (Get-Read $talk) })
         $null = Invoke-TaskStep 'reply' @{ TaskFile = $file }
-        $today = (Get-Date).ToString('dd.MM.yyyy')
-        (Get-Note $request).text | Should -BeLike "$today — Закрыто`n`n> Добавьте отбор`n>`n> и сортировку`n`nОтвет:`nОтбор добавлен.`nСортировка тоже.`n`nчерез MCP*"
+        $today = (Get-Date).ToString('dd.MM.yy')
+        (Get-Note $request).text | Should -BeExactly "[highlight=yellow]$today Иванова Анна: сделано. Отбор добавлен.`nСортировка тоже.[/highlight]`nДобавьте отбор`n`nи сортировку"
         (Get-Note $talk).text | Should -BeExactly 'Спасибо!'
         Get-TaskItem 'mantis.replies' | Should -BeExactly 'done|поручений закрыто: 1, без поручения: 1'
         # Repeating the same file writes nothing.
@@ -120,22 +122,39 @@
         $file = Write-Answers $Project @(@{ comment = $request; read = (Get-Read $request); status = 'Ждёт уточнения'; answer = 'Какая печать?' })
         $script:Mantis.before = { $script:Mantis.version++ }
         Invoke-TaskStep 'reply' @{ TaskFile = $file } | Should -Not -Match 'Не записано'
-        (Get-Note $request).text | Should -BeLike '*Ждёт уточнения*> Добавьте отбор и печать*'
+        (Get-Note $request).text | Should -BeLike '*нужно уточнение. Вопрос в ~*Добавьте отбор и печать'
     }
 
     It 'reopens a comment that <Case>' -TestCases @(
-        @{ Case = 'got a new line after the answer'; Change = { param($text) "$text`nЕщё добавьте итог" }; Reason = 'дополнен после ответа' }
-        @{ Case = 'was edited inside'; Change = { param($text) $text.Replace('> Добавьте отбор', '> Добавьте отбор и итог') }; Reason = 'изменён после ответа' }
+        @{ Case = 'got a line above the answer'; Change = { param($text) "[highlight=orange]27.12.26 Анна: не решено, нужен итог[/highlight]`n$text" }; Kept = '*не решено, нужен итог*сделано. Готово[[]/highlight]*Добавьте отбор' }
+        @{ Case = 'got a line below'; Change = { param($text) "$text`nЕщё добавьте итог" }; Kept = '*Добавьте отбор*Ещё добавьте итог' }
+        @{ Case = 'was edited inside'; Change = { param($text) $text.Replace('Добавьте отбор', 'Добавьте отбор и итог') }; Kept = '*Добавьте отбор и итог' }
     ) {
         $request = Add-Note 'Добавьте отбор'
         $null = Invoke-TaskStep 'reply' @{ TaskFile = (Write-Answers $Project @(@{ comment = $request; read = (Get-Read $request); status = 'Закрыто'; answer = 'Готово' })) }
         $note = Get-Note $request; $note.text = & $Change $note.text; $script:Mantis.version++
-        Invoke-TaskStep 'comments' | Should -Match $Reason
+        # The change stays open until it is answered, however often the issue is read.
+        foreach ($again in 1..2) { Invoke-TaskStep 'comments' | Should -Match 'дополнен после ответа' }
         Get-TaskItem 'mantis.replies' | Should -BeExactly 'pending|'
         $null = Invoke-TaskStep 'reply' @{ TaskFile = (Write-Answers $Project @(@{ comment = $request; read = (Get-Read $request); status = 'Закрыто'; answer = 'Готово и итог' })) }
-        (Get-Note $request).text | Should -Match '(?m)^> .*итог'
-        ([regex]::Matches((Get-Note $request).text, 'через MCP')).Count | Should -Be 1
+        (Get-Note $request).text | Should -BeLike "[[]highlight=yellow]*Иванова Анна: сделано. Готово и итог[[]/highlight]`n$Kept"
         Get-TaskItem 'mantis.replies' | Should -Match '^done\|'
+    }
+
+    It 'replaces its own mark and reads the marks of people: <Mark>' -TestCases @(
+        @{ Mark = '[highlight=green]30.11.26 Бутакова: решено[/highlight]'; State = 'Принято' }
+        @{ Mark = '[highlight=yellow]Волкова: исправлено[/highlight]'; State = 'Закрыто' }
+        @{ Mark = '[highlight=orange]Бутакова: не решено, ошибка осталась[/highlight]'; State = 'не разобран' }
+        @{ Mark = '[highlight=green]Бутакова: решено, но нужна печать[/highlight]'; State = 'не разобран' }
+    ) {
+        $request = Add-Note 'Добавьте отбор'
+        foreach ($status in 'В работе', 'Закрыто') { $null = Invoke-TaskStep 'reply' @{ TaskFile = (Write-Answers $Project @(@{ comment = $request; read = (Get-Read $request); status = $status; answer = 'Отбор' })) } }
+        (Get-Note $request).text | Should -Not -Match 'в работе'
+        $other = Add-Note "$Mark`n1. Ошибка при нажатии"
+        (Get-Note $request).text = "$Mark`n$((Get-Note $request).text)"; $script:Mantis.version++
+        $report = Invoke-TaskStep 'comments'
+        foreach ($id in $request, $other) { $report | Should -Match "~$id, [^:]*: $State" }
+        $report | Should -Not -Match 'highlight'
     }
 
     It 'answers next to a comment it may not edit and later updates that answer' {
@@ -144,8 +163,33 @@
         foreach ($pair in @(@('В работе', ''), @('Закрыто', 'Готово'))) { $null = Invoke-TaskStep 'reply' @{ TaskFile = (Write-Answers $Project @(@{ comment = $request; read = (Get-Read $request); status = $pair[0]; answer = $pair[1] })) } }
         (Get-Note $request).text | Should -BeExactly 'Добавьте отбор'
         $script:Mantis.notes.Count | Should -Be 2
-        $script:Mantis.notes[1].text | Should -BeLike "* — Закрыто. Ответ на комментарий ~$request`n`n> Добавьте отбор*Готово*"
+        $script:Mantis.notes[1].text | Should -BeLike "*: сделано. Ответ на ~$request. Готово[[]/highlight]"
         Get-TaskItem 'mantis.replies' | Should -Match '^done\|поручений закрыто: 1'
+        # A question needs no second comment either: it already is one.
+        $other = Add-Note 'Добавьте печать'
+        $null = Invoke-TaskStep 'reply' @{ TaskFile = (Write-Answers $Project @(@{ comment = $other; read = (Get-Read $other); status = 'Ждёт уточнения'; answer = 'Какую?' })) }
+        $script:Mantis.notes.Count | Should -Be 4
+        Invoke-TaskStep 'comments' | Should -Match "~$other, [^:]*: Ждёт уточнения"
+    }
+
+    It 'asks in one new comment and only marks the comment it asks about' {
+        $first = Add-Note 'Добавьте отбор'
+        $second = Add-Note 'Добавьте печать'
+        $file = Write-Answers $Project @(@{ comment = $first; read = (Get-Read $first); status = 'Ждёт уточнения'; answer = 'По какому складу?' }, @{ comment = $second; read = (Get-Read $second); status = 'Закрыто'; answer = 'Готово' })
+        $script:Mantis.breakAt = 'after add_comment'
+        { Invoke-TaskStep 'reply' @{ TaskFile = $file } } | Should -Throw 'TASK_MANTIS_UNAVAILABLE:*'
+        foreach ($again in 1..2) { $null = Invoke-TaskStep 'reply' @{ TaskFile = $file } }
+        $script:Mantis.notes.Count | Should -Be 3
+        $question = $script:Mantis.notes[2]
+        $question.text | Should -BeExactly "[highlight=pink]Иванова Анна: нужен ответ[/highlight]`n~$first, нужно уточнение: По какому складу?"
+        (Get-Note $first).text | Should -BeLike "*нужно уточнение. Вопрос в ~$($question.id)[[]/highlight]`nДобавьте отбор"
+        # The question is not a request itself until a person writes into it.
+        Invoke-TaskStep 'comments' | Should -Not -Match "- ~$($question.id)"
+        $question.text += "`nПо основному"; $script:Mantis.version++
+        foreach ($again in 1..2) { Invoke-TaskStep 'comments' | Should -Match "- ~$($question.id)" }
+        # Another question to the same comment is sent again.
+        $null = Invoke-TaskStep 'reply' @{ TaskFile = (Write-Answers $Project @(@{ comment = $first; read = (Get-Read $first); status = 'Ждёт согласования'; answer = 'Согласны?' })) }
+        $script:Mantis.notes.Count | Should -Be 4
     }
 
     It 'refuses answers without a status, a text or a reading before writing any of them: <Case>' -TestCases @(
@@ -161,10 +205,10 @@
 
     It 'keeps one file of every document and one comment through several rounds' {
         [IO.Directory]::CreateDirectory((Join-Path $Project.records '63075')) | Out-Null
-        [IO.File]::WriteAllBytes((Join-Path $Project.records '63075/Справка.docx'), (New-ItlHelpDocument -Heading 'Справка'))
+        [IO.File]::WriteAllBytes((Join-Path $Project.records '63075/Справка.docx'), (New-WordBytes 'Справка'))
         $package = Write-Package $Project 'Доработка один' 'Описание один'
         Publish-Package $package | Should -Match 'редакция 1'
-        Get-FileNames | Should -Be @('Описание для пользователя 63075, редакция 1.docx', 'Справка 63075, редакция 1.docx', 'Техническое описание 63075, редакция 1.md')
+        Get-FileNames | Should -Be @('Результат - Описание для пользователя 63075, редакция 1.docx', 'Результат - Справка 63075, редакция 1.docx', 'Результат - Техническое описание 63075, редакция 1.md')
         Get-TaskItem 'mantis.documents' | Should -Match '^done\|редакция 1, комментарий ~\d+$'
         $sent = $script:Mantis.sent.Count
         $null = Publish-Package $package
@@ -178,16 +222,27 @@
         $manifest.files.'implementation.md'.sha256 = (Get-FileHash -LiteralPath (Join-Path $folder 'implementation.md') -Algorithm SHA256).Hash
         [IO.File]::WriteAllText($package, ($manifest | ConvertTo-Json -Depth 4))
         $null = Publish-Package $package 'Добавлена вторая доработка'
-        Get-FileNames | Should -Be @('Описание для пользователя 63075, редакция 1.docx', 'Справка 63075, редакция 1.docx', 'Техническое описание 63075, редакция 2.md')
+        Get-FileNames | Should -Be @('Результат - Описание для пользователя 63075, редакция 1.docx', 'Результат - Справка 63075, редакция 1.docx', 'Результат - Техническое описание 63075, редакция 2.md')
         @(Get-SetNote).Count | Should -Be 1
-        (Get-SetNote)[0].text | Should -BeLike 'Комплект документов по обращению 63075, редакция 2*Что изменилось: Добавлена вторая доработка*редакция 2.md (файл *'
+        (Get-SetNote)[0].text | Should -BeLike '[[]highlight=yellow]* Иванова Анна: документы по обращению 63075, редакция 2[[]/highlight]*Что изменилось: Добавлена вторая доработка*редакция 2.md (файл *'
         (Get-SetNote)[0].text | Should -Not -Match 'Устаревшие'
+        # What people write around the list stays and is reported once more after the next revision.
+        $null = Invoke-TaskStep 'comments'
+        (Get-SetNote)[0].text = "Анна: посмотрела`n$((Get-SetNote)[0].text)`n`nНет раздела о печати"; $script:Mantis.version++
+        [IO.File]::WriteAllText((Join-Path $folder 'implementation.md'), 'Доработки один, два и печать')
+        $manifest.files.'implementation.md'.sha256 = (Get-FileHash -LiteralPath (Join-Path $folder 'implementation.md') -Algorithm SHA256).Hash
+        [IO.File]::WriteAllText($package, ($manifest | ConvertTo-Json -Depth 4))
+        $null = Publish-Package $package 'Добавлена печать'
+        (Get-SetNote)[0].text | Should -BeLike 'Анна: посмотрела*редакция 3[[]/highlight]*редакция 3.md (файл *Нет раздела о печати'
+        Invoke-TaskStep 'comments' | Should -Match "- ~$((Get-SetNote)[0].id), .*дополнен после ответа"
+        $set = (Get-SetNote)[0].id
+        $null = Invoke-TaskStep 'reply' @{ TaskFile = (Write-Answers $Project @() @(@{ comment = $set; read = (Get-Read $set) })) }
         # The set of documents and the answered comments belong to the issue, not to one round.
         $null = Invoke-TaskStep 'record' @{ TaskItem = 'mantis.replies'; TaskResult = 'done'; TaskText = 'нет' }
         $null = Invoke-TaskStep 'resolve'
         $null = Invoke-TaskStep 'link' @{ TaskIssue = '63075' }
         $null = Invoke-TaskStep 'start'
-        (Read-ItlTaskRecord -Key '63075')['documents']['revision'] | Should -Be 2
+        (Read-ItlTaskRecord -Key '63075')['documents']['revision'] | Should -Be 3
         Get-TaskItem 'mantis.documents' | Should -BeExactly 'pending|'
     }
 
@@ -198,9 +253,9 @@
         $package = Write-Package $Project 'два' 'Два'
         $script:Mantis.breakAt = $Point
         { Publish-Package $package } | Should -Throw 'TASK_MANTIS_UNAVAILABLE:*'
-        foreach ($label in 'Техническое описание', 'Описание для пользователя') { @(Get-FileNames | Where-Object { $_ -clike "$label*" }).Count | Should -BeGreaterThan 0 }
+        foreach ($label in 'Техническое описание', 'Описание для пользователя') { @(Get-FileNames | Where-Object { $_ -clike "*- $label*" }).Count | Should -BeGreaterThan 0 }
         $null = Publish-Package $package
-        Get-FileNames | Should -Be @('Описание для пользователя 63075, редакция 2.docx', 'Техническое описание 63075, редакция 2.md')
+        Get-FileNames | Should -Be @('Результат - Описание для пользователя 63075, редакция 2.docx', 'Результат - Техническое описание 63075, редакция 2.md')
         @(Get-SetNote).Count | Should -Be 1
         (Get-SetNote)[0].text | Should -BeLike '*редакция 2*'
         [Text.Encoding]::UTF8.GetString(($script:Mantis.files | Where-Object { $_.name -clike '*.md' }).bytes) | Should -BeExactly 'два'
@@ -217,7 +272,7 @@
         $report = Publish-Package (Write-Package $Project 'один, правка и два' 'Два')
         $report | Should -Match "Устаревший файл остался: .*\(файл $edited\)\. Причина: приложил Анна Аналитик"
         @($script:Mantis.files | Where-Object { $_.id -eq $edited }).Count | Should -Be 1
-        @(Get-FileNames | Where-Object { $_ -clike 'Техническое*' }).Count | Should -Be 2
+        @(Get-FileNames | Where-Object { $_ -clike '*Техническое*' }).Count | Should -Be 2
         (Get-SetNote)[0].text | Should -Match "(?s)Устаревшие файлы.*\(файл $edited\), приложил Анна Аналитик"
     }
 
@@ -237,7 +292,7 @@
         Get-TaskItem 'mantis.documents' | Should -Match 'остались устаревшие файлы'
         $script:Mantis[$Setting] = $true
         $null = Publish-Package $package
-        Get-FileNames | Should -Be @('Описание для пользователя 63075, редакция 2.docx', 'Техническое описание 63075, редакция 2.md')
+        Get-FileNames | Should -Be @('Результат - Описание для пользователя 63075, редакция 2.docx', 'Результат - Техническое описание 63075, редакция 2.md')
         (Get-SetNote)[0].text | Should -Not -Match 'Устаревшие'
     }
 
@@ -246,7 +301,7 @@
         $local = Join-Path $Project.records '63075/implementation.md'
         [IO.File]::WriteAllText($local, 'локальная правка')
         Invoke-TaskStep 'documents' | Should -Match 'неопубликованная правка'
-        $null = Add-PersonFile 'Техническое описание 63075, редакция 1 (правка).md' ([Text.Encoding]::UTF8.GetBytes('правка человека'))
+        $null = Add-PersonFile 'Результат - Техническое описание 63075, редакция 1 (правка).md' ([Text.Encoding]::UTF8.GetBytes('правка человека'))
         Invoke-TaskStep 'documents' | Should -Match 'Расхождение'
         [IO.File]::ReadAllText($local) | Should -BeExactly 'локальная правка'
         $null = Invoke-TaskStep 'documents' @{ Force = $true }
@@ -344,7 +399,7 @@ Describe 'Connection to the Mantis MCP server' {
 
     It 'keeps the session, large Russian content and the reason of a refusal' {
         $port = $listener.LocalEndpoint.Port
-        Mock Get-ItlMantisEndpoint { [pscustomobject]@{ uri = [uri]"http://127.0.0.1:$port/mcp"; actor = '' } }
+        Mock Get-ItlMantisEndpoint { [pscustomobject]@{ uri = [uri]"http://127.0.0.1:$port/mcp" } }
         $text = 'Справка «Товары» ' * 200000
         (Invoke-ItlMantisTool -Name 'echo' -Arguments @{ text = $text })['text'] | Should -BeExactly $text
         { Invoke-ItlMantisTool -Name 'refuse' } | Should -Throw 'TASK_MANTIS_REFUSED:*Unsupported write action*'

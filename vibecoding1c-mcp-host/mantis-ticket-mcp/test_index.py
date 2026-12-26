@@ -2230,11 +2230,36 @@ class IndexTests(unittest.TestCase):
         steps = [{"action": "add_comment", "issue_id": 1, "fields": {"text": "Принято"}}]
         result = self.writer.execute("operation01", "analyst", steps)
         self.assertEqual(result["status"], "succeeded")
-        self.assertIn("инициатор analyst", self.api.items[1]["notes"][0]["text"])
+        self.assertEqual(self.api.items[1]["notes"][0]["text"], "Принято\n\n— analyst")
         self.writer.execute("operation01", "analyst", steps)
         self.assertEqual(len(self.api.sent), 1)
+        # A text that already names the employee stays exactly as written.
+        text = "[highlight=yellow]26.12.26 Analyst: сделано[/highlight]"
+        self.writer.execute("operation02", "analyst", [{"action": "add_comment", "issue_id": 1, "fields": {"text": text}}])
+        self.assertEqual(self.api.items[1]["notes"][-1]["text"], text)
         with self.assertRaises(ValueError):
             self.writer.execute("operation01", "another", steps)
+
+    def test_same_text_again_is_a_new_comment_and_a_lost_one_is_not_confused_with_it(self):
+        steps = [{"action": "add_comment", "issue_id": 1, "fields": {"text": "Готово"}}]
+        first = self.writer.execute("operation01", "analyst", steps)
+        second = self.writer.execute("operation02", "analyst", steps)
+        ids = [r["steps"][0]["result"]["note_id"] for r in (first, second)]
+        self.assertEqual([r["status"] for r in (first, second)], ["succeeded", "succeeded"])
+        self.assertEqual(len(set(ids)), 2)
+        # The connection breaks before Mantis stores the third one: the earlier twins are no proof.
+        with patch.object(self.writer, "dispatch", side_effect=OSError("lost")):
+            self.assertEqual(self.writer.execute("operation03", "analyst", steps)["status"], "unknown")
+        self.assertEqual(self.writer.execute("operation03", "analyst", steps)["status"], "unknown")
+        self.assertEqual(len(self.api.items[1]["notes"]), 2)
+
+    def test_lost_creation_is_not_confirmed_by_an_older_issue_with_the_same_text(self):
+        steps = [{"action": "create_issue", "project_id": 1, "fields": {"summary": "Одинаковое", "description": "Текст"}}]
+        first = self.writer.execute("operation01", "analyst", steps)
+        self.assertEqual(first["status"], "succeeded", first)
+        with patch.object(self.writer, "dispatch", side_effect=OSError("lost")):
+            self.assertEqual(self.writer.execute("operation02", "analyst", steps)["status"], "unknown")
+        self.assertEqual(self.writer.execute("operation02", "analyst", steps)["status"], "unknown")
 
     def test_viewer_cannot_write_even_if_server_would_accept(self):
         self.api.level = 10

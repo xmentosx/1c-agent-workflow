@@ -30,9 +30,10 @@ def require_level(context, key, threshold=None):
         raise PermissionError(f"Service account project level {level} does not satisfy {key}={value}")
 
 
-def signature(text, actor, operation, step):
-    marker = f"через MCP, инициатор {actor}; операция {operation}:{step}"
-    return text if text.rstrip().endswith(marker) else text.rstrip() + "\n\n" + marker
+def signed(text, employee):
+    """People see who answers and nothing else; the operation lives only in the journal."""
+    text = text.rstrip()
+    return text if employee.casefold() in text.casefold() else f"{text}\n\n— {employee}"
 
 
 def fields_match(actual, desired):
@@ -68,7 +69,7 @@ class Writer:
         self.state.audit(actor, "cancel", operation_id, "requested")
         return self.status(operation_id)
 
-    def prepare(self, operation_id, actor, steps):
+    def prepare(self, operation_id, actor, steps, sign=True):
         if not re.fullmatch(r"[A-Za-z0-9_-]{8,100}", operation_id):
             raise ValueError("Use a stable operation_id (8–100 letters, digits, _ or -) for every retry")
         if not actor.strip() or len(actor) > 120 or any(c in actor for c in "\r\n"):
@@ -86,7 +87,7 @@ class Writer:
         creates = [i for i, s in enumerate(prepared) if s.get("action") == "create_issue"]
         if len(targets) > 1 or (creates and (creates != [0] or targets)):
             raise ValueError("A composite operation owns one issue: create first, or supply one existing issue_id")
-        for number, step in enumerate(prepared):
+        for step in prepared:
             if step.get("action") not in ACTIONS:
                 raise ValueError("Unsupported write action; call mantis_metadata")
             unexpected = set(step) - {"action", "issue_id", "project_id", "note_id", "fields", "expected_version", "file", "tag_id",
@@ -96,9 +97,9 @@ class Writer:
             fields = step.setdefault("fields", {})
             if not isinstance(fields, dict):
                 raise ValueError("fields must be an object")
-            for key in ("description", "steps_to_reproduce", "additional_information", "text"):
-                if key in fields:
-                    fields[key] = signature(str(fields[key]), actor, operation_id, number)
+            shown = {"create_issue": "description", "add_comment": "text", "update_comment": "text"}.get(step["action"])
+            if sign and shown in fields:
+                fields[shown] = signed(str(fields[shown]), actor.strip())
             if step["action"] == "create_issue" and "description" not in fields:
                 raise ValueError("create_issue requires description and project-specific required fields")
         issue_id = int(prepared[0].get("issue_id") or 0)
@@ -284,6 +285,10 @@ class Writer:
                            (result["file_id"], result["issue_id"], hashlib.sha256(base64.b64decode(step["file"]["content"])).hexdigest(),
                             operation_id, self.state.clock()))
 
+    def last_issue(self, project_id):
+        known = self.state.one("SELECT max(id) AS id FROM issues")["id"] or 0
+        return max([known] + [int(header["id"]) for header in self.api.headers(project_id, 1, 100)])
+
     def dispatch(self, step, issue_id, etag):
         action, fields = step["action"], step.get("fields", {})
         if action == "create_issue":
@@ -313,7 +318,8 @@ class Writer:
         if action == "create_issue" and not issue_id:
             candidates = []
             for header in self.api.headers(int(step["project_id"]), 1, 100):
-                if object_id(header["project"]) != int(step["project_id"]):
+                # An older issue with the same text is not the result of this step.
+                if object_id(header["project"]) != int(step["project_id"]) or int(header["id"]) <= record.get("before_issue", 0):
                     continue
                 issue, _ = self.api.visible_issue(int(header["id"]))
                 if fields_match(issue, fields) and object_id(issue.get("reporter")) == record.get("user_id"):
@@ -326,7 +332,9 @@ class Writer:
             note_fields = {k: v for k, v in fields.items() if k != "files"}
             candidates = [n for n in issue.get("notes", []) if fields_match(n, note_fields) and
                           (action != "update_comment" or int(n["id"]) == int(step["note_id"])) and
-                          (action != "add_comment" or object_id(n.get("reporter")) == record.get("user_id")) and
+                          (action != "add_comment" or (object_id(n.get("reporter")) == record.get("user_id") and
+                              int(n["id"]) not in record.get("before_notes", []) and
+                              int(n["id"]) == int(record.get("server_note_id") or n["id"]))) and
                           (not record.get("resolved_server_id") or int(n["id"]) == record["resolved_server_id"])]
             record["candidates"] = [int(n["id"]) for n in candidates]
             if len(candidates) != 1:
@@ -379,7 +387,7 @@ class Writer:
         attached = int(step["tag_id"]) in {object_id(t) for t in issue.get("tags", [])}
         return {"issue_id": issue_id, "tag_id": int(step["tag_id"])} if attached == (action == "attach_tag") else None
 
-    def execute(self, operation_id, actor, steps, *, authorize=None, admit=None):
+    def execute(self, operation_id, actor, steps, *, authorize=None, admit=None, sign=True):
         if not self.write_enabled:
             raise PermissionError("Mantis write is disabled by its maintenance switch")
         if not self.lock.acquire(timeout=1):
@@ -387,7 +395,7 @@ class Writer:
         try:
             if authorize:
                 authorize()
-            self.prepare(operation_id, actor, steps)
+            self.prepare(operation_id, actor, steps, sign)
             operation = self.state.one("SELECT * FROM operations WHERE id=?", (operation_id,))
             if operation["status"] in {"succeeded", "cancelled", "access_removed"}:
                 return self.status(operation_id)
@@ -450,7 +458,10 @@ class Writer:
                     if admit:
                         admit(issue, context)
                     record.update(status="dispatched", user_id=object_id(context["user"]), sent_at=self.state.clock(),
-                                  before_files=[int(f["id"]) for f in (issue or {}).get("attachments", [])])
+                                  before_files=[int(f["id"]) for f in (issue or {}).get("attachments", [])],
+                                  before_notes=[int(n["id"]) for n in (issue or {}).get("notes", [])])
+                    if step["action"] == "create_issue":
+                        record["before_issue"] = self.last_issue(int(step["project_id"]))
                     self.save(operation_id, records, "running", issue_id)
                     self.state.run("UPDATE operations SET project_id=? WHERE id=?", (object_id(context["project"]), operation_id))
                     if authorize:

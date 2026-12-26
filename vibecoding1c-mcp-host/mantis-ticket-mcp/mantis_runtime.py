@@ -19,6 +19,9 @@ from mantis_tools import worker_tool
 from mantis_feedback import Feedback, PREFIX as FEEDBACK_PREFIX
 
 
+UNNAMED = "не указан"
+
+
 def actor_name(explicit=""):
     actor = explicit.strip()
     if not actor:
@@ -29,7 +32,17 @@ def actor_name(explicit=""):
             pass
     if len(actor) > 120 or any(c in actor for c in "\r\n"):
         raise ValueError("Initiator name/login must be a single line of at most 120 characters")
-    return actor or "не указан"
+    return actor or UNNAMED
+
+
+def employee_name(explicit=""):
+    """A person answers for every write, so a write never stays unnamed."""
+    name = actor_name(explicit)
+    if name == UNNAMED or sum(c.isalpha() for c in name) < 2:
+        raise ValueError("EMPLOYEE_NAME_REQUIRED: nothing was written. Ask the user for the surname and first name to sign with in Mantis, "
+                         "then repeat the same call with actor=<name>. Do not invent it or use the name of an agent. In an ITL project "
+                         "task-completion -TaskCompletionStep employee shows or remembers it for this Windows user")
+    return name
 
 
 class Runtime:
@@ -167,17 +180,17 @@ class Runtime:
                                     "relationship_id": "detach: read_ticket relationship ID",
                                     "file_id": "delete_file: an issue attachment uploaded through this server",
                                     "replacement_file_id": "delete_file: the newer uploaded file that takes its place"},
-                    "identity": "Optional claimed client identity; absent names are recorded as unspecified. All users share the service account's visibility",
+                    "identity": "execute_write requires actor, the employee's surname and first name; reads may stay unnamed. All users share the service account's visibility",
                     "concurrency": "Pre/post-read and MCP serialization; residual race with other Mantis clients remains"}
 
         @mcp.tool
         @worker_tool
         def execute_write(operation_id: str, steps: list[dict], actor: str = "") -> dict:
-            """Execute an explicit user instruction, never a draft. Reuse operation_id unchanged after interruption; unknown steps are not reposted."""
+            """Execute an explicit user instruction, never a draft. Reuse operation_id unchanged after interruption; unknown steps are not reposted. actor is required: the employee's surname and first name, shown in the comment; ask the user when unknown."""
             self.require()
             if operation_id.startswith(FEEDBACK_PREFIX):
                 raise ValueError("Feedback operation IDs are reserved for workflow_feedback")
-            return self.writer.execute(operation_id, actor_name(actor), steps)
+            return self.writer.execute(operation_id, employee_name(actor), steps)
 
         @mcp.tool
         @worker_tool
