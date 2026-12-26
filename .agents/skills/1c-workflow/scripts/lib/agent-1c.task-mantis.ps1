@@ -2,26 +2,29 @@
 # comments, one set of documents and the final status. The helper talks to the Mantis MCP server
 # itself, so files never pass through the context of an agent. Mantis is the source of truth;
 # the local record only remembers what this project last read or wrote.
-$script:ItlMantisStatuses = @('В работе', 'Ждёт уточнения', 'Ждёт согласования', 'Закрыто')
+# People mark comments the same way: yellow is done by the developer; green and orange belong to
+# the person who checks the result, so nothing is written here in these colours.
+$script:ItlMantisMarks = [ordered]@{
+    'В работе' = [ordered]@{ color = 'lightblue'; word = 'в работе' }
+    'Ждёт уточнения' = [ordered]@{ color = 'pink'; word = 'нужно уточнение' }
+    'Ждёт согласования' = [ordered]@{ color = 'pink'; word = 'нужно согласование' }
+    'Закрыто' = [ordered]@{ color = 'yellow'; word = 'сделано' }
+}
+$script:ItlMantisStatuses = @($script:ItlMantisMarks.Keys)
+$script:ItlMantisWords = @($script:ItlMantisMarks.Values | ForEach-Object { $_.word }) -join '|'
+# An older server adds this line below every text; it is dropped on reading.
 $script:ItlMantisSignature = 'через MCP, инициатор [^\n]*; операция [A-Za-z0-9_-]+:\d+'
 $script:ItlTaskDocumentKinds = [ordered]@{
     technical = [ordered]@{ label = 'Техническое описание'; file = 'implementation.md' }
     user = [ordered]@{ label = 'Описание для пользователя'; file = 'user-guide.docx' }
     help = [ordered]@{ label = 'Справка'; file = 'Справка.docx' }
 }
+$script:ItlTaskDocumentPrefix = 'Результат - '
 $script:ItlMantisSession = $null
-
-function Get-ItlTaskHash {
-    param([Parameter(Mandatory)][AllowEmptyString()][AllowEmptyCollection()][object]$Value, [int]$Length = 64)
-    $bytes = if ($Value -is [byte[]]) { $Value } else { [Text.Encoding]::UTF8.GetBytes([string]$Value) }
-    $sha = [Security.Cryptography.SHA256]::Create()
-    try { return ([BitConverter]::ToString($sha.ComputeHash([byte[]]$bytes)) -replace '-', '').ToLowerInvariant().Substring(0, $Length) } finally { $sha.Dispose() }
-}
 
 function Get-ItlMantisEndpoint {
     # The address belongs to the MCP selection of the project; nothing is asked or guessed here.
     $url = ''
-    $actor = ''
     $name = Get-Vibecoding1cMcpAiRules1cClientName -ServerId 'mantis'
     try {
         $server = Get-Vibecoding1cMcpCurrentEndpoints -IncludeGlobal | Where-Object { [string](Get-Vibecoding1cMcpObjectValue -Object $_ -Name 'id' -Default '') -ceq 'mantis' } | Select-Object -First 1
@@ -31,14 +34,13 @@ function Get-ItlMantisEndpoint {
         $entry = ConvertTo-ItlTaskTable (Read-ItlClientMcpEntries)[$name]
         if ($entry -is [Collections.IDictionary]) {
             foreach ($field in 'url', 'serverUrl', 'httpUrl') { if (-not $url -and $entry[$field]) { $url = [string]$entry[$field] } }
-            foreach ($field in 'headers', 'http_headers') { if ($entry[$field] -is [Collections.IDictionary] -and $entry[$field]['X-Mantis-Actor']) { $actor = [string]$entry[$field]['X-Mantis-Actor'] } }
         }
-    } catch { $actor = '' }
+    } catch { Write-Verbose "The client settings have no Mantis entry: $($_.Exception.Message)" }
     $uri = $null
     if (-not [uri]::TryCreate($url, [UriKind]::Absolute, [ref]$uri) -or $uri.Scheme -cnotin @('http', 'https') -or $uri.UserInfo) {
         throw "TASK_MANTIS_UNAVAILABLE: this project has no address of the Mantis MCP server ($name). Nothing was written. Select it with vibecoding1c-mcp-select and repeat, or do the step with the Mantis tools of your client and save its proof with record."
     }
-    return [pscustomobject]@{ uri = $uri; actor = $actor }
+    return [pscustomobject]@{ uri = $uri }
 }
 
 function Invoke-ItlMantisRpc {
@@ -50,7 +52,6 @@ function Invoke-ItlMantisRpc {
         [void]$request.Headers.TryAddWithoutValidation('Accept', 'application/json, text/event-stream')
         if ($session.protocol) { $request.Headers.Add('MCP-Protocol-Version', $session.protocol) }
         if ($session.id) { $request.Headers.Add('Mcp-Session-Id', $session.id) }
-        if ($session.actor) { [void]$request.Headers.TryAddWithoutValidation('X-Mantis-Actor', $session.actor) }
         $request.Content = [Net.Http.StringContent]::new(($Message | ConvertTo-Json -Depth 12 -Compress), [Text.Encoding]::UTF8, 'application/json')
         $response = $session.http.SendAsync($request).GetAwaiter().GetResult()
         if (-not $response.IsSuccessStatusCode) { throw "HTTP $([int]$response.StatusCode)" }
@@ -85,7 +86,7 @@ function Invoke-ItlMantisTool {
         $handler.AllowAutoRedirect = $false
         $http = [Net.Http.HttpClient]::new($handler)
         $http.Timeout = [TimeSpan]::FromMinutes(5)
-        $script:ItlMantisSession = [pscustomobject]@{ uri = $endpoint.uri; actor = $endpoint.actor; http = $http; id = ''; protocol = ''; next = 1 }
+        $script:ItlMantisSession = [pscustomobject]@{ uri = $endpoint.uri; http = $http; id = ''; protocol = ''; next = 1 }
         try {
             $started = Invoke-ItlMantisRpc ([ordered]@{ jsonrpc = '2.0'; id = 1; method = 'initialize'; params = [ordered]@{ protocolVersion = '2025-03-26'; capabilities = @{}; clientInfo = [ordered]@{ name = 'itl-task-completion'; version = '1' } } })
             $script:ItlMantisSession.protocol = [string]$started['protocolVersion']
@@ -106,8 +107,9 @@ function Invoke-ItlMantisTool {
 function Invoke-ItlMantisWrite {
     # One step per operation. The same operation_id after an interruption never writes twice.
     param([Parameter(Mandatory)][string]$OperationId, [Parameter(Mandatory)][Collections.IDictionary]$Step)
+    $employee = Assert-ItlEmployeeName
     for ($attempt = 1; ; $attempt++) {
-        $operation = Invoke-ItlMantisTool -Name 'execute_write' -Arguments ([ordered]@{ operation_id = $OperationId; steps = @($Step) })
+        $operation = Invoke-ItlMantisTool -Name 'execute_write' -Arguments ([ordered]@{ operation_id = $OperationId; steps = @($Step); actor = $employee })
         if ([string]$operation['status'] -cne 'busy') { break }
         if ($attempt -ge 5) { throw 'TASK_MANTIS_UNAVAILABLE: the Mantis MCP server is still finishing another write. Repeat the same command.' }
         Start-Sleep -Seconds 2
@@ -131,7 +133,7 @@ function Read-ItlMantisIssue {
         issue = $Issue; version = $version; title = [string]$ticket['summary']; project = [int]$ticket['project']['id']
         status = [int]$ticket['status']['id']; statusName = [string]$ticket['status_name']; description = [string]$ticket['description']['raw_text']
         notes = @($ticket['notes'] | Where-Object { $null -ne $_ } | ForEach-Object {
-            [pscustomobject]@{ id = [int]$_['id']; author = [string]$(if ($_['reporter']['real_name']) { $_['reporter']['real_name'] } else { $_['reporter']['name'] }); at = "$($_['created_at'])"; text = ([string]$_['raw_text'] -replace '\r\n?', "`n") }
+            [pscustomobject]@{ id = [int]$_['id']; author = [string]$(if ($_['reporter']['real_name']) { $_['reporter']['real_name'] } else { $_['reporter']['name'] }); at = "$($_['created_at'])"; text = (Remove-ItlMantisSignature ([string]$_['raw_text'] -replace '\r\n?', "`n")) }
         })
         files = @($ticket['attachments'] | Where-Object { $null -ne $_ -and -not [int]$_['note_id'] } | ForEach-Object {
             [pscustomobject]@{ id = [int]$_['id']; name = [string]$_['filename']; sha256 = [string]$_['sha256']; author = [string]$(if ($_['reporter']['real_name']) { $_['reporter']['real_name'] } else { $_['reporter']['name'] }) }
@@ -141,34 +143,56 @@ function Read-ItlMantisIssue {
 
 function Remove-ItlMantisSignature { param([AllowEmptyString()][string]$Text) return ([regex]::Replace($Text, "\n*$script:ItlMantisSignature\s*$", '')).Trim() }
 
+function Get-ItlMantisToday { return (Get-Date).ToString('dd.MM.yy', [Globalization.CultureInfo]::InvariantCulture) }
+
 function Format-ItlMantisReply {
-    param([Parameter(Mandatory)][string]$Status, [Parameter(Mandatory)][AllowEmptyString()][string]$Original, [AllowEmptyString()][string]$Answer = '', [int]$ReplyTo = 0, [string]$Date = (Get-Date).ToString('dd.MM.yyyy', [Globalization.CultureInfo]::InvariantCulture))
-    $quote = @($Original.Trim() -split '\n' | ForEach-Object { "> $_".TrimEnd() }) -join "`n"
-    return "$Date — $Status$(if ($ReplyTo) { ". Ответ на комментарий ~$ReplyTo" })`n`n$quote$(if ($Answer.Trim()) { "`n`nОтвет:`n$(($Answer -replace '\r\n?', "`n").Trim())" })"
+    # One coloured mark above the text of the comment, as people write it by hand.
+    param([Parameter(Mandatory)][string]$Status, [AllowEmptyString()][string]$Original = '', [AllowEmptyString()][string]$Answer = '', [int]$ReplyTo = 0, [Parameter(Mandatory)][string]$Employee, [string]$Date = (Get-ItlMantisToday))
+    $mark = $script:ItlMantisMarks[$Status]
+    return "[highlight=$($mark.color)]$Date ${Employee}: $($mark.word)$(if ($ReplyTo) { ". Ответ на ~$ReplyTo" })$(if ($Answer) { ". $Answer" })[/highlight]$(if ($Original) { "`n$Original" })"
 }
 
 function ConvertFrom-ItlMantisReply {
-    # Splits a comment written here into its parts; anything added after the signature is new text.
+    # The mark written here while it is still on top; whatever a person puts above it is new text.
     param([AllowEmptyString()][string]$Text)
-    $pattern = "(?s)^(?<date>\d{2}\.\d{2}\.\d{4}) — (?<status>$($script:ItlMantisStatuses -join '|'))(?:\. Ответ на комментарий ~(?<note>\d+))?\n\n(?<quote>>[^\n]*(?:\n>[^\n]*)*)(?<rest>.*)$"
-    $match = [regex]::Match($Text, $pattern)
+    $match = [regex]::Match($Text, "(?s)^\[highlight=[a-z]+\]\d{2}\.\d{2}\.\d{2} (?<name>[^\n:\[]{2,120}): (?<word>$script:ItlMantisWords)(?:\. Ответ на ~(?<note>\d+))?(?:\. (?<answer>.*?))?\[/highlight\](?:\n(?<original>.*))?$")
     if (-not $match.Success) { return $null }
-    $rest = $match.Groups['rest'].Value
-    $added = ''
-    $signature = [regex]::Match($rest, $script:ItlMantisSignature)
-    if ($signature.Success) { $added = $rest.Substring($signature.Index + $signature.Length).Trim(); $rest = $rest.Substring(0, $signature.Index) }
     return [pscustomobject]@{
-        date = $match.Groups['date'].Value; status = $match.Groups['status'].Value
+        status = ($script:ItlMantisMarks.Keys | Where-Object { $script:ItlMantisMarks[$_].word -ceq $match.Groups['word'].Value })
         replyTo = $(if ($match.Groups['note'].Success) { [int]$match.Groups['note'].Value } else { 0 })
-        original = (@($match.Groups['quote'].Value -split '\n' | ForEach-Object { $_ -replace '^> ?', '' }) -join "`n").Trim()
-        answer = ($rest.Trim() -replace '^Ответ:\n?', '').Trim(); added = $added
+        answer = $match.Groups['answer'].Value.Trim(); original = $match.Groups['original'].Value.Trim()
     }
 }
 
-function Test-ItlMantisDocumentsNote { param([AllowEmptyString()][string]$Text, [Parameter(Mandatory)][string]$Issue) return ($Text -cmatch "^Комплект документов по обращению $Issue, редакция \d+\n" -and $Text -cmatch $script:ItlMantisSignature) }
+function Get-ItlMantisPersonMark {
+    # «Бутакова: решено» or «Волкова: исправлено» on top, and nothing else in that line.
+    param([AllowEmptyString()][string]$Text)
+    $match = [regex]::Match($Text, '^\s*\[highlight=[#\w]+\]\s*(?:\d{1,2}\.\d{1,2}\.\d{2,4}\s+)?[^:\n\[\]]{2,60}:\s*(?<word>решено|принято|исправлено|сделано|готово)[.!\s]*\[/highlight\]', 'IgnoreCase')
+    if (-not $match.Success) { return '' }
+    return $(if ($match.Groups['word'].Value -in @('решено', 'принято')) { 'Принято' } else { 'Закрыто' })
+}
 
-# Text that a person adds below the signature makes it an ordinary comment again.
-function Test-ItlMantisQuestionsNote { param([AllowEmptyString()][string]$Text, [Parameter(Mandatory)][string]$Issue) return ($Text -cmatch "^Нужен ответ по обращению $Issue\n" -and $Text -cmatch "$script:ItlMantisSignature\s*$") }
+function Split-ItlMantisDocumentsNote {
+    # Text of people above or below the list of files is kept apart and survives the next revision.
+    param([AllowEmptyString()][string]$Text, [Parameter(Mandatory)][string]$Issue)
+    $match = [regex]::Match($Text, "(?s)^(?<before>.*?)(?<block>\[highlight=yellow\]\d{2}\.\d{2}\.\d{2} [^\n\[]{2,120}: документы по обращению $Issue, редакция (?<revision>\d+)\[/highlight\]\n.*\n- [^\n]*\(файл \d+\)[^\n]*)(?<after>.*)$")
+    if (-not $match.Success) { return $null }
+    return [pscustomobject]@{ before = $match.Groups['before'].Value.Trim(); block = $match.Groups['block'].Value; after = $match.Groups['after'].Value.Trim(); revision = [int]$match.Groups['revision'].Value }
+}
+
+function Test-ItlMantisDocumentsNote { param([AllowEmptyString()][string]$Text, [Parameter(Mandatory)][string]$Issue) return ($null -ne (Split-ItlMantisDocumentsNote -Text $Text -Issue $Issue)) }
+
+function ConvertFrom-ItlMantisQuestions {
+    # Questions of one comment: the comment they belong to, the status and the text.
+    param([AllowEmptyString()][string]$Text)
+    $words = @($script:ItlMantisMarks.Keys | Where-Object { $_ -clike 'Ждёт*' } | ForEach-Object { $script:ItlMantisMarks[$_].word }) -join '|'
+    $match = [regex]::Match($Text, "(?s)^\[highlight=pink\][^\n\[]{2,120}: нужен ответ\[/highlight\]\n(?<body>~\d+, .*)$")
+    if (-not $match.Success) { return }
+    foreach ($entry in [regex]::Matches($match.Groups['body'].Value, "(?s)(?:^|\n\n)~(?<note>\d+), (?<word>$words): (?<text>.*?)(?=\n\n~\d+, (?:$words): |$)")) {
+        [pscustomobject]@{ replyTo = [int]$entry.Groups['note'].Value; answer = $entry.Groups['text'].Value.Trim(); original = ''
+            status = ($script:ItlMantisMarks.Keys | Where-Object { $script:ItlMantisMarks[$_].word -ceq $entry.Groups['word'].Value }) }
+    }
+}
 
 function Get-ItlMantisSubtasks {
     # Every comment of the issue except the ones written here, with its present state.
@@ -176,41 +200,55 @@ function Get-ItlMantisSubtasks {
     $saved = if ($Saved -is [Collections.IDictionary]) { $Saved } else { @{} }
     $replies = @{}
     $own = @{}
-    foreach ($note in $Data.notes) {
-        if ((Test-ItlMantisDocumentsNote -Text $note.text -Issue $Data.issue) -or (Test-ItlMantisQuestionsNote -Text $note.text -Issue $Data.issue)) { $own[$note.id] = $true; continue }
+    foreach ($note in @($Data.notes | Sort-Object id)) {
+        $documents = Split-ItlMantisDocumentsNote -Text $note.text -Issue $Data.issue
+        if ($null -ne $documents -and -not $documents.before) { $own[$note.id] = $true; continue }
+        $questions = @(ConvertFrom-ItlMantisQuestions $note.text)
+        foreach ($question in $questions) { $own[$note.id] = $true; $replies[$question.replyTo] = [pscustomobject]@{ note = $note; parsed = $question; editable = $false } }
+        if ($questions.Count) { continue }
         $parsed = ConvertFrom-ItlMantisReply $note.text
-        if ($null -ne $parsed -and $parsed.replyTo) { $own[$note.id] = $true; $replies[$parsed.replyTo] = [pscustomobject]@{ note = $note; parsed = $parsed } }
+        if ($null -ne $parsed -and $parsed.replyTo) { $own[$note.id] = $true; $replies[$parsed.replyTo] = [pscustomobject]@{ note = $note; parsed = $parsed; editable = $true } }
     }
     foreach ($note in $Data.notes) {
-        if ($own.ContainsKey($note.id)) { continue }
         $hash = Get-ItlTaskHash $note.text 12
-        $parsed = ConvertFrom-ItlMantisReply $note.text
-        $reply = $replies[$note.id]
         $known = $saved["$($note.id)"]
-        $original = $note.text.Trim()
+        $isChanged = $null -ne $known -and $known['hash'] -and $known['hash'] -cne $hash
+        $isOwn = $own.ContainsKey($note.id)
+        # A person may answer inside a comment written here.
+        if ($isOwn -and -not $isChanged) { continue }
+        $parsed = if ($isOwn) { $null } else { ConvertFrom-ItlMantisReply $note.text }
+        $reply = $replies[$note.id]
+        $accepted = if ($isOwn -or $null -ne $parsed) { '' } else { Get-ItlMantisPersonMark $note.text }
+        $original = $note.text
         $state = 'new'; $why = ''
-        if ($null -ne $parsed) {
-            $original = if ($parsed.added) { "$($parsed.original)`n`n$($parsed.added)" } else { $parsed.original }
-            if ($parsed.added) { $why = 'дополнен после ответа' }
-            elseif ($null -ne $known -and $known['hash'] -and $known['hash'] -cne $hash) { $why = 'изменён после ответа' }
-            else { $state = $parsed.status }
-        } elseif ($null -ne $reply) { if ($reply.parsed.original -ceq $original) { $state = $reply.parsed.status } else { $why = 'изменён после ответа' } }
-        elseif ($null -ne $known -and $known['state'] -ceq 'not-request') { if ($known['hash'] -ceq $hash) { $state = 'not-request' } else { $why = 'изменён после разбора' } }
-        [pscustomobject]@{ id = $note.id; author = $note.author; at = $note.at; hash = $hash; state = $state; why = $why; original = $original; parsed = $parsed; reply = $reply; closed = ($state -cin @('Закрыто', 'not-request')) }
+        if ($accepted) { $state = $accepted }
+        elseif ($isChanged) { $why = if ($known['state'] -ceq 'not-request') { 'изменён после разбора' } else { 'дополнен после ответа' } }
+        elseif ($null -ne $parsed) { $state = $parsed.status; $original = $parsed.original }
+        elseif ($note.text -cmatch "(?m)^\[highlight=[a-z]+\]\d{2}\.\d{2}\.\d{2} [^\n:\[]{2,120}: (?:$script:ItlMantisWords)\b") { $why = 'дополнен после ответа' }
+        elseif ($null -ne $reply) { $state = $reply.parsed.status }
+        elseif ($null -ne $known -and $known['state'] -ceq 'not-request') { $state = 'not-request' }
+        [pscustomobject]@{ id = $note.id; author = $note.author; at = $note.at; hash = $hash; state = $state; why = $why; original = $original; parsed = $parsed; reply = $reply; closed = ($state -cin @('Закрыто', 'Принято', 'not-request')) }
     }
 }
 
 function Save-ItlMantisSubtasks {
-    param([Parameter(Mandatory)][object]$Context, [AllowEmptyCollection()][object[]]$Subtasks = @())
+    param([Parameter(Mandatory)][object]$Context, [Parameter(Mandatory)][object]$Data, [AllowEmptyCollection()][object[]]$Subtasks = @(), [AllowNull()][object]$Previous = $Context.record['comments'])
     $open = @($Subtasks | Where-Object { -not $_.closed })
+    $previousNotes = if ($Previous -is [Collections.IDictionary]) { $Previous } else { @{} }
+    $listed = @($Subtasks | ForEach-Object { $_.id })
+    $notes = [ordered]@{}
+    foreach ($note in $Data.notes) { if ($note.id -notin $listed) { $notes["$($note.id)"] = [ordered]@{ state = 'own'; hash = (Get-ItlTaskHash $note.text 12) } } }
+    foreach ($subtask in $Subtasks) {
+        if ($subtask.state -cne 'new') { $notes["$($subtask.id)"] = [ordered]@{ state = $(if ($subtask.state -ceq 'not-request') { 'not-request' } else { 'reply' }); hash = $subtask.hash } }
+        # The text known before a change is remembered until the change is answered.
+        elseif ($null -ne $previousNotes["$($subtask.id)"]) { $notes["$($subtask.id)"] = $previousNotes["$($subtask.id)"] }
+    }
     return (Edit-ItlTaskProgress -Binding $Context.binding -State $Context.state -Rules $Context.rules -Apply {
         param($target)
-        $target['comments'] = [ordered]@{}
-        # Only confirmed states are remembered, so an edited comment stays open until it is answered.
-        foreach ($subtask in @($Subtasks | Where-Object { $_.state -cne 'new' })) { $target['comments']["$($subtask.id)"] = [ordered]@{ state = $(if ($subtask.state -ceq 'not-request') { 'not-request' } else { 'reply' }); hash = $subtask.hash } }
+        $target['comments'] = $notes
         if ($Context.rules.items.mantis.replies) {
             if ($open.Count) { $target['results'].Remove('mantis.replies') }
-            else { $target['results']['mantis.replies'] = [ordered]@{ result = 'done'; evidence = "поручений закрыто: $(@($Subtasks | Where-Object { $_.state -ceq 'Закрыто' }).Count), без поручения: $(@($Subtasks | Where-Object { $_.state -ceq 'not-request' }).Count)"; at = (Get-Date).ToString('o') } }
+            else { $target['results']['mantis.replies'] = [ordered]@{ result = 'done'; evidence = "поручений закрыто: $(@($Subtasks | Where-Object { $_.state -cin @('Закрыто', 'Принято') }).Count), без поручения: $(@($Subtasks | Where-Object { $_.state -ceq 'not-request' }).Count)"; at = (Get-Date).ToString('o') } }
         }
     })
 }
@@ -220,7 +258,7 @@ function Add-ItlMantisSubtaskLines {
     if (-not $Subtasks.Count) { $Lines.Add('Комментариев с поручениями нет.') }
     foreach ($subtask in $Subtasks) {
         $name = switch ($subtask.state) { 'new' { "не разобран$(if ($subtask.why) { ", $($subtask.why)" })" } 'not-request' { 'не поручение' } default { $_ } }
-        $text = ($subtask.original -replace '\s+', ' ').Trim()
+        $text = (($subtask.original -replace '\[/?(?:highlight|color|size|quote|b|i|u|s)(?:=[^\]\n]*)?\]', '') -replace '\s+', ' ').Trim()
         $Lines.Add("- ~$($subtask.id), $($subtask.author), $(([string]$subtask.at) -replace '[T ].*$', '') (read=$($subtask.hash)): $name. $(if ($text.Length -gt $Length) { "$($text.Substring(0, $Length))…" } else { $text })")
     }
 }
@@ -229,7 +267,7 @@ function Invoke-ItlTaskComments {
     param([Parameter(Mandatory)][object]$Context)
     $data = Read-ItlMantisIssue -Issue $Context.issue
     $subtasks = @(Get-ItlMantisSubtasks -Data $data -Saved $Context.record['comments'])
-    Save-ItlMantisSubtasks -Context $Context -Subtasks $subtasks | Out-Null
+    Save-ItlMantisSubtasks -Context $Context -Data $data -Subtasks $subtasks | Out-Null
     $lines = [Collections.Generic.List[string]]::new()
     $lines.Add("## Обращение $($data.issue): $($data.title)")
     Add-RunUserReportLine -Lines $lines -Label 'Статус' -Value $data.statusName
@@ -256,39 +294,68 @@ function Test-ItlMantisEditDenied { param([AllowEmptyString()][string]$Message) 
 
 function Write-ItlMantisReply {
     # Returns '' on success or the reason why this one comment was not written.
-    param([Parameter(Mandatory)][object]$Context, [Parameter(Mandatory)][Collections.IDictionary]$Reply)
-    $answer = ([string]$Reply['answer'] -replace '\r\n?', "`n").Trim()
+    param([Parameter(Mandatory)][object]$Context, [Parameter(Mandatory)][Collections.IDictionary]$Reply, [Parameter(Mandatory)][AllowEmptyCollection()][Collections.IDictionary]$Saved, [int]$Question = 0)
+    $answer = if ($Question) { "Вопрос в ~$Question" } else { Get-ItlMantisAnswer $Reply }
+    $employee = Assert-ItlEmployeeName
     for ($attempt = 1; $attempt -le 3; $attempt++) {
         $data = Read-ItlMantisIssue -Issue $Context.issue
         $subtask = Get-ItlMantisSubtasks -Data $data -Saved $Context.record['comments'] | Where-Object { $_.id -eq [int]$Reply['comment'] } | Select-Object -First 1
         if ($null -eq $subtask) { return 'комментария больше нет или он недоступен' }
-        $present = if ($null -ne $subtask.reply) { $subtask.reply.parsed } else { $subtask.parsed }
+        $present = if ($null -ne $subtask.parsed) { $subtask.parsed } elseif ($null -ne $subtask.reply -and $subtask.reply.editable) { $subtask.reply.parsed } else { $null }
         if (-not $subtask.why -and $null -ne $present -and $present.status -ceq $Reply['status'] -and $present.answer -ceq $answer) { return '' }
         if ($subtask.hash -cne [string]$Reply['read']) { return "комментарий изменился после чтения, прочитайте его заново (read=$($subtask.hash))" }
-        $viaNote = $null -ne $subtask.reply
+        $viaNote = $null -ne $subtask.reply -and $subtask.reply.editable -and $null -eq $subtask.parsed
         for ($route = 1; $route -le 2; $route++) {
-            $text = Format-ItlMantisReply -Status $Reply['status'] -Original $subtask.original -Answer $answer -ReplyTo $(if ($viaNote) { $subtask.id } else { 0 })
-            $step = if ($viaNote -and $null -eq $subtask.reply) { [ordered]@{ action = 'add_comment'; issue_id = [int]$Context.issue; fields = [ordered]@{ text = $text } } }
-                else { [ordered]@{ action = 'update_comment'; issue_id = [int]$Context.issue; note_id = $(if ($viaNote) { $subtask.reply.note.id } else { $subtask.id }); fields = [ordered]@{ text = $text }; expected_version = $data.version } }
+            if ($viaNote) {
+                # The question already stands in its own comment.
+                if ($Question) { return '' }
+                $text = Format-ItlMantisReply -Status $Reply['status'] -Original $(if ($null -ne $subtask.reply -and $subtask.reply.editable) { $subtask.reply.parsed.original }) -Answer $answer -ReplyTo $subtask.id -Employee $employee
+            } else { $text = Format-ItlMantisReply -Status $Reply['status'] -Original $subtask.original -Answer $answer -Employee $employee }
+            $target = if (-not $viaNote) { $subtask.id } elseif ($null -ne $subtask.reply -and $subtask.reply.editable) { $subtask.reply.note.id } else { 0 }
+            $step = if (-not $target) { [ordered]@{ action = 'add_comment'; issue_id = [int]$Context.issue; fields = [ordered]@{ text = $text } } }
+                else { [ordered]@{ action = 'update_comment'; issue_id = [int]$Context.issue; note_id = $target; fields = [ordered]@{ text = $text }; expected_version = $data.version } }
             $written = Invoke-ItlMantisWrite -OperationId "itl-reply-$($Context.issue)-$($subtask.id)-$(Get-ItlTaskHash "$($step['action'])`n$text`n$($data.version)" 16)" -Step $step
             if ($viaNote -or $written.status -cne 'failed' -or -not (Test-ItlMantisEditDenied $written.error)) { break }
             # Someone else's comment may be closed for editing: the answer goes next to it.
             $viaNote = $true
         }
-        if ($written.status -ceq 'succeeded') { return '' }
+        if ($written.status -ceq 'succeeded') {
+            # The own change is no news; a change of a person that nobody has read yet still is.
+            if ($target) {
+                $before = $data.notes | Where-Object { $_.id -eq $target } | Select-Object -First 1
+                $known = $Saved["$target"]
+                if ($target -eq $subtask.id -or ($null -ne $known -and $known['hash'] -ceq (Get-ItlTaskHash $before.text 12))) { $Saved.Remove("$target") }
+            }
+            return ''
+        }
         if ($written.status -cne 'conflict') { return "Mantis не подтвердил запись ($($written.status)): $($written.error)" }
     }
     return 'обращение меняют одновременно, повторите команду'
 }
 
+function Get-ItlMantisAnswer { param([Parameter(Mandatory)][Collections.IDictionary]$Reply) return (([string]$Reply['answer'] -replace '\r\n?', "`n") -replace '\[/?highlight[^\]\n]*\]', '').Trim() }
+
 function Send-ItlMantisQuestions {
-    # Mantis 2.28 sends no mail about an edited comment, only about a new one. A question written
-    # inside a comment is therefore repeated in one new comment; the same questions are never sent twice.
-    param([Parameter(Mandatory)][object]$Context, [AllowEmptyCollection()][object[]]$Questions = @())
-    if (-not $Questions.Count) { return '' }
-    $text = "Нужен ответ по обращению $($Context.issue)`n`n" + (@($Questions | ForEach-Object { "~$($_.id) ($($_.parsed.status)): $($_.parsed.answer)" }) -join "`n`n")
+    # Mantis 2.28 sends no mail about an edited comment, only about a new one. The question therefore
+    # stands in one new comment, and the comment it belongs to only gets a mark with its number.
+    param([Parameter(Mandatory)][object]$Context, [AllowEmptyCollection()][object[]]$Replies = @())
+    $found = @{}
+    if (-not $Replies.Count) { return $found }
+    $data = Read-ItlMantisIssue -Issue $Context.issue
+    $known = @{}
+    foreach ($note in @($data.notes | Sort-Object id)) { foreach ($question in @(ConvertFrom-ItlMantisQuestions $note.text)) { $known["$($question.replyTo)|$($question.status)|$($question.answer)"] = $note.id } }
+    $subtasks = @(Get-ItlMantisSubtasks -Data $data -Saved $Context.record['comments'])
+    $asked = @(foreach ($reply in $Replies) {
+        $id = $known["$($reply['comment'])|$($reply['status'])|$(Get-ItlMantisAnswer $reply)"]
+        if ($id) { $found[[int]$reply['comment']] = $id; continue }
+        if (@($subtasks | Where-Object { $_.id -eq [int]$reply['comment'] -and $_.hash -ceq [string]$reply['read'] }).Count) { $reply }
+    })
+    if (-not $asked.Count) { return $found }
+    $text = "[highlight=pink]$(Assert-ItlEmployeeName): нужен ответ[/highlight]`n" + (@($asked | ForEach-Object { "~$($_['comment']), $($script:ItlMantisMarks[[string]$_['status']].word): $(Get-ItlMantisAnswer $_)" }) -join "`n`n")
     $written = Invoke-ItlMantisWrite -OperationId "itl-ask-$($Context.issue)-$(Get-ItlTaskHash $text 24)" -Step ([ordered]@{ action = 'add_comment'; issue_id = [int]$Context.issue; fields = [ordered]@{ text = $text } })
-    return $(if ($written.status -ceq 'succeeded') { '' } else { "($($written.status)): $($written.error)" })
+    if ($written.status -cne 'succeeded') { throw "TASK_MANTIS_REFUSED: the question is not confirmed ($($written.status)): $($written.error). No comment was marked; correct the cause and repeat the same command." }
+    foreach ($reply in $asked) { $found[[int]$reply['comment']] = [int]$written.result['note_id'] }
+    return $found
 }
 
 function Invoke-ItlTaskReply {
@@ -306,24 +373,19 @@ function Invoke-ItlTaskReply {
     $problems = [Collections.Generic.List[string]]::new()
     $saved = [ordered]@{}
     if ($Context.record['comments'] -is [Collections.IDictionary]) { foreach ($name in @($Context.record['comments'].Keys)) { $saved[$name] = $Context.record['comments'][$name] } }
+    $questions = Send-ItlMantisQuestions -Context $Context -Replies @($replies | Where-Object { [string]$_['status'] -clike 'Ждёт*' })
     foreach ($reply in $replies) {
-        $problem = Write-ItlMantisReply -Context $Context -Reply $reply
+        $problem = Write-ItlMantisReply -Context $Context -Reply $reply -Saved $saved -Question ([int]$questions[[int]$reply['comment']])
         if ($problem) { $problems.Add("- ~$($reply['comment']): $problem") }
-        # What this run wrote is a new text; its hash is taken from the last reading below.
-        else { $saved.Remove("$($reply['comment'])") }
     }
     $data = Read-ItlMantisIssue -Issue $Context.issue
-    $asked = @($replies | Where-Object { [string]$_['status'] -clike 'Ждёт*' } | ForEach-Object { [int]$_['comment'] })
-    $questions = @(Get-ItlMantisSubtasks -Data $data -Saved $saved | Where-Object { $_.id -in $asked -and $null -eq $_.reply -and $null -ne $_.parsed -and $_.state -clike 'Ждёт*' })
-    $problem = Send-ItlMantisQuestions -Context $Context -Questions $questions
-    if ($problem) { $problems.Add("- вопросы записаны в комментариях, но общий комментарий с ними не добавлен, автор не получит письма $problem") }
     foreach ($entry in $notRequests) {
         $note = $data.notes | Where-Object { $_.id -eq [int]$entry['comment'] } | Select-Object -First 1
         if ($null -eq $note -or (Get-ItlTaskHash $note.text 12) -cne [string]$entry['read']) { $problems.Add("- ~$($entry['comment']): комментарий изменился после чтения или недоступен"); continue }
         $saved["$($entry['comment'])"] = [ordered]@{ state = 'not-request'; hash = [string]$entry['read'] }
     }
     $subtasks = @(Get-ItlMantisSubtasks -Data $data -Saved $saved)
-    Save-ItlMantisSubtasks -Context $Context -Subtasks $subtasks | Out-Null
+    Save-ItlMantisSubtasks -Context $Context -Data $data -Subtasks $subtasks -Previous $saved | Out-Null
     $lines = [Collections.Generic.List[string]]::new()
     $lines.Add("## Поручения обращения $($Context.issue)")
     Add-ItlMantisSubtaskLines -Lines $lines -Subtasks $subtasks -Length 120
@@ -340,7 +402,7 @@ function Get-ItlTaskDocumentState {
     $listed = @{}
     $revision = 0
     if ($null -ne $note) {
-        $revision = [int][regex]::Match($note.text, 'редакция (\d+)').Groups[1].Value
+        $revision = (Split-ItlMantisDocumentsNote -Text $note.text -Issue $Data.issue).revision
         foreach ($match in [regex]::Matches($note.text, '(?m)^- .+ \(файл (\d+)\)$')) { $listed[[int]$match.Groups[1].Value] = $true }
     }
     $savedFiles = if ($Saved -is [Collections.IDictionary] -and $Saved['files'] -is [Collections.IDictionary]) { $Saved['files'] } else { @{} }
@@ -348,7 +410,7 @@ function Get-ItlTaskDocumentState {
     $kinds = [ordered]@{}
     foreach ($kind in $script:ItlTaskDocumentKinds.Keys) {
         $label = [regex]::Escape($script:ItlTaskDocumentKinds[$kind].label)
-        $files = @($Data.files | Where-Object { $_.name -match "^$label $($Data.issue)\b" } | Sort-Object id -Descending | ForEach-Object {
+        $files = @($Data.files | Where-Object { $_.name -match "^(?:$script:ItlTaskDocumentPrefix)?$label $($Data.issue)\b" } | Sort-Object id -Descending | ForEach-Object {
             $number = [regex]::Match($_.name, 'редакция (\d+)')
             [pscustomobject]@{ id = $_.id; name = $_.name; sha256 = $_.sha256; author = $_.author; revision = $(if ($number.Success) { [int]$number.Groups[1].Value } else { 0 }); own = $listed.ContainsKey($_.id) }
         })
@@ -366,10 +428,11 @@ function Get-ItlMantisFile {
 }
 
 function Save-ItlTaskDocuments {
-    param([Parameter(Mandatory)][object]$Context, [Parameter(Mandatory)][Collections.IDictionary]$Files, [int]$Revision = 0, [int]$Note = 0, [string]$Evidence = '')
+    param([Parameter(Mandatory)][object]$Context, [Parameter(Mandatory)][Collections.IDictionary]$Files, [int]$Revision = 0, [int]$Note = 0, [string]$Evidence = '', [string]$Forget = '')
     return (Edit-ItlTaskProgress -Binding $Context.binding -State $Context.state -Rules $Context.rules -Apply {
         param($target)
         $target['documents'] = [ordered]@{ revision = $Revision; note = $Note; files = $Files }
+        if ($Forget -and $target['comments'] -is [Collections.IDictionary]) { $target['comments'].Remove($Forget) }
         if ($Evidence -and $Context.rules.items.mantis.documents) { $target['results']['mantis.documents'] = [ordered]@{ result = 'done'; evidence = $Evidence; at = (Get-Date).ToString('o') } }
     })
 }
@@ -499,7 +562,7 @@ function Invoke-ItlTaskPublish {
         $entry = $documents.kinds[$kind]
         $current = $entry.latest
         if ($kind -cin $upload) {
-            $name = "$($script:ItlTaskDocumentKinds[$kind].label) $($Context.issue), редакция $revision$([IO.Path]::GetExtension($local[$kind].path))"
+            $name = "$script:ItlTaskDocumentPrefix$($script:ItlTaskDocumentKinds[$kind].label) $($Context.issue), редакция $revision$([IO.Path]::GetExtension($local[$kind].path))"
             $written = Invoke-ItlMantisWrite -OperationId "itl-file-$($Context.issue)-$kind-$revision-$($local[$kind].sha256.Substring(0, 16))" -Step ([ordered]@{ action = 'upload_file'; issue_id = [int]$Context.issue; file = [ordered]@{ name = $name; content = [Convert]::ToBase64String($local[$kind].bytes) } })
             if ($written.status -cne 'succeeded' -or -not [int]$written.result['file_id']) { throw "TASK_MANTIS_REFUSED: '$name' is not confirmed ($($written.status)): $($written.error). The previous files are intact. Correct the cause and repeat the same command." }
             $id = [int]$written.result['file_id']
@@ -517,32 +580,41 @@ function Invoke-ItlTaskPublish {
     }
     $delivery = @($Context.record['deliveries'].Values | ForEach-Object { Get-ItlTaskDeliveryEvidence $_ }) -join '; '
     $text = @(
-        "Комплект документов по обращению $($Context.issue), редакция $revision", ''
-        "Обновлено: $((Get-Date).ToString('dd.MM.yyyy', [Globalization.CultureInfo]::InvariantCulture))"
+        "[highlight=yellow]$(Get-ItlMantisToday) $(Assert-ItlEmployeeName): документы по обращению $($Context.issue), редакция $revision[/highlight]"
         "Помещение: $(if ($delivery) { $delivery } else { 'ещё не выполнено' })"
         "Что изменилось: $(ConvertTo-ItlTaskLine $Summary)", ''
-        'Действующие файлы обращения:'
+        '[b]Действующие файлы[/b]'
         @($inForce.Values | ForEach-Object { "- $($_.name) (файл $($_.id))$(if ($_.author -and -not $_.own) { ", приложил $($_.author)" })" })
-        $(if ($kept.Count) { @('', 'Устаревшие файлы, вместо них действуют названные выше:') + @($kept | ForEach-Object { "- $($_.name) (файл $($_.id))$(if (-not $_.own) { ", приложил $($_.author)" })" }) })
+        $(if ($kept.Count) { @('', '[b]Устаревшие файлы, вместо них действуют названные выше[/b]') + @($kept | ForEach-Object { "- $($_.name) (файл $($_.id))$(if (-not $_.own) { ", приложил $($_.author)" })" }) })
     ) | Where-Object { $null -ne $_ }
-    $text = @($text) -join "`n"
+    $block = @($text) -join "`n"
+    $undated = { param($value) $value -creplace '^\[highlight=yellow\]\d{2}\.\d{2}\.\d{2} [^\n]*?: документы', 'документы' }
     $note = 0
+    $forget = ''
     for ($attempt = 1; $attempt -le 3 -and -not $note; $attempt++) {
         $data = Read-ItlMantisIssue -Issue $Context.issue
         $present = $data.notes | Where-Object { Test-ItlMantisDocumentsNote -Text $_.text -Issue $Context.issue } | Sort-Object id | Select-Object -First 1
         # A repeat on another day must not touch a comment that already says everything.
-        if ($null -ne $present -and ((Remove-ItlMantisSignature $present.text) -creplace '(?m)^Обновлено: .*$', '') -ceq ($text -creplace '(?m)^Обновлено: .*$', '')) { $note = $present.id; break }
+        $parts = if ($null -ne $present) { Split-ItlMantisDocumentsNote -Text $present.text -Issue $Context.issue }
+        if ($null -ne $parts -and (& $undated $parts.block) -ceq (& $undated $block)) { $note = $present.id; break }
+        $text = if ($null -ne $parts) { @(@($parts.before, $block) | Where-Object { $_ }) -join "`n" } else { $block }
+        if ($null -ne $parts -and $parts.after) { $text += "`n`n$($parts.after)" }
         $step = if ($null -eq $present) { [ordered]@{ action = 'add_comment'; issue_id = [int]$Context.issue; fields = [ordered]@{ text = $text } } }
             else { [ordered]@{ action = 'update_comment'; issue_id = [int]$Context.issue; note_id = $present.id; fields = [ordered]@{ text = $text }; expected_version = $data.version } }
         $written = Invoke-ItlMantisWrite -OperationId "itl-docs-$($Context.issue)-$(Get-ItlTaskHash "$($step['action'])`n$text`n$(if ($null -ne $present) { $data.version })" 16)" -Step $step
-        if ($written.status -ceq 'succeeded') { $note = [int]$written.result['note_id'] }
+        if ($written.status -ceq 'succeeded') {
+            $note = [int]$written.result['note_id']
+            # The own change is no news; a change of a person that nobody has read yet still is.
+            $comments = $Context.record['comments']
+            if ($null -ne $present -and $comments -is [Collections.IDictionary] -and $null -ne $comments["$note"] -and $comments["$note"]['hash'] -ceq (Get-ItlTaskHash $present.text 12)) { $forget = "$note" }
+        }
         elseif ($written.status -cne 'conflict') { throw "TASK_MANTIS_REFUSED: the files are in place, but their comment is not confirmed ($($written.status)): $($written.error). Correct the cause and repeat the same command: it finishes only the comment." }
     }
     if (-not $note) { throw 'TASK_MANTIS_REFUSED: the files are in place, but the issue is being changed at the same time. Repeat the same command: it finishes only the comment.' }
     $files = [ordered]@{}
     foreach ($kind in $inForce.Keys) { $files[$kind] = [ordered]@{ id = $inForce[$kind].id; name = $inForce[$kind].name; sha256 = $inForce[$kind].sha256; own = $inForce[$kind].own } }
     foreach ($kind in 'technical', 'user') { if ($local.Contains($kind)) { Write-ItlTaskFile -Path (Join-Path $folder $script:ItlTaskDocumentKinds[$kind].file) -Bytes $local[$kind].bytes } }
-    Save-ItlTaskDocuments -Context $Context -Files $files -Revision $revision -Note $note -Evidence "редакция $revision, комментарий ~$note$(if ($kept.Count) { "; остались устаревшие файлы: $(@($kept | ForEach-Object { $_.id }) -join ', ')" })" | Out-Null
+    Save-ItlTaskDocuments -Context $Context -Files $files -Revision $revision -Note $note -Forget $forget -Evidence "редакция $revision, комментарий ~$note$(if ($kept.Count) { "; остались устаревшие файлы: $(@($kept | ForEach-Object { $_.id }) -join ', ')" })" | Out-Null
     $lines = [Collections.Generic.List[string]]::new()
     $lines.Add("## Документы обращения $($Context.issue), редакция $revision")
     foreach ($current in $inForce.Values) { $lines.Add("- $($current.name) (файл $($current.id))") }
@@ -575,7 +647,7 @@ function Invoke-ItlTaskResolve {
         $record = $Context.record
         if ($Context.rules.items.mantis.replies) {
             $subtasks = @(Get-ItlMantisSubtasks -Data $data -Saved $record['comments'])
-            $record = Save-ItlMantisSubtasks -Context $Context -Subtasks $subtasks
+            $record = Save-ItlMantisSubtasks -Context $Context -Data $data -Subtasks $subtasks
             $waiting = @($subtasks | Where-Object { -not $_.closed })
             if ($waiting.Count) { throw "TASK_RESOLVE_NOT_READY: the issue stays open, these comments are not closed: $(@($waiting | ForEach-Object { "~$($_.id) ($(if ($_.state -ceq 'new') { "не разобран$(if ($_.why) { ", $($_.why)" })" } else { $_.state }))" }) -join ', '). Read them with the step comments and answer with reply." }
         }

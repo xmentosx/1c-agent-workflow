@@ -3079,6 +3079,7 @@
       "VerificationRepairGrantSource": "repair-session",
       "CleanupDryRun": "core",
       "TaskCompletionStep": "task-completion",
+      "TaskEmployee": "task-completion",
       "TaskIssue": "task-completion",
       "TaskTitle": "task-completion",
       "TaskText": "task-completion",

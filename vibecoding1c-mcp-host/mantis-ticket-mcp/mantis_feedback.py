@@ -214,5 +214,5 @@ class Feedback:
             # permission/category checks must prevent a new dispatch.
             check_policy()
 
-        return self.writer.execute(operation_id, ACTOR, [{**step, "project_id": PROJECT_ID}],
+        return self.writer.execute(operation_id, ACTOR, [{**step, "project_id": PROJECT_ID}], sign=False,
                                    authorize=check_policy, admit=admit)

@@ -9,18 +9,18 @@ Files belong to the issue, not to a comment, because only then they can be repla
 
 | Document | Source | Name in the issue |
 |---|---|---|
-| Technical | `implementation.md` | `Техническое описание <issue>, редакция <n>.md` |
-| User | `user-guide.docx` | `Описание для пользователя <issue>, редакция <n>.docx` |
-| Help | `Справка.docx` of the task | `Справка <issue>, редакция <n>.docx` |
+| Technical | `implementation.md` | `Результат - Техническое описание <issue>, редакция <n>.md` |
+| User | `user-guide.docx` | `Результат - Описание для пользователя <issue>, редакция <n>.docx` |
+| Help | `Справка.docx` of the task | `Результат - Справка <issue>, редакция <n>.docx` |
 
-An unchanged document keeps its file and number.
+The prefix separates results from the files of the request. An unchanged document keeps its file and number.
 
 ## Order
 
 1. Check that the revision in the issue is the one the new files were built from.
 2. Attach the new file and compare its content.
 3. Remove the file it replaces.
-4. Update the comment `Комплект документов по обращению <issue>, редакция <n>`.
+4. Update the one comment `документы по обращению <issue>, редакция <n>`; text that people added around it stays.
 
 At least one complete file exists at every moment. Every write has an `operation_id`
 derived from its content, so a repeated command finishes the rest.

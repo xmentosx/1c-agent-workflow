@@ -370,6 +370,7 @@ function Set-ItlTaskIssue {
     param([Parameter(Mandatory)][object]$State, [Parameter(Mandatory)][string]$Issue, [string]$Title = '')
     if ($Issue.Trim() -notmatch '^(?:#?0*(?<id>[1-9][0-9]{0,9})|https?://\S+[?&]id=0*(?<id>[1-9][0-9]{0,9})(?:[&#]\S*)?)$') { throw 'TASK_ISSUE_INVALID: pass the Mantis issue number or its view.php link in -TaskIssue.' }
     $number = $Matches.id
+    $null = Assert-ItlEmployeeName
     $previous = Get-ItlTaskBinding $State
     $binding = New-ItlTaskBinding -Issue $number -Title $Title.Trim()
     $existing = Read-ItlTaskRecord -Key $number
@@ -397,6 +398,36 @@ function Set-ItlTaskIssue {
     }
     Save-ItlTaskBinding -State $State -Binding $binding
     return $binding
+}
+
+# The person who answers in Mantis. A user variable of Windows is the one place that every project,
+# branch and agent client of this person shares; asked once, at the first link to an issue.
+function Get-ItlEmployeeName {
+    # The user variable comes first: a client that was already open keeps the earlier value in its own.
+    foreach ($scope in 'User', 'Process') { $name = ([string][Environment]::GetEnvironmentVariable('ITL_EMPLOYEE_NAME', $scope)).Trim(); if ($name) { return $name } }
+    return ''
+}
+
+function Set-ItlEmployeeName {
+    param([Parameter(Mandatory)][AllowEmptyString()][string]$Name)
+    $value = ($Name -replace '\s+', ' ').Trim()
+    if ($value -cnotmatch "^\p{L}[\p{L} .'-]{1,58}[\p{L}.]$") { throw "TASK_EMPLOYEE_INVALID: '$value' is not a name. Pass the surname and first name of the user in -TaskEmployee, for example `"Иванова Анна`"." }
+    [Environment]::SetEnvironmentVariable('ITL_EMPLOYEE_NAME', $value, 'User')
+    if ((Get-ItlEmployeeName) -cne $value) { throw 'TASK_EMPLOYEE_NOT_SAVED: Windows did not keep the user variable ITL_EMPLOYEE_NAME. Set it in the environment variables of the user and repeat.' }
+}
+
+function Assert-ItlEmployeeName {
+    $name = Get-ItlEmployeeName
+    if ($name) { return $name }
+    Set-RunFailureContext -Category 'source-integrity' -RequiredAction 'Спросите у пользователя: «Как вас подписывать в Mantis? Напишите фамилию и имя». Повторите эту же команду, добавив -TaskEmployee "<Фамилия Имя>". Имя запомнится для пользователя Windows, в других проектах и ветках вопроса не будет. Не придумывайте имя и не берите его из git, логина или названия агента.'
+    throw 'TASK_EMPLOYEE_REQUIRED: Mantis texts are signed by the employee, and no name is saved for this Windows user. Nothing was written. Follow requiredAction.'
+}
+
+function Get-ItlTaskHash {
+    param([Parameter(Mandatory)][AllowEmptyString()][AllowEmptyCollection()][object]$Value, [int]$Length = 64)
+    $bytes = if ($Value -is [byte[]]) { $Value } else { [Text.Encoding]::UTF8.GetBytes([string]$Value) }
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { return ([BitConverter]::ToString($sha.ComputeHash([byte[]]$bytes)) -replace '-', '').ToLowerInvariant().Substring(0, $Length) } finally { $sha.Dispose() }
 }
 
 function Get-ItlTaskHelpObjects {
@@ -461,6 +492,7 @@ function Write-ItlTaskReport {
         elseif ($Rules.items.mantis.mode -ceq 'required') { "не выбрано$(if ($null -ne $Binding -and $Binding['postponed']) { ", вопрос отложен: «$($Binding['postponed'])»" })" }
         else { 'не требуется правилами проекта' }
     Add-RunUserReportLine -Lines $lines -Label 'Обращение Mantis' -Value $mantis
+    if ($issue) { Add-RunUserReportLine -Lines $lines -Label 'Подпись в Mantis' -Value $(if (Get-ItlEmployeeName) { Get-ItlEmployeeName } else { 'не задана: спросите фамилию и имя пользователя и выполните employee -TaskEmployee' }) }
     if ($issue) { Add-RunUserReportLine -Lines $lines -Label 'Текст версии или коммита' -Value (Format-ItlTaskDeliveryText -Task ([ordered]@{ issue = $issue; title = $Binding['title']; message = $Rules.items.delivery.message }) -Summary '<краткое описание>') }
     $items = @(Get-ItlTaskItems -Rules $Rules -Record $Record -Binding $Binding)
     $names = @{ done = 'готово'; 'not-applicable' = 'не требуется'; skipped = 'пропущено пользователем'; pending = 'осталось' }
@@ -493,6 +525,16 @@ function Get-ItlUnfinishedTasks {
 }
 
 function Invoke-ItlTaskCompletion {
+    if ($TaskEmployee) { Set-ItlEmployeeName $TaskEmployee }
+    if ($TaskCompletionStep -ceq 'employee') {
+        $lines = [Collections.Generic.List[string]]::new()
+        $lines.Add('## Подпись в Mantis')
+        Add-RunUserReportLine -Lines $lines -Label 'Сотрудник' -Value (Assert-ItlEmployeeName)
+        Add-RunUserReportLine -Lines $lines -Label 'Сменить' -Value 'employee -TaskEmployee "<Фамилия Имя>"; действует во всех проектах этого пользователя Windows'
+        Set-RunStage -Stage 'task-completion.employee' -Detail 'The name signs every Mantis text of this Windows user.'
+        Write-AndSetRunUserReport -Lines $lines
+        return
+    }
     $state = $null
     $stateError = ''
     try { $state = Read-DevBranchState -Name $DevBranchName } catch {
@@ -543,6 +585,7 @@ function Invoke-ItlTaskCompletion {
             Write-ItlTaskReport -Title 'Вопрос об обращении отложен до помещения' -Binding $binding -Record $null -Rules $rules
         }
         'create' {
+            $employee = Assert-ItlEmployeeName
             if ($null -ne $binding -and $binding['issue'] -and -not (Test-ItlTaskFinished (& $readRecord) $binding)) { throw "TASK_ISSUE_LINKED: the branch already works on issue $($binding['issue']). Nothing was reserved." }
             if ($null -eq $binding -or $binding['issue'] -or $binding['skipWords']) { $binding = New-ItlTaskBinding }
             $repeated = $null -ne $binding['create'] -and -not $Force
@@ -557,9 +600,10 @@ function Invoke-ItlTaskCompletion {
             Add-RunUserReportLine -Lines $lines -Label 'Заголовок' -Value ([string]$draft['title'])
             Add-RunUserReportLine -Lines $lines -Label 'Проект Mantis' -Value ([string]$draft['projectId'])
             Add-RunUserReportLine -Lines $lines -Label 'operation_id' -Value ([string]$draft['operationId'])
+            Add-RunUserReportLine -Lines $lines -Label 'actor' -Value $employee
             $next = if ($repeated) {
-                'это создание уже начиналось. Сначала write_operation(action="status") с этим operation_id: если обращение создано, выполните link; если нет, повторите execute_write с тем же operation_id. Новое создание вместо этого: create -Force, только когда доказано, что прежнее не выполнено'
-            } else { 'execute_write с действием create_issue и этим operation_id, затем link с полученным номером' }
+                'это создание уже начиналось. Сначала write_operation(action="status") с этим operation_id: если обращение создано, выполните link; если нет, повторите execute_write с тем же operation_id и actor. Новое создание вместо этого: create -Force, только когда доказано, что прежнее не выполнено'
+            } else { 'execute_write с действием create_issue, этим operation_id и actor, затем link с полученным номером' }
             Add-RunUserReportLine -Lines $lines -Label 'Дальше' -Value $next
             Set-RunStage -Stage 'task-completion.create' -Detail "operation_id=$($draft['operationId']); project=$($draft['projectId']); repeated=$repeated"
             Write-AndSetRunUserReport -Lines $lines

@@ -12,6 +12,7 @@ powershell -ExecutionPolicy Bypass -File .\.agents\skills\1c-workflow\scripts\ru
 |---|---|
 | `status` | Rules, approvals, results and the next action. From any project folder add `-TaskIssue <number>`: the results survive a reset or deleted branch |
 | `link -TaskIssue <number> -TaskTitle "<title>"` | Bind the issue after reading it in Mantis. Without a title the issue is marked unchecked. Linking a finished issue again starts its next round |
+| `employee [-TaskEmployee "<surname and name>"]` | Show or change the name that signs Mantis texts |
 | `postpone -TaskText "<user's words>"` | The user does not want to decide now |
 | `create -TaskTitle "<title>" -TaskMantisProject <id>` | Reserve one `operation_id` for the agreed new issue |
 | `objects` | Changed objects that can have help, and whether it exists |
@@ -29,8 +30,9 @@ powershell -ExecutionPolicy Bypass -File .\.agents\skills\1c-workflow\scripts\ru
 - At the start of a task take the number from the request, the linked documents or the user. A branch name is never a number. If it is unknown and `status` reports `не выбрано`, search similar issues and offer: link one, create one, or decide at delivery.
 - Any refusal before delivery, including “no Mantis”, only postpones the question. Record it with `postpone`, do not ask again while working, and ask at delivery with a reminder of that answer.
 - Delivery and completion do not start without a choice. Skip Mantis only when the user says so in answer to that question or in the request itself (“помести без Mantis”): repeat the stopped step with `-TaskMantisSkipped "<user's words>"`. It covers this delivery and its completion. Silence, `auto`, “заверши сам”, “как есть” and “сейчас некогда” are neither a skip nor consent to create an issue.
-- Create an issue only after the user has seen the title, the description and the Mantis project. Run `create`, call `execute_write` with action `create_issue` and the reported `operation_id`, then `link`. After an interruption run `create` again: it returns the same `operation_id`; check it with `write_operation(action="status")` before writing.
+- Create an issue only after the user has seen the title, the description and the Mantis project. Run `create`, call `execute_write` with action `create_issue` and the reported `operation_id` and `actor`, then `link`. After an interruption run `create` again: it returns the same `operation_id`; check it with `write_operation(action="status")` before writing.
 - When Mantis is unavailable, name the cause. A known number can be linked without a title; creation waits, or the user chooses to skip.
+- `TASK_EMPLOYEE_REQUIRED`: nothing is written to Mantis without the name of the employee. Ask the user for the surname and first name and repeat the step with `-TaskEmployee`. It is kept for the Windows user, so other projects and branches do not ask. Never take it from Git, a login or an agent name.
 - After `link`, or after `-TaskMantisSkipped`, continue the stopped operation without a new request from the user.
 
 ## Order
@@ -47,7 +49,8 @@ Unfinished documents never hold the code back; they hold back only «Решен�
 The user guide is later assembled from it, so its text comes first and the configuration follows. One file per issue: `Справка.docx` next to the task record in the main project folder; it survives a reset branch.
 
 1. `help-draft` writes a text draft with the full help of the changed objects. Remove sections whose help does not change, write the complete new text of the others, add `# <object>` for new help.
-2. `help-document` builds the Word file: additions are yellow, removals struck through, both against the help before the issue. Pictures and formatting made in Word stay.
+   The draft uses `## section`, `### subheading`, `- ` and `1. ` lists, `| a | b |` rows, `**term**`, `[text](Catalog.X/Help)`. Start with `## Назначение`, then one section for every form.
+2. `help-document` builds the Word file: one table per object with its title, sections and text. In help that existed before the issue additions are yellow and removals struck through; new help has no marks. Pictures and formatting made in Word stay.
 3. Move the text into the help and repeat `help-document` until every object matches. Text found only in the configuration is a direct edit: put it into the draft, never overwrite it.
 
 With `ask` show the file together with the changes before delivery. `record -TaskItem help -TaskResult done` refuses while the two differ. The project may switch the document off with `help.document`.
@@ -57,7 +60,7 @@ With `ask` show the file together with the changes before delivery. `record -Tas
 The helper talks to the Mantis server itself: do not send files or long quotes through your own tools.
 
 - At the start of work and before finishing run `comments`. Show the original request and the later requests separately. Read a long comment in full with `read_comments`. One comment with several requests closes only when all are done, and the answer names each.
-- Answers go into the comment they belong to. Put them in one JSON file under `build/agent-artifacts/`: `{"replies":[{"comment":7,"read":"<value>","status":"Закрыто","answer":"…"}],"notRequests":[{"comment":8,"read":"<value>"}]}`. Statuses: `В работе`, `Ждёт уточнения`, `Ждёт согласования`, `Закрыто`. The helper adds the date and keeps the original text as a quote. A changed comment is refused: read it again. Mantis sends no mail about an edited comment, so the helper repeats a question (`Ждёт …`) in one new comment.
+- Answers go into the comment they belong to. Put them in one JSON file under `build/agent-artifacts/`: `{"replies":[{"comment":7,"read":"<value>","status":"Закрыто","answer":"…"}],"notRequests":[{"comment":8,"read":"<value>"}]}`. Statuses: `В работе`, `Ждёт уточнения`, `Ждёт согласования`, `Закрыто`. Write the answer in one or two short sentences: the helper puts it above the unchanged text as one coloured line with the date and the employee, the way people do it. Yellow is done, blue in progress, pink waits for an answer. Green and orange belong to people: a green «решено» is an acceptance, any other new line of a person opens the request again. A changed comment is refused: read it again. A question (`Ждёт …`) goes into one new comment, because Mantis sends no mail about an edited one; its own comment only gets a mark with the number.
 - The issue holds one set of documents. Before preparing a next revision run `documents` and continue those files, so that earlier work stays described. A file attached by a person becomes the base and is never deleted; ask the person to remove it. An old file that stays for a missing right is named in the comment and the report; `publish` again removes it once the right exists.
 - A finished issue with a new request: `link` it again, `reopen`, then work as usual.
 - `TASK_MANTIS_UNAVAILABLE` keeps everything confirmed; repeat the same command. Only when the project has no server address do the step with the Mantis tools of your client and save its proof with `record`.
