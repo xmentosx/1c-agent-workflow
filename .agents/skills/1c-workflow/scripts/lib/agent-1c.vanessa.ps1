@@ -7998,13 +7998,15 @@ function Invoke-ItlNativeProcessCapture {
         [scriptblock]$OnWait = $null,
         [DateTime]$DeadlineUtc = [DateTime]::MaxValue,
         [scriptblock]$OnStdoutLine = $null,
-        [scriptblock]$OnStderrLine = $null
+        [scriptblock]$OnStderrLine = $null,
+        [Collections.IDictionary]$Environment = @{}
     )
 
     $startInfo = New-Object System.Diagnostics.ProcessStartInfo
     $startInfo.FileName = $FilePath
     $startInfo.Arguments = Join-NativeCommandLineArguments -Arguments $Arguments
     $startInfo.WorkingDirectory = $WorkingDirectory
+    foreach ($name in $Environment.Keys) { $startInfo.EnvironmentVariables[$name] = [string]$Environment[$name] }
     $startInfo.UseShellExecute = $false
     $startInfo.CreateNoWindow = $true
     $startInfo.RedirectStandardOutput = $true

@@ -248,6 +248,11 @@ function ConvertTo-ItlProjectComponent {
         throw "ITL_CONFIGURATION_SOURCE_MODE: component '$componentId' of kind '$($declaration.kind)' has sourceMode. Only onec-configuration components have it."
     }
 
+    $sourceProvider = Get-ItlComponentSourceProvider -Component $Component
+    # The EDT project is owned by the component, the first path stays its Designer XML.
+    $edtProject = ConvertTo-ItlEdtProjectPath -Component $Component -Declaration $declaration -SourceProvider $sourceProvider
+    if ($edtProject) { $paths += $edtProject }
+
     $builtIn = $null
     if (Test-ItlExternalFileKind -Kind $declaration.kind) {
         $own = @(@('build', 'test', 'package', 'artifacts') | Where-Object { @(Get-ConfigValueFromObject -Object $Component -Path $_ -Default @()).Count -gt 0 })
@@ -260,7 +265,7 @@ function ConvertTo-ItlProjectComponent {
         displayName = [string](Get-ConfigValueFromObject -Object $Component -Path 'displayName' -Default $componentId)
         kind = $declaration.kind
         sourceMode = $sourceMode
-        sourceProvider = Get-ItlComponentSourceProvider -Component $Component
+        sourceProvider = $sourceProvider
         paths = @($paths)
         path = $paths[0]
         testsPath = [string](Get-ConfigValueFromObject -Object $Component -Path 'testsPath' -Default '')
@@ -289,6 +294,8 @@ function ConvertTo-ItlProjectComponent {
         artifacts = @(if ($builtIn) { $builtIn.artifacts } else { ConvertTo-ItlComponentArtifactPaths -Component $Component -ComponentId $componentId })
         embed = @(ConvertTo-ItlComponentEmbedding -Component $Component -ComponentId $componentId)
         embedded = Get-ConfigValueFromObject -Object $Component -Path 'embedded' -Default $null
+        edtProject = $edtProject
+        edtExported = Get-ConfigValueFromObject -Object $Component -Path 'edtExported' -Default $null
         legacy = $false
     }
 }
@@ -1016,7 +1023,7 @@ function Assert-ItlComponentsRemovable {
 function Get-ItlComponentRequestFields {
     return @('componentId', 'id', 'displayName', 'kind', 'sourceProvider', 'path', 'paths', 'root', 'testsPath', 'artifactsPath', 'repository', 'repositoryPath',
         'remote', 'ref', 'commit', 'infoBasePath', 'sourceInfoBasePath', 'sourceServerName', 'sourceInfoBaseName', 'transferScope', 'mcpServerId', 'dependencies',
-        'contour', 'build', 'test', 'package', 'artifacts', 'embed', 'appliesTo', 'productProject', 'catalogMode', 'baseProductId', 'version', 'sourceMode')
+        'contour', 'build', 'test', 'package', 'artifacts', 'embed', 'edtProject', 'appliesTo', 'productProject', 'catalogMode', 'baseProductId', 'version', 'sourceMode')
 }
 
 function Merge-ItlComponentRequest {

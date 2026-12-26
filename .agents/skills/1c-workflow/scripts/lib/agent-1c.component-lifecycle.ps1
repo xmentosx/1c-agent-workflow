@@ -266,7 +266,7 @@ function Get-ItlComponentEvidence {
     try {
         $routes = @(Get-ItlComponentRoutes -Component $Component -State $State)
         if ($routes.Count -eq 0) { return [pscustomobject]@{ status = 'unverified'; routes = @(); reason = (Get-ItlComponentRouteHint -Component $Component) } }
-        $evidence = @(foreach ($route in $routes) { Get-ItlComponentRouteEvidence -Component $Component -Route $route -State $State })
+        $evidence = @(foreach ($route in $routes) { Get-ItlComponentRouteEvidence -Component $Component -Route $route -State $State }) + @(Get-ItlEdtGap -Component $Component | Where-Object { $_ })
         return [pscustomobject]@{ status = (Join-ItlComponentStatus -Status @($evidence.status)); routes = $routes; reason = (@($evidence.reason | Where-Object { $_ }) -join '; ') }
     } catch {
         # One unusable component must not hide the state of the others.
@@ -300,6 +300,8 @@ function Get-ItlComponentStatusReport {
             }
             $embedding = Get-ItlEmbeddingState -Component $entry.component
             if ($null -ne $embedding) { $item['embedding'] = $embedding }
+            $edt = Get-ItlEdtState -Component $entry.component
+            if ($null -ne $edt) { $item['edt'] = $edt }
             [pscustomobject]$item
         })
         unownedChanges = @($selection.unownedChanges | Select-Object -First 20)

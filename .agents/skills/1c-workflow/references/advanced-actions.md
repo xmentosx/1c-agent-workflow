@@ -106,6 +106,7 @@ export-component-result
 component-build
 component-package
 component-embed
+component-edt-export
 init-external-file
 component-restore
 component-provider-transition
