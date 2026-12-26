@@ -114,7 +114,12 @@ function Start-ItlExecutionGuardHost {
                 return $owner
             }
             if ($event.event -ne 'waiting' -or $event.status -ne 'waiting-for-base') { throw 'EXECUTION_GUARD_HOST_RESPONSE_INVALID' }
-            if ($OnProgress) { & $OnProgress $event | Out-Null } else { Write-Host ('EXECUTION_GUARD_WAIT ' + ($event | ConvertTo-Json -Depth 10 -Compress)) }
+            # The host bounds the wait itself; this timer only detects its silence.
+            # Local holder diagnostics must not spend it: an admission can already
+            # be in the pipe when they return.
+            $timer.Stop()
+            if ($OnProgress) { & $OnProgress $event $Python | Out-Null } else { Write-Host ('EXECUTION_GUARD_WAIT ' + ($event | ConvertTo-Json -Depth 10 -Compress)) }
+            $timer.Start()
         }
     } catch {
         if ($started) { Close-ItlExecutionGuardHost -Owner $owner } else { $process.Dispose() }
@@ -162,6 +167,9 @@ function Get-ItlExecutionGuardHolders {
         [Parameter(Mandatory = $true)][object]$Request,
         [Parameter(Mandatory = $true)][ValidateRange(0.01, 86400)][double]$TimeoutSeconds,
         [string]$Python = '',
+        # An interpreter this process already verified, such as the one running
+        # the waiting host; repeated lookups must not re-verify the runtime.
+        [string]$VerifiedPython = '',
         [string]$CancelPath = ''
     )
 
@@ -169,7 +177,7 @@ function Get-ItlExecutionGuardHolders {
         throw 'EXECUTION_GUARD_SHARED_QUOTING_REQUIRED'
     }
     . (Join-Path $PSScriptRoot 'PythonRuntime.ps1')
-    $Python = Resolve-ItlPythonExecutable -Python $Python
+    $Python = if ($VerifiedPython) { $VerifiedPython } else { Resolve-ItlPythonExecutable -Python $Python }
     $start = New-ItlPythonProcessStartInfo -Executable $Python -Arguments @('-m','itl_remote.execution_guard_holders') -PythonPath $PSScriptRoot
     $start.WorkingDirectory = Split-Path -Parent $Python
     $start.RedirectStandardInput = $true

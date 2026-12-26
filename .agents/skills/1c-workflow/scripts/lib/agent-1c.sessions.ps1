@@ -1251,6 +1251,7 @@ function Get-ItlBranchHolderReport {
         [double]$TimeoutSeconds,
         [string]$CancelPath,
         [bool]$LegacyFallback,
+        [string]$VerifiedPython = '',
         [ref]$InventoryEvidence
     )
 
@@ -1267,7 +1268,7 @@ function Get-ItlBranchHolderReport {
     if ($null -eq $SharedBases) { $SharedBases = @(Get-ItlBranchSharedGuardBases) }
     $request = [ordered]@{schemaVersion=1;root=$settings.root;bases=@($guardBases);sharedBases=@($SharedBases)
         legacyFallback=$LegacyFallback;legacyBudgetSeconds=[Math]::Max(0, $TimeoutSeconds - 0.75)}
-    $inventory = Get-ItlExecutionGuardHolders -Python $settings.python -Request $request -TimeoutSeconds $TimeoutSeconds -CancelPath $CancelPath
+    $inventory = Get-ItlExecutionGuardHolders -Python $settings.python -VerifiedPython $VerifiedPython -Request $request -TimeoutSeconds $TimeoutSeconds -CancelPath $CancelPath
     $InventoryEvidence.Value = $inventory
     $holders = @($inventory.holders)
     $processes = @()
@@ -1323,14 +1324,15 @@ function Invoke-ItlBranchHolderRelease {
         [AllowNull()][object[]]$SharedBases = $null,
         [double]$TimeoutSeconds = 5,
         [string]$CancelPath = '',
-        [bool]$LegacyFallback = $true
+        [bool]$LegacyFallback = $true,
+        [string]$VerifiedPython = ''
     )
 
     $released = @(); $preserved = @()
     $watch = [Diagnostics.Stopwatch]::StartNew()
     $inventory = $null
     $holders = @(Get-ItlBranchHolderReport -Bases $Bases -ProjectRoot $ProjectRoot -SharedBases $SharedBases `
-        -TimeoutSeconds $TimeoutSeconds -CancelPath $CancelPath -LegacyFallback $LegacyFallback -InventoryEvidence ([ref]$inventory))
+        -TimeoutSeconds $TimeoutSeconds -CancelPath $CancelPath -LegacyFallback $LegacyFallback -VerifiedPython $VerifiedPython -InventoryEvidence ([ref]$inventory))
     foreach ($holder in $holders) {
         if ($holder.class -eq 'stale') { continue }
         $automatic = [string]$holder.holderState -in @('cleanup-unconfirmed', 'idle')
@@ -1391,7 +1393,7 @@ function Invoke-WithOneCExecutionGuard {
     $itlHolderWatch = @{next=[DateTime]::UtcNow;retained=@();detail='';publish=$false;legacy=$true;legacyNote='';lastConflict=''}
     $targetText = @($bases | ForEach-Object { Format-OneCExecutionGuardTarget -Kind $_.kind -Path $_.path }) -join ', '
     $itlHolderProgress = {
-        param($guardEvent)
+        param($guardEvent, $hostPython)
         if ((Get-StateValue $guardEvent 'waitReason' '') -cne 'held' -or [DateTime]::UtcNow -lt $itlHolderWatch.next) { return }
         $remaining = [double](Get-StateValue $guardEvent 'waitRemainingSeconds' 0)
         if ($remaining -lt 0.1) { return }
@@ -1399,7 +1401,7 @@ function Invoke-WithOneCExecutionGuard {
         $legacyFallback = $itlHolderWatch.legacy
         try {
             $holderRelease = Invoke-ItlBranchHolderRelease -Bases $bases -Mode $holderMode `
-                -TimeoutSeconds ([Math]::Min($remaining, 5)) -CancelPath $CancelPath -LegacyFallback $legacyFallback
+                -TimeoutSeconds ([Math]::Min($remaining, 5)) -CancelPath $CancelPath -LegacyFallback $legacyFallback -VerifiedPython ([string]$hostPython)
             if ([bool](Get-StateValue $holderRelease.inventory 'legacyScanned' $false)) {
                 $itlHolderWatch.legacy = $false
                 if (-not [bool](Get-StateValue $holderRelease.inventory 'legacyComplete' $false)) {

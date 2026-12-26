@@ -84,6 +84,22 @@ Describe 'Pinned user-local Python acquisition and recovery' {
         (Get-FileHash -LiteralPath $again.archivePath -Algorithm SHA256).Hash.ToLowerInvariant() | Should -BeExactly $fixture.manifest.sha256
         Should -Invoke Get-ItlPythonRuntimeProbe -Exactly -Times 1
     }
+    It 'reuses a verified runtime while another process owns the installer lock' {
+        $first = Get-ItlManagedPythonRuntime -Offline -AssetRoot $fixture.root
+        $lockPath = @(Get-ChildItem -LiteralPath $env:ITL_ARTIFACT_CACHE_ROOT -Recurse -Filter '.install.lock')[0].FullName
+        $idle = Join-Path $env:ITL_ARTIFACT_CACHE_ROOT ('py\runtime-' + [guid]::NewGuid().ToString('N'))
+        [void][IO.Directory]::CreateDirectory($idle)
+        [IO.Directory]::SetLastWriteTimeUtc($idle, [DateTime]::UtcNow.AddDays(-30))
+        Mock Start-Sleep { throw 'verification must not wait for the installer lock' }
+        $lock = [IO.File]::Open($lockPath, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+        try {
+            (Get-ItlManagedPythonRuntime -Offline -AssetRoot $fixture.root).executable | Should -BeExactly $first.executable
+            # Retention and repair still belong to the lock owner.
+            Test-Path -LiteralPath $idle | Should -BeTrue
+            [IO.File]::AppendAllText((Join-Path (Split-Path -Parent $first.executable) 'Lib/example.py'), '# changed')
+            { Get-ItlManagedPythonRuntime -Offline -AssetRoot $fixture.root } | Should -Throw '*must not wait for the installer lock*'
+        } finally { $lock.Dispose() }
+    }
     It 'serializes two independent installers into one complete selected generation' {
         $childScript = Join-Path $caseRoot 'Два установщика.ps1'
         $childText = @'
