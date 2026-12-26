@@ -340,7 +340,13 @@ function Write-ItlTaskFile {
     $temporary = "$Path.$([guid]::NewGuid().ToString('N')).tmp"
     try {
         [IO.File]::WriteAllBytes($temporary, $Bytes)
-        if ([IO.File]::Exists($Path)) { [IO.File]::Replace($temporary, $Path, [Management.Automation.Language.NullString]::Value) } else { [IO.File]::Move($temporary, $Path) }
+        # A virus scanner or an indexer may hold a new file for a moment; Word holds it until closed.
+        for ($attempt = 1; ; $attempt++) {
+            try {
+                if ([IO.File]::Exists($Path)) { [IO.File]::Replace($temporary, $Path, [Management.Automation.Language.NullString]::Value) } else { [IO.File]::Move($temporary, $Path) }
+                break
+            } catch { if ($attempt -ge 10) { throw }; Start-Sleep -Milliseconds 200 }
+        }
     } catch {
         throw "TASK_FILE_BUSY: '$Path' cannot be written. The previous file is intact. Close it in Word and repeat this command. $($_.Exception.Message)"
     } finally { if ([IO.File]::Exists($temporary)) { [IO.File]::Delete($temporary) } }

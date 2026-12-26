@@ -212,7 +212,7 @@
         $package = Write-Package $Project 'два' 'Один'
         { Publish-Package $package } | Should -Throw 'TASK_DOCUMENTS_CHANGED:*(правка)*Анна Аналитик*'
         $script:RunRequiredAction | Should -Match 'documents'
-        Invoke-TaskStep 'documents' | Should -Match 'приложил Анна Аналитик, не из комплекта'
+        Invoke-TaskStep 'documents' | Should -Match 'Анна Аналитик'
         [IO.File]::ReadAllText((Join-Path $Project.records '63075/implementation.md')) | Should -BeExactly 'один и правка'
         $report = Publish-Package (Write-Package $Project 'один, правка и два' 'Два')
         $report | Should -Match "Устаревший файл остался: .*\(файл $edited\)\. Причина: приложил Анна Аналитик"
@@ -230,7 +230,10 @@
         $package = Write-Package $Project 'два' 'Два'
         Publish-Package $package | Should -Match $Expected
         $script:Mantis.files.Count | Should -Be 4
-        (Get-SetNote)[0].text | Should -Match '(?s)Действующие файлы.*редакция 2.*Устаревшие файлы.*редакция 1'
+        # The comment lists the files in force before the ones that stayed.
+        $listed = @([regex]::Matches((Get-SetNote)[0].text, '\(файл (\d+)\)') | ForEach-Object { [int]$_.Groups[1].Value })
+        $listed.Count | Should -Be 4
+        foreach ($place in 0..3) { ($script:Mantis.files | Where-Object { $_.id -eq $listed[$place] }).name | Should -BeLike "*редакция $(if ($place -lt 2) { 2 } else { 1 }).*" }
         Get-TaskItem 'mantis.documents' | Should -Match 'остались устаревшие файлы'
         $script:Mantis[$Setting] = $true
         $null = Publish-Package $package

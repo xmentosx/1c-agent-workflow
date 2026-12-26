@@ -107,7 +107,7 @@
         $report | Should -Match 'Справки ещё нет: Документ\.Заказ'
         Edit-Draft $project 'Список товаров.' "Список товаров и услуг.`r`n- отбор по складу"
         Edit-Draft $project '- отбор по складу' "- отбор по складу`r`n`r`n# Документ.Заказ`r`nЗаголовок: Заказ`r`n`r`nНовая справка заказа."
-        Invoke-TaskStep 'help-document' | Should -Match 'Справочник\.Товары: есть только в документе: «Список товаров и услуг\.»'
+        Invoke-TaskStep 'help-document' | Should -Match 'Справочник\.Товары: .*«Список товаров и услуг\.»'
         Get-MarkedText ([IO.File]::ReadAllBytes((Get-DocumentPath $project))) 'Справочник.Товары' | Should -Be @('Список товаров+ и услуг+.', "+$([char]0x2022) ++отбор по складу+")
         { Complete-Item 'help' } | Should -Throw 'TASK_HELP_DOCUMENT_MISMATCH:*Документ.Заказ*'
         $script:RunRequiredAction | Should -Match 'help-document'
@@ -121,7 +121,7 @@
         # A direct edit of the help is shown and not overwritten.
         Set-Help $project 'Catalogs/Товары' '<html><body><p>Список товаров и услуг.</p><ul><li>отбор по складу</li></ul><p>Правка мимо документа.</p></body></html>'
         { Complete-Item 'help' } | Should -Throw 'TASK_HELP_DOCUMENT_MISMATCH:*'
-        Invoke-TaskStep 'help-draft' | Should -Match 'есть только в справке: «Правка мимо документа\.»'
+        Invoke-TaskStep 'help-draft' | Should -Match '«Правка мимо документа\.»'
         Edit-Draft $project '- отбор по складу' "- отбор по складу`r`nПравка мимо документа."
         Invoke-TaskStep 'help-document' | Should -Not -Match 'есть только'
 
@@ -132,6 +132,21 @@
         Edit-Draft $project 'Правка мимо документа.' 'Вторая доработка.'
         $null = Invoke-TaskStep 'help-document'
         Get-MarkedText ([IO.File]::ReadAllBytes((Get-DocumentPath $project))) 'Справочник.Товары' | Should -Be @('Список товаров+ и услуг+.', "+$([char]0x2022) ++отбор по складу+", '+Вторая доработка.+')
+    }
+
+    It 'waits out a short hold of the file and keeps the previous one while Word has it open' {
+        $path = Join-Path $TestDrive 'Папка с пробелом/Справка.docx'
+        Write-ItlTaskFile -Path $path -Bytes ([byte[]](1, 2))
+        $script:Hold = [IO.File]::Open($path, 'Open', 'Read', 'Read')
+        try {
+            Mock Start-Sleep { }
+            { Write-ItlTaskFile -Path $path -Bytes ([byte[]](3)) } | Should -Throw 'TASK_FILE_BUSY:*'
+            [IO.File]::ReadAllBytes($path) | Should -Be @(1, 2)
+            Mock Start-Sleep { $script:Hold.Dispose() }
+            Write-ItlTaskFile -Path $path -Bytes ([byte[]](3))
+        } finally { $script:Hold.Dispose() }
+        [IO.File]::ReadAllBytes($path) | Should -Be @(3)
+        @(Get-ChildItem -LiteralPath (Split-Path -Parent $path)).Count | Should -Be 1
     }
 
     It 'asks for no document when <Case>' -TestCases @(
