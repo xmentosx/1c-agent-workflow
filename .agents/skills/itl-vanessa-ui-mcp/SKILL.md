@@ -1,6 +1,6 @@
 ---
 name: itl-vanessa-ui-mcp
-description: Use only when a 1C development-branch task needs runtime UI evidence from Vanessa UI MCP: inspect the actual resulting form, reproduce or debug UI behavior, or clarify/record steps for a Vanessa Automation scenario that static code and metadata analysis cannot establish.
+description: Use only when a 1C development-branch task needs runtime UI evidence from Vanessa UI MCP: observe a changed form or command, reproduce or debug UI behavior, or clarify/record steps for a Vanessa Automation scenario that static code and metadata analysis cannot establish.
 ---
 
 # ITL Vanessa UI MCP
@@ -15,12 +15,13 @@ Do **not** start Vanessa UI MCP merely because a request mentions a form. For st
 
 Use Vanessa UI MCP only when one of these conditions is true:
 
+- you changed what a form, command or message shows or does: observe the result after the edit, as `verification-change.md` describes; no failed static analysis is needed;
 - the user explicitly asks to inspect, show, reproduce, or debug behavior in user mode;
 - the task needs actual UI steps for recording or clarifying a Vanessa Automation scenario;
 - source and metadata analysis leave a named runtime gap because the final form depends on indirect code, roles, functional options, opening parameters, extensions, or dynamic form changes;
 - ROCTUP returned `ITL_ROCTUP_DANGEROUS_KEYWORDS_REJECTED` for code the task needs in the branch infobase: put that code unchanged into one `И я выполняю код встроенного языка на сервере (Расширение)` step of a `.feature` under `build/agent-artifacts/<task-id>/tmp` and run it with `run_scenario` and that `filePath`. The step returns no value; write what you need to read back to a file in the same directory.
 
-Before calling the MCP, state the specific runtime question that static analysis could not answer. If the question is answered statically, do not call it.
+Before calling the MCP, name the changed result to observe or the runtime question. Do not call it for a question the sources already answer; reading the source does not prove a changed result.
 
 ## Runtime Flow
 

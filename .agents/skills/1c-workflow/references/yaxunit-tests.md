@@ -8,11 +8,13 @@ Read this reference before changing non-trivial calculations, parsers, selectors
 
 ## Required decision
 
-Before implementation, identify the changed decision points and risky invariants
-and inspect existing coverage. Choose sufficient proof under
-`verification-change.md`. Add or update YAxUnit tests when they close a material
-gap with proportionate effort, especially for local decisions and boundary
-tables. Being unit-testable alone does not require duplicating sufficient
+Identify the changed decision points and risky invariants. While working, check
+them directly under `verification-change.md`, then inspect existing coverage and
+decide about a saved test when the behavior is settled. Two things come before
+the edit: reproduce a reported defect, and record the current results before an
+optimization (below). Add or update YAxUnit tests when they close a material
+gap with proportionate effort, especially for calculations, local decisions and
+boundary tables. Being unit-testable alone does not require duplicating sufficient
 existing or one-off proof. Conversely, one successful integration example does
 not establish all changed local decisions. Decide retention separately under
 `verification-suite-selection.md`; preserve existing required tests.
@@ -85,7 +87,7 @@ artificial fault test is unnecessary; a failure through rights suffices.
 Interceptor mechanics and `ПродолжитьВызов` semantics follow the controlled-fork
 standard `extension-patterns`.
 
-Use Vanessa instead of YAxUnit when the assertion depends on a form, command visibility, permissions in an actual session, document/register persistence, exchange, background jobs, or a multi-object user workflow. Complex changes commonly need both layers: a boundary matrix in YAxUnit and one or two representative Vanessa scenarios.
+Use Vanessa instead of YAxUnit when the assertion depends on a form, command visibility, permissions in an actual session, document/register persistence, exchange, background jobs, or a multi-object user workflow. Use both layers only when each proves a distinct risk: a boundary matrix in YAxUnit and one or two representative Vanessa scenarios.
 
 ## Execution contract
 

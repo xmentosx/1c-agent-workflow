@@ -8,10 +8,25 @@ Describe "Verification guidance contracts" {
         $reference = Get-Content -LiteralPath (Join-Path $RepoRoot ".agents\skills\1c-workflow\references\yaxunit-tests.md") -Raw -Encoding UTF8
         $rules | Should -Match 'For algorithms, recovery, or optimization affecting 1C logic'
         $rules | Should -Match 'boundary matrix, optimization invariants, test grouping, and benchmark cadence'
-        $rules | Should -Match 'complex changes may need both'
         $reference | Should -Match 'immediately below, at, and immediately above every changed boundary'
         $reference | Should -Match 'corrupt data, select the wrong objects, silently lose rows, or report false success'
         $reference | Should -Match 'Parameterized YAxUnit cases are preferred'
+    }
+
+    It "does not send the agent to saved tests or static analysis before a direct observation" {
+        $installed = Join-Path $RepoRoot '.agents\skills'
+        $references = Join-Path $installed '1c-workflow\references'
+        $ui = Get-Content -LiteralPath (Join-Path $installed 'itl-vanessa-ui-mcp\SKILL.md') -Raw -Encoding UTF8
+        $ui | Should -Match '`verification-change\.md`'
+        foreach ($path in @(
+            (Join-Path $RepoRoot 'templates\USER-RULES.append.md'), (Join-Path $installed '1c-workflow\SKILL.md'),
+            (Join-Path $installed 'itl-vanessa-ui-mcp\SKILL.md'), (Join-Path $references 'yaxunit-tests.md'),
+            (Join-Path $references 'dev-branch-quick-fix.md'), (Join-Path $references 'dev-branch-openspec.md')
+        )) {
+            $text = Get-Content -LiteralPath $path -Raw -Encoding UTF8
+            $text | Should -Not -Match 'only when static analysis cannot|static analysis could not answer' -Because $path
+            $text | Should -Not -Match '(?i)complex changes (may|commonly) need both|risks need both layers|before implementation, identify' -Because $path
+        }
     }
 
     It "requires correctness-first optimization coverage and bounded test groups" {
