@@ -167,6 +167,9 @@ function ConvertFrom-ItlMantisReply {
 
 function Test-ItlMantisDocumentsNote { param([AllowEmptyString()][string]$Text, [Parameter(Mandatory)][string]$Issue) return ($Text -cmatch "^Комплект документов по обращению $Issue, редакция \d+\n" -and $Text -cmatch $script:ItlMantisSignature) }
 
+# Text that a person adds below the signature makes it an ordinary comment again.
+function Test-ItlMantisQuestionsNote { param([AllowEmptyString()][string]$Text, [Parameter(Mandatory)][string]$Issue) return ($Text -cmatch "^Нужен ответ по обращению $Issue\n" -and $Text -cmatch "$script:ItlMantisSignature\s*$") }
+
 function Get-ItlMantisSubtasks {
     # Every comment of the issue except the ones written here, with its present state.
     param([Parameter(Mandatory)][object]$Data, [AllowNull()][object]$Saved)
@@ -174,7 +177,7 @@ function Get-ItlMantisSubtasks {
     $replies = @{}
     $own = @{}
     foreach ($note in $Data.notes) {
-        if (Test-ItlMantisDocumentsNote -Text $note.text -Issue $Data.issue) { $own[$note.id] = $true; continue }
+        if ((Test-ItlMantisDocumentsNote -Text $note.text -Issue $Data.issue) -or (Test-ItlMantisQuestionsNote -Text $note.text -Issue $Data.issue)) { $own[$note.id] = $true; continue }
         $parsed = ConvertFrom-ItlMantisReply $note.text
         if ($null -ne $parsed -and $parsed.replyTo) { $own[$note.id] = $true; $replies[$parsed.replyTo] = [pscustomobject]@{ note = $note; parsed = $parsed } }
     }
@@ -278,6 +281,16 @@ function Write-ItlMantisReply {
     return 'обращение меняют одновременно, повторите команду'
 }
 
+function Send-ItlMantisQuestions {
+    # Mantis 2.28 sends no mail about an edited comment, only about a new one. A question written
+    # inside a comment is therefore repeated in one new comment; the same questions are never sent twice.
+    param([Parameter(Mandatory)][object]$Context, [AllowEmptyCollection()][object[]]$Questions = @())
+    if (-not $Questions.Count) { return '' }
+    $text = "Нужен ответ по обращению $($Context.issue)`n`n" + (@($Questions | ForEach-Object { "~$($_.id) ($($_.parsed.status)): $($_.parsed.answer)" }) -join "`n`n")
+    $written = Invoke-ItlMantisWrite -OperationId "itl-ask-$($Context.issue)-$(Get-ItlTaskHash $text 24)" -Step ([ordered]@{ action = 'add_comment'; issue_id = [int]$Context.issue; fields = [ordered]@{ text = $text } })
+    return $(if ($written.status -ceq 'succeeded') { '' } else { "($($written.status)): $($written.error)" })
+}
+
 function Invoke-ItlTaskReply {
     param([Parameter(Mandatory)][object]$Context, [AllowEmptyString()][string]$File)
     $request = Read-ItlTaskFileJson -Path $File -What 'the answers {"replies":[{"comment":1,"read":"…","status":"Закрыто","answer":"…"}],"notRequests":[{"comment":2,"read":"…"}]}'
@@ -300,6 +313,10 @@ function Invoke-ItlTaskReply {
         else { $saved.Remove("$($reply['comment'])") }
     }
     $data = Read-ItlMantisIssue -Issue $Context.issue
+    $asked = @($replies | Where-Object { [string]$_['status'] -clike 'Ждёт*' } | ForEach-Object { [int]$_['comment'] })
+    $questions = @(Get-ItlMantisSubtasks -Data $data -Saved $saved | Where-Object { $_.id -in $asked -and $null -eq $_.reply -and $null -ne $_.parsed -and $_.state -clike 'Ждёт*' })
+    $problem = Send-ItlMantisQuestions -Context $Context -Questions $questions
+    if ($problem) { $problems.Add("- вопросы записаны в комментариях, но общий комментарий с ними не добавлен, автор не получит письма $problem") }
     foreach ($entry in $notRequests) {
         $note = $data.notes | Where-Object { $_.id -eq [int]$entry['comment'] } | Select-Object -First 1
         if ($null -eq $note -or (Get-ItlTaskHash $note.text 12) -cne [string]$entry['read']) { $problems.Add("- ~$($entry['comment']): комментарий изменился после чтения или недоступен"); continue }

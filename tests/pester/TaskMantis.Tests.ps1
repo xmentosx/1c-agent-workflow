@@ -148,6 +148,26 @@
         Get-TaskItem 'mantis.replies' | Should -Match '^done\|поручений закрыто: 1'
     }
 
+    It 'repeats a question in one new comment, because an edited comment sends no mail' {
+        $first = Add-Note 'Добавьте отбор'
+        $second = Add-Note 'Добавьте печать'
+        $file = Write-Answers $Project @(@{ comment = $first; read = (Get-Read $first); status = 'Ждёт уточнения'; answer = 'По какому складу?' }, @{ comment = $second; read = (Get-Read $second); status = 'Закрыто'; answer = 'Готово' })
+        $script:Mantis.breakAt = 'after add_comment'
+        { Invoke-TaskStep 'reply' @{ TaskFile = $file } } | Should -Throw 'TASK_MANTIS_UNAVAILABLE:*'
+        foreach ($again in 1..2) { $null = Invoke-TaskStep 'reply' @{ TaskFile = $file } }
+        $script:Mantis.notes.Count | Should -Be 3
+        $notice = $script:Mantis.notes[2]
+        $notice.text | Should -BeLike "*~$first (Ждёт уточнения): По какому складу?*"
+        $notice.text | Should -Not -Match "~$second"
+        # The notice is not a request itself until a person writes into it.
+        Invoke-TaskStep 'comments' | Should -Not -Match "~$($notice.id)"
+        $notice.text += "`nПо основному"; $script:Mantis.version++
+        Invoke-TaskStep 'comments' | Should -Match "~$($notice.id)"
+        # Another question to the same comment is sent again.
+        $null = Invoke-TaskStep 'reply' @{ TaskFile = (Write-Answers $Project @(@{ comment = $first; read = (Get-Read $first); status = 'Ждёт согласования'; answer = 'Согласны?' })) }
+        $script:Mantis.notes.Count | Should -Be 4
+    }
+
     It 'refuses answers without a status, a text or a reading before writing any of them: <Case>' -TestCases @(
         @{ Case = 'status'; Reply = @{ read = 'x'; status = 'Готово'; answer = 'а' }; Expected = 'TASK_FILE_INVALID:*Ждёт уточнения*' }
         @{ Case = 'text'; Reply = @{ read = 'x'; status = 'Закрыто'; answer = '' }; Expected = 'TASK_FILE_INVALID:*needs an answer*' }
